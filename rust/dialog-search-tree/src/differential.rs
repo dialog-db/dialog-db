@@ -1661,10 +1661,16 @@ where
         scope: &Scope<'_, Key>,
     ) -> Result<Vec<Option<Span>>, DialogSearchTreeError> {
         let mut within = Vec::with_capacity(index.len());
-        let mut lower = span.0.clone();
+        let mutant = std::env::var("ZM").unwrap_or_default();
+        let mut lower = if mutant == "first" {
+            index.separator(0)?
+        } else {
+            span.0.clone()
+        };
         for at in 0..index.len() {
             let upper = match at + 1 < index.len() {
                 true => Some(index.separator(at + 1)?),
+                false if mutant == "last" => Some(index.separator(at)?),
                 false => span.1.clone(),
             };
             let next = upper.clone().unwrap_or_default();
@@ -3120,6 +3126,10 @@ where
     /// [`changes`](Self::changes), which with a `scope` may leave out some
     /// outside it that would be read for nothing.
     fn walk<'s>(&'s self, scope: Option<&'s Scope<'s, Key>>) -> impl Differential<Key, Value> + 's {
+        // Scratch: the walk as it was.
+        static OFF: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("ZT_OFF").is_ok());
+        let scope = scope.filter(|_| !*OFF);
         let source_stream = self.source.stream(scope);
         let target_stream = self.target.stream(scope);
 
@@ -8448,6 +8458,13 @@ mod tests {
             .and_then(|cases| cases.parse().ok())
             .unwrap_or(240);
         let seeds = part * cases / 2..(part + 1) * cases / 2;
+        let seeds = match std::env::var("ZS")
+            .ok()
+            .and_then(|at| at.parse::<u64>().ok())
+        {
+            Some(at) => at..at + 1,
+            None => seeds,
+        };
         prune_census::take();
         let mut heights: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut shapes: BTreeMap<&str, usize> = BTreeMap::new();
@@ -8472,7 +8489,13 @@ mod tests {
             let base_size = 100 + next() % 3_000;
             let keyspace = base_size + 300;
             let base = build_with_manifest(
-                (0..base_size).map(|i| (key(i), vec![(i % 251) as u8])),
+                (0..base_size)
+                    .filter(|i| {
+                        seed % 2 != 0
+                            || std::env::var("ZB").is_ok()
+                            || key(*i).to_le_bytes()[usize::from(rotated)] > 3
+                    })
+                    .map(|i| (key(i), vec![(i % 251) as u8])),
                 manifest,
                 &mut storage,
             )
@@ -8712,6 +8735,121 @@ mod tests {
                 "seed {seed}: a scoped difference from an empty tree is what the scope holds"
             );
 
+            // ZP: single keys and narrow runs, at edges above all.
+            {
+                let full = |changes: &BTreeMap<[u8; 4], (bool, Vec<u8>)>,
+                            scope: &[core::ops::RangeInclusive<[u8; 4]>]|
+                 -> BTreeMap<[u8; 4], (bool, Vec<u8>)> {
+                    changes
+                        .iter()
+                        .filter(|(at, _)| scope.iter().any(|range| range.contains(*at)))
+                        .map(|(at, it)| (*at, it.clone()))
+                        .collect()
+                };
+                let mut places: Vec<[u8; 4]> = Vec::new();
+                for tree in [&source, &target] {
+                    let edges = leaf_edges(tree, &storage)?;
+                    for _ in 0..6 {
+                        places.push(edges[next() as usize % edges.len()]);
+                    }
+                }
+                let changed: Vec<[u8; 4]> = expected.keys().copied().collect();
+                for _ in 0..6 {
+                    if !changed.is_empty() {
+                        places.push(changed[next() as usize % changed.len()]);
+                    }
+                }
+                places.push(bounds[0].to_le_bytes());
+                places.push([0; 4]);
+                places.push([0xFF; 4]);
+                let mut sorted: Vec<[u8; 4]> = universe.iter().map(|at| at.to_le_bytes()).collect();
+                sorted.sort();
+                let whole: BTreeMap<[u8; 4], (bool, Vec<u8>)> = target_values
+                    .iter()
+                    .filter_map(|(at, value)| Some((*at, (true, value.clone()?))))
+                    .collect();
+                if std::env::var("ZB").is_err() {
+                    places.extend(sorted.iter().take(40).step_by(3).copied());
+                }
+                for place in places {
+                    let at = sorted
+                        .partition_point(|key| key < &place)
+                        .min(sorted.len() - 1);
+                    let wide = 1 + next() as usize % 4;
+                    let beside = (at + wide).min(sorted.len() - 1);
+                    for scope in [
+                        vec![place..=place],
+                        vec![sorted[at]..=sorted[beside]],
+                        vec![sorted[at.saturating_sub(wide)]..=sorted[at]],
+                        vec![place..=place, sorted[beside]..=sorted[beside]],
+                    ] {
+                        for (from, to, wants, way) in [
+                            (&source, &target, &expected, "forward"),
+                            (&target, &source, &reverse, "reverse"),
+                            (&empty, &target, &whole, "first"),
+                        ] {
+                            let got = collect_scoped_changes(from, to, &scope, &storage).await?;
+                            assert_eq!(
+                                normalize(&got),
+                                full(wants, &scope),
+                                "ZP seed {seed} {way} {scope:?}"
+                            );
+                        }
+                        let gone =
+                            collect_scoped_changes(&target, &empty, &scope, &storage).await?;
+                        assert_eq!(
+                            gone.len(),
+                            full(&whole, &scope).len(),
+                            "ZP seed {seed} emptied {scope:?}"
+                        );
+                        // Two queries whose ranges touch, overlap or lie in each other.
+                        let (low, high) = (
+                            sorted[at.saturating_sub(wide)],
+                            sorted[(beside + wide).min(sorted.len() - 1)],
+                        );
+                        let after = sorted[(at + 1).min(sorted.len() - 1)];
+                        for (one, two) in [
+                            (vec![low..=sorted[at]], vec![after..=high]),
+                            (vec![low..=sorted[beside]], vec![sorted[at]..=high]),
+                            (vec![low..=high], vec![place..=place]),
+                            (
+                                vec![low..=low, sorted[beside]..=high],
+                                vec![low..=sorted[at], high..=high],
+                            ),
+                        ] {
+                            let sets: Vec<crate::KeyRanges<[u8; 4]>> = [&one, &two]
+                                .iter()
+                                .map(|ranges| {
+                                    let mut set = crate::KeyRanges::new();
+                                    for range in ranges.iter() {
+                                        set.insert(range.clone());
+                                    }
+                                    set
+                                })
+                                .collect();
+                            let cover: Vec<&crate::KeyRanges<[u8; 4]>> = sets.iter().collect();
+                            let both: Vec<_> = one.iter().chain(&two).cloned().collect();
+                            for (from, to, wants, way) in [
+                                (&source, &target, &expected, "forward"),
+                                (&target, &source, &reverse, "reverse"),
+                                (&empty, &target, &whole, "first"),
+                            ] {
+                                let got: Vec<_> = from
+                                    .differentiate_covered(to, &cover, &storage, &storage)
+                                    .try_collect()
+                                    .await?;
+                                assert_eq!(got.len(), full(wants, &both).len() + got.iter().filter(|it| matches!(it, Change::Remove(_))).filter(|it| got.iter().any(|other| matches!(other, Change::Add(entry) if entry.key == *it.key()))).count(), "ZP seed {seed} {way} each once {both:?}");
+                                assert_eq!(
+                                    normalize(&got),
+                                    full(wants, &both),
+                                    "ZP seed {seed} {way} covered {both:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
             // Novelty with every block present.
             let source_blocks = reachable(source.root(), &storage)?;
             let remote = CountingBackend::new();
@@ -8787,6 +8925,79 @@ mod tests {
                     };
                     added.insert(entry.key, entry.value);
                 }
+                if std::env::var("ZT").is_ok() {
+                    for (at, value) in &target_values {
+                        let must = expected
+                            .contains_key(at)
+                            .then_some(value.as_ref())
+                            .flatten();
+                        if !must.is_none_or(|value| added.get(at) == Some(value)) {
+                            println!(
+                                "ZT {how} {at:?} target {value:?} source {:?}",
+                                source.get(at, &storage).await?
+                            );
+                            for (side, tree, held) in
+                                [("source", source, held), ("target", &target, &storage)]
+                            {
+                                let mut hash = tree.root().clone();
+                                let mut inherited: Vec<String> = Vec::new();
+                                loop {
+                                    let node = crate::PersistentNode::<[u8; 4], Vec<u8>>::try_from(
+                                        storage.get(&hash).expect("stored"),
+                                    )?;
+                                    let here = held.get(&hash).is_some();
+                                    match node.body() {
+                                        crate::NodeBody::Index(index) => {
+                                            let mut child = 0;
+                                            for link in 0..index.len() {
+                                                if link == 0
+                                                    || index.separator(link)?.as_slice()
+                                                        <= at.as_slice()
+                                                {
+                                                    child = link;
+                                                }
+                                            }
+                                            let ops: Vec<String> = index
+                                                .link_novelty::<[u8; 4]>(child)?
+                                                .iter()
+                                                .filter(|op| op.key.as_slice() == at.as_slice())
+                                                .map(|op| match &op.op {
+                                                    crate::NoveltyOp::Assert(value) => {
+                                                        format!("+{value:?}")
+                                                    }
+                                                    crate::NoveltyOp::Retract => "-".into(),
+                                                })
+                                                .collect();
+                                            println!(
+                                                "ZT  {side} index {hash} held {here} children {} child {child} sep {:?} ops {ops:?} buffered there {}",
+                                                index.len(),
+                                                index.separator(child)?,
+                                                index.link_novelty::<[u8; 4]>(child)?.len()
+                                            );
+                                            inherited.extend(ops);
+                                            hash = index.hash_at(child)?.clone();
+                                        }
+                                        crate::NodeBody::Segment(segment) => {
+                                            let mut keys = segment.keys::<[u8; 4]>()?;
+                                            let mut found = false;
+                                            let mut count = 0;
+                                            while let Some((_, key)) = keys.next_key()? {
+                                                count += 1;
+                                                if key == at.as_slice() {
+                                                    found = true;
+                                                }
+                                            }
+                                            println!(
+                                                "ZT  {side} leaf {hash} held {here} keys {count} holds it {found}"
+                                            );
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 for (at, value) in &target_values {
                     let must = expected
                         .contains_key(at)
@@ -8797,7 +9008,8 @@ mod tests {
                             .get(at)
                             .is_none_or(|found| Some(found) == value.as_ref())
                             && must.is_none_or(|value| added.get(at) == Some(value)),
-                        "seed {seed}: a source held {how} reports what the target adds"
+                        "seed {seed}: a source held {how} reports what the target adds: {at:?} found {:?} target {value:?} must {must:?}",
+                        added.get(at)
                     );
                     assert!(
                         how != "whole" || must.is_some() || !added.contains_key(at),

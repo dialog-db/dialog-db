@@ -615,3 +615,117 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
     );
     Ok(())
 }
+
+/// Scratch, #2323: what the first pull and the first polls of queries opened
+/// before it take on a replica that fetches.
+#[dialog_common::test]
+async fn zq_first_pull() -> Result<()> {
+    use futures_util::future::join_all;
+    let asks = |name: &str| {
+        AttributeQuery::from(
+            Term::<QueryRelation>::from(QueryRelation::from(
+                name.parse::<Relation>().expect("a relation"),
+            ))
+            .of(Term::<Entity>::var("e"))
+            .is(Term::<String>::var("v")),
+        )
+    };
+    for size in [600usize, 6_000, 20_000] {
+        let seed = Seed::new(2323);
+        let _entropy: entropy::Seeded = seed.entropy();
+        let served = Served::new(&seed).await?;
+        let (upstream, operator) = (served.branch("main").await?, &served.operator);
+        let mut changes = Changes::new();
+        for at in 0..size {
+            // Ten relations of a hundredth each, and one of the rest.
+            let name = match at % 100 {
+                few @ 0..10 => format!("a/k{few}"),
+                _ => "n/x".to_string(),
+            };
+            AttributeStatement {
+                the: QueryRelation::from(name.parse::<Relation>()?),
+                of: format!("doc:{at}").parse()?,
+                is: Value::String(format!("{at:0>60}")),
+                cardinality: Some(Cardinality::One),
+            }
+            .assert(&mut changes);
+        }
+        commit(&upstream, changes, operator).await?;
+        for (mode, download) in [
+            ("Minimal", Download::MinimalRanges),
+            ("Queried", Download::QueriedRanges),
+        ] {
+            for ahead in [true, false] {
+                for open in [2usize, 10] {
+                    for kind in ["none", "few", "most"] {
+                        for together in [true, false] {
+                            let keys = Seed::new(7);
+                            let (session, peer) = keys.session_with_peer().await;
+                            let branch = served.joined(&session, &peer).await?;
+                            let env = if ahead {
+                                Counting::new(session)
+                            } else {
+                                Counting::new(session).on_demand()
+                            };
+                            let mut live: Vec<_> = (0..open)
+                                .map(|at| {
+                                    branch.subscribe(asks(&match kind {
+                                        "none" => format!("z/k{at}"),
+                                        "few" => format!("a/k{at}"),
+                                        _ => {
+                                            if at == 0 {
+                                                "n/x".to_string()
+                                            } else {
+                                                format!("a/k{at}")
+                                            }
+                                        }
+                                    }))
+                                })
+                                .collect();
+                            for one in &mut live {
+                                one.poll(&env).await?;
+                            }
+                            env.reset();
+                            let (pulled, pull) = env
+                                .rounds(
+                                    Order::Together,
+                                    branch.pull(download.clone()).perform(&env),
+                                )
+                                .await;
+                            pulled?;
+                            let pull_blocks = env.fetched_blocks().0;
+                            env.reset();
+                            let polls = async {
+                                let mut rows = 0usize;
+                                if together {
+                                    for answer in
+                                        join_all(live.iter_mut().map(|one| one.poll(&env))).await
+                                    {
+                                        rows += answer?.map_or(0, |delta| delta.asserted.len());
+                                    }
+                                } else {
+                                    for one in &mut live {
+                                        rows += one
+                                            .poll(&env)
+                                            .await?
+                                            .map_or(0, |delta| delta.asserted.len());
+                                    }
+                                }
+                                anyhow::Ok(rows)
+                            };
+                            let (rows, poll) = env.rounds(Order::Together, polls).await;
+                            println!(
+                                "ZQ {size} {mode} ahead={ahead} open={open} {kind} together={together} | {} {pull_blocks} {} {} | {pull:?} {poll:?} rows {}",
+                                pull.len(),
+                                poll.len(),
+                                env.fetched_blocks().0,
+                                rows?
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
