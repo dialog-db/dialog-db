@@ -20,38 +20,38 @@ mod support {
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The names the definitions conclude, claimed once for a value of any type.
-const ANY: &str = "(claim :todo/card :the app.todo/card :as any)
-    (claim :todo/rank :the app.todo/rank :as any)
-    (claim :todo/one :the app.todo/one :as any)";
+const ANY: &str = "(concept :todo/card :the app.todo/card :as any)
+    (concept :todo/rank :the app.todo/rank :as any)
+    (concept :todo/one :the app.todo/one :as any)";
 
 /// The claim of the name of the pair `at` for one of the two types alone.
 fn claim(at: usize, number: bool) -> String {
     let kind = if number { "natural" } else { "text" };
     match at {
-        0 => format!("(claim :todo/card :the app.todo/card :as {{:v {kind}}})"),
-        1 => format!("(claim :todo/rank :the app.todo/rank :as {kind})"),
-        _ => format!("(claim :todo/one :the app.todo/one :as {kind})"),
+        0 => format!("(concept :todo/card :the app.todo/card :as {{:v {kind}}})"),
+        1 => format!("(concept :todo/rank :the app.todo/rank :as {kind})"),
+        _ => format!("(concept :todo/one :the app.todo/one :as {kind})"),
     }
 }
 
-const FACTS: &str = r#"(claim :todo/points :the app.todo/points :as natural)
-    (claim :todo/label :the app.todo/label :as text)
+const FACTS: &str = r#"(concept :todo/points :the app.todo/points :as natural)
+    (concept :todo/label :the app.todo/label :as text)
     (assert (todo:1 :todo/points 3)) (assert (todo:2 :todo/label "L"))
     (assert (todo:3 :todo/points 5)) (assert (todo:3 :todo/label "M"))"#;
 
 /// Two definitions of each name, one of a number and one of a text.
 const PAIRS: [[&str; 2]; 3] = [
     [
-        "(assert (?t :todo/card {:v ?n}) (?t :todo/points ?n))",
-        "(assert (?t :todo/card {:v ?l}) (?t :todo/label ?l))",
+        "(rule (deduce (?t :todo/card {:v ?n})) (?t :todo/points ?n))",
+        "(rule (deduce (?t :todo/card {:v ?l})) (?t :todo/label ?l))",
     ],
     [
-        "(assert (?t :todo/rank* ?n) (?t :todo/points ?n))",
-        "(assert (?t :todo/rank* ?l) (?t :todo/label ?l))",
+        "(rule (deduce (?t :todo/rank* ?n)) (?t :todo/points ?n))",
+        "(rule (deduce (?t :todo/rank* ?l)) (?t :todo/label ?l))",
     ],
     [
-        "(assert (?t :todo/one ?n) (?t :todo/points ?n))",
-        "(assert (?t :todo/one ?l) (?t :todo/label ?l))",
+        "(rule (deduce (?t :todo/one ?n)) (?t :todo/points ?n))",
+        "(rule (deduce (?t :todo/one ?l)) (?t :todo/label ?l))",
     ],
 ];
 
@@ -342,9 +342,9 @@ fn made(text: &str) -> Result<Vec<String>> {
 /// definition of it arrives.
 #[dialog_common::test]
 async fn it_makes_one_rule_of_a_read_of_both() -> Result<()> {
-    const READS: &str = "(claim :k/copy :the app.k/copy :as any)";
+    const READS: &str = "(concept :k/copy :the app.k/copy :as any)";
     let [number, text] = PAIRS[1];
-    let reader = "(assert (?t :k/copy* ?x) (?t :todo/rank* ?x))";
+    let reader = "(rule (deduce (?t :k/copy* ?x)) (?t :todo/rank* ?x))";
     let claims = format!("{ANY} {READS} {FACTS}");
     let whole = made(&format!("{claims} {number} {text} {reader}"))?;
     assert_eq!(whole.len(), 3);
