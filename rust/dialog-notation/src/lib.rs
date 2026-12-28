@@ -231,6 +231,7 @@ pub mod phase;
 mod primitive;
 mod print;
 mod relate;
+mod rule;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;
@@ -473,7 +474,6 @@ impl Error {
             })),
             Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
-            Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -580,7 +580,7 @@ impl Mistyped {
         };
         format!(
             "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
-             claim takes {}: {why}; declare a claim for it, or define it with {}",
+             concept takes {}: {why}; declare a concept for it, or define it with {}",
             self.write,
             self.variable,
             self.bound,
@@ -599,7 +599,7 @@ impl Mistyped {
         let left: Vec<String> = left.iter().map(|case| format!(":{case}")).collect();
         format!(
             "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
-             claim takes {}: {} is not concluded, as the claim does not list it",
+             concept takes {}: {} is not concluded, as the concept does not list it",
             self.write,
             self.variable,
             self.bound,
@@ -616,7 +616,7 @@ impl Mistyped {
         }
         if let Some(given) = &self.given {
             return format!(
-                "{} writes {}, where its claim takes {}: {given}",
+                "{} writes {}, where its concept takes {}: {given}",
                 self.write, self.variable, self.declared
             );
         }
@@ -630,20 +630,20 @@ impl Mistyped {
             let read = match self.declared.starts_with('[') {
                 true => read_listed(&self.variable, &self.declared),
                 false => format!(
-                    "read {} through a claim of `{}` over the attribute it is read from",
+                    "read {} through a concept of `{}` over the attribute it is read from",
                     self.variable, self.declared
                 ),
             };
             return format!(
-                "{} writes {}, which its premises read as {}, where its claim takes {}: {why}; \
-                 {read}, or declare the claim's type",
+                "{} writes {}, which its premises read as {}, where its concept takes {}: {why}; \
+                 {read}, or declare the concept's type",
                 self.write, self.variable, self.bound, self.declared
             );
         }
         match self.folds {
             false => format!(
-                "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind \
-                 {} from {}, or declare the claim's type",
+                "{} writes {}, which its premises read as {}, where its concept takes {}: {}; bind \
+                 {} from {}, or declare the concept's type",
                 self.write,
                 self.variable,
                 self.bound,
@@ -653,8 +653,8 @@ impl Mistyped {
                 self.a_declared()
             ),
             true => format!(
-                "{} folds {}, which the select's premises bind as {}, into a claim of {}: {}; \
-                 bind {} as {}, or declare the claim's type",
+                "{} folds {}, which the select's premises bind as {}, into a concept of {}: {}; \
+                 bind {} as {}, or declare the concept's type",
                 self.write,
                 self.variable,
                 self.bound,
@@ -690,12 +690,12 @@ impl Mistyped {
                     }
                 }
                 Some(format!(
-                    "the claim does not list {}, which a value read so may be",
+                    "the concept does not list {}, which a value read so may be",
                     other.join(", ")
                 ))
             }
             (None, Some(_)) if entity(&self.bound) => {
-                Some("a value read so need not be a case the claim lists".to_string())
+                Some("a value read so need not be a case the concept lists".to_string())
             }
             (None, None) if entity(&self.bound) && entity(&self.declared) => {
                 Some(format!("a value read so need not be {}", self.a_declared()))
@@ -768,15 +768,15 @@ fn by_name(name: &str, rules: &[String]) -> String {
 fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     match concept {
         true => format!(
-            "{claim} would take the place of the claim a rule for {earlier} gave it: what \
+            "{claim} would take the place of the concept a rule for {earlier} gave it: what \
              reads {earlier} would stop reading what that rule concluded or what was written \
-             under its claim; give the claim another name, or uninstall the rules for {earlier} and \
-             write the claim and then the rules, in one text or in two, and any rule that \
+             under its concept; give the concept another name, or uninstall the rules for {earlier} and \
+             write the concept and then the rules, in one text or in two, and any rule that \
              reads {earlier} after them"
         ),
         false => format!(
             "{claim} would take the place of {earlier}, which names another attribute: what \
-             was written under it would stop answering; give the claim another name, or \
+             was written under it would stop answering; give the concept another name, or \
              declare it as before"
         ),
     }
@@ -853,7 +853,7 @@ impl Unlisted {
     fn said(&self) -> String {
         match (&self.given, &self.claim) {
             (Some(given), None) => format!(
-                "{} writes {}, where its claim takes one of {}: {given}",
+                "{} writes {}, where its concept takes one of {}: {given}",
                 self.write, self.variable, self.listing
             ),
             _ => self.wider(),
@@ -863,8 +863,8 @@ impl Unlisted {
     /// What is said of a value its premises read as a wider type.
     fn wider(&self) -> String {
         format!(
-            "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
-         need not be a case of {}, and its claim holds no other; {}",
+            "{} writes {}, which its premises read as {}, where its concept takes {}: a value of {} \
+         need not be a case of {}, and its concept holds no other; {}",
             self.write,
             self.variable,
             self.bound,
@@ -879,7 +879,7 @@ impl Unlisted {
     fn remedy(&self) -> String {
         match &self.claim {
             Some(claim) => format!(
-                "no claim says the type of the relation {} is read through: write one before its rule, \
+                "no concept says the type of the relation {} is read through: write one before its rule, \
                  `{claim}`{}",
                 self.variable,
                 crate::phase::claim::used_by(claim)
@@ -994,7 +994,7 @@ pub enum Error {
     /// without its `@`, that is not one of the two the notation has.
     #[error(
         "`@{0}` is no relation known: of those with no namespace there are `@name`, a keyword, \
-         and `@description`, a text; one of your own is written as its claim names it, \
+         and `@description`, a text; one of your own is written as its concept names it, \
          `@doc/tag`"
     )]
     UnknownSaid(String),
@@ -1036,12 +1036,12 @@ pub enum Error {
     Lacking(String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
-    #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
+    #[error("{0} is a relation no concept declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
     /// A relation the template of a macro names and its author claims nowhere:
     /// what it means where the macro is used would be up to each document.
     #[error(
-        "the template names {0}, a relation no claim of the macro's author declares: declare it \
+        "the template names {0}, a relation no concept of the macro's author declares: declare it \
          beside the macro, `{claim}`. To use the relation of whoever uses the macro, take it as a \
          part of the form",
         claim = match .0.strip_suffix('!') {
@@ -1078,14 +1078,14 @@ pub enum Error {
     /// the claim of the relation or the member types it, the second,
     /// without `(option …)`. The third is what is written, unmarked.
     #[error(
-        "`{0}` writes what may be missing where the claim, `{1}`, says that there is always a \
-         value: claim it `(option {1})`, or write `{2}` where it is known to have one"
+        "`{0}` writes what may be missing where the concept, `{1}`, says that there is always a \
+         value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
-    #[error("{0} fits no claim of its name: {claims}", claims = few(.1, ", "))]
+    #[error("{0} fits no concept of its name: {claims}", claims = few(.1, ", "))]
     Unfitting(String, Vec<String>),
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
@@ -1324,11 +1324,6 @@ pub enum Error {
     /// A form is still expanding past a bound the expander keeps.
     #[error("{} exceeds {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
     Endless(Box<Endless>),
-    /// A claim whose `:cardinality`, the one given, says the opposite
-    /// of its name, where a claim says no count and each use does. The
-    /// claim as written, and what to write instead.
-    #[error("{0} says `:cardinality {1}`: {2}")]
-    Cardinality(String, String, String),
     /// A write whose value, or a collection's key, is a variable its
     /// premises read as a type of which no value is of the type the
     /// claim gives it: the write as written, the variable, the claim's
@@ -1367,7 +1362,7 @@ pub enum Error {
     /// claim and the domain: its facts are kept under one attribute.
     #[error(
         "{0} keeps its facts under the domain {1}: a domain alone is a collection's, \
-         `(concept :list/item :the app.list.item :as {{text entity}})`; any other claim names the \
+         `(concept :list/item :the app.list.item :as {{text entity}})`; any other concept names the \
          attribute its facts are kept under, a domain and a name, `:app.todo/title`"
     )]
     AttributeDomain(String, String),
@@ -1443,12 +1438,12 @@ pub enum Error {
     /// instead.
     #[error("{0} says which cases a value is read as, and nothing is read where it stands: {1}")]
     TypesNoRead(String, String),
-    /// A claim that says a layer, `(claim (:x/y text :in :session) …)`
-    /// or `{:the … :in :session}`: a claim says no layer (R46–R48;
+    /// A claim that says a layer, `(concept :x/y … :in :session)`: a claim
+    /// says no layer (R46–R48;
     /// decision A', taken by agents 2026-12-20, to confirm). The claim
     /// as written, the layer, and the claim's name.
     #[error(
-        "{0} says `:in {1}`: a claim says no layer. Write `:in {1}` on the facts of {2} that \
+        "{0} says `:in {1}`: a concept says no layer. Write `:in {1}` on the facts of {2} that \
          read and write it there, `(?e {2} ?v :in {1})`; a fact naming no layer is written \
          into the primary and read there"
     )]
@@ -1470,12 +1465,12 @@ pub enum Error {
          {0} with no `:in`"
     )]
     InNoLayer(String, String),
-    /// A claim declared under a `!` name, `(claim (:demo/go! …) …)`: a
+    /// A claim declared under a `!` name, `(concept :demo/go! …)`: a
     /// claim is declared by its plain name, and `!` is the channel it is
     /// sent in (R46; taken by agents 2026-12-20, to confirm). The claim as
     /// written, the name, and the plain name to declare instead.
     #[error(
-        "{0} declares {1}: a claim is declared by its plain name, `{2}`, and sent in the \
+        "{0} declares {1}: a concept is declared by its plain name, `{2}`, and sent in the \
          channel by its `!` name, `({1} …)`"
     )]
     BangClaim(String, String, String),
@@ -1492,14 +1487,14 @@ pub enum Error {
     /// of `any`. The name as written, and those claims, each as the document
     /// would write it to say which it means.
     #[error(
-        "{0} is claimed in more than one way, and nothing here tells which is meant: write the \
-         claim it means in this document, one of {claims}", claims = few(.1, " or ")
+        "{0} is declared in more than one way, and nothing here tells which is meant: write the \
+         concept it means in this document, one of {claims}", claims = few(.1, " or ")
     )]
     Contested(String, Vec<String>),
     /// A relation no claim declares, the one given as written, where a
     /// claim declares the name it differs from by a trailing `!` or `*`,
     /// the second given.
-    #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
+    #[error("{0} is a relation no concept declares; {1} is declared: write {1}")]
     Misnamed(String, String),
     /// A member of a concept, or a variable, that its premises read by
     /// listings with no case in common, so that it can hold no value: the
@@ -1517,7 +1512,7 @@ pub enum Error {
     /// says where facts of the relation are kept; the concept only adds
     /// what it concludes.
     #[error(
-        "{0} concludes `:{1}`, a relation no claim declares: declare it, `{claim}`{used}",
+        "{0} concludes `:{1}`, a relation no concept declares: declare it, `{claim}`{used}",
         claim = crate::phase::claim::to_declare(.1, .2),
         used = crate::phase::claim::used_by(&crate::phase::claim::to_declare(.1, .2))
     )]
@@ -1737,9 +1732,9 @@ pub enum Error {
     /// not claim as the author of the macro does, or claims otherwise too, and
     /// the author's claim.
     #[error(
-        "the page posts `{0}`, which this document has to claim as the author of the macro does, \
-         and in no other way: what a page posts is read later by the claims of the document. Write \
-         the author's here too, `{1}`. Where this document claims `{0}` as another command, call \
+        "the page posts `{0}`, which this document has to declare as the author of the macro does, \
+         and in no other way: what a page posts is read later by the concepts of the document. Write \
+         the author's here too, `{1}`. Where this document declares `{0}` as another command, call \
          that one by another name, or have the macro take the command as a part of its form"
     )]
     Posted(String, String),
@@ -1748,13 +1743,12 @@ pub enum Error {
     /// or as another author claims it. A rule that reads the name takes
     /// either, so nothing says which it means in what the rule makes.
     #[error(
-        "{0} holds `:{1}` as two relations, one that the author of a macro claims and another by \
-         the same name, and a rule about it reads the name: claim one of them by another name"
+        "{0} holds `:{1}` as two relations, one that the author of a macro declares and another by \
+         the same name, and a rule about it reads the name: declare one of them by another name"
     )]
     TwoMeanings(String, String),
-    /// A top-level `retract` written with premises, the form as written. An
-    /// `assert` with premises is a rule, whose head holds while they do; a
-    /// rule takes back nothing, and what is retracted whenever a fact comes
+    /// A top-level `retract` written with premises, the form as written. A
+    /// rule takes back nothing while its conditions hold, and what is retracted whenever a fact comes
     /// to hold is retracted by an effect.
     #[error(
         "{0} has premises, and a `retract` outside an effect takes one fact back, once: to \
