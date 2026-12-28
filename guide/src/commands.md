@@ -134,9 +134,9 @@ A rule that writes may also read stored relations and no command. It runs when a
   (assert (?item :grocery/last-shop ?shop)))
 ```
 
-It makes no difference which came first, the tick or the shop. The `unless` says when there is nothing left to do: once the shop is written down, the conditions no longer match.
+It makes no difference which came first, the tick or the shop. The `unless` says when there is nothing left to do: once the shop is written down, the conditions are no longer met.
 
-A rule runs while its conditions are met, so one that writes has to end each match in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` for what it writes. One that does none of them would write for the same match again at every turn, so the commit fails and the error names the match.
+A rule runs while its conditions are met, so one that writes has to end what it acted on, in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` that its own write brings to an end. One that does none of them would write the same thing again at every turn, so the commit fails. [What a rule wrote](#what-a-rule-wrote) shows each.
 
 So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions are met again after each flip:
 
@@ -147,6 +147,121 @@ So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` 
 ```
 
 Dialog warns of it where it is defined. Applied to a list with an item to flip, the commit fails and nothing of it is stored. Where the items come later they are stored, and the rule is left out and writes nothing.
+
+## What a rule wrote
+
+What a rule asserted is a stored fact like one a person wrote. It stays when the conditions end, and anybody can change it. What happens then is decided by how the rule ends its own conditions, and that is easiest to see by following one fact.
+
+The market keeps a list of its products and the aisle each is in. An item can say which product it is, and Alice has put milk on the list:
+
+```clj
+(concept :product/aisle :the demo.product/aisle :as natural)
+(concept :grocery/product :the demo.grocery/product :as entity)
+(concept :grocery/aisle :the demo.grocery/aisle :as natural)
+
+(assert (product:milk :product/aisle 4))
+(assert (item:5 :grocery/name "Milk" :grocery/shop shop:market :grocery/product product:milk))
+```
+
+Bob wants each item to know its aisle:
+
+```clj
+; An item is in the aisle the market keeps its product in.
+(rule (?item :grocery/product ?product)
+  (?product :product/aisle ?aisle)
+  (assert (?item :grocery/aisle ?aisle)))
+```
+
+Dialog refuses it, and nothing is stored:
+
+```
+this rule acted on `(product:milk :product/aisle 4)` and
+`(item:5 :grocery/product product:milk)`, and everything it reads holds as
+before: it would act again for good.
+```
+
+After the rule has written the aisle, the milk is still that product and the product is still in that aisle. Nothing says the rule is finished with the milk. Once a commit has settled, the conditions of a rule may not still be met by the facts it acted on.
+
+Written before there is any milk, the same rule is accepted, since only a fact it acts on shows whether it ends. When Alice adds the milk later, her commit goes through and the milk is on the list. The rule writes nothing for it. What was set aside is noted on this device, in the layer `:session` that [Layers](./layers.md) explains, and can be asked for. The answer says which facts the rule would not have ended:
+
+```clj
+(concept :rule/set-aside :the dialog.rule/set-aside :as text)
+
+(select (?rule :rule/set-aside* ?why :in :session))
+```
+
+A rule can be finished by taking away what it read. One that moves a message from an inbox to a queue asserts it in the queue and retracts it from the inbox, and then there is no message left for it to move:
+
+```clj
+(concept :inbox/message :the demo.inbox/message :as text)
+(concept :queue/message :the demo.queue/message :as text)
+
+(rule (?box :inbox/message* ?message)
+  (assert (?box :queue/message* ?message))
+  (retract (?box :inbox/message* ?message)))
+```
+
+Bob's rule should leave the product on the milk. So its own write has to end its conditions, which takes a **guard**: an `unless` about the very fact the rule writes.
+
+```clj
+; An item with no aisle gets the one the market keeps its product in.
+(rule (?item :grocery/product ?product)
+  (?product :product/aisle ?aisle)
+  (unless (?item :grocery/aisle _))
+  (assert (?item :grocery/aisle ?aisle)))
+```
+
+The milk has no aisle, so the conditions are met and the rule writes aisle 4. Now the milk has one, the guard is no longer met, and the rule is finished with it.
+
+The market has moved things about, and Bob, standing in it, corrects the list:
+
+```clj
+(assert (item:5 :grocery/aisle 7))
+```
+
+The milk stays in 7. It has an aisle, and that is all this guard asks. For the same reason it stays in 7 when the market changes its own list to aisle 5.
+
+The guard could ask for more. With the rule's own variable in place of the `_`, it is met whenever the item's aisle is not the market's:
+
+```clj
+; An item is in the aisle the market keeps its product in, whatever anyone writes.
+(rule (?item :grocery/product ?product)
+  (?product :product/aisle ?aisle)
+  (unless (?item :grocery/aisle ?aisle))
+  (assert (?item :grocery/aisle ?aisle)))
+```
+
+This one writes Bob's 7 back to 4 in the commit that wrote it, and follows the market to 5.
+
+| What happens | The milk's aisle with `(unless (… :grocery/aisle _))` | With `(unless (… :grocery/aisle ?aisle))` |
+|---|---|---|
+| The rule is written, with milk listed in aisle 4 | 4 | 4 |
+| Bob moves the milk to 7 | 7 | 4 again |
+| The market lists milk in aisle 5 | 7 | 5 |
+| Bob takes the milk's aisle away | 5 | 5 |
+| The market drops milk from its list | 5 | 5 |
+
+So the guard says who may change what the rule wrote. The first lets anybody: the rule writes first and then stands aside. The second lets nobody: the rule puts its value back. Neither guard keeps the aisle empty. When Bob retracts the milk's aisle there is none, and either rule fills it in again.
+
+The last row is the same for both, and it is the difference from `deduce`. A deduced aisle would be gone with the market's listing, and there would be no fact for Bob to change.
+
+Neither rule gives Bob what he would like best: the market's aisle, wherever the market moves the milk, until he says otherwise. Two sources cannot share one fact. His own choice is a fact of its own, and then nothing has to be written, because what the list shows follows from the two:
+
+```clj
+(concept :grocery/moved :the demo.grocery/moved :as natural)
+(concept :grocery/found :the demo.grocery/found :as natural)
+
+; Where to find an item: where Bob put it, or else where the market lists it.
+(rule (deduce (?item :grocery/found ?aisle))
+  (?item :grocery/product ?product)
+  (?product :product/aisle ?listed)
+  (?item :grocery/moved (option ?moved))
+  ({:source ?moved :fallback ?listed} coalesce ?aisle))
+```
+
+The milk is found in 4, in 7 once Bob has moved it, and in the market's aisle again when he takes his choice back.
+
+When a fact should follow others, deduce it. When it should be written once and then belong to whoever changes it, assert it under a guard. When a request arrives, assert on a command.
 
 ## Adding an item
 
