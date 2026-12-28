@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a claim never names its relation in full, with a star or without
+
+[#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+A claim names a short relation and says the attribute it is kept under. One
+that names it in full, `(claim :app.do/part :the app.do.form/part :as any)`, was
+refused, and with a star on the name it was read.
+
+What this changes for you:
+
+- `(claim :app.do/part* …)` is refused with the claim to write,
+  `(claim :do/part :the app.do.form/part :as any)`. Give it any short name and
+  use that name, `:do/part*`, where the relation is read and written.
+- What a release stored does not change: a rule keeps the attribute, not the
+  name. Claims are stored under their names since #1558, which no release has;
+  one such a check stored under a name in full names nothing now.
+
+Why: the star says how many values a use means, and no longer belongs to a
+claim, so it cannot make a name one a claim may have.
+
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
 [#2071](https://github.com/dialog-db/dialog-db/pull/2071), for [#1976](https://github.com/dialog-db/dialog-db/issues/1976).
@@ -58,8 +78,6 @@ What this changes for you:
 
 - `scripts/respell-claims.py` rewrites all three. The claim, its reference and
   what is stored stay the same.
-- A name whose domain has a dot keeps its star, `(claim :app.do/part* …)`: with
-  none it reads as a relation named in full, which a claim refuses.
 - A document that uses one is accepted as before, with one more diagnostic, a
   warning.
 
@@ -272,6 +290,38 @@ What this changes for you:
   the program's own debug text.
 
 Why: every other kind of value is drawn as it is written.
+
+### A rule and a select read the search tree
+
+[#2145](https://github.com/dialog-db/dialog-db/pull/2145), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
+
+`tree-node`, `tree-span`, `tree-entry`, `tree-block` and `tree-value` read a node
+of the branch's tree, and `key-part` and `separator-part` the parts of a key or a
+separator. Each is written with the record of the cells it gives:
+
+```clojure
+(assert (?entry :entry/attribute* ?text)
+  (_ :look/open* ?node)
+  (?node tree-entry {:entry ?entry :key ?key})
+  (?key key-part {:kind "attribute" :text ?text}))
+```
+
+What this changes for you:
+
+- These premises were refused in a rule and in a select. Their cells are the
+  engine's, and one it does not give is refused with the list of those it does.
+- A node is read where another premise names it. A tree is not listed: a read
+  whose node nothing binds is refused at the check.
+- A cell that an entry does not have (`:spill` of a value held in its key, `:blob`
+  of a fact) leaves its row out where the rule reads that cell.
+- A cell given a value of another type, `{:kind 1}`, or named twice is refused.
+- A read of a node this replica lacks fetches that node, in one round trip, and none
+  of the nodes it names.
+- A stored rule that reads a node is shown back as `(?node tree-node {:kind ?k})`. It
+  was shown as `({:of ?node} tree-node {:kind ?k})`, which is still read.
+
+Why: a page that shows the tree had to be written against the engine's own form
+of a rule.
 
 ### Breaking: one or every value is said where a relation is used
 
@@ -988,6 +1038,53 @@ the app reads in place cannot be told from one that failed.
 - A rule stored before that retracts a number written out says the type the
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
+
+### Breaking: a peer whose directory was moved or copied opens its own spaces
+
+[#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).
+
+A peer records each of its spaces with the full path it is stored at. It now
+looks for a recorded space in its own base directory first, takes it from there
+when it is the repository recorded, and looks in the recorded place otherwise.
+
+What this changes for you:
+
+- A peer whose directory was moved, or restored elsewhere, opens its spaces
+  with the identity and the facts they had. They were not found.
+- A copy of a peer's directory opens the spaces in the copy. It opened those of
+  the original while that was there, and wrote into them.
+- A copy's space that lacks its key file, as a backup that skips keys leaves
+  it, is refused, `StorageError::Missing`, and so is anything else under that
+  name in the base directory that names no repository. It was taken for absent,
+  and the original opened in its stead.
+- A copy and its original have one key, so they are one replica. Where both
+  write and sync, the pull or push of the second is refused,
+  `WriterRacedItself` or `NonFastForward`, and what each wrote stays where it
+  is ([#2006](https://github.com/dialog-db/dialog-db/pull/2006)). To work on in
+  two places, make a second replica that syncs with the first.
+- `open` on a name creates a space only when nothing is known of the name. When
+  the repository recorded under it is nowhere, it answers the new
+  `StorageError::Missing`, and when its identity does not read, the error of
+  that. It created an empty space under the name where it could. The error says
+  where the space is recorded: look there first, and where something else stands
+  in the base directory under its name, move that away. To replace a space that
+  is lost, call `create`, which gives its name to a new one.
+- Code that takes `StorageError::NotFound` from loading a space by its name or
+  its DID to mean "not on this device" has to take `Missing` as well: a space
+  this peer has a record of, and whose storage was deleted, now answers that.
+  The compiler points it out only where a `match` names every variant. Loading
+  from a `Location` answers `NotFound` as before.
+
+Why: a space's identity is what its remotes and its grants are bound to. A new
+one in its place answers from the device and never syncs with the others again.
+
+#### Compatibility and migration
+
+- Nothing stored changes its form, and there is nothing to run. The record of a
+  space found in the base directory is written anew with the path it has there.
+- 0.5.0 gives each space of a moved directory a new identity when it opens it.
+  Such a replica is not repaired: open a moved directory with this release
+  first.
 
 ### Breaking: a relation of syntax is written `:syntax-form`
 

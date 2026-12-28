@@ -348,6 +348,8 @@ impl Error {
                     .into_iter()
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
+                    .chain(compile::KEY_FORMULAS)
+                    .chain(phase::primitive::RESOLVERS)
                     .map(|name| format!("`{name}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -928,7 +930,10 @@ fn few(all: &[String], between: &str) -> String {
     }
 }
 
+/// The claim to write for `relation`, as a use names it: a star says how many
+/// values that use means, and is no part of a claim's name.
 fn declaration(relation: &str) -> String {
+    let relation = relation.trim_end_matches('*');
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
         Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
