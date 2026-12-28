@@ -324,7 +324,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
     let rule = rule_deriving(&mut notebook, "on:xyz.list.item/_symbol").await?;
     for (change, expected) in [
         (None, "<ol><li>a</li><li>b</li></ol>"),
-        (Some(format!("(retract {rule})")), "<ol><li>a</li></ol>"),
+        (Some(format!("(uninstall {rule})")), "<ol><li>a</li></ol>"),
     ] {
         if let Some(change) = &change {
             let (_, diagnostics) = notebook.submit(change).await?;

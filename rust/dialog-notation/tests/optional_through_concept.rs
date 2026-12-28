@@ -168,7 +168,8 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
              (assert (t:2 :todo/raw {:x "without"}))
              (rule (deduce (?t :todo/up ?x)) (?t :concept.c/opt {:x ?x :y (option ?y)}))
              (rule (deduce (?t :todo/plain (text ?x))) (?t :todo/raw {:x ?x :y (option (text ?y))}))
-             (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+             (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})
+                      (unless (?t :todo/seen _))}
                :assert #{(?t :todo/seen ?x)}})"#,
         )
         .await?;
@@ -521,7 +522,8 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     let installed = r#"
         (concept :todo/seen :the app.todo/seen :as any)
         (concept :todo/other :the app.todo/other :as text)
-        (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+        (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})
+                      (unless (?t :todo/seen _))}
                :assert #{(?t :todo/seen {:x ?x :y ?y})}})"#;
     let third = r#"(t:3 :todo/seen {:x "new"})"#;
     for (submitted, expected) in [
@@ -538,18 +540,18 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     Ok(())
 }
 
-/// Who does not want an effect to write where the field is missing retracts
+/// Who does not want an effect to write where the field is missing uninstalls
 /// it, or installs in its place one whose body requires the field.
 #[dialog_common::test]
 async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Result<()> {
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     let effect = |field: &str| {
         format!(
-            "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})}}
+            "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})
+                      (unless (?t :todo/seen _))}}
                :assert #{{(?t :todo/seen {{:x ?x :y ?y}})}}}} @name :app/seen)"
         )
     };
-    let retracted = "(retract (rule :todo/title @name :app/seen))";
     let wakes = r#"(assert (t:3 :todo/title "new"))"#;
     for replacement in [None, Some(effect("?y"))] {
         let mut notebook = Notebook::open().await?;
@@ -557,8 +559,16 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         notebook
             .submit("(concept :todo/seen :the app.todo/seen :as any)")
             .await?;
-        notebook.submit(&effect("(option ?y)")).await?;
-        notebook.submit(retracted).await?;
+        let optional = effect("(option ?y)");
+        notebook.submit(&optional).await?;
+        let told = format!("{DEFINED} (concept :todo/seen :the app.todo/seen :as any) {optional}");
+        let checked = compiler::check(&Analyzer::new()?, &told);
+        let stored = checked.steps().iter().find_map(|step| match step {
+            Step::Induce(rule) => Some(rule.this()),
+            _ => None,
+        });
+        let stored = stored.expect("the effect is a rule");
+        notebook.submit(&format!("(uninstall {stored})")).await?;
         if let Some(replacement) = &replacement {
             notebook.submit(replacement).await?;
         }

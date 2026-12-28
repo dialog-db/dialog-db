@@ -15,7 +15,7 @@
  },
  {
   "name": "a_form_comes_to_a_claim_and_a_deduction#1",
-  "rules": "(rule (deduce (?f :syntax-deduction* `(deduce ?head ?premise))) @name :app.kept/deduce (?f :syntax-form `(app/kept ?relation ?head ?premise)))\n(rule (deduce (?f :syntax-concept* `(claim (?relation any)))) @name :app.kept/claim (?f :syntax-form `(app/kept ?relation ?head ?premise)))",
+  "rules": "(rule (deduce (?f :syntax-deduction* `(deduce ?head ?premise))) @name :app.kept/deduce (?f :syntax-form `(app/kept ?relation ?head ?premise)))\n(rule (deduce (?f :syntax-concept* `(concept ?relation :the xyz.item/seen :as any))) @name :app.kept/claim (?f :syntax-form `(app/kept ?relation ?head ?premise)))",
   "forms": [
    "(app/kept :item/seen (?i :item/seen true) (?i :item/tag* ?t))"
   ]
@@ -604,7 +604,7 @@
   "name": "only_a_core_form_is_looked_into#3",
   "rules": "(rule (deduce (?f :syntax-expansion* `(?t :todo/done false))) @name :app/open (?f :syntax-form `(app/open ?t)))",
   "forms": [
-   "(retract (rule :todo/toggle! :name :app.todo/flip))"
+   "(uninstall (rule :todo/toggle! :name :app.todo/flip))"
   ]
  },
  {

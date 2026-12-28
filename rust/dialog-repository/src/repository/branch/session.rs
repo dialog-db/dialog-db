@@ -30,11 +30,11 @@ use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
-use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
+use dialog_query::rule::statement::{Reach, derives_entities, finding_attrs, on_entity};
 use dialog_query::selection::Match;
 use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
-    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled,
+    AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
 use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
@@ -60,6 +60,7 @@ use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::select::line_manifest;
 use crate::repository::branch::transaction::DurableLayer;
+use crate::repository::branch::upgrade::left_behind;
 use crate::repository::ephemeral::Window;
 use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
@@ -3601,6 +3602,26 @@ struct HeldRule {
     syntax: Option<Box<SyntaxRule>>,
     /// Why each other body there is no rule here.
     refused: Vec<RuleError>,
+    /// Each body there of an earlier release that is no rule here, with its
+    /// format.
+    older: Vec<(u64, Vec<u8>)>,
+}
+
+/// What is said of `error`, why a body under `entity` is no rule here: of one
+/// of an earlier release, what the upgrade does with each of the bodies `older`
+/// there, by its format, which rewrites them. Asked only where it is said.
+fn said_of(entity: &Entity, error: &RuleError, older: &[(u64, Vec<u8>)]) -> Vec<String> {
+    let Some(format) = error.older() else {
+        return vec![error.to_string()];
+    };
+    let mut said = Vec::new();
+    for (_, body) in older.iter().filter(|(of, _)| *of == format) {
+        let advised = error.advised(left_behind(entity, body).as_ref());
+        if !said.contains(&advised) {
+            said.push(advised);
+        }
+    }
+    said
 }
 
 /// A stored body a rule index names, read: the rule, or the rule's
@@ -3874,6 +3895,14 @@ impl Provider<Unsettled> for QueryEnv<'_> {
         if let Some(skipped) = &skipped {
             Box::pin(self.report_skipped(skipped)).await;
         }
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<PassedOver> for QueryEnv<'_> {
+    async fn execute(&self, input: PassedOver) {
+        let PassedOver { of, why } = input;
+        self.record(Entry::PassedOver { of, why });
     }
 }
 
@@ -4985,30 +5014,38 @@ impl<'a> QueryEnv<'a> {
                  entity,
                  syntax,
                  mut refused,
+                 older,
                  ..
              }| async move {
                 refused.extend(self.misindexed_boxed(syntax.as_deref()).await?);
                 let refused = self.said_together(&entity, refused).await?;
-                Ok::<_, EvaluationError>((entity, refused))
+                Ok::<_, EvaluationError>((entity, refused, older))
             },
         ))
         .await
         .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         let mut rows: Vec<Fact> = Vec::new();
-        for (entity, refused) in said {
+        for (entity, refused, older) in said {
+            if input.entity().is_some_and(|of| *of != entity) {
+                continue;
+            }
             for error in refused {
                 let Some(reason) = error.invalid_reason() else {
                     continue;
                 };
-                let row = Fact {
-                    the: INVALID.clone(),
-                    is: Value::String(reason),
-                    of: entity.clone(),
+                let reasons = match error.older() {
+                    Some(_) => said_of(&entity, &error, &older),
+                    None => vec![reason],
                 };
-                if input.entity().is_none_or(|of| *of == row.of)
-                    && input.value().is_none_or(|is| *is == row.is)
-                {
-                    rows.push(row);
+                for reason in reasons {
+                    let row = Fact {
+                        the: INVALID.clone(),
+                        is: Value::String(reason),
+                        of: entity.clone(),
+                    };
+                    if input.value().is_none_or(|is| *is == row.is) {
+                        rows.push(row);
+                    }
                 }
             }
         }
@@ -5029,15 +5066,15 @@ impl<'a> QueryEnv<'a> {
         input: Selector<Constrained>,
     ) -> Result<FactStream<'a>, DialogCorpusError> {
         let errors = self
-            .rule_errors()
+            .rule_errors(input.entity())
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("rule errors: {error}")))?;
         let rows: Vec<Fact> = errors
             .into_iter()
-            .map(|(rule, error)| Fact {
+            .map(|(rule, said)| Fact {
                 the: ERROR.clone(),
                 of: rule,
-                is: Value::String(error.to_string()),
+                is: Value::String(said),
             })
             .filter(|row| {
                 input.entity().is_none_or(|of| *of == row.of)
@@ -5186,9 +5223,16 @@ impl<'a> QueryEnv<'a> {
     /// (judged once and remembered, see [`judged`](Self::judged)), one
     /// beside a rule that is evaluated among them ([`RuleError::Beside`]),
     /// and each rule the program analysis sets aside for closing a cycle.
-    pub(crate) async fn rule_errors(&self) -> Result<Vec<(Entity, RuleError)>, EvaluationError> {
-        self.read_every_rule().await?;
-        let bodies = self.rule_bodies_held().await?;
+    ///
+    /// What the upgrade does with a body of an earlier release is worked out
+    /// here, where it is said, and by no other read: it rewrites the body.
+    /// Of the rules of an entity alone where the read names one, `of`.
+    pub(crate) async fn rule_errors(
+        &self,
+        of: Option<&Entity>,
+    ) -> Result<Vec<(Entity, String)>, EvaluationError> {
+        // Read together: neither read says what the other asks for.
+        let (_, bodies) = try_join(self.read_every_rule(), self.rule_bodies_held()).await?;
         // What is said of one rule waits for nothing another's reads find.
         let said = try_join_all(self.held_rules(bodies).into_iter().map(
             |HeldRule {
@@ -5196,6 +5240,7 @@ impl<'a> QueryEnv<'a> {
                  rule,
                  syntax,
                  mut refused,
+                 older,
              }| async move {
                 refused.extend(self.misindexed_boxed(syntax.as_deref()).await?);
                 let mut errors = self.said_together(&entity, refused).await?;
@@ -5209,11 +5254,19 @@ impl<'a> QueryEnv<'a> {
                     }
                     None => {}
                 }
-                Ok::<_, EvaluationError>((entity, errors))
+                let asked = of.is_none_or(|of| *of == entity);
+                let said: Vec<String> = errors
+                    .into_iter()
+                    .flat_map(|error| match asked {
+                        true => said_of(&entity, &error, &older),
+                        false => vec![error.to_string()],
+                    })
+                    .collect();
+                Ok::<_, EvaluationError>((entity, said))
             },
         ))
         .await?;
-        let mut errors: Vec<(Entity, RuleError)> = said
+        let mut errors: Vec<(Entity, String)> = said
             .into_iter()
             .flat_map(|(entity, errors)| {
                 errors.into_iter().map(move |error| (entity.clone(), error))
@@ -5221,17 +5274,20 @@ impl<'a> QueryEnv<'a> {
             .collect();
         for quarantine in self.quarantined().await? {
             for rule in &quarantine.held {
-                errors.push((rule.clone(), RuleError::from(&quarantine)));
+                errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
         }
         for quarantine in self.learned() {
             for rule in &quarantine.held {
-                errors.push((rule.clone(), RuleError::reads_itself(&quarantine)));
+                errors.push((
+                    rule.clone(),
+                    RuleError::reads_itself(&quarantine).to_string(),
+                ));
             }
         }
         for quarantine in self.unsettled() {
             for rule in &quarantine.held {
-                errors.push((rule.clone(), RuleError::from(&quarantine)));
+                errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
         }
         errors.sort_by(|a, b| a.0.cmp(&b.0));
@@ -5330,10 +5386,10 @@ impl<'a> QueryEnv<'a> {
         // cycle that no read of this one goes round (a keyed collection's
         // rules, which a read of one of its entries by relation runs none
         // of), and says nothing of what this one answers.
-        self.read_every_rule().await?;
+        let (_, every) = try_join(self.read_every_rule(), self.every_rule()).await?;
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut concluded: Vec<ConceptDescriptor> = Vec::new();
-        for rule in self.every_rule().await? {
+        for rule in every {
             for (_, field) in rule.conclusion().with().iter() {
                 let descriptor = ConceptDescriptor::of_attribute(field);
                 if seen.insert(descriptor.this()) {
@@ -5409,12 +5465,14 @@ impl<'a> QueryEnv<'a> {
                 bodies.dedup();
                 let mut rule = None;
                 let mut refused: Vec<RuleError> = Vec::new();
+                let mut older = Vec::new();
                 for (bytes, held) in bodies {
                     match self.stored_judged(&entity, &bytes, held) {
                         Ok(found) => {
                             rule.get_or_insert(found);
                         }
                         Err(error) => {
+                            older.extend(error.older().map(|format| (format, bytes)));
                             if !refused.contains(&error) {
                                 refused.push(error);
                             }
@@ -5448,6 +5506,7 @@ impl<'a> QueryEnv<'a> {
                     rule,
                     syntax,
                     refused,
+                    older,
                 }
             })
             .collect()
@@ -5478,44 +5537,73 @@ impl<'a> QueryEnv<'a> {
     /// where a rule concluding a relation only the notation lays is no
     /// rule ([`stored`]), and not laid on an overlay.
     ///
+    /// A rule no layer holds a fact of that finds it ([`finding_attrs`]) is
+    /// uninstalled: its body stays to be read, and is no rule held. A body that
+    /// is no rule of its entity is held whatever is stored beside it, so that a
+    /// report says it.
+    ///
     /// Each line is recorded, so a subscription re-evaluates when a durable
     /// layer is read at another tree.
     async fn rule_bodies_held(&self) -> Result<Vec<HeldSource>, EvaluationError> {
-        let attribute = source_attr();
-        let selector = Selector::new().the(attribute.clone());
+        let source = source_attr();
+        let selectors: Vec<_> = once(source.clone())
+            .chain(finding_attrs())
+            .map(|the| Selector::new().the(the))
+            .collect();
         let manifest = &self.format().await?.manifest;
         let mut bodies: Vec<HeldSource> = Vec::new();
+        let mut found: HashSet<Entity> = HashSet::new();
         // The report covers every layer, one declared later included.
         if let Some(demand) = &self.demand {
             demand.record_layer(None, manifest);
         }
         let mut take = |facts: Vec<Fact>, held: bool| {
-            bodies.extend(facts.into_iter().map(|fact| (fact.of, fact.is, held)));
+            for fact in facts {
+                match fact.the == source {
+                    true => bodies.push((fact.of, fact.is, held)),
+                    false => {
+                        found.insert(fact.of);
+                    }
+                }
+            }
+        };
+        let scanned = |layer: &dyn Fn(&Selector<Constrained>) -> Vec<Fact>| -> Vec<Fact> {
+            selectors.iter().flat_map(layer).collect()
         };
         // The lines are read together and taken in their order, as
         // [`gather_rules`](Self::gather_rules) does.
         let lines = of_each(&self.sources, |_, source| {
-            self.select_tree(source, selector.clone())
+            try_join_all((selectors.iter()).map(|asked| self.select_tree(source, asked.clone())))
         })
         .await;
         for (index, line) in lines.into_iter().enumerate() {
             self.record_line(index, manifest);
-            take(
-                line.map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?,
-                true,
-            );
-            self.read_rules(&selector, manifest);
-            take(self.line_overlay(index).scan(&selector), false);
+            let line =
+                line.map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?;
+            take(line.into_iter().flatten().collect(), true);
+            for asked in &selectors {
+                self.read_rules(asked, manifest);
+            }
+            let overlay = self.line_overlay(index);
+            take(scanned(&|asked| overlay.scan(asked)), false);
         }
         // The session layers, which rules run from as they do from the
         // lines ([`resolve_rules`](Self::resolve_rules)).
         for (_, memory) in self.memories() {
-            take(memory.scan(&selector), false);
+            take(scanned(&|asked| memory.scan(asked)), false);
         }
         for layer in self.rule_layers() {
-            take(layer.scan(&selector), true);
+            take(scanned(&|asked| layer.scan(asked)), true);
         }
-        take(self.overlay.scan(&selector), false);
+        take(scanned(&|asked| self.overlay.scan(asked)), false);
+        bodies.retain(|(rule, body, _)| {
+            found.contains(rule)
+                || match body {
+                    Value::Bytes(bytes) => judge(rule, bytes).err(),
+                    body => judge_definition(rule, body).err(),
+                }
+                .is_some_and(|error| !error.of_own_body())
+        });
         Ok(bodies)
     }
 

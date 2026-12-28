@@ -26,6 +26,8 @@ const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
 /// whether it holds.
 type Case = (&'static str, &'static str, &'static [&'static str], bool);
 
+/// A rule that copies `:k/x` into `:k/e`.
+const COPIES: &str = "(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))";
 /// Two relations concluded from each other.
 const CYCLE: &str =
     "(rule (deduce (?x :k/e ?v)) (?x :k/x ?v)) (rule (deduce (?x :k/x ?v)) (?x :k/e ?v))";
@@ -168,115 +170,111 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
          (rule (deduce (?t :out/rule{at}* true)) {read})
          (rule (deduce (?t :c/v{at} {{:g ?g}})) (?t :c/go ?g) {read})
          (rule (?t :c/go! ?g) @name :app/e{at} {read} (assert (?t :out/effect{at}* true)))
-         (induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce{at}* true)}}}})"
+         (induce {{:when #{{(?t :c/go ?g) {read}
+                             (unless (?t :out/induce{at}* true))}} :assert #{{(?t :out/induce{at}* true)}}}})"
     );
     if alone {
-        text += &format!("(rule {read} @name :app/h{at} (assert (?t :out/head{at}* true)))");
+        text += &format!(
+            "(rule {read} @name :app/h{at} (unless (?t :out/head{at}* true))
+              (assert (?t :out/head{at}* true)))"
+        );
     }
     selects.push(format!("(select (?t :c/v{at} {{:g ?g}}))"));
     (text, selects)
 }
 
-/// Every case, in every form, over values that are stored, and over ones a
-/// rule concludes: asked once both are written, and live as they are, where
-/// they are written and where they are pulled.
-#[dialog_common::test]
-async fn it_elects_among_the_values_of_a_shape_in_every_form() -> Result<()> {
+/// Every case, in every form: asked once both values are written, and live as
+/// they are, where they are written and where they are pulled. The first value
+/// is written into `from` and the second into `to`, beside `rule`.
+///
+/// Each arrangement is a test of its own, since all of them together take a
+/// browser longer than one test may run.
+async fn elects_in_every_form(rule: &str, from: &str, to: &str) -> Result<()> {
     let mut wrong = Vec::new();
     for (first, second, reads, expected) in CASES {
-        for (rule, from, to) in [
-            ("", "k/e", "k/e"),
-            ("(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))", "k/e", "k/e"),
-            ("(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))", "k/x", "k/e"),
-            ("(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))", "k/e", "k/x"),
-            (CYCLE, "k/e", "k/e"),
-            (CYCLE, "k/x", "k/e"),
-        ] {
-            let mut text = format!("{CLAIMS} {rule}");
-            let mut selects = Vec::new();
-            for (at, read) in reads.iter().enumerate() {
-                let (declared, asked) = forms(read, at);
-                text += &declared;
-                selects.extend(asked.into_iter().map(|select| (*read, select)));
+        let mut text = format!("{CLAIMS} {rule}");
+        let mut selects = Vec::new();
+        for (at, read) in reads.iter().enumerate() {
+            let (declared, asked) = forms(read, at);
+            text += &declared;
+            selects.extend(asked.into_iter().map(|select| (*read, select)));
+        }
+        let (mut here, mut there) = Notebook::open_two().await?;
+        here.submit(&text).await?;
+        let pull = async |there: &mut Notebook, here: &Notebook| -> Result<()> {
+            there
+                .branch
+                .pull(Download::MinimalRanges)
+                .from(&here.branch)
+                .perform(&there.operator)
+                .await?;
+            there.branch.refresh(&there.operator).await?;
+            Ok(())
+        };
+        pull(&mut there, &here).await?;
+        there.submit(&text).await?;
+        let mut kept: [Vec<(Standing, usize)>; 2] = [Vec::new(), Vec::new()];
+        for (notebook, kept) in [&mut here, &mut there].into_iter().zip(&mut kept) {
+            for (_, select) in &selects {
+                let query = notebook.select(select)?;
+                kept.push((Live::new(notebook.branch.clone()).standing(&query)?, 0));
             }
-            let (mut here, mut there) = Notebook::open_two().await?;
-            here.submit(&text).await?;
-            let pull = async |there: &mut Notebook, here: &Notebook| -> Result<()> {
-                there
-                    .branch
-                    .pull(Download::MinimalRanges)
-                    .from(&here.branch)
-                    .perform(&there.operator)
-                    .await?;
-                there.branch.refresh(&there.operator).await?;
-                Ok(())
-            };
-            pull(&mut there, &here).await?;
-            there.submit(&text).await?;
-            let mut kept: [Vec<(Standing, usize)>; 2] = [Vec::new(), Vec::new()];
-            for (notebook, kept) in [&mut here, &mut there].into_iter().zip(&mut kept) {
-                for (_, select) in &selects {
-                    let query = notebook.select(select)?;
-                    kept.push((Live::new(notebook.branch.clone()).standing(&query)?, 0));
-                }
-            }
-            // A write of a map, a tuple or a list replaces what the writer
-            // sees of any of them, so each value is written where the other
-            // is not seen yet: the second later, by the count of its
-            // replica's commits.
-            for turn in 0..3 {
-                match turn {
-                    0 => {
-                        here.submit(&format!("(assert (t:1 :{from} {first}))"))
-                            .await?;
-                        for count in 0..4 {
-                            there
-                                .submit(&format!("(assert (w:2 :k/w {count}))"))
-                                .await?;
-                        }
+        }
+        // A write of a map, a tuple or a list replaces what the writer
+        // sees of any of them, so each value is written where the other
+        // is not seen yet: the second later, by the count of its
+        // replica's commits.
+        for turn in 0..3 {
+            match turn {
+                0 => {
+                    here.submit(&format!("(assert (t:1 :{from} {first}))"))
+                        .await?;
+                    for count in 0..4 {
                         there
-                            .submit(&format!("(assert (t:1 :{to} {second}))"))
+                            .submit(&format!("(assert (w:2 :k/w {count}))"))
                             .await?;
                     }
-                    1 => {
-                        pull(&mut here, &there).await?;
-                        pull(&mut there, &here).await?;
-                    }
-                    _ => {
-                        here.submit("(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))")
-                            .await?;
-                        pull(&mut there, &here).await?;
-                    }
+                    there
+                        .submit(&format!("(assert (t:1 :{to} {second}))"))
+                        .await?;
                 }
-                for (notebook, kept) in [&mut here, &mut there].into_iter().zip(&mut kept) {
-                    for (standing, rows) in kept {
-                        if let Some(answers) = standing.poll(&notebook.operator).await? {
-                            *rows = answers.len();
-                        }
+                1 => {
+                    pull(&mut here, &there).await?;
+                    pull(&mut there, &here).await?;
+                }
+                _ => {
+                    here.submit("(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))")
+                        .await?;
+                    pull(&mut there, &here).await?;
+                }
+            }
+            for (notebook, kept) in [&mut here, &mut there].into_iter().zip(&mut kept) {
+                for (standing, rows) in kept {
+                    if let Some(answers) = standing.poll(&notebook.operator).await? {
+                        *rows = answers.len();
                     }
                 }
             }
-            for (place, (notebook, kept)) in
-                [&mut here, &mut there].into_iter().zip(&kept).enumerate()
-            {
-                for ((read, select), (_, live)) in selects.iter().zip(kept) {
-                    // An effect and an `induce` wrote while the first value
-                    // was the newest, so only what they missed is wrong.
-                    let wrote = ["effect", "head", "induce"]
-                        .iter()
-                        .any(|form| select.contains(&format!(":out/{form}")));
-                    let anew = notebook.submit(select).await?.0.len();
-                    if (anew > 0) != *expected && !(wrote && anew > 0) {
-                        wrong.push(format!(
-                            "{first} in {from}, then {second} in {to}, rule {rule}, place {place}, \
+        }
+        for (place, (notebook, kept)) in [&mut here, &mut there].into_iter().zip(&kept).enumerate()
+        {
+            for ((read, select), (_, live)) in selects.iter().zip(kept) {
+                // An effect and an `induce` wrote while the first value
+                // was the newest, so only what they missed is wrong.
+                let wrote = ["effect", "head", "induce"]
+                    .iter()
+                    .any(|form| select.contains(&format!(":out/{form}")));
+                let anew = notebook.submit(select).await?.0.len();
+                if (anew > 0) != *expected && !(wrote && anew > 0) {
+                    wrong.push(format!(
+                        "{first} in {from}, then {second} in {to}, rule {rule}, place {place}, \
                              {read}, {select}: {anew}",
-                        ));
-                    }
-                    if *live != anew {
-                        wrong.push(format!(
-                            "{first} then {second}, place {place}, {select}: anew {anew}, live {live}"
-                        ));
-                    }
+                    ));
+                }
+                if *live != anew {
+                    wrong.push(format!(
+                        "{first} then {second}, place {place}, {select}: anew {anew}, live {live}"
+                    ));
                 }
             }
         }
@@ -288,6 +286,42 @@ async fn it_elects_among_the_values_of_a_shape_in_every_form() -> Result<()> {
         wrong.join("\n")
     );
     Ok(())
+}
+
+/// The values are stored, and no rule is about them.
+#[dialog_common::test]
+async fn it_elects_among_stored_values_of_a_shape_in_every_form() -> Result<()> {
+    elects_in_every_form("", "k/e", "k/e").await
+}
+
+/// The values are stored, in a relation a rule concludes too.
+#[dialog_common::test]
+async fn it_elects_among_stored_values_beside_a_rule_in_every_form() -> Result<()> {
+    elects_in_every_form(COPIES, "k/e", "k/e").await
+}
+
+/// The first value is one a rule concludes, the second is stored.
+#[dialog_common::test]
+async fn it_elects_a_stored_value_after_a_concluded_one_in_every_form() -> Result<()> {
+    elects_in_every_form(COPIES, "k/x", "k/e").await
+}
+
+/// The first value is stored, the second is one a rule concludes.
+#[dialog_common::test]
+async fn it_elects_a_concluded_value_after_a_stored_one_in_every_form() -> Result<()> {
+    elects_in_every_form(COPIES, "k/e", "k/x").await
+}
+
+/// The values are stored, in a relation of a ring of rules.
+#[dialog_common::test]
+async fn it_elects_among_stored_values_in_a_ring_of_rules_in_every_form() -> Result<()> {
+    elects_in_every_form(CYCLE, "k/e", "k/e").await
+}
+
+/// The first value is one a ring of rules concludes, the second is stored.
+#[dialog_common::test]
+async fn it_elects_a_stored_value_after_one_of_a_ring_in_every_form() -> Result<()> {
+    elects_in_every_form(CYCLE, "k/x", "k/e").await
 }
 
 /// `(max …)` and `(min …)` pick among the values of the shape too, and a

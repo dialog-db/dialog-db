@@ -355,7 +355,7 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
     kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))")?;
     let retracted = kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))")?
         .ok_or_else(|| anyhow::anyhow!("a concept is a rule"))?;
-    let retract = format!("(retract {retracted})");
+    let retract = format!("(uninstall {retracted})");
     let verdict = |analyzer: &Analyzer, document: &str| -> Vec<String> {
         check(analyzer, document)
             .diagnostics()

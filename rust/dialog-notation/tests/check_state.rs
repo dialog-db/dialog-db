@@ -186,7 +186,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
         })
         .context("the rule reading the view")?;
     let waiting = check(&analyzer, CLAIMS);
-    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    checked(&mut analyzer, &format!("(uninstall {rule})"))?;
     assert!(!analyzer.is_current(&waiting), "a rule was retracted");
     Ok(())
 }

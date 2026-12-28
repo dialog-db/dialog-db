@@ -92,8 +92,12 @@ mod deep_keyed_chain;
 mod default_layer;
 #[path = "definition_built.rs"]
 mod definition_built;
+#[path = "definition_forms.rs"]
+mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_syntax.rs"]
+mod definition_syntax;
 #[path = "definition_types.rs"]
 mod definition_types;
 #[path = "derived_age.rs"]
@@ -114,6 +118,8 @@ mod distinct_spread;
 mod effect;
 #[path = "effect_after_pull.rs"]
 mod effect_after_pull;
+#[path = "effect_ends.rs"]
+mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
 #[path = "elected_shapes.rs"]
@@ -144,6 +150,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "fold_beside_an_entry.rs"]
+mod fold_beside_an_entry;
 #[path = "folds_over_the_head.rs"]
 mod folds_over_the_head;
 #[path = "form_values.rs"]
@@ -298,8 +306,12 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "negated_patterns.rs"]
+mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_commands.rs"]
+mod node_commands;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -506,12 +518,18 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "uninstall.rs"]
+mod uninstall;
 #[path = "unless_any_key.rs"]
 mod unless_any_key;
+#[path = "unless_beyond_floats.rs"]
+mod unless_beyond_floats;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unranked_listing.rs"]
+mod unranked_listing;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

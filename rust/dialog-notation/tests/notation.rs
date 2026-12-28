@@ -1503,9 +1503,9 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
 /// read gives the least or the greatest of what is held. A concept with
 /// no elector chooses nothing: the read gives every claim. The elector
 /// written on a premise's value is
-/// `it_elects_by_the_elector_on_a_premise_over_a_listed_type`.
+/// `it_elects_by_the_elector_on_a_premise_as_the_head_does`.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing"]
+#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type are refused until a ranking by the listing is written (#1195)"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
@@ -1551,27 +1551,23 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     Ok(())
 }
 
-/// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise, `(?a :account/status*
-/// (min ?s))`, is accepted, its member typed by the claim the premise
-/// reads, and elects alike: one row an account, the claim the head's
-/// elector chooses. Before, the member was typed `entity` and the
-/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
-/// over a listing waits for A2 and is pinned by the head's test; this
-/// one holds whichever they choose. A rule writing the elected value
-/// where text stands is still refused, `Error::Mistyped` (a guard: that
-/// write check typed the elected read before this fix too), and the
-/// concepts answer after it as they did before it.
+/// An elector on the value of a concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise reads,
+/// and elects as the head's does: one row an account. Before, a member typed by
+/// a claim narrower than `entity` was typed `entity` and the concept refused,
+/// `Error::Mistyped`. A rule writing the elected value where text stands is
+/// refused so, and the concepts answer after it as they did before it. Over a
+/// listing of cases both are refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
+async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(concept :account/status :the xyz.account/status
-               :as [:suspended :active :registered :archived])
-             (concept :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
+               :as entity)
+             (concept :account/standing :the xyz.account/standing :as {:status entity})
              (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* (min ?s)))
-             (concept :account/topmost :the xyz.account/topmost :as {:status [:active :archived :registered :suspended]})
+             (concept :account/topmost :the xyz.account/topmost :as {:status entity})
              (rule (deduce (?a :account/topmost {:status ?s})) (?a :account/status* (max ?s)))
              (concept :account/least :the xyz.account/least :as {:status any})
              (rule (deduce (?a :account/least {:status (min ?s)})) (?a :account/status* ?s))
@@ -1630,8 +1626,8 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
 }
 
 /// An elector on a premise's value over a `keyword` claim, `(?a
-/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
-/// type does: the member is typed `keyword`, the claim's, where before it
+/// :badge/tag* (min ?k))`, is accepted and runs as one over an entity
+/// does: the member is typed `keyword`, the claim's, where before it
 /// was taken for `entity` and the concept refused, `Error::Mistyped`.
 /// Each account answers once, with the claim the head's elector chooses.
 #[dialog_common::test]
@@ -1701,7 +1697,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
     let kind = "(deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax-expansion* `(claim (?name {:text text}) :xyz.memo/note))
+                 :assert #{(?form :syntax-expansion* `(concept ?name :the xyz.memo/note :as {:text text}))
                            (?form :syntax-expansion* `(rule (deduce (?t ?name {:text ?x})) (?t :memo/text ?x)))}} @name :app/memo-kind)";
     let rule = "(rule (deduce (?t :out/v ?x)) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
@@ -2103,7 +2099,7 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
             _ => None,
         })
         .expect("the counting rule");
-    notebook.submit(&format!("(retract {rule})")).await?;
+    notebook.submit(&format!("(uninstall {rule})")).await?;
     let (_, said) = notebook
         .submit("(:counter/increment! {:counter counter:a})")
         .await?;
@@ -3233,10 +3229,13 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
     );
 
     let claim = notebook
-        .submit(r#"(claim (:form/text text) /text)"#)
+        .submit(r#"(concept :form/text :the /text :as text)"#)
         .await
         .map_err(|error| error.downcast::<Error>());
-    assert!(matches!(claim, Err(Ok(Error::Refused(_)))));
+    assert!(
+        matches!(claim, Err(Ok(Error::InvalidRelation(_)))),
+        "{claim:?}"
+    );
     Ok(())
 }
 
@@ -3757,10 +3756,10 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             "xyz.t/9name",
         ),
         (
-            "(claim (:t/name text) :xyz.t/caf\u{e9})",
+            "(concept :t/name :the xyz.t/caf\u{e9} :as text)",
             "invalid relation \"xyz.t/caf\u{e9}\": name must contain only lowercase letters, \
              digits, or hyphens",
-            ":xyz.t/caf\u{e9}",
+            "xyz.t/caf\u{e9}",
         ),
         (
             "(concept :t/name :the xyz.t/name/more :as text)",
@@ -4580,14 +4579,15 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                 if why.contains("syntax-read") && why.contains("supplied formula"))
             },
         ),
+        // The cases of a listing have no order to pick by.
+        (
+            "(select (?t :out/level (max ?v)) (?t :c/kw ?v))",
+            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "[:low :high]"),
+        ),
         // Only a head of a word folds.
-        ("(select (?t :out/level (max ?v)) (?t :c/kw ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/level") && why.contains("a claim of [:low :high]"))
-        }),
         ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":out/kw") && why.contains("a claim of keyword"))
+                if why.contains(":out/kw") && why.contains("a concept of keyword"))
         }),
         // A premise relation no claim declares is refused as the select
         // refuses it, naming the claim to write, never as a concept.
@@ -4611,11 +4611,11 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // `symbol` and `bytes` are words whose values are not ordered.
         (
             "(select (?t :out/s (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("a claim of symbol")),
+            |error| matches!(error, Error::Unsupported(why) if why.contains("a concept of symbol")),
         ),
         (
             "(select (?t :out/y (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("a claim of bytes")),
+            |error| matches!(error, Error::Unsupported(why) if why.contains("a concept of bytes")),
         ),
         // A number of another size is a misfit as for a rule's write.
         ("(select (?t :out/i8 (max ?v)) (?t :c/v* ?v))", |error| {
@@ -4653,7 +4653,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // `boolean` is a word whose values are not ordered.
         ("(select (?t :out/b (max ?v)) (?t :c/ok ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":out/b") && why.contains("a claim of boolean")
+                if why.contains(":out/b") && why.contains("a concept of boolean")
                     && why.contains("ordered"))
         }),
         // A misfit is said as the head's fold, not a rule's write.
@@ -4664,7 +4664,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         }),
         ("(select (?t :out/any (max ?v)) (?t :c/v* ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":out/any") && why.contains("a claim of any"))
+                if why.contains(":out/any") && why.contains("a concept of any"))
         }),
         // A `_` subject is refused by the head's reading, as before, on
         // any head.
@@ -4969,8 +4969,8 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     let beside = |kind: &str, other: &str| {
         format!(
             "(deduce {{:when #{{(?form :syntax-form `(app/mc ?n ?f ?a))}}
-                       :assert #{{(?form :syntax-expansion* `(claim (?n {kind}) ?f)) (?form :syntax-expansion* `{other})}}}} @name :app/mc)
-             (app/mc :k/c :xyz.k/c :k/a)"
+                       :assert #{{(?form :syntax-expansion* `(concept ?n :the ?f :as {kind})) (?form :syntax-expansion* `{other})}}}} @name :app/mc)
+             (app/mc :k/c xyz.k/c :k/a)"
         )
     };
     let concept = "(rule (deduce (?t ?a ?x)) (?t :c/k ?x))";
@@ -5428,11 +5428,11 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
          (concept :k/b :the xyz.k/b :as natural)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                  :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
                             (?form :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(concept :k/a :the xyz.k/a :as {:x natural})
                            (rule (deduce (?t :k/a {:x ?x})) (?t :c/k ?x))";
-    const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
+    const USE: &str = "(app/mc :k/a xyz.k/a :k/b)";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
     let one = vec!["(c:1 :k/a {:x 1})"];
     for (order, documents, answered) in [
@@ -5472,10 +5472,10 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
          (concept :k/b :the xyz.k/b :as natural)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                  :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
                             (?form :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(rule (deduce (?t :k/a {:y ?x})) (?t :c/k ?x))";
-    const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
+    const USE: &str = "(app/mc :k/a xyz.k/a :k/b)";
     for (order, document) in [
         ("concept first", format!("{CONCEPT} {USE}")),
         ("use first", format!("{USE} {CONCEPT}")),
@@ -5489,7 +5489,7 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
             .map_err(|error| error.downcast::<Error>());
         assert!(
             matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why.contains("no claim of `:k/a` with its record")),
+                if why.contains("no concept of `:k/a` with its record")),
             "{order}: {refused:?}"
         );
         assert_eq!(notebook.branch.revision(), before, "{order}");
@@ -5957,7 +5957,7 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
          (concept :k/c :the xyz.k/c :as natural)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax-expansion* `(claim (?n {:html any}) ?f))
+                  :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:html any}))
                             (?form :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}} @name :app/mc)";
     const VIEW: &str = "(view/html (?t :k/a [:b ?x]) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:html ?x}))";
@@ -5974,11 +5974,11 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             "a claim a rule about syntax holds over a view's relation",
             VIEW.to_string(),
             SELECT,
-            "(app/mc :k/a :xyz.k/a :k/b)".to_string(),
+            "(app/mc :k/a xyz.k/a :k/b)".to_string(),
             true,
         ),
         (
-            "a claim of another attribute over a claim of an earlier document",
+            "a concept of another attribute over one of an earlier document",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
             "(concept :k/n :the abc.k/n :as natural)".to_string(),
@@ -5996,14 +5996,14 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             "two claims rules about syntax hold, in one document",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
-            "(app/mc :k/a :xyz.k/a :k/b) (app/mc :k/a :abc.k/a :k/c)".to_string(),
+            "(app/mc :k/a xyz.k/a :k/b) (app/mc :k/a abc.k/a :k/c)".to_string(),
             false,
         ),
         (
             "a view between two claims rules about syntax hold",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
-            format!("(app/mc :k/a :xyz.k/a :k/b) {VIEW} (app/mc :k/a :abc.k/a :k/c)"),
+            format!("(app/mc :k/a xyz.k/a :k/b) {VIEW} (app/mc :k/a abc.k/a :k/c)"),
             false,
         ),
     ];

@@ -95,7 +95,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
             &format!("(rule (deduce (?t :out/done* ?v)) {read})"),
             "(concept :k/v :the xyz.k/v :as {:v any})",
             &format!("(rule (deduce (?t :k/v* {{:v ?v}})) {read})"),
-            &format!("(rule {read} @name :app/e (assert (?t :c/one ?v)))"),
+            &format!("(rule {read} @name :app/e (unless (?t :c/one ?v)) (assert (?t :c/one ?v)))"),
         ])
         .await?;
         for (at, case) in [(1, ":done"), (2, ":todo"), (3, ":huge"), (4, "e:1")] {
@@ -996,8 +996,8 @@ async fn it_reads_the_cases_of_a_concept_claimed_as_any() -> Result<()> {
         ),
     ] {
         let claim = format!(
-            "(claim ({}) :xyz.k/w)",
-            head[4..head.len() - 1].replace("?v", "any")
+            "(concept :k/w :the xyz.k/w :as {})",
+            head["(?t :k/w* ".len()..head.len() - 1].replace("?v", "any")
         );
         let first = format!("{claim} (rule (deduce {head}) (?t :c/entity* ?v))");
         let listed = read.replace("TYPE", "[:done :todo]");

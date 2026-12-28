@@ -125,16 +125,18 @@ async fn it_brings_the_claims() -> Result<()> {
     Ok(())
 }
 
-/// The views arrive as well, with the claims of their relations: a replica
-/// that was given no text asks for the
-/// page Bob defined and is answered with its markup, the bread's row in it.
+/// The views arrive as well, cut down here to their rows: a replica that
+/// was given no text asks for the page by its name and is answered its
+/// markup, by the claims Bob wrote of the views' relations or, where he wrote
+/// none, by those the views brought.
 #[dialog_common::test]
-async fn it_brings_the_views() -> Result<()> {
-    let views = r#"
+async fn it_brings_the_views_and_their_names() -> Result<()> {
+    let claims = r#"
 (concept :grocery/row :the demo.grocery/row :as {:html any})
 (concept :shop/list :the demo.shop/list :as {:html any})
 (concept :grocery/page :the demo.grocery/page :as {:html any})
-
+"#;
+    let views = r#"
 (view/html (?item :grocery/row [:li
                                 [:input {:type "checkbox" :checked ?done
                                          :onchange (:grocery/toggle! {:item ?item})}]
@@ -149,23 +151,29 @@ async fn it_brings_the_views() -> Result<()> {
 (view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
   (?shop :shop/list {:html ?list}))
 "#;
-    let (mut bob, mut alice) = Notebook::open_two().await?;
-    for text in [CLAIMS, RULES, LIST, views] {
-        run(&mut bob, text).await?;
+    let select = "(select (app:grocery :grocery/page {:html ?page}))";
+    for claimed in [false, true] {
+        let (mut bob, mut alice) = Notebook::open_two().await?;
+        for text in [CLAIMS, RULES, LIST] {
+            run(&mut bob, text).await?;
+        }
+        if claimed {
+            run(&mut bob, claims).await?;
+        }
+        run(&mut bob, views).await?;
+        pull(&mut alice, &bob).await?;
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, &alice.branch, select, &alice.operator).await?;
+        let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        assert!(
+            matches!(rows.as_slice(), [drawn] if drawn.contains("\"Rye bread\"") && drawn.contains("\"Flour\"")),
+            "{rows:?}"
+        );
     }
-    pull(&mut alice, &bob).await?;
-    let mut analyzer = Analyzer::new()?;
-    let page = "(select (app:grocery :grocery/page {:html ?page}))";
-    let checked = check_on(&analyzer, &alice.branch, page, &alice.operator).await?;
-    let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
-    let mut rows = Vec::new();
-    for form in applied.answers.forms {
-        rows.extend(form.answered?.iter().map(ToString::to_string));
-    }
-    assert!(
-        matches!(rows.as_slice(), [page] if page.contains("\"Rye bread\"") && page.contains(":h1")),
-        "{rows:?}"
-    );
     Ok(())
 }
 

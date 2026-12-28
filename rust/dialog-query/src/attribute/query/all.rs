@@ -387,6 +387,11 @@ impl AttributeQueryAll {
         &self.is
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        Self { is, ..self }
+    }
+
     /// Return a copy of this query with the `is` term's type
     /// narrowed to `kind`. The planner uses this to stamp the
     /// rule-inferred kind onto the value variable before evaluation;

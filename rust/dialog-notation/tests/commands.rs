@@ -1,4 +1,4 @@
-//! Commands. A command is an ordinary claim, `(claim (:todo/create {…})
+//! Commands. A command is an ordinary claim, `(concept :todo/create
 //! …)`, sent and read in the channel by its `!` name (R46). It is sent by
 //! writing its name and its payload, `(:todo/create! {…})`, in a rule's
 //! conclusion, a handler or as data: the expansion writes the fact of the
@@ -57,7 +57,7 @@ fn relations(text: &str) -> Result<Relations> {
 fn claims(text: &str) -> Result<String> {
     Ok(phase::read(text)?
         .iter()
-        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .filter(|form| matches!(form.applies(), Some("concept" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n"))
@@ -199,7 +199,12 @@ fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
             dialog_notation::Syntax::Said(form, _) => *form,
             form => form,
         })
-        .find(|form| form.applies() == Some("effect"))
+        .find(|form| {
+            form.applies() == Some("rule")
+                && form.operand().is_some_and(|parts| {
+                    parts.items.iter().all(|it| it.applies() != Some("deduce"))
+                })
+        })
         .expect("the flip");
     let core = phase::expand(&toggle)
         .map_err(|(_, e)| e)?
@@ -1016,9 +1021,13 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
 async fn it_sends_a_payload_bound_whole() -> Result<()> {
     let requests = r#"(concept :grocery/request :the demo.grocery/request
                         :as {:item entity})
-                      ; A request toggles its item: its payload is sent whole.
+                      (concept :grocery/sent :the demo.grocery/sent :as boolean)
+                      ; A request toggles its item, once: its payload is sent
+                      ; whole.
                       (rule (?request :grocery/request* ?payload)
                         @name :grocery/requested
+                        (unless (?request :grocery/sent true))
+                        (assert (?request :grocery/sent true))
                         (assert (:grocery/toggle! ?payload)))"#;
     let relations = relations(&format!("{GROCERY}\n{requests}"))?;
     assert_eq!(

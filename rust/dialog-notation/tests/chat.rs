@@ -99,9 +99,16 @@ fn rules(definition: &Definition) -> Result<Vec<Step>> {
 /// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
     if let Some(trigger) = &rule.label().trigger {
-        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+        let relations: Vec<String> = (trigger.relations())
+            .map(|relation| format!(":{relation}"))
+            .collect();
+        let on = match relations.as_slice() {
+            [one] => one.clone(),
+            several => format!("#{{{}}}", several.join(" ")),
+        };
+        let [keyword] = dialog_notation::parse(&on)?
             .try_into()
-            .map_err(|_| anyhow!("one keyword"))?;
+            .map_err(|_| anyhow!("one form"))?;
         shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
@@ -167,7 +174,7 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
         let shown = form.to_string();
         assert_eq!(phase::read(&shown)?, std::slice::from_ref(&form), "{shown}");
         // A claim and a command declare, and are no definitions.
-        if matches!(form.applies(), Some("claim" | "command")) {
+        if matches!(form.applies(), Some("concept" | "command")) {
             continue;
         }
         // What is said of a form is no part of what it expands to.
