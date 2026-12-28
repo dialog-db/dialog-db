@@ -59,6 +59,7 @@ pub const DOC: &str = r#"
       :as {:t (option text) :n (option text) :m (option text)})
     (claim :s/cards :the xyz.s/cards
       :as {:t text :n (option text) :m (option text)})
+    (claim :s/full :the xyz.s/full :as {:t text :n text :m text})
     (claim :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.

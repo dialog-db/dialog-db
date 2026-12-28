@@ -33,7 +33,8 @@ pub(crate) const ROWS: &str = "spread ...";
 
 /// The operator of the node of an element drawn once where a value it shows is
 /// there ([`super::elided`]): a repeat no author wrote. What it shows tells
-/// apart the rows it stands in, as if it stood there plainly.
+/// apart the rows it stands in, as if it stood there plainly
+/// ([`super::assign`]).
 pub(super) const ELEMENT: &str = "spread element";
 
 /// Whether `tree` is the repeat of an element no author wrote as one.

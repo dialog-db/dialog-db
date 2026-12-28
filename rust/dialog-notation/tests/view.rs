@@ -4050,9 +4050,154 @@ async fn it_leaves_out_what_a_record_of_many_lacks() -> Result<()> {
     page.step(&notebook).await?;
     assert_eq!(
         model::canon(&page.html()),
-        model::canon("<main><li>T<u>A</u></li><li>T<b>B</b></li></main>")
+        model::canon("<main><li>T<b>B</b></li><li>T<u>A</u></li></main>")
     );
     Ok(())
+}
+
+/// What an element that may be left out shows tells the rows of its list
+/// apart, as it does where the value is always there: two items of one text
+/// are two rows, each with its own element, and never one row with two.
+#[dialog_common::test]
+async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() -> Result<()> {
+    let page = |row: &str, name: &str| -> Vec<String> {
+        [
+            "(?p :s/title _)",
+            "(?p :s/has* ?i)",
+            "(?i :s/at ?t)",
+            "(?i :s/tag* ?g)",
+            name,
+            &format!("(?view = [:main ... (distinct {row})])"),
+        ]
+        .iter()
+        // Only a row that shows the tag reads it.
+        .filter(|premise| row.contains("?g") || !premise.contains("?g"))
+        .map(ToString::to_string)
+        .collect()
+    };
+    let facts = r#"(assert (page:1 :s/title "T"))
+        (assert (page:1 :s/has* a:1)) (assert (page:1 :s/has* a:2)) (assert (page:1 :s/has* a:3))
+        (assert (a:1 :s/at "Milk")) (assert (a:2 :s/at "Milk")) (assert (a:3 :s/at "Eggs"))
+        (assert (a:1 :s/tag* "x")) (assert (a:1 :s/tag* "y")) (assert (a:2 :s/tag* "x"))
+        (assert (a:3 :s/tag* "x"))
+        (assert (a:1 :s/name "fat")) (assert (a:2 :s/name "oat")) (assert (a:3 :s/name "big"))"#;
+    // Each row with the element of a:1, of a:2 and of a:3.
+    for (row, elements) in [
+        (
+            "[:li ?t [:em ?n]]",
+            ["<em>fat</em>", "<em>oat</em>", "<em>big</em>"],
+        ),
+        (
+            "[:li ?t [:em ?n ?i]]",
+            ["<em>fata:1</em>", "<em>oata:2</em>", "<em>biga:3</em>"],
+        ),
+        (
+            "[:li ?t [:em ?n ?i] [:b ?n]]",
+            [
+                "<em>fata:1</em><b>fat</b>",
+                "<em>oata:2</em><b>oat</b>",
+                "<em>biga:3</em><b>big</b>",
+            ],
+        ),
+        (
+            "[:li ?t [:div [:em ?i] [:b ?n]]]",
+            [
+                "<div><em>a:1</em><b>fat</b></div>",
+                "<div><em>a:2</em><b>oat</b></div>",
+                "<div><em>a:3</em><b>big</b></div>",
+            ],
+        ),
+        ("[:li ?t [:em ?n ?i ?g]]", ["", "", ""]),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        write(&mut notebook, model::DOC).await?;
+        write(&mut notebook, facts).await?;
+        let may = page(row, "(?i :s/name (option ?n))");
+        let always = page(row, "(?i :s/name ?n)");
+        let mut rng = model::Rng::new(7);
+        let mut pages = Vec::new();
+        for _ in 0..6 {
+            let mut page = model::page(&notebook, &rng.shuffled(&may))
+                .map_err(|told| anyhow::anyhow!("{row}: {told}"))?;
+            page.step(&notebook).await?;
+            pages.push(page);
+        }
+        let mut every = model::page(&notebook, &always).map_err(|told| anyhow::anyhow!(told))?;
+        every.step(&notebook).await?;
+        for page in &pages {
+            assert_eq!(
+                model::canon(&page.html()),
+                model::canon(&every.html()),
+                "{row}"
+            );
+        }
+        if row.contains("?g") {
+            continue;
+        }
+        let drawn = |[one, two, three]: [&str; 3]| {
+            let rows = format!("<li>Milk{one}</li><li>Milk{two}</li><li>Eggs{three}</li>");
+            model::canon(&format!("<main>{rows}</main>"))
+        };
+        let [one, two, three] = elements;
+        for (change, elements) in [
+            ("(assert (page:1 :s/title \"U\"))", [one, two, three]),
+            ("(retract (a:1 :s/name \"fat\"))", ["", two, three]),
+            ("(retract (a:3 :s/name \"big\"))", ["", two, ""]),
+            ("(assert (a:1 :s/name \"fat\"))", [one, two, ""]),
+            ("(retract (a:2 :s/name \"oat\"))", [one, "", ""]),
+        ] {
+            write(&mut notebook, change).await?;
+            for page in &mut pages {
+                page.step(&notebook).await?;
+                assert_eq!(
+                    model::canon(&page.html()),
+                    drawn(elements),
+                    "{row}: {change}"
+                );
+            }
+            let mut afresh = model::page(&notebook, &may).map_err(|told| anyhow::anyhow!(told))?;
+            afresh.step(&notebook).await?;
+            assert_eq!(
+                model::canon(&afresh.html()),
+                drawn(elements),
+                "{row}: {change}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A thing with two notes is one row with the element twice: a value of a field
+/// of many that may be missing tells no row apart, whether something else reads
+/// it too or not. A member of a record does, being part of what the record is.
+#[dialog_common::test]
+async fn it_repeats_an_element_for_each_value_that_may_be_missing() -> Result<()> {
+    let of = ["(?p :s/title _)", "(?p :s/has* ?i)", "(?i :s/at ?t)"];
+    let tag = "(?i :s/tag* (option ?g))";
+    let facts = [
+        r#"(assert (page:1 :s/has* a:1)) (assert (page:1 :s/has* a:2))"#,
+        r#"(assert (a:1 :s/at "Milk")) (assert (a:2 :s/at "Eggs"))"#,
+        r#"(assert (a:1 :s/tag* "x")) (assert (a:1 :s/tag* "y"))"#,
+    ];
+    let row = ["<li>Eggs</li>", "<li>Milk<em>x</em><em>y</em></li>"];
+    let view = "[:main ... (distinct [:li ?t [:em ?g]])]";
+    let mut body = of.to_vec();
+    body.push(tag);
+    draws_in_every_order(&body, view, &facts, &row).await?;
+    body.push("(unless (?p :s/title ?g))");
+    draws_in_every_order(&body, view, &facts, &row).await?;
+    let records = [
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :n "C"}))"#,
+    ];
+    let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
+    draws_in_every_order(
+        &[of[0], cards],
+        "[:main ... (distinct [:li ?t [:b ?n]])]",
+        &records,
+        &["<li>T<b>A</b></li>", "<li>T<b>C</b></li>"],
+    )
+    .await
 }
 
 /// The rows a page of `body` draws in every order of its premises, live from
@@ -4239,7 +4384,92 @@ async fn it_groups_records_by_what_the_outer_row_shows() -> Result<()> {
             "<li>U<p>A</p></li>",
         ],
     )
-    .await
+    .await?;
+    // Lists beside each other: each shows what it has, whatever another lacks.
+    let beside = [
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :m "B"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "U" :m "D"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "V"}))"#,
+    ];
+    let view = "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]";
+    for (records, drawn) in [
+        (&beside[..1], &["<li>T<p>A</p></li>"][..]),
+        (
+            &beside[..],
+            &[
+                "<li>T<p>A</p><q>B</q></li>",
+                "<li>U<q>D</q></li>",
+                "<li>V</li>",
+            ],
+        ),
+    ] {
+        draws_in_every_order(&[title, cards], view, records, drawn).await?;
+    }
+    Ok(())
+}
+
+/// Over records that have every member, a page draws the same whether it reads
+/// them `(option …)` or not: what may be missing changes only what is drawn
+/// where it is.
+#[dialog_common::test]
+async fn it_draws_optional_members_that_are_there_as_required_ones() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(&mut notebook, r#"(assert (page:1 :s/title "P"))"#).await?;
+    for [t, n, m] in [
+        ["T", "A", "B"],
+        ["T", "C", "D"],
+        ["T", "A", "D"],
+        ["U", "A", "B"],
+        ["U", "D", "A"],
+    ] {
+        for field in ["cards", "full"] {
+            let record = format!("{{:t {t:?} :n {n:?} :m {m:?}}}");
+            let fact = format!("(assert (page:1 :s/{field}* {record}))");
+            write(&mut notebook, &fact).await?;
+        }
+    }
+    let mut wrong = Vec::new();
+    for row in [
+        "[:li ?t ?n ?m]",
+        "[:li ?t [:u ?n] [:b ?m]]",
+        "[:li [:u ?n] ?t [:b ?m \"-\" ?n]]",
+        "[:li [:u ?n ?t] [:b ?m]]",
+        "[:li ?t [:b ?m]]",
+        "[:li ?t ... (distinct [:p ?n ?m])]",
+        "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+        "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?n ?m])]",
+        "[:li ?t [:b ?m] ... (distinct [:p ?n])]",
+        "[:li ?t [:b ?m] ... (distinct [:p ?m ?n])]",
+        "[:li ?t ... (distinct [:p ?n ... (distinct [:q ?m])])]",
+        "[:li ?t ... (distinct [:p ?n [:b ?m]])]",
+        "[:li ?t [:div [:u ?n] ... (distinct [:q ?m])]]",
+        "[:li ?n ... (distinct [:p ?t [:b ?m]])]",
+        "[:li ?t [:u ?n] ... (distinct [:p [:b ?m] ?t])]",
+    ] {
+        let mut drawn = Vec::new();
+        for read in [
+            "(?p :s/full* {:t ?t :n ?n :m ?m})",
+            "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})",
+            "(?p :s/cards* {:m (option ?m) :n (option ?n) :t ?t})",
+        ] {
+            let body = [
+                "(?p :s/title _)".to_string(),
+                read.to_string(),
+                format!("(?view = [:main ... (distinct {row})])"),
+            ];
+            let page = model::page(&notebook, &body);
+            let mut page = page.map_err(|told| anyhow::anyhow!("{body:?}: {told}"))?;
+            page.step(&notebook).await?;
+            drawn.push(page.html());
+        }
+        if drawn.iter().any(|page| *page != drawn[0]) {
+            wrong.push(format!("{row}\n  {}", drawn.join("\n  ")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
 }
 
 /// A row that shows only what may be missing, each in an element of its own,
