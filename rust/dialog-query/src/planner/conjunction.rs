@@ -986,8 +986,7 @@ impl Conjunction {
         // What the merge reads is few rows and here, and the range is not.
         if let Some(merged) = merged
             && self.may_be_derived(true, env).now_or_never() == Some(false)
-            && merged.is_small(row, env).await
-            && merged.edges_at_hand(row, env).await
+            && merged.is_small_and_held(row, env).await
         {
             return Ok(Choice::Merge);
         }
@@ -1126,9 +1125,9 @@ impl Conjunction {
         whole.is_some_and(|whole| whole > rows.saturating_mul(MERGE_FETCHING_BALANCE as u64))
     }
 
-    /// Whether what is held locally says that each relation a merge reads,
-    /// given what `row` binds, has fewer than [`READ_ON`] rows.
-    async fn is_small<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    /// Whether each relation a merge reads, given what `row` binds, is held
+    /// locally at the edges and has fewer than [`READ_ON`] rows by them.
+    async fn is_small_and_held<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
     where
         Env: crate::Scope<'a>,
     {
@@ -1141,8 +1140,10 @@ impl Conjunction {
             let Ok(selector) = query.resolved_selector(row) else {
                 return false;
             };
-            let most = Provider::<AtMost>::execute(env, selector).await;
-            if most.is_none_or(|most| most >= READ_ON as u64) {
+            let most = Provider::<AtMost>::execute(env, selector.clone()).await;
+            if most.is_none_or(|most| most >= READ_ON as u64)
+                || !Provider::<AtHand>::execute(env, selector).await
+            {
                 return false;
             }
         }
