@@ -184,9 +184,9 @@ async fn it_migrates_nothing_where_a_block_does_not_come() -> Result<()> {
                 continue;
             }
             lacked += 1;
-            let error = failed
-                .err()
-                .expect("a block the migration reads is lacking");
+            let Err(error) = failed else {
+                panic!("a block the migration reads is lacking");
+            };
             assert_eq!(
                 error.unfetched(),
                 fault == Fault::Away,
