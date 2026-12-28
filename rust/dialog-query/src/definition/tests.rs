@@ -182,7 +182,10 @@ fn it_reads_the_effect_of_the_guide() {
             is: Written::Each(Shape::Term(variable("2", None))),
         }]
     );
-    assert_eq!(rule.on, ["demo.grocery/toggle".parse()?]);
+    assert_eq!(
+        rule.on,
+        ["demo.grocery/toggle".parse().expect("a relation")]
+    );
     assert_eq!(definition.write().expect("a value"), form);
 }
 
