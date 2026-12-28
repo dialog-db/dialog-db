@@ -16,9 +16,10 @@ name: 'Suites'
 
 concurrency:
   # As in test.yml: each commit of an integration branch has its own group,
-  # and in a pull request a newer push replaces the run before it. So does
-  # marking a draft ready, whose own run had no tests in it.
-  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref }}
+  # and in a pull request a newer push replaces the run before it. A
+  # draft's runs have a group beside that: they hold no tests, and one that
+  # starts late must not end those of a pull request just marked ready.
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1' }}
 
 permissions:
