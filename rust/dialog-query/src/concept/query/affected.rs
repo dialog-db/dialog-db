@@ -36,18 +36,8 @@
 //!
 //! A premise may name no entity: `(_ :game/top ?n)` finds a derived row by
 //! its value. There is then no variable to bind a moved row's entity to, so
-//! the body is read once with the entity named, and the heads kept are those
-//! whose row came through one that moved. Where the premise is negated, they
-//! are those that stand and that a row of one that moved denied on the other
-//! side (#2233).
-//!
-//! The discovery over-approximates but never misses: a fact bound
-//! into a premise it merely *could* match yields candidate heads,
-//! and re-derivation settles the truth per head. `None` means the
-//! discovery could not bound the affected set (recursion, a rule
-//! shape it does not handle, an unplannable sideways join) and the
-//! caller must fall back to full re-evaluation, which is always
-//! sound.
+//! the body's rows and the premise's own are read, and the heads kept are
+//! those whose row agrees with one of an entity that moved (#2233).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter;
@@ -361,42 +351,70 @@ where
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     /// The heads a derived row that moved, at one of `moved`, reaches through
-    /// the premise at `at`, which names no entity. Every row of `body` is
-    /// read, and those that hold through one that moved are kept: that reads
-    /// what the last answer read, where to look up the entity that moved, and
-    /// then its values, reads blocks no answer did. `None` as for
+    /// the premise at `at`, which names no entity: those of the rows `body`
+    /// has that agree with a row the moved entity has there. A negated
+    /// premise takes the two from opposite sides, as what it denied on one
+    /// may stand on the other.
+    ///
+    /// Both are read whole, as the last answer read them, and matched here.
+    /// Looking up the entity that moved, or its values, or joining the two
+    /// by either, reads blocks no answer did. `None` as for
     /// [`joined`](Self::joined).
     async fn nameless(
         &self,
         body: Body<'_>,
         at: usize,
+        negated: bool,
         moved: &Heads,
     ) -> Result<Option<Heads>, EvaluationError> {
         let Some(named) = asserted_of(&body.premises()[at], Term::var(MOVED)) else {
             return Ok(None);
         };
-        let mut premises = body.premises().to_vec();
-        premises[at] = named;
-        let planner = Planner::with_types(premises, body.types().clone());
-        let Ok(plan) = planner.plan(&Environment::new()) else {
+        let holding = body.premises().iter();
+        let bound: HashSet<String> = holding
+            .filter(|premise| !matches!(premise, Premise::Unless(_)))
+            .flat_map(names)
+            .collect();
+        let shared: BTreeSet<String> = names(&named)
+            .into_iter()
+            .filter(|name| bound.contains(name))
+            .collect();
+        let plan = |premises| {
+            Planner::with_types(premises, body.types().clone()).plan(&Environment::new())
+        };
+        let (Ok(alone), Ok(whole)) = (plan(vec![named]), plan(body.premises().to_vec())) else {
             return Ok(None);
         };
         let head = Term::<Any>::var(body.head());
-        let through = async |side: Side, moved: &BTreeSet<Entity>| {
-            let mut heads = BTreeSet::new();
-            if moved.is_empty() {
-                return Ok(Some(heads));
+        let through = async |side: Side, entities: &BTreeSet<Entity>| {
+            if entities.is_empty() {
+                return Ok(Some(BTreeSet::new()));
             }
-            let read = self.each_row(side, &plan, |row| {
-                if came_through(row, moved)? {
-                    heads.insert(entity_of(row, &head)?);
-                }
-                self.most
-                    .is_none_or(|most| heads.len() <= most)
-                    .then_some(())
-            });
-            let whole = read.await?;
-            Ok::<_, EvaluationError>(whole.map(|()| heads))
+            let mut moved = HashSet::new();
+            let mut rows = Vec::new();
+            let read = try_join(
+                self.each_row(side, &alone, |row| {
+                    if entities.contains(&entity_of(row, &Term::var(MOVED))?) {
+                        moved.insert(held(row, &shared));
+                    }
+                    Some(())
+                }),
+                self.each_row(side.derivation(negated), &whole, |row| {
+                    rows.push((entity_of(row, &head)?, held(row, &shared)));
+                    Some(())
+                }),
+            );
+            let (Some(()), Some(())) = read.await? else {
+                return Ok(None);
+            };
+            // A row that holds nothing in a shared place may agree with any.
+            let any = moved.contains(&None);
+            let reached = rows
+                .into_iter()
+                .filter(|(_, held)| any || held.is_none() || moved.contains(held));
+            let heads: BTreeSet<_> = reached.map(|(entity, _)| entity).collect();
+            let within = self.most.is_none_or(|most| heads.len() <= most);
+            Ok::<_, EvaluationError>(within.then_some(heads))
         };
         let (before, after) = try_join(
             through(Side::Before, &moved.before),
@@ -406,84 +424,10 @@ where
         let (Some(before), Some(after)) = (before, after) else {
             return Ok(None);
         };
-        Ok(Some(Heads { before, after }))
-    }
-
-    /// The heads a derived row that moved, at one of `moved`, reaches through
-    /// the negated premise at `at`, which names no entity: those that stand
-    /// on one side and that a row of an entity that moved denied on the
-    /// other. What stands and what denied are each read as the last answer
-    /// read them, and matched here: to join them reads, for each row that
-    /// stands, a block where its values are. `None` as for
-    /// [`joined`](Self::joined).
-    async fn denied(
-        &self,
-        body: Body<'_>,
-        at: usize,
-        moved: &Heads,
-    ) -> Result<Option<Heads>, EvaluationError> {
-        let Some(named) = asserted_of(&body.premises()[at], Term::var(MOVED)) else {
-            return Ok(None);
-        };
-        let others = body.premises().iter();
-        let bound: HashSet<String> = others
-            .filter(|premise| !matches!(premise, Premise::Unless(_)))
-            .flat_map(names)
-            .collect();
-        let shared: BTreeSet<String> = names(&named)
-            .into_iter()
-            .filter(|name| bound.contains(name))
-            .collect();
-        let types = body.types().clone();
-        let planner = Planner::with_types(vec![named], types.clone());
-        let denies = planner.plan(&Environment::new());
-        let planner = Planner::with_types(body.premises().to_vec(), types);
-        let stands = planner.plan(&Environment::new());
-        let (Ok(denies), Ok(stands)) = (denies, stands) else {
-            return Ok(None);
-        };
-        let head = Term::<Any>::var(body.head());
-        let on = async |side: Side, moved: &BTreeSet<Entity>| {
-            if moved.is_empty() {
-                return Ok(Some(BTreeSet::new()));
-            }
-            let mut denied = HashSet::new();
-            let mut standing = Vec::new();
-            let (denials, rows) = try_join(
-                self.each_row(side, &denies, |row| {
-                    if came_through(row, moved)? {
-                        denied.insert(held(row, &shared));
-                    }
-                    Some(())
-                }),
-                self.each_row(side.derivation(true), &stands, |row| {
-                    standing.push((entity_of(row, &head)?, held(row, &shared)));
-                    Some(())
-                }),
-            )
-            .await?;
-            if denials.is_none() || rows.is_none() {
-                return Ok(None);
-            }
-            // A row with nothing in a place says nothing of what stands
-            // in that place on the other side: it may be reached.
-            let any = denied.contains(&None);
-            let reached = standing
-                .into_iter()
-                .filter(|(_, held)| any || held.is_none() || denied.contains(held));
-            let heads: BTreeSet<_> = reached.map(|(entity, _)| entity).collect();
-            let within = self.most.is_none_or(|most| heads.len() <= most);
-            Ok::<_, EvaluationError>(within.then_some(heads))
-        };
-        let (after, before) = try_join(
-            on(Side::Before, &moved.before),
-            on(Side::After, &moved.after),
-        )
-        .await?;
-        let (Some(before), Some(after)) = (before, after) else {
-            return Ok(None);
-        };
-        Ok(Some(Heads { before, after }))
+        let mut heads = Heads::default();
+        *heads.on(Side::Before.derivation(negated)) = before;
+        *heads.on(Side::After.derivation(negated)) = after;
+        Ok(Some(heads))
     }
 
     /// Hand `each` every row of `plan` on `side`, for as long as it takes
@@ -615,11 +559,6 @@ fn entity_of(row: &Match, term: &Term<Any>) -> Option<Entity> {
         Ok(Binding::Present(Value::Entity(entity))) => Some(entity),
         _ => None,
     }
-}
-
-/// Whether the entity that `row` holds through is one of `moved`.
-fn came_through(row: &Match, moved: &BTreeSet<Entity>) -> Option<bool> {
-    Some(moved.contains(&entity_of(row, &Term::var(MOVED))?))
 }
 
 /// The variables `premise` names, also within a pattern.
@@ -1325,10 +1264,7 @@ where
         }
     }
 
-    let through = async |(at, negated, moved): (usize, bool, &Heads)| match negated {
-        true => states.denied(body, at, moved).await,
-        false => states.nameless(body, at, moved).await,
-    };
+    let through = |(at, negated, moved)| states.nameless(body, at, negated, moved);
     let (joined, through) = try_join(
         states.joined(body, joins),
         try_join_all(nameless.into_iter().map(through)),
