@@ -650,8 +650,9 @@ impl Order<'_> {
         // What asks reads both together, so neither waits for the other.
         asked.extend(sought.iter().map(|(_, cause)| cause.clone()));
         if !asked.is_empty() {
+            let places = sought.iter().map(|(_, cause)| &cause.layer).collect();
             // Boxed, so a firing nothing asks for does not carry the reads.
-            let read = Box::pin(try_join(self.learn(&asked), self.search(&sought)));
+            let read = Box::pin(try_join(self.learn(&asked), self.search(places)));
             let ((), ()) = read.await?;
         }
         let origins = self.history.origins.lock().expect("history lock");
@@ -674,9 +675,18 @@ impl Order<'_> {
         Ok(causes)
     }
 
-    /// Read who wrote into each layer `sought` names, as it stands.
-    async fn search(&self, sought: &[(usize, Cause)]) -> Result<(), CommitError> {
-        let mut layers: BTreeSet<&Entity> = sought.iter().map(|(_, cause)| &cause.layer).collect();
+    /// Ask who wrote into the layers something arrived in, while an effect on
+    /// what a rule concludes is evaluated: it can fire for a fact held before,
+    /// and to ask only then would be a wait of its own. What does not read is
+    /// said once a match asks for it.
+    pub(super) async fn foresee(&self) {
+        if self.layers.is_some() {
+            let _ = self.search(self.later.keys().collect()).await;
+        }
+    }
+
+    /// Read who wrote into each of `layers`, as it stands.
+    async fn search(&self, mut layers: BTreeSet<&Entity>) -> Result<(), CommitError> {
         {
             let known = self.history.origins.lock().expect("history lock");
             layers.retain(|layer| !known.contains_key(*layer));

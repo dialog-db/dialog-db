@@ -889,8 +889,11 @@ pub(super) async fn fire_triggered<'a>(
         view,
         before,
         emits.aside,
-    )
-    .await?;
+    );
+    let matches = match emits.order.filter(|_| before.is_some()) {
+        Some(order) => Box::pin(join(matches, order.foresee())).await.0?,
+        None => matches.await?,
+    };
     if matches.is_empty() {
         return Ok(());
     }
