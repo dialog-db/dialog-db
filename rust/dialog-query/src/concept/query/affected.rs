@@ -355,10 +355,13 @@ where
     /// the premise at `at`, which names no entity. Every row of `body` is
     /// read, and those that hold through one that moved are kept: that reads
     /// what the last answer read, where to look up the entity that moved, and
-    /// then its values, reads blocks no answer did. A negated premise is read
-    /// as what it denies, and what it denied may stand on the other side; the
-    /// other negated ones are left out, as they may have moved too. `None` as
-    /// for [`joined`](Self::joined).
+    /// then its values, reads blocks no answer did.
+    ///
+    /// A negated premise is read as what it denies, the other negated ones
+    /// left out, as they may have moved too. What it denied on one side is
+    /// reached where it stands on the other, and not where something else
+    /// denies it still: to ask for that reads blocks no answer did either.
+    /// `None` as for [`joined`](Self::joined).
     async fn nameless(
         &self,
         body: Body<'_>,
@@ -418,9 +421,24 @@ where
                 }
             }
         };
-        let (before, after) = try_join(
-            read(Side::Before, &moved.before),
-            read(Side::After, &moved.after),
+        let standing = async {
+            if !negated {
+                return Ok(None);
+            }
+            let sides = moved.sides().filter(|(_, moved)| !moved.is_empty());
+            let whole = sides.map(|(side, _)| Join {
+                side: side.derivation(negated),
+                matched: Match::new(),
+                scope: Environment::new(),
+            });
+            self.joined(body, whole.collect()).await
+        };
+        let ((before, after), standing) = try_join(
+            try_join(
+                read(Side::Before, &moved.before),
+                read(Side::After, &moved.after),
+            ),
+            standing,
         )
         .await?;
         let (Some(before), Some(after)) = (before, after) else {
@@ -429,6 +447,10 @@ where
         let mut heads = Heads::default();
         heads.on(Side::Before.derivation(negated)).extend(before);
         heads.on(Side::After.derivation(negated)).extend(after);
+        if let Some(standing) = standing {
+            heads.before.retain(|head| standing.before.contains(head));
+            heads.after.retain(|head| standing.after.contains(head));
+        }
         Ok(Some(heads))
     }
 
@@ -1954,6 +1976,8 @@ mod tests {
                     ];
                     let types = Arc::new(TypeEnv::infer(&premises)?);
                     let rule = DeductiveRule::new(won.clone(), premises.clone())?;
+                    // What the value it moved from denied stands now, and what
+                    // the one it moved to denies stood.
                     for body in [Body::of(&rule), Body::new(&premises, &types, "this")] {
                         let found =
                             affected_by_body(body, &asserted, &retracted, &after, || Some(&before));
