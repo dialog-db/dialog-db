@@ -1768,7 +1768,8 @@ impl Joins {
         }
     }
 
-    /// Adds what `leaf` is joined with once the ops at `landed` are applied.
+    /// Adds what `leaf` is joined with once the ops at `landed`, in the order of
+    /// their keys, are applied.
     /// It looks at the ops as a whole, where the edits go one after the other:
     /// a join that only the state between two of them brings about is not
     /// seen, and is left to the edit.
@@ -1790,9 +1791,9 @@ impl Joins {
             return;
         };
         let landed = || landed.iter().map(|at| &ops[*at]);
-        let goes = |key: &Key| {
-            landed().any(|op| matches!(op.op, NoveltyOp::Retract) && op.key[..] == *key.as_ref())
-        };
+        let gone = landed().filter(|op| matches!(op.op, NoveltyOp::Retract));
+        let gone: Vec<&[u8]> = gone.map(|op| &op.key[..]).collect();
+        let goes = |key: &Key| gone.binary_search(&key.as_ref()).is_ok();
 
         // The last entry goes, or one that earns no cut comes after it.
         if let Some(end) = end {
