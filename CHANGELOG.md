@@ -31,8 +31,9 @@ They are two, each with its own.
 What this changes for you:
 
 - **Results differ**: what an element shows tells the rows of its list apart also
-  where the element may be left out, as it does where the value is always there.
-  An element that is written once stands at most once in a row.
+  where the element may be left out. The value that may be missing tells no row
+  apart: where one item has two notes, its element is drawn once for each, in one
+  row, as before.
 
 Why: whether a note may be missing says nothing of how many items there are.
 
