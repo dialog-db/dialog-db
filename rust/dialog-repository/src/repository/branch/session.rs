@@ -5200,7 +5200,8 @@ impl<'a> QueryEnv<'a> {
     /// sorted by rule: an inductive rule whose body fires on an
     /// identifier the primary holds revoked (`dialog.attribute/revoked`)
     /// with no declaration under it standing, as commit-time dispatch
-    /// skips it. A revocation that names no identifier, and a
+    /// skips it. An effect that needs two commands is listed with each
+    /// that is revoked. A revocation that names no identifier, and a
     /// declaration that does not decode, count for nothing, as dispatch
     /// counts them; a rule told by its decoded body alone, never by the
     /// `dialog.rule/trigger` index fact beside it, which a peer may have
@@ -5239,14 +5240,13 @@ impl<'a> QueryEnv<'a> {
             };
             // Read as dispatch reads it (`trigger_identifier`), so the
             // two agree on every effect.
-            let Some(trigger) = &rule.label().trigger else {
-                continue;
-            };
-            if let Some(identifier) = trigger_identifier(trigger)
-                && sleeping.contains(&identifier)
-                && let Ok(trigger) = trigger.parse::<CorpusRelation>()
-            {
-                dormant.push((entity, trigger));
+            for trigger in rule.triggers() {
+                if let Some(identifier) = trigger_identifier(trigger)
+                    && sleeping.contains(&identifier)
+                    && let Ok(trigger) = trigger.parse::<CorpusRelation>()
+                {
+                    dormant.push((entity.clone(), trigger));
+                }
             }
         }
         dormant.sort_by(|a, b| a.0.cmp(&b.0));
@@ -6273,7 +6273,18 @@ impl<'a> QueryEnv<'a> {
                         let read = match read {
                             Ok(read) => read,
                             Err(_) if self.verdict_on().is_some() => continue,
-                            Err(error) => return Err(EvaluationError::Store(error.to_string())),
+                            // It costs the rule and not whoever reads the
+                            // relation: a peer's rule can bring it about.
+                            Err(error) => {
+                                skipped.push(Entry::RuleSkipped {
+                                    rule: rule.this(),
+                                    concludes: on.clone(),
+                                    reason: RuleError::IllTyped {
+                                        reason: error.to_string(),
+                                    },
+                                });
+                                continue;
+                            }
                         };
                         let head = read.unwrap_or_else(|| head.clone());
                         if let Some(every) = every.as_mut() {

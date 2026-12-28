@@ -153,8 +153,13 @@ impl Compile for DeductiveRule {
     /// A deduction is read by its [heads](DeductiveRule::heads), so one
     /// whose heads cannot be made is refused as it compiles. Read later, it
     /// would fail whoever reads a relation it concludes.
+    ///
+    /// Making a head compiles a rule, so they are made only where one can
+    /// fail ([`splits_by_renaming`](DeductiveRule::splits_by_renaming)).
     fn readable(self) -> Result<Self, TypeError> {
-        self.heads()?;
+        if !self.splits_by_renaming() {
+            self.heads()?;
+        }
         Ok(self)
     }
 }

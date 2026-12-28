@@ -289,6 +289,20 @@ impl Write {
             .expect("a compiled rule writes a term: its patterns are lowered")
     }
 
+    /// Whether the entity, the value and the key are variables, no two of
+    /// them one.
+    pub(crate) fn has_operands_of_its_own(&self) -> bool {
+        let value = self.is.as_term().and_then(Term::name);
+        let (Some(of), Some(value)) = (self.of.name(), value) else {
+            return false;
+        };
+        of != value
+            && self
+                .key
+                .as_ref()
+                .is_none_or(|key| key.name().is_some_and(|key| key != of && key != value))
+    }
+
     /// Whether the write retracts whatever its cell holds: a retraction
     /// whose value is a blank.
     pub fn retracts_cell(&self) -> bool {
