@@ -14,7 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### Breaking: a loop of some entries of a keyed collection says nothing of the others
 
 [#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for
@@ -59,7 +58,6 @@ set aside is judged anew by each replica from the rules it holds, so a replica
 on an older release may set aside others than one on this does. An induction that
 read a wrong entry may have stored what it concluded: that stays until it is
 retracted.
-=======
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
@@ -111,7 +109,6 @@ declares nor what it is for. An `assert` stored a fact in one place and held it 
 while in another, and the two kinds of rule had two words that said nothing of what
 they share. Now `assert` always stores, and what a rule concludes says which kind it
 is.
->>>>>>> 531668ffa
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
