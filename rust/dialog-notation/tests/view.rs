@@ -4093,7 +4093,7 @@ async fn it_leaves_out_what_a_record_of_many_lacks() -> Result<()> {
     page.step(&notebook).await?;
     assert_eq!(
         model::canon(&page.html()),
-        model::canon("<main><li>T<u>A</u></li><li>T<b>B</b></li></main>")
+        model::canon("<main><li>T<b>B</b></li><li>T<u>A</u></li></main>")
     );
     Ok(())
 }
