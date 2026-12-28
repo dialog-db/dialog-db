@@ -143,10 +143,12 @@ pub struct Demand {
     /// Ranges of the facts that decided what the evaluation read, rather
     /// than being read as rows of its answer, again on their own because
     /// a change of one can change any row: it invalidates the whole
-    /// result, not one entity's slice. Four kinds are recorded here: the
+    /// result, not one entity's slice. Five kinds are recorded here: the
     /// rule-discovery scans (`dialog.rule/*`), since a change there can
     /// install a rule, the reads of source maps (`dialog.source/names`),
     /// since a change there can change what is said of a rule left out,
+    /// the reads of declarations and revocations a report makes, since a
+    /// change there can change what is said of any rule,
     /// and, through a stack, the pointer facts of each
     /// durable layer the evaluation read ([`record_pointer`](Self::record_pointer)),
     /// since a change there moves the tree the layer is read at, and what
@@ -355,7 +357,8 @@ impl Demand {
     }
 
     /// Record the demanded range of a rule-discovery scan, or of a read
-    /// of source maps, built under `manifest` as in [`Demand::record`].
+    /// of source maps, or of what a report says of a rule by, built under
+    /// `manifest` as in [`Demand::record`].
     pub(crate) fn record_rules(
         &self,
         selector: &Selector<Constrained>,

@@ -5253,10 +5253,11 @@ impl<'a> QueryEnv<'a> {
         Ok(dormant)
     }
 
-    /// The facts `selector` reads of `source`'s committed tree, recorded
-    /// as demand, so a subscription re-evaluates when one arrives or
-    /// goes: what dormancy and a warning read of revocations and
-    /// declarations, which are no rule facts.
+    /// The facts `selector` reads of `source`'s committed tree: what
+    /// dormancy and a warning read of revocations and declarations. They
+    /// decide what is said of rules, which are other entities than theirs,
+    /// so they are recorded as what decided the read: a subscription
+    /// evaluates anew when one arrives or goes.
     async fn select_declared(
         &self,
         source: &Source,
@@ -5264,6 +5265,9 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<Fact>, DialogCorpusError> {
         let manifest = self.format().await?.manifest.clone();
         self.record_demand(&selector, &manifest);
+        if let Some(demand) = &self.demand {
+            demand.record_rules(&selector, &manifest);
+        }
         let rows = select_from_source(source, self.env, selector)
             .await?
             .try_collect::<Vec<_>>()
