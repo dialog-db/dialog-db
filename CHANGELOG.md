@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule that groups rows with a list or a count inside answers alike on every device
 
-[#GROUPS](https://github.com/dialog-db/dialog-db/pull/GROUPS), for [#2259](https://github.com/dialog-db/dialog-db/issues/2259) and [#2258](https://github.com/dialog-db/dialog-db/issues/2258).
+[#2268](https://github.com/dialog-db/dialog-db/pull/2268), for [#2259](https://github.com/dialog-db/dialog-db/issues/2259) and [#2258](https://github.com/dialog-db/dialog-db/issues/2258).
 
 ```clj
 (assert (?l :list/data {:shops [... (distinct {:shop ?s :tags [... (distinct ?g)]})]})
@@ -48,7 +48,7 @@ variable is no part of it.
 
 ### A row that is a quoted form is answered alike by every program
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2226](https://github.com/dialog-db/dialog-db/issues/2226).
+[#2268](https://github.com/dialog-db/dialog-db/pull/2268), for [#2226](https://github.com/dialog-db/dialog-db/issues/2226).
 
 A rule whose value repeats a form, ``{:r [... (distinct `(shop/f ?t))]}``, was
 answered with two different values. The program that wrote it held each row as
