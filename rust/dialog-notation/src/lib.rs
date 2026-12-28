@@ -475,12 +475,8 @@ impl Error {
             })),
             Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
-<<<<<<< HEAD
-            Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
             Error::Unheld(a, rules) => Error::Unheld(a, rules),
             Error::Unfounded(a, form, why) => Error::Unfounded(a, form, why),
-=======
->>>>>>> 531668ffa
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),

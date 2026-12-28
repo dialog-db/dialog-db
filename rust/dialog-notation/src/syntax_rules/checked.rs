@@ -874,12 +874,7 @@ impl Expansion {
             known
         });
         let mut said = Vec::new();
-<<<<<<< HEAD
         for (at, rule) in own {
-            said.extend(compiler::older_word(&trees[*at], *at));
-=======
-        for (at, rule) in &own {
->>>>>>> 531668ffa
             if let Some(why) = aside(rule.entity()) {
                 said.push(Diagnostic::refused(
                     Some(trees[*at].clone()),

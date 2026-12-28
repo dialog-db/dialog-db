@@ -17,6 +17,7 @@ use super::engine::{Either, Rules};
 use super::stored::{Evaluated, applied, evaluate};
 use crate::live::Reader;
 use crate::phase::claim::{Claim, Relations};
+use crate::rule::{self, Taken};
 use crate::view::plan::renamed;
 use crate::{Analyzer, Checked, Diagnostic, Error, Parsed, Segment, Syntax, Written};
 
@@ -28,7 +29,12 @@ pub(crate) struct Document {
     written: Written,
     /// What its forms came to, each a form to be read and set aside by itself.
     /// The rules about syntax among them are none: those are the branch's.
-    pub(crate) made: Parsed,
+    made: Parsed,
+    /// Those as they are read: each conclusion of a rule is a form, as each is
+    /// stored as a rule and stands or not by itself.
+    pub(crate) read: Parsed,
+    /// Which of [`made`](Self::made) each of [`read`](Self::read) came of.
+    parts: Taken,
     /// Of each of those, the form it came of and whether it is that one as
     /// written.
     origin: Vec<(usize, bool)>,
@@ -47,19 +53,23 @@ impl Document {
     /// The document `text` where no rule about syntax takes a form of it.
     pub(crate) fn plain(parsed: Parsed) -> Document {
         let origin = (0..parsed.trees.len()).map(|at| (at, true)).collect();
-        Document {
-            of_text: vec![0; parsed.trees.len()],
+        let made = Parsed {
             trees: parsed.trees.clone(),
             written: parsed.written.clone(),
+            diagnostics: Vec::new(),
+        };
+        let (read, parts) = parted(&made);
+        Document {
+            of_text: vec![0; parsed.trees.len()],
+            trees: parsed.trees,
+            written: parsed.written,
             origin,
             selects: Vec::new(),
             said: parsed.diagnostics,
             by: None,
-            made: Parsed {
-                trees: parsed.trees,
-                written: parsed.written,
-                diagnostics: Vec::new(),
-            },
+            made,
+            read,
+            parts,
         }
     }
 
@@ -84,6 +94,7 @@ impl Document {
             written: parsed.written.of_made(&origin),
             diagnostics: Vec::new(),
         };
+        (document.read, document.parts) = parted(&document.made);
         document.of_text = vec![0; origin.len()];
         document.origin = origin;
         Some(document)
@@ -99,14 +110,15 @@ impl Document {
         words.all(|word| is_dialog_operator(word) || kept.contains(word.as_str()))
     }
 
-    /// The form of the text that the one at `made` came of.
-    pub(crate) fn form(&self, made: usize) -> Option<&Syntax> {
-        let (from, _) = self.origin.get(made)?;
+    /// The form of the text that the one read at `at` came of.
+    pub(crate) fn form(&self, at: usize) -> Option<&Syntax> {
+        let (from, _) = self.origin.get(self.parts.form(at))?;
         self.trees.get(*from)
     }
 
     /// `checked`, of what the forms came to, as it is of the text.
     pub(crate) fn told(&self, mut checked: Checked) -> Checked {
+        checked.of_text(self.parts.clone());
         let refused = checked
             .refusals()
             .filter_map(|said| match said.path.first() {
@@ -130,6 +142,14 @@ impl Document {
         placed(&mut checked, self.written.clone());
         checked
     }
+}
+
+/// `made` with each rule as it is read, a form for each conclusion, and which
+/// form each came of.
+fn parted(made: &Parsed) -> (Parsed, Taken) {
+    let mut read = made.clone();
+    let parts = rule::take(&mut read);
+    (read, parts)
 }
 
 /// The rules about syntax one of the documents defines, with their places in
@@ -176,7 +196,7 @@ pub(crate) async fn documents<E: Reader>(
     let claims = every
         .iter()
         .map(Syntax::bare)
-        .filter(|tree| tree.applies() == Some("claim"))
+        .filter(|tree| tree.applies() == Some("concept"))
         .filter_map(|tree| Claim::read(tree).ok());
     let among = analyzer.beside(claims);
     let own: Vec<_> = parsed
@@ -368,12 +388,16 @@ pub(crate) async fn documents<E: Reader>(
             &mut said,
         );
         beside.extend(meanings.claims(&made.used));
+        let forms = Parsed {
+            written: one.written.of_made(&made.origin),
+            trees: made.trees,
+            diagnostics: Vec::new(),
+        };
+        let (read, parts) = parted(&forms);
         documents.push(Document {
-            made: Parsed {
-                written: one.written.of_made(&made.origin),
-                trees: made.trees,
-                diagnostics: Vec::new(),
-            },
+            made: forms,
+            read,
+            parts,
             trees: one.trees,
             written: one.written,
             origin: made.origin,
@@ -445,7 +469,7 @@ async fn defined_since<E: Reader>(
         let made: Vec<Syntax> = made.iter().map(named_in_order).collect();
         let today: Vec<Syntax> = today.iter().map(named_in_order).collect();
         let says =
-            |made: &Syntax| matches!(made.bare().word(), Some("assert" | "retract" | "select"));
+            |made: &Syntax| matches!(made.bare().applies(), Some("assert" | "retract" | "select"));
         let gone = made
             .iter()
             .filter(|made| !says(made) && !today.contains(made));
@@ -517,12 +541,16 @@ fn unexpanded(parsed: Parsed, defined: &Defined, rules: &SyntaxRules, why: &str)
     }
     let origin: Vec<(usize, bool)> = forms.iter().map(|at| (*at, true)).collect();
     said.extend(defined.said.iter().cloned());
+    let made = Parsed {
+        trees: forms.iter().map(|at| parsed.trees[*at].clone()).collect(),
+        written: parsed.written.of_made(&origin),
+        diagnostics: Vec::new(),
+    };
+    let (read, parts) = parted(&made);
     Document {
-        made: Parsed {
-            trees: forms.iter().map(|at| parsed.trees[*at].clone()).collect(),
-            written: parsed.written.of_made(&origin),
-            diagnostics: Vec::new(),
-        },
+        made,
+        read,
+        parts,
         trees: parsed.trees,
         written: parsed.written,
         of_text: vec![0; origin.len()],

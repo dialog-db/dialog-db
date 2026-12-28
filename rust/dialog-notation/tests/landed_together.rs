@@ -12,7 +12,7 @@ use dialog_corpus::{Changes, Statement as _, Value};
 use dialog_notation::apply::ApplyError;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Reader;
-use dialog_notation::{Analyzer, Checked, Error, Step, answer, apply, landed};
+use dialog_notation::{Analyzer, Checked, Error, Segment, Step, answer, apply, landed};
 use dialog_notation::{told_by, try_apart};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::DeductiveRule;
@@ -447,8 +447,8 @@ async fn it_follows_a_chain_told_backwards() -> Result<()> {
     Ok(())
 }
 
-/// Whether a rule stands is the branch's to say: one retracted and written
-/// again is in force, and one retracted defines nothing, whatever order
+/// Whether a rule stands is the branch's to say: one uninstalled and written
+/// again is in force, and one uninstalled defines nothing, whatever order
 /// the texts are told in.
 #[dialog_common::test]
 async fn it_takes_from_the_branch_which_rules_stand() -> Result<()> {
@@ -1149,7 +1149,10 @@ async fn it_knows_what_the_effects_of_the_branch_are_called() -> Result<()> {
         bail!("two effects: {entities:?}");
     };
     // Said of the effect once it stands, in no text told.
-    let since = format!("(assert ({two} :dialog.meta/name \"app.e/since\"))");
+    let since = format!(
+        "(concept :meta/name :the dialog.meta/name :as text)
+(assert ({two} :meta/name \"app.e/since\"))"
+    );
     let gone = format!("(uninstall {one})");
     for text in [&since, &gone] {
         let checked = taken(check(&open, text))?;
@@ -1178,6 +1181,60 @@ async fn it_knows_what_the_effects_of_the_branch_are_called() -> Result<()> {
                 called.is_some(),
                 "{name}: {said}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A rule of several conclusions is stored as a rule for each, and each stands
+/// or not by itself: of one that the branch holds no more, that conclusion is
+/// said to be held no more at the form its author wrote, and the other is in
+/// force, whatever the order of the documents.
+#[dialog_common::test]
+async fn it_reads_each_conclusion_of_a_rule_as_the_branch_holds_it() -> Result<()> {
+    let claims = "(concept :n/x :the app.n/x :as text)
+(concept :n/y :the app.n/y :as text)
+(concept :n/z :the app.n/z :as text)";
+    let both = "(rule (deduce (?t :n/y ?x)) (?t :n/x ?x) (deduce (?t :n/z ?x)))";
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut open = Analyzer::new()?;
+    let mut entities = Vec::new();
+    for text in [claims, both] {
+        let checked = taken(check(&open, text))?;
+        entities.extend(rules(&checked));
+        apply(&mut open, &branch, &checked, &env).await?;
+    }
+    assert_eq!(entities.len(), 2, "a rule for each conclusion");
+    for order in orders(&[claims, both]) {
+        let documents = landed(&mut Analyzer::new()?, &branch, &order, &env).await?;
+        for (text, document) in order.iter().zip(&documents) {
+            assert_eq!(refusals(document), [], "{order:?}");
+            if *text == both {
+                assert_eq!(rules(document), entities, "{order:?}");
+            }
+        }
+    }
+    let gone = taken(check(&open, &format!("(uninstall {})", entities[0])))?;
+    apply(&mut open, &branch, &gone, &env).await?;
+    for order in orders(&[claims, both]) {
+        let documents = landed(&mut Analyzer::new()?, &branch, &order, &env).await?;
+        for (text, document) in order.iter().zip(&documents) {
+            let said: Vec<_> = document.refusals().collect();
+            if *text != both {
+                assert!(said.is_empty(), "{order:?}: {said:?}");
+                continue;
+            }
+            assert_eq!(rules(document), entities[1..], "{order:?}");
+            let [said] = said[..] else {
+                bail!("one conclusion is held no more: {said:?}");
+            };
+            assert!(
+                matches!(&said.refusal, Some(Error::Unheld(_, rules)) if *rules == entities[..1]),
+                "{said:?}"
+            );
+            assert_eq!(said.path.first(), Some(&Segment::Item(0)), "{said:?}");
         }
     }
     Ok(())
@@ -1880,7 +1937,7 @@ async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<
     const NAMES: [&str; 4] = ["a/x", "a/y", "b/x", "b/z"];
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     // What a check refuses is left out, so what was taken is counted.
-    let mut taken = [("(claim", 0), ("(effect", 0), ("(assert (?t", 0)];
+    let mut taken = [("(concept", 0), ("@name", 0), ("(deduce", 0)];
     let mut wrong = Vec::new();
     let mut aside = Vec::new();
     for _ in 0..100 {
@@ -1960,9 +2017,7 @@ async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(aside.len() <= 1, "{aside:#?}");
-    // Each effect writes one `assert` that is no rule.
-    let [(_, claims), (_, effects), (_, asserts)] = taken;
-    let rules = asserts - effects;
+    let [(_, claims), (_, effects), (_, rules)] = taken;
     assert!(claims > 30 && effects > 30 && rules > 30, "{taken:?}");
     Ok(())
 }

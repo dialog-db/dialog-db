@@ -393,12 +393,8 @@ fn word(error: &Error) -> &str {
         Error::Unsettled(..) => "unsettled",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
-<<<<<<< HEAD
-        Error::Cardinality(..) => "cardinality",
         Error::Unheld(..) => "unheld",
         Error::Unfounded(..) => "unfounded",
-=======
->>>>>>> 531668ffa
         Error::Mistyped(..) => "mistyped",
         Error::EventType(..) => "event-type",
         Error::Starred(_) => "starred",

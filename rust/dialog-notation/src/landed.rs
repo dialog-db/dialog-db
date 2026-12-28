@@ -8,7 +8,7 @@ use dialog_corpus::{Entity, Value};
 use dialog_query::EvaluationError;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::rule::statement::{
-    derives_attr, induces_attr, on_attr, reads_attr, source_attr, trigger_attr,
+    derives_attr, finding_attrs, induces_attr, on_attr, reads_attr, source_attr, trigger_attr,
 };
 use dialog_query::{Relation, Term, the};
 use dialog_repository::Branch;
@@ -23,6 +23,7 @@ use crate::phase::Words;
 use crate::phase::claim::{Claim, INFERRED, Wanted};
 use crate::phase::member;
 use crate::phase::view::HTML;
+use crate::rule::{self, Taken};
 use crate::store::Read;
 use crate::syntax::WHILE;
 use crate::syntax_rules::{Document, StoredRules, documents};
@@ -172,7 +173,7 @@ const ANEW: usize = 4;
 /// force, and the other is [`Error::Unheld`].
 ///
 /// What a document says of a rule is not taken from its text: a rule may
-/// have been retracted since, or retracted and written again. A form whose
+/// have been uninstalled since, or uninstalled and written again. A form whose
 /// rules the branch does not hold defines nothing, [`Error::Unheld`]. A
 /// branch holding rules of an earlier release holds them under other
 /// identities: run `Branch::upgrade_rules` before this.
@@ -251,7 +252,9 @@ pub async fn landed<E: Reader>(
     env: &E,
 ) -> Result<Vec<Checked>, EvaluationError> {
     let before = analyzer.clone();
-    let parsed: Vec<Parsed> = texts.iter().map(|text| parse_document(text)).collect();
+    // Each conclusion of a rule is stored as a rule, so each is a form here,
+    // which stands or not by itself.
+    let (parsed, taken): (Vec<Parsed>, Vec<Taken>) = texts.iter().map(|text| read(text)).unzip();
     // What the forms of no author's word come to waits for no rule about
     // syntax, so the branch is asked of it beside those.
     let ahead = Ahead::of(&before, branch, texts, &parsed, env);
@@ -287,7 +290,18 @@ pub async fn landed<E: Reader>(
     }
     let documents = documents.into_iter().zip(&made);
     let documents = documents.map(|(document, text)| text.document.told(document));
+    let documents = documents.zip(taken).map(|(mut document, taken)| {
+        document.of_text(taken);
+        document
+    });
     Ok(documents.collect())
+}
+
+/// `text` parsed, each rule among its forms as the later phases read it.
+fn read(text: &str) -> (Parsed, Taken) {
+    let mut parsed = parse_document(text);
+    let taken = rule::take(&mut parsed);
+    (parsed, taken)
 }
 
 /// What the branch said so far: facts of its rules, whatever they were asked
@@ -547,7 +561,7 @@ async fn at_rest<E: Reader>(
 /// are read so that each of those rules is accounted for, and which document
 /// takes which rule is then no matter: what they define together is what the
 /// rules conclude. Where they are too few for the rules, one of the rules came
-/// of another form or of one retracted since, and none is read.
+/// of another form or of one uninstalled since, and none is read.
 fn together(mut ways: Vec<Vec<BTreeSet<Entity>>>, known: &BTreeSet<Entity>) -> Vec<Option<usize>> {
     // What every way of some document accounts for tells none apart.
     let mut known = known.clone();
@@ -747,23 +761,38 @@ async fn ask<'a, E: Reader>(
     Ok(())
 }
 
-/// Whether `branch` holds each of `rules`, all asked for together.
+/// Whether `branch` holds each of `rules`, all asked for together. What is
+/// asked for is all it says of the rule: the body of one uninstalled stays, and
+/// the facts beside it are what tells that it is held.
 async fn holding<E: Reader>(
     branch: &Branch,
     rules: BTreeSet<Entity>,
     env: &E,
 ) -> Result<Vec<(Entity, bool)>, EvaluationError> {
     try_join_all(rules.into_iter().map(|rule| async move {
-        let source = AttributeQueryAll::new(
-            Term::from(Relation::from(source_attr())),
+        let facts = AttributeQueryAll::new(
+            Term::var("the"),
             Term::from(rule.clone()),
             Term::var("is"),
             Term::var("cause"),
         );
-        let found = branch.read(source, &[], env).await?;
-        Ok((rule, !found.rows.is_empty()))
+        let found = branch.read(facts, &[], env).await?;
+        let held = holds(found.rows.iter().map(|fact| &fact.the));
+        Ok((rule, held))
     }))
     .await
+}
+
+/// Whether a rule of which these facts are stored is held: its body, and one
+/// that finds it. One without the latter is uninstalled.
+fn holds<'a>(facts: impl Iterator<Item = &'a Relation>) -> bool {
+    let (source, finding) = (source_attr(), finding_attrs());
+    let (mut body, mut found) = (false, false);
+    for the in facts {
+        body |= *the == Relation::from(source.clone());
+        found |= finding.iter().any(|it| *the == Relation::from(it.clone()));
+    }
+    body && found
 }
 
 /// The rules of `branch` under each of `asked`, all asked for together.
@@ -835,7 +864,7 @@ async fn stated<E: Reader>(
             _ => None,
         });
         Ok(Stated {
-            held: facts.iter().any(|fact| fact.the == source),
+            held: holds(facts.iter().map(|fact| &fact.the)),
             on: on.collect(),
             bodies: (facts.iter())
                 .filter(|fact| fact.the == source)
@@ -1363,7 +1392,7 @@ impl<'a> Readings<'a> {
             .map(|at| {
                 let mut waiting = aside[at].clone();
                 for (form, tree) in self.texts[at].trees.iter().enumerate() {
-                    if tree.bare().applies() != Some("claim") {
+                    if tree.bare().applies() != Some("concept") {
                         waiting.entry(form).or_default();
                     }
                 }
@@ -1654,7 +1683,8 @@ impl<'a> Readings<'a> {
                     let concludes = self.concludes(at, form, relations);
                     let found = concludes.iter().filter_map(|the| self.standing.get(the));
                     rules.extend(found.flatten().cloned());
-                } else if let Some(tree) = self.texts[at].trees.get(form).filter(|tree| rule(tree))
+                } else if let Some(tree) =
+                    self.texts[at].trees.get(form).filter(|tree| is_rule(tree))
                 {
                     for words in stored_apart(tree) {
                         rules.extend(self.standing_on_each(&words, relations));
@@ -1859,7 +1889,7 @@ impl<'a> Readings<'a> {
             for (name, only) in &single {
                 all.insert(name.clone(), vec![only.clone()]);
             }
-            let view = trees.get(*form).filter(|tree| !rule(tree));
+            let view = trees.get(*form).filter(|tree| !is_rule(tree));
             let head = view.and_then(|tree| tree.bare().operand()?.items.first());
             let headed = head
                 .map(|head| written(&head.to_string()))
@@ -2405,10 +2435,10 @@ impl<'a> Readings<'a> {
     fn first_here(&self, at: usize, amiss: &BTreeSet<usize>) -> BTreeSet<String> {
         let trees = &self.texts[at].trees;
         let headed = amiss.iter().filter_map(|form| trees.get(*form));
-        let headed = headed.filter(|tree| !rule(tree));
+        let headed = headed.filter(|tree| !is_rule(tree));
         let claimed = trees
             .iter()
-            .filter(|tree| tree.bare().applies() == Some("claim"));
+            .filter(|tree| tree.bare().applies() == Some("concept"));
         headed
             .chain(claimed)
             .filter_map(|form| form.bare().operand()?.items.first())
@@ -2755,7 +2785,7 @@ struct Text<'a> {
 
 impl<'a> Text<'a> {
     fn of(text: &'a str, document: Document) -> Self {
-        let mut trees = document.made.trees.clone();
+        let mut trees = document.read.trees.clone();
         crate::relate::take(&mut trees);
         Text {
             text,
@@ -2766,13 +2796,13 @@ impl<'a> Text<'a> {
 
     /// The forms as they are checked.
     fn made(&self) -> &Parsed {
-        &self.document.made
+        &self.document.read
     }
 
     /// The forms that only write facts, take them back or ask.
     fn says(&self) -> BTreeSet<usize> {
         let says =
-            |tree: &Syntax| matches!(tree.bare().word(), Some("assert" | "retract" | "select"));
+            |tree: &Syntax| matches!(tree.bare().applies(), Some("assert" | "retract" | "select"));
         let trees = self.trees.iter().enumerate();
         let says = trees.filter(|(_, tree)| says(tree));
         says.map(|(at, _)| at).collect()
@@ -2781,7 +2811,7 @@ impl<'a> Text<'a> {
     /// Whether it has no form but claims.
     fn claims(&self) -> bool {
         let mut trees = self.trees.iter();
-        trees.all(|tree| tree.bare().applies() == Some("claim"))
+        trees.all(|tree| tree.bare().applies() == Some("concept"))
     }
 
     /// The names it claims.
@@ -2792,7 +2822,7 @@ impl<'a> Text<'a> {
                 Syntax::Application(name, _) => name.as_label()?,
                 name => name.as_label()?,
             };
-            (tree.bare().applies() == Some("claim")).then(|| bare(name).to_string())
+            (tree.bare().applies() == Some("concept")).then(|| bare(name).to_string())
         };
         self.trees.iter().filter_map(name).collect()
     }
@@ -2840,9 +2870,9 @@ fn written(text: &str) -> BTreeSet<String> {
 }
 
 /// Whether `tree` is a rule, which concludes a name only where it is claimed.
-fn rule(tree: &Syntax) -> bool {
-    let word = tree.bare().word();
-    matches!(word, Some(WHILE | "deduce" | "induce" | "effect"))
+fn is_rule(tree: &Syntax) -> bool {
+    let word = tree.bare().applies();
+    matches!(word, Some(WHILE | "deduce" | "induce" | rule::RULE))
 }
 
 /// What the rule `tree` writes: of a `deduce` that concludes several facts,
@@ -2872,12 +2902,27 @@ fn stored_apart(tree: &Syntax) -> Vec<BTreeSet<String>> {
 /// What the form `tree` is told by, where it is a concept or an effect.
 fn head(tree: &Syntax) -> Option<Head> {
     let tree = tree.bare();
-    let fires = match tree.word() {
+    let fires = match tree.applies() {
         Some(WHILE) => false,
-        Some("effect") => true,
+        Some(rule::RULE) => true,
         _ => return None,
     };
-    let parts = tree.operand()?.items.first()?.operand()?;
+    let operand = tree.operand()?;
+    // Of a rule that writes, the command it reads, or else the first fact:
+    // its parts stand in any order.
+    let read = || {
+        let facts = operand.items.iter().filter(|part| part.applies().is_none());
+        let facts = facts.filter_map(|part| Some((part, part.operand()?.items.first()?)));
+        let facts = facts.filter_map(|(part, name)| Some((part, name.as_label()?)));
+        let mut facts = facts.collect::<Vec<_>>().into_iter();
+        let first = facts.clone().next();
+        facts.find(|(_, name)| name.ends_with('!')).or(first)
+    };
+    let head = match fires {
+        true => read()?.0,
+        false => operand.items.first()?,
+    };
+    let parts = head.operand()?;
     let whole = parts.items.iter().all(|value| match value {
         // A record is a map of keywords.
         Syntax::Map(entries) => entries
@@ -3012,8 +3057,8 @@ fn founded(documents: &mut [Checked], texts: &[Text<'_>]) {
 fn declares(tree: &Syntax) -> Option<&str> {
     let tree = tree.bare();
     let head = tree.operand()?.items.first()?;
-    match tree.word()? {
-        "claim" => match head {
+    match tree.applies()? {
+        "concept" => match head {
             Syntax::Application(name, _) => name.as_label(),
             name => name.as_label(),
         },
@@ -3055,7 +3100,7 @@ mod tests {
 
     /// `texts` where no rule about syntax takes a form of them.
     fn plain<'a>(texts: &[&'a str]) -> Vec<Text<'a>> {
-        let plain = |text: &&'a str| Text::of(text, Document::plain(parse_document(text)));
+        let plain = |text: &&'a str| Text::of(text, Document::plain(read(text).0));
         texts.iter().map(plain).collect()
     }
 
@@ -3126,7 +3171,7 @@ mod tests {
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         let before = Analyzer::new()?;
         let (env, _) = test_session_with_peer().await;
-        let parsed = texts.iter().map(|text| parse_document(text)).collect();
+        let parsed = texts.iter().map(|text| read(text).0).collect();
         let (made, marked) = documents(&before, parsed, StoredRules::None, &env).await?;
         let made = texts.iter().zip(made);
         let read: Vec<_> = made.map(|(text, made)| Text::of(text, made)).collect();
@@ -3231,7 +3276,7 @@ mod tests {
                     .filter_map(|said| said.refusal.as_ref())
                     .collect();
                 let expected = match text {
-                    text if text.starts_with("(claim") => said.is_empty(),
+                    text if text.starts_with("(concept") => said.is_empty(),
                     text if text.contains(":both/n") => {
                         matches!(said[..], [Error::Several(..)])
                     }
@@ -3314,7 +3359,7 @@ mod tests {
     async fn told(texts: &[&str], whole: bool) -> anyhow::Result<(Analyzer, Said)> {
         let before = Analyzer::new()?;
         let (env, _) = test_session_with_peer().await;
-        let parsed: Vec<Parsed> = texts.iter().map(|text| parse_document(text)).collect();
+        let parsed: Vec<Parsed> = texts.iter().map(|text| read(text).0).collect();
         let (made, marked) = documents(&before, parsed.clone(), StoredRules::None, &env).await?;
         let made = texts.iter().zip(made);
         let read: Vec<_> = made.map(|(text, made)| Text::of(text, made)).collect();

@@ -2252,12 +2252,8 @@ mod tests {
             Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
-<<<<<<< HEAD
-            Error::Cardinality(..) => "cardinality",
             Error::Unheld(..) => "unheld",
             Error::Unfounded(..) => "unfounded",
-=======
->>>>>>> 531668ffa
             Error::Mistyped(..) => "mistyped",
             Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",
