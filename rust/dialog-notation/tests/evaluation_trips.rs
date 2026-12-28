@@ -183,6 +183,32 @@ fn documents() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The documents measured that write or read a relation in the primitive
+/// form, whose claims are looked up by the relation.
+fn primitives() -> Vec<(&'static str, String)> {
+    let write = |at: usize| {
+        format!("(assert (:memory claim-one {{:the :app.k{at}/v :of new:{at} :is \"new\"}}))\n")
+    };
+    let read = |at: usize| {
+        format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
+    };
+    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})}
+                         :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
+    vec![
+        ("one relation written", write(7)),
+        (
+            "16 relations written",
+            (0..16).map(|at| write(at * 23)).collect(),
+        ),
+        ("one relation read", read(7)),
+        ("one relation written and read", write(7) + &read(7)),
+        ("one relation written, one name read", write(7) + &reads(99)),
+        ("a primitive rule", rule.to_string()),
+        ("a primitive rule and a name", rule.to_string() + &uses(200)),
+        ("a relation that no claim is of", write(700)),
+    ]
+}
+
 /// What evaluating `text` costs a replica that pulled the head and holds no
 /// block of the tree, over a stack of `layers` layers.
 async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Cost> {
@@ -586,18 +612,17 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
 }
 
 /// A document that only reads what rules conclude, of which no fact is stored,
-/// waits for nothing that was asked for ahead of its answer: with fetching
-/// ahead on, the answer sends for the blocks it comes to need meanwhile. Told
-/// its names it waits as long as it did while nothing was asked for ahead
-/// (commit `43860db2a`). With its names looked up it waited for 69 and for 6
-/// where fetching ahead is on.
+/// waits for nothing that was asked for ahead of its answer where it is told
+/// its names: with fetching ahead on, the answer sends for the blocks it comes
+/// to need meanwhile, so it waits as long as it did while nothing was asked for
+/// ahead (commit `43860db2a`). With its names looked up it waits as it did.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_nothing_asked_ahead_of_what_a_rule_concludes() -> Result<()> {
     let _alone = simulation::counting().await;
     let mut wrong = Vec::new();
     for (text, waits) in [
-        ("(select (g:17 :g/anc* ?a))", [[68, 69], [67, 68]]),
-        ("(select (?t :g/size ?a))", [[5, 6], [4, 5]]),
+        ("(select (g:17 :g/anc* ?a))", [[68, 69], [67, 69]]),
+        ("(select (?t :g/size ?a))", [[5, 6], [4, 6]]),
     ] {
         for ahead in [false, true] {
             let [told, looked_up] = waits[usize::from(ahead)];
@@ -649,26 +674,77 @@ async fn it_pulls_a_space_in_one_trip_however_many_claims_it_stores() -> Result<
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
     let _alone = simulation::counting().await;
-    assert_eq!(dearer(Before::Names).await?, []);
+    assert_eq!(dearer(Before::Names, documents()).await?, []);
+    Ok(())
+}
+
+/// The claims of a relation a document names in the primitive form are
+/// looked up beside what its evaluation reads first, so it waits no longer
+/// than it did when nothing was looked up for it (#1296): on a replica that
+/// holds nothing, and on one that read other claims.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for before in [Before::Nothing, Before::Names, Before::Again] {
+        assert_eq!(dearer(before, primitives()).await?, []);
+    }
+    Ok(())
+}
+
+/// What a replica that holds nothing pays to look up the claims of a relation
+/// it reads or writes in the primitive form, on demand and with reads ahead:
+/// the claims are asked for beside another read and never after one, so what
+/// is paid is requests and no round trip. Over one layer it is one request.
+/// Over three it is three, as what the document reads by the relation is then
+/// asked for in every layer at once.
+#[tokio::test(start_paused = true)]
+async fn it_pays_requests_and_no_round_trip_for_the_claims_of_a_relation() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let documents = primitives();
+    let mut paid = Vec::new();
+    for (layers, ahead) in OVER {
+        for of in ["one relation read", "one relation written"] {
+            let (_, text) = (documents.iter().find(|(name, _)| *name == of)).expect("a document");
+            let Cost { trips, requests } = cost(text, Names::Stored, layers, ahead).await?;
+            paid.push((layers, ahead, of, trips, requests));
+        }
+    }
+    // Told the claims, the first takes 3 round trips and 3 requests over one
+    // layer, 6 and 9 over three. The second takes 6 and 6, and 9 and 12: it
+    // waits less here, as what it reads is asked for with the claims.
+    assert_eq!(
+        paid,
+        [
+            (1, false, "one relation read", 3, 4),
+            (1, false, "one relation written", 4, 7),
+            (1, true, "one relation read", 3, 4),
+            (1, true, "one relation written", 4, 7),
+            (3, false, "one relation read", 6, 12),
+            (3, false, "one relation written", 7, 15),
+        ]
+    );
     Ok(())
 }
 
 /// The documents that wait longer with their names looked up than told, after
 /// what `before` says: over how many layers, which, and how much longer.
-async fn dearer(before: Before) -> Result<Vec<(usize, &'static str, u128)>> {
+async fn dearer(
+    before: Before,
+    documents: Vec<(&'static str, String)>,
+) -> Result<Vec<(usize, &'static str, u128)>> {
     let mut dearer = Vec::new();
     for (layers, ahead) in OVER {
-        for (name, text) in documents() {
-            let told = cost_after(before, &text, Names::Told, layers, ahead).await?;
-            let stored = cost_after(before, &text, Names::Stored, layers, ahead).await?;
+        for (name, text) in &documents {
+            let told = cost_after(before, text, Names::Told, layers, ahead).await?;
+            let stored = cost_after(before, text, Names::Stored, layers, ahead).await?;
             // Seen with `--nocapture`.
             println!(
                 "{before:?}, {layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}"
             );
             if stored.trips > told.trips
-                && !dearer.contains(&(layers, name, stored.trips - told.trips))
+                && !dearer.contains(&(layers, *name, stored.trips - told.trips))
             {
-                dearer.push((layers, name, stored.trips - told.trips));
+                dearer.push((layers, *name, stored.trips - told.trips));
             }
         }
     }

@@ -1190,8 +1190,9 @@ async fn it_refuses_a_member_a_stored_view_does_not_show() -> Result<()> {
     Ok(())
 }
 
-/// A view's relation has no place for a fact, for a program that knows the
-/// view by its stored claim as for the one that wrote it.
+/// A view's relation has no place for a fact, by its name or in the primitive
+/// form, for a program that knows the view by its stored claim as for the one
+/// that wrote it.
 #[dialog_common::test]
 async fn it_refuses_a_fact_of_a_stored_views_relation() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
@@ -1201,8 +1202,11 @@ async fn it_refuses_a_fact_of_a_stored_views_relation() -> Result<()> {
     author.write(TITLED).await?;
     author.write(PAGE).await?;
     let reader = Asking::new(&branch, &env)?;
-    for program in [&author, &reader] {
-        let text = r#"(assert (i:2 :item/page {:html "Eggs"}))"#;
+    let named = r#"(assert (i:2 :item/page {:html "Eggs"}))"#;
+    let primitive = "(assert (:memory claim-one {:the :concept.item/page :of i:2 \
+                     :is {:html \"Eggs\"}}))";
+    let programs = [&author, &reader].into_iter();
+    for (program, text) in programs.flat_map(|program| [(program, named), (program, primitive)]) {
         let checked = check_on(&program.analyzer, &branch, text, &env).await?;
         let refused: Vec<_> = checked
             .refusals()
