@@ -19,17 +19,17 @@ use session::Notebook;
 mod spellings;
 use spellings::orders;
 
-const CLAIMS: &str = "(claim :s/case :the xyz.s/case :as {:rank natural :state [:a :b]})
-    (claim :s/wide :the xyz.s/case :as {:rank natural :state any})
-    (claim :s/less :the xyz.s/less :as {:rank natural :state [:a]})
-    (claim :s/more :the xyz.s/more :as {:rank natural :state [:a :b :c]})
-    (claim :s/any :the xyz.s/any :as {:rank natural :state any})
-    (claim :s/text :the xyz.s/text :as {:rank text :state [:a :b]})
-    (claim :s/pick :the xyz.s/pick :as {:rank natural :state [:a :b]})
-    (claim :s/keyed :the xyz.s.keyed :as {text [:a :b]})
-    (claim :s/set :the xyz.s/set :as [:a :b])
-    (claim :s/one :the xyz.s/one :as [:a :b])
-    (claim :s/open :the xyz.s/open :as {:rank natural :state entity})";
+const CLAIMS: &str = "(concept :s/case :the xyz.s/case :as {:rank natural :state [:a :b]})
+    (concept :s/wide :the xyz.s/case :as {:rank natural :state any})
+    (concept :s/less :the xyz.s/less :as {:rank natural :state [:a]})
+    (concept :s/more :the xyz.s/more :as {:rank natural :state [:a :b :c]})
+    (concept :s/any :the xyz.s/any :as {:rank natural :state any})
+    (concept :s/text :the xyz.s/text :as {:rank text :state [:a :b]})
+    (concept :s/pick :the xyz.s/pick :as {:rank natural :state [:a :b]})
+    (concept :s/keyed :the xyz.s.keyed :as {text [:a :b]})
+    (concept :s/set :the xyz.s/set :as [:a :b])
+    (concept :s/one :the xyz.s/one :as [:a :b])
+    (concept :s/open :the xyz.s/open :as {:rank natural :state entity})";
 
 const FACTS: &str =
     "(assert (s:1 :s/case* {:rank 2 :state :b})) (assert (s:1 :s/case* {:rank 1 :state :a}))
@@ -78,8 +78,9 @@ async fn it_takes_a_listed_field_from_one_that_lists_the_same() -> Result<()> {
             &["(s:1 :s/pick {:rank 4 :state :a})"],
         ),
     ] {
-        let rule =
-            format!("(assert (?s :s/pick {head}) (?s {relation} {{:rank ?r :state {state}}}))");
+        let rule = format!(
+            "(rule (deduce (?s :s/pick {head})) (?s {relation} {{:rank ?r :state {state}}}))"
+        );
         for order in orders(&[FACTS, &rule]) {
             let mut notebook = Notebook::open().await?;
             notebook.submit(CLAIMS).await?;
@@ -109,7 +110,8 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
         ),
     ] {
         for state in ["?c", "([:a :b] ?c)"] {
-            let rule = format!("(assert (?s {head}) (?s :s/case* {{:rank ?r :state {state}}}))");
+            let rule =
+                format!("(rule (deduce (?s {head})) (?s :s/case* {{:rank ?r :state {state}}}))");
             let mut notebook = Notebook::open().await?;
             notebook.submit(CLAIMS).await?;
             notebook.submit(FACTS).await?;
@@ -125,7 +127,8 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
     for head in ["{:rank (min ?r) :state ?c}", "{:rank (max ?r) :state ?c}"] {
-        let rule = format!("(assert (?s :s/pick {head}) (?s :s/more* {{:rank ?r :state ?c}}))");
+        let rule =
+            format!("(rule (deduce (?s :s/pick {head})) (?s :s/more* {{:rank ?r :state ?c}}))");
         let said = refused(&rule)?;
         let [Error::Unlisted(unlisted)] = said.as_slice() else {
             panic!("{rule}: {said:#?}");
@@ -137,7 +140,8 @@ fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
             unlisted.write, "(?s :s/pick {:rank ?r :state ?c})",
             "{rule}"
         );
-        let rule = format!("(assert (?s :s/pick {head}) (?s :s/text* {{:rank ?r :state ?c}}))");
+        let rule =
+            format!("(rule (deduce (?s :s/pick {head})) (?s :s/text* {{:rank ?r :state ?c}}))");
         let said = refused(&rule)?;
         let [Error::Mistyped(mistyped)] = said.as_slice() else {
             panic!("{rule}: {said:#?}");
@@ -160,7 +164,7 @@ fn it_refuses_an_entity_as_a_head_that_elects_nothing_does() -> Result<()> {
         ("(?s :s/one (min ?c :by ?r))", ":s/open*"),
         ("(?s :s/one (max ?c :by ?r))", ":s/open*"),
     ] {
-        let rule = format!("(assert {head} (?s {open} {{:rank ?r :state ?c}}))");
+        let rule = format!("(rule (deduce {head}) (?s {open} {{:rank ?r :state ?c}}))");
         let said = refused(&rule)?;
         let [Error::Unlisted(unlisted)] = said.as_slice() else {
             panic!("{rule}: {said:#?}");
@@ -168,7 +172,7 @@ fn it_refuses_an_entity_as_a_head_that_elects_nothing_does() -> Result<()> {
         assert_eq!(unlisted.variable, "?c", "{rule}");
         assert_eq!(unlisted.bound, "entity", "{rule}");
         assert_eq!(unlisted.listing, "[:a :b]", "{rule}");
-        let rule = format!("(assert {head} (?s {open} {{:rank ?r :state ([:a :b] ?c)}}))");
+        let rule = format!("(rule (deduce {head}) (?s {open} {{:rank ?r :state ([:a :b] ?c)}}))");
         assert_eq!(refused(&rule)?, [], "{rule}");
     }
     Ok(())
@@ -181,8 +185,9 @@ fn it_refuses_an_entity_as_a_head_that_elects_nothing_does() -> Result<()> {
 async fn it_elects_among_the_listed_cases_of_any() -> Result<()> {
     for head in ["{:rank (min ?r) :state ?c}", "{:rank (max ?r) :state ?c}"] {
         for state in ["?c", "([:a :b] ?c)"] {
-            let rule =
-                format!("(assert (?s :s/pick {head}) (?s :s/any* {{:rank ?r :state {state}}}))");
+            let rule = format!(
+                "(rule (deduce (?s :s/pick {head})) (?s :s/any* {{:rank ?r :state {state}}}))"
+            );
             let mut notebook = Notebook::open().await?;
             notebook.submit(CLAIMS).await?;
             notebook.submitted(&rule).await?;
@@ -210,7 +215,8 @@ async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
         ("{:rank (min ?r) :state ?c}", "{:rank 1 :state :a}"),
         ("{:rank (max ?r) :state ?c}", "{:rank 2 :state :b}"),
     ] {
-        let rule = format!("(assert (?s :s/pick {head}) (?s :s/case* {{:rank ?r :state ?c}}))");
+        let rule =
+            format!("(rule (deduce (?s :s/pick {head})) (?s :s/case* {{:rank ?r :state ?c}}))");
         for first in [true, false] {
             let (mut here, mut peer) = Notebook::open_two().await?;
             here.submit(CLAIMS).await?;
@@ -256,7 +262,7 @@ async fn it_answers_live_as_it_does_anew() -> Result<()> {
         notebook.submit(CLAIMS).await?;
         notebook
             .submitted(&format!(
-                "(assert (?s :s/pick {{:rank ({word} ?r) :state ?c}}) (?s :s/case* {{:rank ?r :state ?c}}))"
+                "(rule (deduce (?s :s/pick {{:rank ({word} ?r) :state ?c}})) (?s :s/case* {{:rank ?r :state ?c}}))"
             ))
             .await?;
         let live = Live::new(notebook.branch.clone());

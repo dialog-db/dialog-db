@@ -17,8 +17,8 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim :t/form :the xyz.t/form :as any) (claim :t/who :the xyz.t/who :as any) \
-     (claim :t/word :the xyz.t/word :as any) (claim :t/rest :the xyz.t/rest :as any)";
+const CLAIMS: &str = "(concept :t/form :the xyz.t/form :as any) (concept :t/who :the xyz.t/who :as any) \
+     (concept :t/word :the xyz.t/word :as any) (concept :t/rest :the xyz.t/rest :as any)";
 
 async fn open(documents: &[&str]) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
@@ -180,9 +180,9 @@ async fn it_takes_a_form_apart() -> Result<()> {
     let mut notebook = open(&[
         r#"(assert (x:1 :t/form `(app/greet person:ada "Hello" [1 2])))"#,
         "(assert (x:2 :t/form `(app/leave person:bob)))",
-        "(assert (?x :t/who ?who) (?x :t/form `(app/greet ?who ... _)))",
-        "(assert (?x :t/word ?word) (?x :t/form `(?word ... _)))",
-        "(assert (?x :t/rest ?rest) (?x :t/form `(_ ... ?rest)))",
+        "(rule (deduce (?x :t/who ?who)) (?x :t/form `(app/greet ?who ... _)))",
+        "(rule (deduce (?x :t/word ?word)) (?x :t/form `(?word ... _)))",
+        "(rule (deduce (?x :t/rest ?rest)) (?x :t/form `(_ ... ?rest)))",
     ])
     .await?;
     for (select, found) in [
@@ -215,15 +215,15 @@ async fn it_fills_in_the_variables_of_a_form() -> Result<()> {
     let greeting = r#"(person:ada :t/form '(app/greet person:ada [1 "Ada"] {:name "Ada"}))"#;
     let form = "`(app/greet ?p [1 ?name] {:name ?name})";
     for document in [
-        format!("(assert (?p :t/form {form}) (?p :t/name ?name))"),
+        format!("(rule (deduce (?p :t/form {form})) (?p :t/name ?name))"),
         format!("(deduce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
-        format!("(effect (?p :t/name ?name) (assert (?p :t/form {form})))"),
+        format!("(rule (?p :t/name ?name) (assert (?p :t/form {form})))"),
         format!("(induce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
-        format!("(assert (?p :t/form ?form) (?p :t/name ?name) (?form = {form}))"),
-        format!("(assert (?p :t/form ?form) (?p :t/name ?name) ({form} = ?form))"),
+        format!("(rule (deduce (?p :t/form ?form)) (?p :t/name ?name) (?form = {form}))"),
+        format!("(rule (deduce (?p :t/form ?form)) (?p :t/name ?name) ({form} = ?form))"),
     ] {
         let mut notebook = open(&[
-            "(claim :t/name :the xyz.t/name :as text)",
+            "(concept :t/name :the xyz.t/name :as text)",
             &document,
             r#"(assert (person:ada :t/name "Ada"))"#,
         ])
@@ -241,9 +241,9 @@ async fn it_fills_in_the_variables_of_a_form() -> Result<()> {
 #[dialog_common::test]
 async fn it_fills_in_nothing_after_a_quote() -> Result<()> {
     let mut notebook = open(&[
-        "(claim :t/name :the xyz.t/name :as text)",
-        "(assert (?p :t/form '(app/greet ?p ?name _)) (?p :t/name ?name))",
-        "(assert (?p :t/rest `(app/then ?name '(app/greet ?p ?name))) (?p :t/name ?name))",
+        "(concept :t/name :the xyz.t/name :as text)",
+        "(rule (deduce (?p :t/form '(app/greet ?p ?name _))) (?p :t/name ?name))",
+        "(rule (deduce (?p :t/rest `(app/then ?name '(app/greet ?p ?name)))) (?p :t/name ?name))",
         r#"(assert (person:ada :t/name "Ada"))"#,
     ])
     .await?;
@@ -263,7 +263,7 @@ async fn it_fills_in_nothing_after_a_quote() -> Result<()> {
     // A name only a quote says is bound by nothing.
     let error = refusal(
         &mut notebook,
-        "(assert (?p :t/who ?who) (?p :t/form '(app/greet ?who)))",
+        "(rule (deduce (?p :t/who ?who)) (?p :t/form '(app/greet ?who)))",
     )
     .await?;
     assert!(matches!(&error, Error::Shape(_)), "{error:?}");
@@ -331,8 +331,8 @@ async fn it_refuses_a_form_that_is_no_value() -> Result<()> {
     for document in [
         "(assert (x:1 :t/form `(f ?who)))",
         "(assert (x:1 :t/form `(f _)))",
-        "(assert (?x :t/form `(f ?who)) (?x :t/word _))",
-        "(assert (?x :t/form `(f _)) (?x :t/word _))",
+        "(rule (deduce (?x :t/form `(f ?who))) (?x :t/word _))",
+        "(rule (deduce (?x :t/form `(f _))) (?x :t/word _))",
     ] {
         let bracketed = document
             .replace("`(f ?who)", "[1 ?who]")
@@ -398,10 +398,10 @@ async fn it_reads_a_list_no_form_is() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_the_example_of_the_guide() -> Result<()> {
     let mut notebook = open(&[
-        "(claim :shop/request :the demo.shop/request :as any)",
+        "(concept :shop/request :the demo.shop/request :as any)",
         "(assert (note:1 :shop/request `(shop/buy item:2 2)))",
-        "(claim :shop/wanted :the demo.shop/wanted :as entity)",
-        "(assert (?note :shop/wanted ?item) (?note :shop/request `(shop/buy ?item ... _)))",
+        "(concept :shop/wanted :the demo.shop/wanted :as entity)",
+        "(rule (deduce (?note :shop/wanted ?item)) (?note :shop/request `(shop/buy ?item ... _)))",
     ])
     .await?;
     let rows = answers(&mut notebook, "(select (?n :shop/wanted _))").await?;
@@ -417,14 +417,14 @@ async fn it_takes_the_example_of_the_guide() -> Result<()> {
 #[dialog_common::test]
 async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
     const CLAIMED: &str =
-        "(claim :t/tag :the xyz.t/tag :as text) (claim :t/size :the xyz.t/size :as natural)";
+        "(concept :t/tag :the xyz.t/tag :as text) (concept :t/size :the xyz.t/size :as natural)";
     let mut notebook = open(&[CLAIMED]).await?;
     for document in [
-        "(assert (?x :t/form `(f ?tag)) (?x :t/tag* ?tag))",
-        "(assert (?x :t/form ?form) (?x :t/tag* ?tag) (?form = `(f ?tag)))",
-        "(assert (?x :t/form ?form) (?x :t/who ?who) (?form = `(f ?form)))",
-        "(assert (?x :t/size ?n) (?x :t/who ?who) (?form = `(f ?who)) ({:augend ?form :addend 1} math-sum ?n))",
-        "(assert (?x :t/word ?form) (?x :t/who ?who) (?form = `(f ?who)) (?form = 5))",
+        "(rule (deduce (?x :t/form `(f ?tag))) (?x :t/tag* ?tag))",
+        "(rule (deduce (?x :t/form ?form)) (?x :t/tag* ?tag) (?form = `(f ?tag)))",
+        "(rule (deduce (?x :t/form ?form)) (?x :t/who ?who) (?form = `(f ?form)))",
+        "(rule (deduce (?x :t/size ?n)) (?x :t/who ?who) (?form = `(f ?who)) ({:augend ?form :addend 1} math-sum ?n))",
+        "(rule (deduce (?x :t/word ?form)) (?x :t/who ?who) (?form = `(f ?who)) (?form = 5))",
     ] {
         let error = refusal(&mut notebook, document).await?;
         assert!(
@@ -434,8 +434,8 @@ async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
     }
     let mut notebook = open(&[
         CLAIMED,
-        "(claim :t/named :the xyz.t/named :as text)",
-        "(assert (?x :t/named ?name) (?x :t/form `(f [_ ?name] {:a _})))",
+        "(concept :t/named :the xyz.t/named :as text)",
+        "(rule (deduce (?x :t/named ?name)) (?x :t/form `(f [_ ?name] {:a _})))",
         r#"(assert (x:1 :t/form `(f [1 "one"] {:a 1})))"#,
         "(assert (x:2 :t/form `(f [2 2] {:a 1})))",
     ])
@@ -451,10 +451,10 @@ async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_quote_beside_a_fold_and_in_what_a_macro_makes() -> Result<()> {
     let mut notebook = open(&[
-        "(claim :t/tag :the xyz.t/tag :as text)",
-        "(assert (?x :t/rest {:n (count ?tag) :as '(f ?tag)}) (?x :t/word _) (?x :t/tag* ?tag))",
+        "(concept :t/tag :the xyz.t/tag :as text)",
+        "(rule (deduce (?x :t/rest {:n (count ?tag) :as '(f ?tag)})) (?x :t/word _) (?x :t/tag* ?tag))",
         r#"(assert (x:1 :t/word 1)) (assert (x:1 :t/tag* "a")) (assert (x:1 :t/tag* "b"))"#,
-        "(assert (?form :syntax-expansion* `(assert (?note :t/form '(todo ?x))))
+        "(rule (deduce (?form :syntax-expansion* `(assert (?note :t/form '(todo ?x)))))
            (?form :syntax-form `(app/keep ?note ?x)))",
         "(app/keep note:1 3)",
     ])
@@ -481,7 +481,7 @@ async fn it_says_one_value_beside_a_variable_and_beside_a_constant() -> Result<(
         let mut notebook = open(&[
             "(assert (x:1 :t/who 7))",
             &format!("(assert (x:2 :t/form `(f {{:a {held} :b 7}})))"),
-            &format!("(assert (?x :t/word `(f {{:a {held} :b ?who}})) (?x :t/who ?who))"),
+            &format!("(rule (deduce (?x :t/word `(f {{:a {held} :b ?who}}))) (?x :t/who ?who))"),
         ])
         .await?;
         let said = format!("'(f {{:a {held} :b 7}})");
@@ -501,9 +501,9 @@ async fn it_says_one_value_beside_a_variable_and_beside_a_constant() -> Result<(
 #[dialog_common::test]
 async fn it_takes_a_quoted_struct_through_a_macro() -> Result<()> {
     let mut notebook = open(&[
-        "(assert (?form :syntax-expansion* `(assert (?note :t/form ?x)))
+        "(rule (deduce (?form :syntax-expansion* `(assert (?note :t/form ?x))))
            (?form :syntax-form `(app/raw ?note ?x)))",
-        "(assert (?form :syntax-expansion* `(assert (?note :t/form '{:a ?x})))
+        "(rule (deduce (?form :syntax-expansion* `(assert (?note :t/form '{:a ?x}))))
            (?form :syntax-form `(app/made ?note ?x)))",
         "(app/raw n:1 '{:a 1})",
         "(app/raw n:2 `{:a 1})",
@@ -535,10 +535,10 @@ async fn it_reads_a_form_beside_a_fold() -> Result<()> {
         ("'?q", "(f ?q)"),
     ] {
         let mut notebook = open(&[
-            "(claim :t/tag :the xyz.t/tag :as text)",
+            "(concept :t/tag :the xyz.t/tag :as text)",
             r#"(assert (x:1 :t/tag* "a")) (assert (x:1 :t/tag* "b"))"#,
             &format!("(assert (x:1 :t/word {bound}))"),
-            "(assert (?x :t/form {:n (count ?tag) :f `(f ?w)}) (?x :t/tag* ?tag) (?x :t/word ?w))",
+            "(rule (deduce (?x :t/form {:n (count ?tag) :f `(f ?w)})) (?x :t/tag* ?tag) (?x :t/word ?w))",
         ])
         .await?;
         let row = format!("(x:1 :t/form {{:n 2 :f '{said}}})");
@@ -576,9 +576,9 @@ async fn it_reads_a_form_beside_a_fold() -> Result<()> {
 async fn it_expands_a_struct_with_a_key_of_several_parts() -> Result<()> {
     let mut notebook = open(&[
         "(assert (z:1 :t/who 7))",
-        "(assert (?form :syntax-expansion* `(assert (z:1 :t/word ?v)))
+        "(rule (deduce (?form :syntax-expansion* `(assert (z:1 :t/word ?v))))
            (?form :syntax-form `(app/one {?k ?v})))",
-        "(assert (?form :syntax-expansion* `(assert (?e :t/rest ?v) (?e :t/who _)))
+        "(rule (deduce (?form :syntax-expansion* `(rule (deduce (?e :t/rest ?v)) (?e :t/who _))))
            (?form :syntax-form `(app/two {?k ?v})))",
         "(app/one {(f 1) 5})",
         "(app/two {(f 1) 5})",
@@ -595,9 +595,9 @@ async fn it_expands_a_struct_with_a_key_of_several_parts() -> Result<()> {
 #[dialog_common::test]
 async fn it_shows_a_form_in_a_page() -> Result<()> {
     let mut notebook = open(&[
-        "(claim :t/page :the xyz.t/page :as {:html any})",
+        "(concept :t/page :the xyz.t/page :as {:html any})",
         "(assert (z:1 :t/form '(g ?q 1)))",
-        "(assert (?x :t/page {:html [:p ?f]}) (?x :t/form ?f))",
+        "(rule (deduce (?x :t/page {:html [:p ?f]})) (?x :t/form ?f))",
     ])
     .await?;
     let mut page = notebook
@@ -636,7 +636,7 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
     let (mut here, mut peer) = Notebook::open_two().await?;
     here.submit(CLAIMS).await?;
     peer.submit(CLAIMS).await?;
-    here.submit("(assert (?x :t/word ?who) (?x :t/form `(greet ?who)))")
+    here.submit("(rule (deduce (?x :t/word ?who)) (?x :t/form `(greet ?who)))")
         .await?;
     peer.submit("(assert (x:1 :t/form `(greet 1)))").await?;
     put(&mut peer, "x:2", kept_before()?).await?;
