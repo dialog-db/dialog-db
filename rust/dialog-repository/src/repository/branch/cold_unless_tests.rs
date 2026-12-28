@@ -105,7 +105,7 @@ async fn trips(
                     facts.push(fact("doc/note", &of, note)?);
                 }
             }
-            if seen != Seen::Layer && at / step % 2 == 0 {
+            if seen != Seen::Layer && (at / step).is_multiple_of(2) {
                 facts.push(fact("log/seen", &of, Value::String("kind".into()))?);
             }
         }
@@ -123,7 +123,7 @@ async fn trips(
             upstream.refresh(operator).await?;
             let stack = upstream.stack().perform(operator).await?;
             let mut transaction = stack.transaction();
-            for at in (0..DOCUMENTS).filter(|at| at / step % 2 == 0) {
+            for at in (0..DOCUMENTS).filter(|at| (at / step).is_multiple_of(2)) {
                 let of: Entity = document(at).parse()?;
                 let seen = the!("log/seen").of(of).is("kind".to_string());
                 transaction = transaction.assert(seen.at(layer.clone()));
