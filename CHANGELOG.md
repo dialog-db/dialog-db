@@ -3983,7 +3983,7 @@ finish reading.
 
 ### A value that no remote holds costs itself and not the pull
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2021](https://github.com/dialog-db/dialog-db/issues/2021).
+[#2205](https://github.com/dialog-db/dialog-db/pull/2205), for [#2021](https://github.com/dialog-db/dialog-db/issues/2021).
 
 A peer can publish a head with a fact whose value, or whose blob, is at no
 remote. A pull that brings content local (`Download::Operational`,
