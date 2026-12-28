@@ -14,7 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### Breaking: a read under `unless` is of the type its variable has outside
 
 Pull request pending, for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
@@ -54,7 +53,7 @@ of one row.
 - Nothing stored or synced changes. A rule that is stored answers by this from
   the upgrade on, and an older release goes on answering it as before, so two
   replicas on different releases may differ in what such an `unless` leaves out.
-=======
+
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
@@ -106,7 +105,6 @@ declares nor what it is for. An `assert` stored a fact in one place and held it 
 while in another, and the two kinds of rule had two words that said nothing of what
 they share. Now `assert` always stores, and what a rule concludes says which kind it
 is.
->>>>>>> 531668ffa
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
