@@ -724,6 +724,11 @@ fn named(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
     found
 }
 
+/// The relations `form` names in the primitive form, as [`named`] says them.
+pub(crate) fn relations(form: &Syntax) -> BTreeSet<String> {
+    named(std::slice::from_ref(form)).into_keys().collect()
+}
+
 /// The relation `fact` names where it is a fact in the primitive form, and the
 /// domain of the collection it may be an entry of: what a claim of it is
 /// stored under. None of what Dialog keeps for itself, which no claim types.

@@ -26,7 +26,7 @@ use futures_util::future::{Either, poll_immediate, select};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::Cell;
+use super::{Cache, Cell};
 use crate::{PublishError, RetractError};
 
 /// An env that holds back the answer of each request of a cell, once the
@@ -249,6 +249,41 @@ async fn it_takes_answers_after_a_request_is_dropped() -> Result<()> {
     cell.publish(2).perform(&env.inner).await?;
     cell.publish(3).perform(&env.inner).await?;
     assert_eq!(cell.content(), Some(3));
+    Ok(())
+}
+
+/// Two handles of one cell tell a third place what they are answered. It
+/// holds what the store does, whichever answer comes last, while each
+/// handle holds what it was answered itself.
+#[dialog_common::test]
+async fn it_tells_the_newest_of_what_two_handles_are_answered() -> Result<()> {
+    let env = Late::of(Volatile::new(), "late");
+    let told = Arc::new(Cache::<u64>::default());
+    let (one, two) = (cell().telling(&told), cell().telling(&told));
+    let mut empty: Running<_> = Box::pin(two.resolve().perform(&env));
+    made(&mut empty).await;
+    let mut write: Running<_> = Box::pin(one.publish(1).perform(&env));
+    made(&mut write).await;
+    env.answer(1);
+    write.await?;
+    env.answer(0);
+    empty.await?;
+    assert_eq!((one.content(), two.content()), (Some(1), None));
+    assert_eq!(told.content(), Some(1), "what the write put there stands");
+
+    // A write the store refuses tells nothing, and a handle that is gone
+    // leaves what it told.
+    let refused = two.publish(2).perform(&env.inner).await;
+    assert!(
+        matches!(refused, Err(PublishError::VersionMismatch { .. })),
+        "{refused:?}"
+    );
+    one.publish(3).perform(&env.inner).await?;
+    drop(one);
+    assert_eq!(told.content(), Some(3));
+    two.resolve().perform(&env.inner).await?;
+    two.retract().perform(&env.inner).await?;
+    assert_eq!(told.content(), None);
     Ok(())
 }
 

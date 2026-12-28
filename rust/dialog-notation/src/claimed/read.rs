@@ -38,10 +38,7 @@ pub(crate) fn read_of(relation: &str, this: &Entity, value: &Value) -> Result<Cl
     if claim.the != relation {
         return Err(Aside::Elsewhere);
     }
-    Ok(Claim {
-        name: relation.to_string(),
-        ..claim
-    })
+    Ok(claim.called(relation.to_string()))
 }
 
 /// The form of the claim `value` is, by the short name `name`: `None`
