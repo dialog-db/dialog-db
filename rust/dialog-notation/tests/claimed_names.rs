@@ -396,7 +396,8 @@ on_both!(
 async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let ours = "(concept :m/in :the app.m/in :as any) (concept :m/note :the app.m/note :as any)
         (concept :m/size :the app.m/size :as integer)";
-    let effect = "(rule (?t :m/in (text ?x)) (assert (?t :m/note (text ?x))))";
+    let effect = "(rule (?t :m/in (text ?x)) \
+        (assert (?t :m/note (text ?x))) (retract (?t :m/in (text ?x))))";
     desk.submit(&format!("{ours} {effect}")).await?;
     desk.submit("(assert (m:1 :m/in \"a\")) (assert (m:1 :m/size 3))")
         .await?;
@@ -1052,6 +1053,163 @@ on_both!(
     it_stores_a_claim_under_its_relation_too_on_a_filesystem_branch
 );
 
+/// A fact in the primitive form is held to what the database claims of its
+/// relation, whatever the document says beside it and whatever the session
+/// read before (#1296): each document has one verdict in a session that has
+/// just opened and in one told every claim.
+async fn holds_a_primitive_write<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const TEXT: &str = "(concept :c/t :the xyz.c/t :as text)";
+    const ANY: &str = "(concept :c/raw :the xyz.c/t :as any)";
+    const OTHER: &str = "(concept :c/s :the xyz.c/s :as text)
+         (concept :c/a :the xyz.c/a :as any)
+         (concept :c/k :the xyz.c.k :as {text natural})";
+    let write = |the: &str, is: &str| {
+        format!("(assert (:memory claim-one {{:the {the} :of c:1 :is {is}}}))")
+    };
+    let copy = |the: &str| {
+        format!(
+            "(induce {{:when #{{(:memory claim-one {{:the {the} :of ?e :is ?x}})}}
+                       :assert #{{(?e :c/t ?x)}}}})"
+        )
+    };
+    let seven = write(":xyz.c/t", "7");
+    let read = "(select (?e :c/t ?x))";
+    let entry = r#"{:domain :xyz.c.k :name "a"}"#;
+    let mut told = Analyzer::new()?;
+    let verdicts = async |told: &Analyzer, text: &str| -> Result<bool> {
+        let new = desk.check(text).await?;
+        let told = check_on(told, desk.branch, text, desk.operator).await?;
+        let of = |checked: &Checked| -> Vec<String> {
+            let refusals = checked.refusals().filter_map(|said| said.refusal.as_ref());
+            refusals
+                .map(|refusal| format!("{:?}", std::mem::discriminant(refusal)))
+                .collect()
+        };
+        assert_eq!(of(&new), of(&told), "{text}");
+        assert_eq!(rules(&new), rules(&told), "{text}");
+        Ok(new.refusals().next().is_none())
+    };
+
+    desk.submit_with(&mut told, &format!("{TEXT} {OTHER}"))
+        .await?;
+    let stands = desk.branch.revision();
+    for (text, taken) in [
+        (seven.clone(), false),
+        (format!("{seven} {read}"), false),
+        (write(":xyz.c/t", r#""seven""#), true),
+        (write(":xyz.c.k/a", r#""x""#), false),
+        (write(entry, r#""x""#), false),
+        (write(":xyz.c.k/a", "7"), true),
+        (write(entry, "7"), true),
+        // A text is read as one, and any value is not.
+        (copy(":xyz.c/s"), true),
+        (copy(":xyz.c/a"), false),
+        // No claim is of it.
+        (write(":xyz.c/none", "7"), true),
+        // What is stored against its claim is taken back.
+        (seven.replace("assert", "retract"), true),
+    ] {
+        assert_eq!(verdicts(&told, &text).await?, taken, "{text}");
+    }
+    let refused = desk.refused(&seven).await?;
+    assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+    let checked = desk.check(&seven).await?;
+    assert!(
+        apply(&mut Analyzer::new()?, desk.branch, &checked, desk.operator)
+            .await
+            .is_err()
+    );
+    assert_eq!(desk.branch.revision(), stands);
+    // It gives the document no name.
+    let checked = desk.check(&write(":xyz.c/t", r#""seven""#)).await?;
+    assert_eq!(checked.taken(), []);
+
+    // One of its claims takes it, which the document does not say.
+    desk.submit_with(&mut told, ANY).await?;
+    assert!(verdicts(&told, &format!("{seven} {read}")).await?);
+    assert!(verdicts(&told, &seven).await?);
+    desk.submit(&seven).await?;
+    assert_eq!(
+        desk.submit("(select (?e :c/raw ?x))").await?,
+        ["(c:1 :c/raw 7)"]
+    );
+    desk.submit_with(&mut told, &format!("(uninstall {})", stored(ANY)?.this))
+        .await?;
+    assert!(!verdicts(&told, &seven).await?);
+    Ok(())
+}
+
+on_both!(
+    holds_a_primitive_write,
+    it_holds_a_primitive_write_to_the_claims_of_its_relation_on_a_volatile_branch,
+    it_holds_a_primitive_write_to_the_claims_of_its_relation_on_a_filesystem_branch
+);
+
+/// What a peer stored under a relation is a claim of it whether or not a name
+/// has it too, and holds a primitive write. What is no claim, or claims
+/// another relation, is set aside and said, and holds nothing.
+async fn holds_to_what_a_peer_claims<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let at = |of: &str, is: &Value| -> Result<Meta> {
+        Ok(Meta {
+            the: "dialog.concept/value".parse()?,
+            of: of.parse()?,
+            is: is.clone(),
+        })
+    };
+    let write =
+        |is: &str| format!("(assert (:memory claim-one {{:the :xyz.c/t :of c:1 :is {is}}}))");
+    let named = "(select (?e :c/t ?x))";
+    let claim = stored("(concept :c/t :the xyz.c/t :as text)")?;
+    let elsewhere = stored("(concept :c/n :the xyz.c/n :as natural)")?;
+    let junk = Value::String("no claim".into());
+    let (junk, misplaced) = (at("xyz.c/t:", &junk)?, at("xyz.c/t:", &elsewhere.value)?);
+    desk.arrive(|changes| {
+        junk.assert(changes);
+        misplaced.assert(changes);
+    })
+    .await?;
+    let checked = desk.check(&write("7")).await?;
+    no_refusal(&checked);
+    let mut aside: Vec<_> = checked
+        .set_aside()
+        .iter()
+        .map(|aside| (aside.name.as_str(), aside.why.to_string()))
+        .collect();
+    aside.sort();
+    let mut expected = [Aside::Unread, Aside::Elsewhere].map(|why| ("xyz.c/t", why.to_string()));
+    expected.sort();
+    assert_eq!(aside, expected);
+    let warned = checked.diagnostics().iter();
+    let warned = warned.filter(|said| said.message.contains("set aside"));
+    assert_eq!(warned.filter(|said| said.span.is_some()).count(), 2);
+
+    // Under its relation alone, it is a claim no name means.
+    let under = at("xyz.c/t:", &claim.value)?;
+    desk.arrive(|changes| under.assert(changes)).await?;
+    let refused = desk.refused(&write("7")).await?;
+    assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+    no_refusal(&desk.check(&write(r#""seven""#)).await?);
+    assert!(matches!(desk.refused(named).await?, Error::Undeclared(_)));
+
+    // Under a name alone, it is what the name means where it is used.
+    let (gone, name) = (at("xyz.c/t:", &claim.value)?, at("c/t:", &claim.value)?);
+    desk.arrive(|changes| {
+        gone.retract(changes);
+        name.assert(changes);
+    })
+    .await?;
+    no_refusal(&desk.check(&write("7")).await?);
+    let refused = desk.refused(&format!("{} {named}", write("7"))).await?;
+    assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+    Ok(())
+}
+
+on_both!(
+    holds_to_what_a_peer_claims,
+    it_holds_a_primitive_write_to_what_a_peer_claims_on_a_volatile_branch,
+    it_holds_a_primitive_write_to_what_a_peer_claims_on_a_filesystem_branch
+);
+
 /// A claim is taken back by its entity, with its names. One retracted and
 /// claimed again in one document stands.
 async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
@@ -1210,6 +1368,45 @@ async fn it_resolves_a_name_that_only_an_expansion_says() -> Result<()> {
     desk.submit("(concept :todo/title :the other.todo/title :as text)")
         .await?;
     assert!(matches!(desk.refused(late).await?, Error::Contested(..)));
+    Ok(())
+}
+
+/// What a rule about syntax writes in the primitive form is held to the claims
+/// the document knows of its relation. Where it knows none the relation is
+/// said by name, whatever the database holds: it is not looked up, which would
+/// wait once more.
+#[dialog_common::test]
+async fn it_says_which_relation_an_expansion_writes_unchecked() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    let claim = "(concept :c/t :the xyz.c/t :as text)";
+    let put = "(assert (:memory claim-one {:the :xyz.c/t :of ?t :is ?x}))";
+    desk.submit(&word("app/put", "?t ?x", put)).await?;
+    desk.submit(claim).await?;
+    let unchecked = |checked: &Checked| {
+        let said = checked.diagnostics().iter();
+        said.filter(|said| {
+            said.message
+                .contains("`:xyz.c/t` here in the primitive form")
+        })
+        .count()
+    };
+    let used = desk.check("(app/put c:1 7)").await?;
+    no_refusal(&used);
+    assert_eq!(unchecked(&used), 1, "{:?}", used.diagnostics());
+    let named = "(select (:memory claim-one {:the :xyz.c/t :of c:2 :is ?x}))";
+    for known in [claim, named] {
+        let refused = desk.refused(&format!("{known} (app/put c:1 7)")).await?;
+        assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+        let used = desk
+            .check(&format!("{known} (app/put c:1 \"seven\")"))
+            .await?;
+        no_refusal(&used);
+        assert_eq!(unchecked(&used), 0);
+    }
     Ok(())
 }
 
