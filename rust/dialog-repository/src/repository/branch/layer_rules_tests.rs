@@ -621,3 +621,46 @@ async fn it_keeps_its_rows_while_a_layer_does_not_read_on_the_filesystem() -> Re
     }
     Ok(())
 }
+
+#[dialog_common::test]
+async fn zz_same_name() -> Result<()> {
+    let (env, peer) = &test_session_with_peer().await;
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut rules = Changes::new();
+    rule()?.assert(&mut rules);
+    let mut trees = Vec::new();
+    for changes in [fact("doc/base")?, rules.clone()] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    for layer in [&notes, &other] {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let declared = branch.transaction().assert(declaration);
+        declared.commit().publish().perform(env).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    arrive(&branch, env, moved(&other, None, &trees[0])).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let mut live = stack.subscription(derived(Some(&notes))?);
+    live.poll(env).await?;
+    let mut same = trees[0].clone();
+    same.tree = trees[1].tree.clone();
+    arrive(&branch, env, moved(&other, Some(&trees[0]), &same)).await?;
+    branch.refresh(env).await?;
+    for round in 0..3 {
+        live.poll(env).await?;
+        let polled = live.results().len();
+        let misled = live.check(env).await?;
+        let read = stack.query();
+        let read: Vec<PremiseRow> =
+            read.select(derived(Some(&notes))?).perform(env).try_vec().await?;
+        println!("ZZ round {round}: held {polled}, misled {misled}, read {}", read.len());
+    }
+    Ok(())
+}
