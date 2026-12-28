@@ -560,3 +560,6 @@ fn it_names_every_file() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[path = "zz_ntrip.rs"]
+mod zz_ntrip;
