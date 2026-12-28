@@ -263,8 +263,9 @@ struct Held {
 }
 
 /// What the primary of `store` holds under each of `names` and each of
-/// `relations`, all of them read together. Another layer's claims, a session's among them, are not looked
-/// at: what a document means does not turn on which session reads it.
+/// `relations`, all of them read together. Another layer's claims, a session's
+/// among them, are not looked at: what a document means does not turn on which
+/// session reads it.
 async fn held<S: Read<E>, E: Reader>(
     names: Vec<String>,
     relations: Vec<String>,

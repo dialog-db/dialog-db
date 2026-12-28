@@ -523,6 +523,41 @@ async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
     Ok(())
 }
 
+/// What a replica that holds nothing pays to look up the claims of a relation
+/// it reads or writes in the primitive form, on demand and with reads ahead:
+/// the claims are asked for beside another read and never after one, so what
+/// is paid is requests and no round trip. Over one layer it is one request.
+/// Over three it is three, as what the document reads by the relation is then
+/// asked for in every layer at once.
+#[tokio::test(start_paused = true)]
+async fn it_pays_requests_and_no_round_trip_for_the_claims_of_a_relation() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let documents = primitives();
+    let mut paid = Vec::new();
+    for (layers, ahead) in OVER {
+        for of in ["one relation read", "one relation written"] {
+            let (_, text) = (documents.iter().find(|(name, _)| *name == of)).expect("a document");
+            let Cost { trips, requests } = cost(text, Names::Stored, layers, ahead).await?;
+            paid.push((layers, ahead, of, trips, requests));
+        }
+    }
+    // Told the claims, the first takes 3 round trips and 3 requests over one
+    // layer, 6 and 9 over three. The second takes 6 and 6, and 9 and 12: it
+    // waits less here, as what it reads is asked for with the claims.
+    assert_eq!(
+        paid,
+        [
+            (1, false, "one relation read", 3, 4),
+            (1, false, "one relation written", 4, 7),
+            (1, true, "one relation read", 3, 4),
+            (1, true, "one relation written", 4, 7),
+            (3, false, "one relation read", 6, 12),
+            (3, false, "one relation written", 7, 15),
+        ]
+    );
+    Ok(())
+}
+
 /// The documents that wait longer with their names looked up than told, after
 /// what `before` says: over how many layers, which, and how much longer.
 async fn dearer(
