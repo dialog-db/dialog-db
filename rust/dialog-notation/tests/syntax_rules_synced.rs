@@ -2911,7 +2911,7 @@ async fn it_syncs_an_uninstall_and_keeps_what_another_replica_wrote_again() -> R
                     Did::Installed(_, Some(rule)) => Some(rule.clone()),
                     _ => None,
                 })
-                .last()
+                .next_back()
                 .expect("the document defines one");
             let (bob, his) = origin.replica().await?;
             if again {

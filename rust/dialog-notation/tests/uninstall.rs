@@ -170,7 +170,7 @@ async fn stops_each_kind<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert!(desk.apply("(app/greet item:2)").await.is_err());
 
     for (text, rule, before) in &rules {
-        assert_eq!(desk.install(text).await?, [rule.clone()]);
+        assert_eq!(desk.install(text).await?, std::slice::from_ref(rule));
         assert_eq!(desk.stored(rule).await?, *before);
     }
     assert_eq!(desk.rows(loud).await?.len(), 1);

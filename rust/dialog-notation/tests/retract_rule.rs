@@ -606,6 +606,31 @@ async fn it_retracts_a_rule_stored_in_an_earlier_format_on_a_filesystem_branch()
     retracts_a_rule_stored_in_an_earlier_format(&branch, &operator).await
 }
 
+/// A body that a newer release stored is not this one's to judge: an uninstall
+/// takes what the rule is found by, and leaves the body to be read there.
+#[dialog_common::test]
+async fn it_uninstalls_a_rule_of_a_newer_release_and_leaves_its_body() -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct Newer {
+        format: u64,
+    }
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let newer: Entity = "rule:newer".parse()?;
+    let body = Value::Bytes(serde_ipld_dagcbor::to_vec(&Newer { format: 99 })?);
+    let on = Value::Entity("on:xyz.todo/title".parse()?);
+    let mut changes = Changes::new();
+    for (the, is) in [("dialog.rule/source", body), ("dialog.rule/on", on)] {
+        changes.record(the.parse()?, newer.clone(), is, Cardinality::Many);
+    }
+    dialog_repository::helpers::arrive(&branch, &operator, changes).await?;
+    branch.refresh(&operator).await?;
+    submit(&mut analyzer, &branch, &operator, "(uninstall rule:newer)").await?;
+    out_of_force(&mut analyzer, &branch, &operator, "rule:newer").await
+}
+
 /// Uninstalling an entity no definition is stored under is refused,
 /// `Error::NotInstalled`, naming it, and nothing of its document is
 /// written: an entity of other facts, one nothing is stored under, a

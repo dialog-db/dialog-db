@@ -61,6 +61,7 @@ use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
+use dialog_query::rule::body::{FORMAT, format_of};
 use dialog_query::rule::source::names_attr;
 use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, induces_attr, on_attr, source_attr,
@@ -142,7 +143,11 @@ pub(crate) async fn withdraw_uninstalled_rules(
                     }
                     moved_to(&bytes).as_ref() == Some(entity) && rule.encode() == bytes
                 }
-                Read::Unmapped(_) | Read::Undecodable => false,
+                // One of a newer release is not this one's to judge: it is no
+                // rule here, and no upgrade here installs it.
+                Read::Unmapped(_) | Read::Undecodable => {
+                    format_of(&bytes).is_some_and(|format| format > FORMAT)
+                }
             };
             if !own {
                 withdraw.push(Change::Retract(Value::Bytes(bytes)));
