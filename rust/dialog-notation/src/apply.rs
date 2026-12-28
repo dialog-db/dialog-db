@@ -611,8 +611,21 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         transaction
     };
     let mut left: Vec<Diagnostic> = Vec::new();
+    // One the branch stores is not written again: a text that is applied at
+    // each start says nothing new, and a write would stand after a
+    // retraction this replica has not heard of.
+    let stored = |of: &Entity| standing.definitions.contains_key(of);
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);
+        if let Some((of, Some(why))) = crate::names::definition(step)
+            .and_then(|(of, _)| standing.definitions.get_key_value(&of))
+        {
+            left.push(Diagnostic::warned(
+                None,
+                vec![Segment::Item(*at)],
+                format!("this is stored already, as {of}, and is not in force: {why}"),
+            ));
+        }
         let mut did = Vec::new();
         transaction = match step {
             Step::Write(write) => {
@@ -668,23 +681,35 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
                 did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                match stored(&rule.this()) {
+                    true => transaction,
+                    false => transaction.assert((**rule).clone()),
+                }
             }
             Step::Induce(rule) => {
                 did.push(Did::Installed(Installation::Induction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                match stored(&rule.this()) {
+                    true => transaction,
+                    false => transaction.assert((**rule).clone()),
+                }
             }
             Step::Syntax(rule) => {
                 let entity = rule.entity().clone();
                 did.push(Did::Installed(Installation::Syntax, Some(entity)));
-                transaction.assert((**rule).clone())
+                match stored(rule.entity()) {
+                    true => transaction,
+                    false => transaction.assert((**rule).clone()),
+                }
             }
             Step::Transient(concept) => {
                 did.push(Did::Installed(
                     Installation::Transient,
                     Some(concept.clone()),
                 ));
-                transaction.assert(Transient(concept.clone()))
+                match stored(concept) {
+                    true => transaction,
+                    false => transaction.assert(Transient(concept.clone())),
+                }
             }
             Step::Query(_) | Step::Subscribed(_) => {
                 did.push(Did::Asked);

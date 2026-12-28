@@ -37,13 +37,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Changes, Entity, Relation, Value};
 use dialog_query::Cardinality;
 use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
+use dialog_query::rule::statement::{derives_attr, error_attr, on_attr, on_entity};
+use dialog_repository::Transient;
 use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
 
 use crate::Error;
@@ -358,9 +359,81 @@ pub(crate) const META_DESCRIPTION: &str = "dialog.meta/description";
 pub(crate) struct Standing {
     /// The claims, each by its entity and its short name.
     pub(crate) claims: BTreeSet<(Entity, String)>,
-    /// What is said of a claim beside it: another name, `@name`, and a
-    /// description.
+    /// What is said of a claim or a definition beside it: another name,
+    /// `@name`, and a description.
     pub(crate) said: Vec<crate::Meta>,
+    /// The definitions stored as the document writes them, each by its
+    /// entity, with why it is not in force where it is not.
+    pub(crate) definitions: BTreeMap<Entity, Option<String>>,
+}
+
+/// The facts the definition `step` writes is stored as, and its entity.
+pub(crate) fn definition(step: &Step) -> Option<(Entity, Vec<(Relation, Value)>)> {
+    let mut changes = Changes::new();
+    match step {
+        Step::Deduce(rule) => changes.assert(&**rule),
+        Step::Induce(rule) => changes.assert(&**rule),
+        Step::Syntax(rule) => changes.assert((**rule).clone()),
+        Step::Transient(concept) => changes.assert(Transient(concept.clone())),
+        _ => return None,
+    };
+    let of = changes.iter().next()?.0.clone();
+    let facts = changes.iter();
+    let facts = facts.map(|(_, the, change)| (the.clone(), change.value().clone()));
+    Some((of, facts.collect()))
+}
+
+/// The definitions `checked` writes that the primary of `store` holds, whole
+/// and as they would be written. One the document takes back is written
+/// where it defines it again.
+async fn defined<S: Read<E>, E: Reader>(
+    checked: &Checked,
+    retracted: &BTreeSet<&Entity>,
+    primary: &Entity,
+    store: &S,
+    env: &E,
+) -> BTreeMap<Entity, Option<String>> {
+    // Which effects a revoke takes is known once it is applied.
+    let revokes = (checked.steps().iter()).any(|step| matches!(step, Step::Revoke { .. }));
+    let written: BTreeMap<Entity, Vec<(Relation, Value)>> = (checked.steps().iter())
+        .filter(|step| !(revokes && matches!(step, Step::Induce(_))))
+        .filter_map(definition)
+        .filter(|(of, _)| !retracted.contains(of))
+        .collect();
+    let held = written.into_iter().map(|(of, facts)| async move {
+        let stored = AttributeQueryAll::new(
+            Term::var("the"),
+            Term::from(of.clone()),
+            Term::var("is"),
+            Term::var("cause"),
+        )
+        .with_layer(Term::from(primary.clone()));
+        let failed = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(error_attr())),
+            Term::from(of.clone()),
+            Term::var("is"),
+            Term::var("cause"),
+        );
+        // One held where the read fails is written.
+        let (stored, failed) = join(
+            store.read(stored, &[], env),
+            store.read(failed, &[], env),
+        )
+        .await;
+        let stored = stored.ok()?.rows;
+        let holds = facts.iter().all(|(the, is)| {
+            let the = dialog_query::Relation::from(the.clone());
+            stored.iter().any(|fact| *fact.the() == the && fact.is == *is)
+        });
+        let why = failed.ok().and_then(|failed| {
+            failed.rows.into_iter().find_map(|fact| match fact.is {
+                Value::String(why) => Some(why.to_string()),
+                _ => None,
+            })
+        });
+        holds.then_some((of, why))
+    });
+    join_all(held).await.into_iter().flatten().collect()
 }
 
 /// The claims `checked` makes, and what it says of them, that the primary of
@@ -397,7 +470,8 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     // here. One whose names were looked up asks what is read by the relations
     // they came to, which nothing could ask before: together, so that the
     // lookup is paid for.
-    if claims.is_empty() && checked.taken.is_empty() {
+    let defines = checked.steps().iter().any(defines);
+    if claims.is_empty() && checked.taken.is_empty() && !defines {
         return Standing::default();
     }
     let Some(primary) = primary() else {
@@ -416,12 +490,16 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         let holds = places.await.into_iter().all(|holds| holds == Some(true));
         holds.then(|| (stored.this.clone(), stored.name.clone()))
     }));
+    let definitions: BTreeSet<Entity> = (checked.steps().iter())
+        .filter_map(|step| Some(definition(step)?.0))
+        .collect();
     let said: Vec<&crate::Meta> = checked
         .steps()
         .iter()
         .filter_map(|step| match step {
             Step::Relate(said) => {
-                let of = claimed::of_claim(said)?;
+                let of = claimed::of_claim(said)
+                    .or_else(|| definitions.get(&said.of).cloned())?;
                 (!retracted.contains(&of)).then_some(said)
             }
             _ => None,
@@ -490,38 +568,53 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     // What a commit reads first whatever it writes, asked beside the rest: a
     // document that says nothing new does not wait for it.
     let writes = checked.steps().iter().any(writes);
-    let commit = match writes || !claims.is_empty() {
+    let commit = match writes || defines || !claims.is_empty() {
         true => store.begin_commit(env),
         false => Box::pin(async {}),
     };
-    let answered = pin!(join3(held, said, ahead));
-    let (claims, said) = match select(answered, commit).await {
-        Either::Left(((claims, said, _), commit)) => {
-            let stands =
-                claims.iter().all(Option::is_some) && said.iter().all(Option::is_some) && !writes;
+    let defined = defined(checked, &retracted, primary, store, env);
+    let answered = pin!(join3(join(held, defined), said, ahead));
+    let ((claims, definitions), said) = match select(answered, commit).await {
+        Either::Left(((held, said, _), commit)) => {
+            let stands = held.0.iter().all(Option::is_some)
+                && (checked.steps().iter().filter_map(definition))
+                    .all(|(of, _)| held.1.contains_key(&of))
+                && said.iter().all(Option::is_some)
+                && !writes;
             if !stands {
                 commit.await;
             }
-            (claims, said)
+            (held, said)
         }
         Either::Right(((), answered)) => {
-            let (claims, said, _) = answered.await;
-            (claims, said)
+            let (held, said, _) = answered.await;
+            (held, said)
         }
     };
     Standing {
         claims: claims.into_iter().flatten().collect(),
         said: said.into_iter().flatten().collect(),
+        definitions,
     }
 }
 
-/// Whether `step` writes, whatever is said of a claim aside, which is
-/// written only where it does not stand.
-fn writes(step: &Step) -> bool {
-    !matches!(
+/// Whether `step` writes a definition, which is written only where it is not
+/// stored.
+fn defines(step: &Step) -> bool {
+    matches!(
         step,
-        Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
+        Step::Deduce(_) | Step::Induce(_) | Step::Syntax(_) | Step::Transient(_)
     )
+}
+
+/// Whether `step` writes whatever the store holds: what is said of a claim
+/// and a definition are written only where they do not stand.
+fn writes(step: &Step) -> bool {
+    !defines(step)
+        && !matches!(
+            step,
+            Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
+        )
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each

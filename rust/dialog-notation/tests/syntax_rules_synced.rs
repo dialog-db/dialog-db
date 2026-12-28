@@ -2815,3 +2815,63 @@ async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// An app applies its file each time it starts. The file says nothing new
+/// where the branch holds what it defines: the head stays, and a retraction
+/// that another replica made meanwhile holds on both.
+#[dialog_common::test]
+async fn it_keeps_a_definition_retracted_that_a_replica_applied_again_before_it_knew() -> Result<()>
+{
+    const EFFECT: &str = "(claim :x/toggle :the demo.x/toggle :as {:item entity})
+(claim :x/log :the demo.x/log :as text)
+(effect (_ :x/toggle! {:item ?i}) (assert (?i :x/log \"on\")) @name :demo.x/logs)";
+    const RULE: &str = "(claim :x/a :the demo.x/a :as text)
+(claim :x/b :the demo.x/b :as text)
+(assert (?i :x/b ?v) (?i :x/a ?v))";
+    let greet = format!("{GREETING}\n{GREET}");
+    for text in [EFFECT, RULE, greet.as_str()] {
+        let origin = Origin::new().await?;
+        let (alice, theirs) = (&origin.writer, &origin.branch);
+        let mut author = Analyzer::new()?;
+        let (_, applied) = run(&mut author, theirs, text, alice).await?;
+        let made = applied.report.forms.iter().flat_map(|form| &form.did);
+        let rule = made
+            .filter_map(|did| match did {
+                Did::Installed(_, Some(rule)) => Some(rule.clone()),
+                _ => None,
+            })
+            .last()
+            .expect("the document defines one");
+
+        let (bob, his) = origin.replica().await?;
+        let head = his.revision();
+        run(&mut Analyzer::new()?, &his, text, &bob).await?;
+        assert_eq!(his.revision(), head, "nothing new is written: {text}");
+        // Bob writes something else, so the two replicas have parted.
+        let fact = (
+            "demo.x/note".parse::<Relation>()?,
+            Value::String("mine".into()),
+        );
+        arrive(&his, &"item:9".parse()?, vec![fact], &bob).await?;
+
+        run(&mut author, theirs, &format!("(retract {rule})"), alice).await?;
+        (theirs.push().perform(alice).await?).context("push")?;
+        his.pull(Download::MinimalRanges).perform(&bob).await?;
+        (his.push().perform(&bob).await?).context("push")?;
+        theirs.pull(Download::MinimalRanges).perform(alice).await?;
+        for (branch, env) in [(theirs, alice), (&his, &bob)] {
+            let stored = held(branch, "dialog.rule/source", env).await?;
+            assert!(
+                !stored.iter().any(|fact| fact.starts_with(rule.as_str())),
+                "{text}: {stored:?}"
+            );
+            assert_eq!(held(branch, "demo.x/note", env).await?.len(), 1);
+        }
+
+        // Who defines it again after that has it back.
+        run(&mut Analyzer::new()?, &his, text, &bob).await?;
+        let stored = held(&his, "dialog.rule/source", &bob).await?;
+        assert!(stored.iter().any(|fact| fact.starts_with(rule.as_str())));
+    }
+    Ok(())
+}
