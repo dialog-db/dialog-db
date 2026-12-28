@@ -53,8 +53,8 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 7. [Commits and History](./history.md): versions, the log inside the tree, and signed heads.
 8. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
 9. [Sync](./sync.md): how Alice's and Bob's replicas converge.
-10. [Queries](./queries.md): how an app asks questions of all this.
-11. [The Data Model](./model.md): the grocery list as an app, begun: claims, questions, and rules that derive what follows from what was written.
+10. [The Data Model](./model.md): the grocery list as an app, begun: claims, questions, and rules that derive what follows from what was written.
+11. [Queries](./queries.md): what a question can say, and how Dialog answers one.
 12. [Commands and Effects](./commands.md): how an app asks for a change, and how the list says what the request means.
 13. [The View](./view.md): the page as one more thing derived from the facts, and how a change comes back as one edit.
 14. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.

@@ -112,13 +112,13 @@ Three loaves, on both devices. Nobody's ask was dropped to get there, and the an
 
 ## An effect on both devices
 
-Bob wants a new item to have an aisle from the start:
+Bob wants a new item to have a shelf from the start:
 
 ```clj
-(claim :grocery/aisle :the demo.grocery/aisle :as text)
+(claim :grocery/shelf :the demo.grocery/shelf :as text)
 
 (effect (?item :grocery/name _)
-  (assert (?item :grocery/aisle "unsorted")))
+  (assert (?item :grocery/shelf "unsorted")))
 ```
 
 This effect does not listen for a command. Its trigger is a stored fact, and a stored fact syncs, so the effect runs on every device the name reaches. Alice adds butter. Her laptop files it under "unsorted", and she moves it to "dairy". Then Bob syncs. The butter's name arrives on his phone, the effect runs there too, and the butter is still under "dairy", on both devices.
