@@ -2,7 +2,7 @@
 
 Bob has a list that draws itself on his phone. A grocery list for one person is a note. The reason to build it this way is the second person: Alice wants to add the things she is out of, from her laptop, and see what Bob has already picked up.
 
-The last three chapters ran on one phone, and no part of the app ran anywhere else. That stays so. Alice's laptop gets its own copy of what Bob built and the two copies are brought into agreement through a remote peer that stores blocks and runs nothing. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
+The app so far ran on one phone, and no part of the app ran anywhere else. That stays so. Alice's laptop gets its own copy of what Bob built and the two copies are brought into agreement through a remote peer that stores blocks and runs nothing. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
 
 ## Who is who
 
