@@ -843,11 +843,11 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let this = |value: &Value| -> Result<Entity> {
         use base58::ToBase58;
         let reference = value.reference().as_bytes().to_base58();
-        Ok(format!("claim:{reference}").parse()?)
+        Ok(format!("concept:{reference}").parse()?)
     };
     // What is no claim, and a claim whose line would not be read as the claim
     // it is.
-    let junk = Value::String("no claim".into());
+    let junk = Value::String("no concept".into());
     let unwritable = {
         use dialog_corpus::Composite;
         let text = |text: &str| Value::String(text.into());
@@ -1285,7 +1285,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
     .enumerate()
     {
         let slash = if domain.is_empty() { "/" } else { domain };
-        let claim = format!("(concept :t/k{at}{star} :the xyz.t{slash}k{at} :as {kind})");
+        let claim = format!("(concept :t/k{at} :the xyz.t{slash}k{at} :as {kind})");
         desk.submit(&claim).await?;
         let checked = desk
             .check(&format!("(select (?t :t/k{at}{star} ?v))"))
@@ -1320,39 +1320,39 @@ fn it_names_a_claim_by_these_entities() -> Result<()> {
 const ENTITIES: [(&str, &str); 9] = [
     (
         "(concept :t/k :the xyz.t/k :as text)",
-        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
+        "concept:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
         "(concept :t/k :the xyz.t/k :as text)",
-        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
+        "concept:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
         "(concept :t/k :the xyz.t/k :as any)",
-        "claim:3WyH6U84zgtQn6BCEmbekAQMPL8fkoRNmDvL2zbK5ED7",
+        "concept:3WyH6U84zgtQn6BCEmbekAQMPL8fkoRNmDvL2zbK5ED7",
     ),
     (
         "(concept :t/k :the xyz.t/k :as keyword)",
-        "claim:Bw9YcCeK7Mj7afXBnjKvQ8gMCBNisoKDnNVtjDQFT4tB",
+        "concept:Bw9YcCeK7Mj7afXBnjKvQ8gMCBNisoKDnNVtjDQFT4tB",
     ),
     (
         "(concept :t/k :the xyz.t/k :as integer)",
-        "claim:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
+        "concept:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
     ),
     (
         "(concept :t/k :the xyz.t/k :as [:todo :done])",
-        "claim:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
+        "concept:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
     ),
     (
         "(concept :t/k :the xyz.t/k :as {:b (option integer) :c [:x :y] :text text})",
-        "claim:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
+        "concept:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
     ),
     (
         "(concept :t/k :the xyz.t.k :as {text entity})",
-        "claim:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
+        "concept:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
     ),
     (
         "(concept :t/k :the xyz.t.k :as {position [:a :b]})",
-        "claim:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
+        "concept:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
     ),
 ];
 

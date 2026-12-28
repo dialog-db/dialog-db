@@ -1368,7 +1368,7 @@ async fn it_refuses_a_rule_the_driver_does_not_read_at_its_form() -> Result<()> 
 async fn it_lets_no_rule_take_a_view() -> Result<()> {
     const RULE: &str = "(deduce {
       :when   #{(?f :syntax-form `(view/html ?head ... ?x))}
-      :assert #{(?f :syntax-expansion* `(claim (:n/x any) :demo.n/x))}})";
+      :assert #{(?f :syntax-expansion* `(concept :n/x :the demo.n/x :as any))}})";
     let views = [
         include_str!("fixtures/table.clj"),
         include_str!("fixtures/table-views.clj"),
@@ -2122,11 +2122,11 @@ async fn it_refuses_a_rule_about_syntax_named_by_no_name() -> Result<()> {
 async fn it_declares_what_a_form_claims_at_that_form() -> Result<()> {
     let rule = tree(
         "(deduce {:when   #{(?f :syntax-form `(app/field ?relation ?kept))}
-                  :assert #{(?f :syntax-expansion* `(claim (?relation text) ?kept))}})",
+                  :assert #{(?f :syntax-expansion* `(concept ?relation :the ?kept :as text))}})",
     )?;
     let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
     let analyzer = Analyzer::new()?;
-    let text = format!("{NAMES}\n(app/field :app/note :demo.app/note)");
+    let text = format!("{NAMES}\n(app/field :app/note demo.app/note)");
     let checked = check(&analyzer, &branch, &text, &reader).await?;
     assert!(
         checked.refusals().next().is_none(),

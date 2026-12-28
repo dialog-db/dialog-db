@@ -190,7 +190,7 @@ What comes out is the effect Bob copied by hand, and that can be taken literally
 Bob's rule is a rule, so it is stored as one. This is what his branch holds:
 
 ```clj
-; deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj
+; deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp
 (deduce
   {:version "1"
    :when    #{(_ dialog/claim-one  {:the :dialog.syntax/form :of ?1
@@ -274,14 +274,14 @@ Alice mends it there. A flag that is missing should count as false. `(option ?va
 
 She applies it, and with it the two lines of the list's text again. Each line gets a warning:
 
-*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#6hyeJN` and `syntax-expansion*#BRa1cP` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe :syntax-approved-with* deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj))`. Where it is not, retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
+*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#4Buw6M` and `syntax-expansion*#CJ1oH5` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp :syntax-approved-with* deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))`. Where it is not, retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
 
 A rule is named by what it means. Alice's rule means something else than Bob's, so it is another rule, with another name, and Bob's is still there. Nothing was edited. Both rules read the same form and both conclude. That is what the star in `:syntax-expansion*` says: a form can have several expansions, and Dialog compiles each one. The warning shows each rule by the start of its name, and gives both names in full in the fact it spells out.
 
 Here one rule is meant to replace the other. A rule is retracted by its name, and Alice takes Bob's from the warning:
 
 ```clj
-(retract deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj)
+(retract deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp)
 ```
 
 She applies the two lines again. They expand by her rule alone, and the warning is gone. A tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
@@ -313,9 +313,9 @@ Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 The same warning comes up, for Alice's rule and his. This time both are meant: a toggle flips its flag and says who did it. The warning spells out the fact that says so, and Bob writes it:
 
 ```clj
-(assert (deduce:1:4pGNTWXKr2gyLRCsez2GPSCsaRDi8y5jkDkhDXrqx84A
+(assert (deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC
           :syntax-approved-with*
-          deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe))
+          deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))
 ```
 
 The fact is stored and synced, so the warning is gone on Alice's laptop too. It approves these two rules with each other, at every form. If Alice adds a third rule while she is offline, nobody has approved it with Bob's, and after the sync both of them are asked.

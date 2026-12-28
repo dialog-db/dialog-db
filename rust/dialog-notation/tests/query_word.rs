@@ -126,10 +126,10 @@ async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
 /// wrote one definition, and the cure is a namespace.
 #[dialog_common::test]
 async fn a_rule_for_a_word_of_dialogs_is_refused_as_the_cores() -> Result<()> {
-    let refused = refusals(&format!("{CARDS}{}", titling("effect", "mine", "one"))).await?;
+    let refused = refusals(&format!("{CARDS}{}", titling("rule", "mine", "one"))).await?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(why)]
-            if why.contains("the operator `effect`, which is Dialog-DB's own")),
+            if why.contains("the operator `rule`, which is Dialog-DB's own")),
         "{refused:?}"
     );
     Ok(())

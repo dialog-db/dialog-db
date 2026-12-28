@@ -1,4 +1,4 @@
-//! `effect`, the prelude's word for an inductive rule, called by a name
+//! `rule`, the prelude's word for an inductive rule, called by a name
 //! (target notation C4, R59 to R61). Its parts stand in any order
 //! (#2132, the maintainer, 2026-12-27):
 //!
@@ -919,8 +919,8 @@ async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Re
 #[dialog_common::test]
 fn it_refuses_an_effect_nothing_fires() -> Result<()> {
     for (text, why) in [
-        ("(rule)", "reads nothing and writes nothing"),
-        ("(rule (?t :todo/title _))", "writes nothing"),
+        ("(rule)", "concludes nothing"),
+        ("(rule (?t :todo/title _))", "concludes nothing"),
         (
             "(rule (assert (todo:1 :todo/seen true)))",
             "nothing fires it",
@@ -1077,7 +1077,7 @@ fn an_unlabeled_induce_keeps_its_identity() -> Result<()> {
 /// that is no relation's, `Error::Unnamed`; a name that is no keyword,
 /// `Error::SaidType`; a name among its parts,
 /// `Error::NameWithin`; `:on` on a `deduce`, `Error::Untriggerable`; and
-/// an `effect` that reads or writes nothing, the prelude's refusal,
+/// a `rule` that reads or writes nothing, the prelude's refusal,
 /// `Error::Refused`, saying which.
 #[dialog_common::test]
 fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
@@ -1113,7 +1113,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
         "{deduced:?}"
     );
     for (text, says) in [
-        ("(rule)", "reads nothing and writes nothing"),
+        ("(rule)", "concludes nothing"),
         (
             "(rule @name :app.todo/flip (assert (todo:1 :todo/seen true)))",
             "nothing fires it",
@@ -1121,7 +1121,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
         (
             "(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
                (?todo :todo/status ?s))",
-            "writes nothing",
+            "concludes nothing",
         ),
     ] {
         let refused = refusal(text)?;
@@ -1919,7 +1919,7 @@ fn an_ambiguous_trigger_is_refused_at_the_check() -> Result<()> {
 fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
     for (write, says) in [
         (
-            "(rule (deduce (?todo :todo/seen true)) (?todo :todo/status true))",
+            "(retract (?todo :todo/seen true) (?todo :todo/status true))",
             "is no one fact",
         ),
         (
@@ -2135,9 +2135,9 @@ const OLD_FLIP_RULE: &str = "rule:5Yc3H89oncAAuyNzMrxVmzCQMXuAYjHiBQf4LzukAYoC";
 
 /// A top-level `retract` or `retract*` with premises, with or without
 /// `:name` and `:on`, and one a document's own rule about syntax writes, is
-/// refused at the check, `Error::PremisedWrite`, saying to write an
-/// `effect`; a document holding one is refused whole and writes nothing. An
-/// `assert` with premises is a rule (`assert_rule.rs`).
+/// refused at the check, `Error::PremisedWrite`, saying to write a
+/// `rule`; a document holding one is refused whole and writes nothing. So is
+/// an `assert` with premises (`assert_rule.rs`).
 #[dialog_common::test]
 async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
     for (text, word) in [
@@ -2169,7 +2169,7 @@ async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
             matches!(&refused, Error::PremisedWrite(form) if form.starts_with(word)),
             "{text}: {refused:?}"
         );
-        assert!(refused.to_string().contains("(effect "), "{refused}");
+        assert!(refused.to_string().contains("(rule "), "{refused}");
     }
     let (operator, branch) = volatile().await?;
     let mut desk = Desk::new(operator, branch)?;

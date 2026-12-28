@@ -8,7 +8,7 @@ use crate::phase::closure::closed_core;
 #[cfg(feature = "repository")]
 use crate::phase::member_key;
 use crate::phase::{apply, fact_parts, formula_parts, member, members};
-use crate::syntax::{Parameters, Said, Syntax};
+use crate::syntax::{Parameters, Said, Syntax, WHILE};
 
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, written, wrong};
 
@@ -18,7 +18,7 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
     if let Some(the) = relation_said(form) {
         return Err(wrong(
             the,
-            "follows `:the`, and a rule written with `assert`, or a view, says `:the` nowhere: its relation is a claim \
+            "follows `:the`, and a rule written with `assert`, or a view, says `:the` nowhere: its relation is a concept \
              declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`",
         ));
     }
@@ -29,8 +29,8 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
 }
 
 /// The refusal of `form` where it is a `deduce` with its head first, or a
-/// `deduce*`: it shows the rule written with `assert`, or as a map where
-/// `assert` does not say it. A `deduce*` kept each `=` among its premises, and
+/// `deduce*`: it shows the `(rule (deduce HEAD) premise…)`, or a map where
+/// that does not say it. A `deduce*` kept each `=` among its premises, and
 /// neither of the two does, so one with an `=` the closure takes away is
 /// told that the form shown is stored as another rule.
 ///
@@ -79,6 +79,10 @@ pub(crate) fn in_template(form: &Syntax) -> Option<Error> {
         [head @ Syntax::Variable(_), _, ..] => head,
         _ => return None,
     };
+    let premised = form.operand().filter(|operand| operand.premised());
+    if let (Some("assert"), Some(operand)) = (form.applies(), premised) {
+        return Some(crate::rule::premised(operand));
+    }
     if form.applies() != Some("deduce") {
         return None;
     }
@@ -140,7 +144,7 @@ fn instead(
             .chain(written(&attributes))
             .chain(body.iter().cloned())
             .collect();
-        apply("assert", items)
+        apply(WHILE, items)
     } else if let [(_, name), ..] = names.as_slice() {
         let said = Said {
             key: "name".to_string(),
@@ -159,7 +163,7 @@ fn instead(
     };
     if tied && one {
         told.push_str(
-            ". It is a map, since `assert` puts a number tied by `=` in the place of its variable",
+            ". It is a map, since a `rule` puts a number tied by `=` in the place of its variable",
         );
     }
     if names.is_empty() {

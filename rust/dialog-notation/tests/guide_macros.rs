@@ -63,7 +63,7 @@ const TOGGLE: &str = r#"
                                            (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
-const TOGGLE_IS: &str = "deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj";
+const TOGGLE_IS: &str = "deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp";
 
 const TOGGLED: &str = r#"
 (app/toggle :grocery/toggle! :grocery/done)
@@ -100,7 +100,7 @@ const MENDED: &str = r#"
                                            (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
-const MENDED_IS: &str = "deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe";
+const MENDED_IS: &str = "deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3";
 
 /// The effect Bob's rule made of the weekly line, by the name the chapter
 /// retracts it by.
@@ -126,7 +126,7 @@ const BY: &str = r#"
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 
-const BY_IS: &str = "deduce:1:4pGNTWXKr2gyLRCsez2GPSCsaRDi8y5jkDkhDXrqx84A";
+const BY_IS: &str = "deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC";
 
 /// The rules of the chapter's section on patterns.
 const FLAG: &str = r#"
@@ -363,8 +363,8 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
         assert!(
             warned.message.contains(&format!(
                 "the rules {} and {} conclude different forms of it, and every one of them is compiled",
-                short(MENDED_IS),
-                short(TOGGLE_IS)
+                short(TOGGLE_IS),
+                short(MENDED_IS)
             )),
             "{}",
             warned.message

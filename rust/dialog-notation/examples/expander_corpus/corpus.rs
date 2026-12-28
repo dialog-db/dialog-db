@@ -116,8 +116,8 @@ pub const CORPUS: &[Macro] = &[
         name: "memo-claim",
         source: "src/check.rs, tests/descriptions.rs (`app/declare-text`)",
         old: r#"(deduce {:when #{(expand (app/memo-claim ?rel ?the))}
-         :assert #{(syntax (claim (?rel text) ?the))}} @name :app/memo-claim)"#,
-        new: r#"(rule (deduce (?f :syntax-concept* `(claim (?rel text) ?the)))
+         :assert #{(syntax (concept ?rel :the ?the :as text))}} @name :app/memo-claim)"#,
+        new: r#"(rule (deduce (?f :syntax-concept* `(concept ?rel :the ?the :as text)))
   (?f :syntax-form `(app/memo-claim ?rel ?the)))"#,
         waits: None,
         cases: &[same(
@@ -129,8 +129,8 @@ pub const CORPUS: &[Macro] = &[
         name: "frob",
         source: "tests/display_macro.rs (`app/frob`)",
         old: r#"(deduce {:when #{(expand (app/frob ?r ?the))}
-         :assert #{(syntax (claim (?r {:page entity}) {:the ?the}))}} @name :command)"#,
-        new: r#"(rule (deduce (?f :syntax-concept* `(claim (?r {:page entity}) {:the ?the})))
+         :assert #{(syntax (concept ?r :the ?the :as {:page entity}))}} @name :command)"#,
+        new: r#"(rule (deduce (?f :syntax-concept* `(concept ?r :the ?the :as {:page entity})))
   (?f :syntax-form `(app/frob ?r ?the)))"#,
         waits: None,
         cases: &[same(
@@ -142,11 +142,11 @@ pub const CORPUS: &[Macro] = &[
         name: "declare-pair",
         source: "tests/descriptions.rs",
         old: r#"(deduce {:when #{(expand (app/declare-pair ?r ?s))}
-         :assert #{(syntax (claim (?r entity) :app.test/id))
-                   (syntax (claim (?s text) :app.test/title))}} @name :declare-pair)"#,
+         :assert #{(syntax (concept ?r :the app.test/id :as entity))
+                   (syntax (concept ?s :the app.test/title :as text))}} @name :declare-pair)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/declare-pair ?r ?s))}
-         :assert #{(?f :syntax-concept* `(claim (?r entity) :app.test/id))
-                   (?f :syntax-concept* `(claim (?s text) :app.test/title))}})"#,
+         :assert #{(?f :syntax-concept* `(concept ?r :the app.test/id :as entity))
+                   (?f :syntax-concept* `(concept ?s :the app.test/title :as text))}})"#,
         waits: None,
         cases: &[same(
             "two claims",
@@ -171,10 +171,10 @@ pub const CORPUS: &[Macro] = &[
         name: "mc",
         source: "tests/notation.rs (`app/mc`, four tests)",
         old: r#"(deduce {:when #{(expand (app/mc ?n ?f ?a))}
-         :assert #{(syntax (claim (?n {:x natural}) ?f))
+         :assert #{(syntax (concept ?n :the ?f :as {:x natural}))
                    (syntax (rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}} @name :app/mc)"#,
         new: r#"(deduce {:when #{(?g :syntax-form `(app/mc ?n ?f ?a))}
-         :assert #{(?g :syntax-expansion* `(claim (?n {:x natural}) ?f))
+         :assert #{(?g :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
                    (?g :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}})"#,
         waits: None,
         cases: &[same("a claim and a concept", "(app/mc :k/a :xyz.k/a :k/b)")],
@@ -345,7 +345,7 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(syntax (concept :app/go :the demo.app/go :as {:page entity}))
                    (syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}} @name :go-page)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
-         :assert #{(?f :syntax-expansion* `(claim (:app/go {:page entity}) :demo.app/go))
+         :assert #{(?f :syntax-expansion* `(concept :app/go :the demo.app/go :as {:page entity}))
                    (?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}})"#,
         waits: None,
         cases: &[same(

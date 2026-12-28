@@ -752,7 +752,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             let replica = Replica::open(&format!("{SCORES}\n{accepted}")).await?;
             let relation = accepted
                 .split_whitespace()
-                .nth(2)
+                .find(|part| part.starts_with(':'))
                 .ok_or_else(|| anyhow::anyhow!("a relation: {accepted}"))?
                 .to_string();
             let select = format!("(select (b:1 {relation} ?v))");
@@ -962,9 +962,7 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
 /// A starred claim of a record holds many values a subject: every value
 /// is answered, and the value tells rows apart (`determined.rs`,
 /// `it_refuses_a_root_showing_a_starred_record`, refuses its root). Many
-/// is said with the star alone, for a record as for a scalar:
-/// `:cardinality :many` on an unstarred claim of either is refused,
-/// `Error::Cardinality`.
+/// is said with the star of a use alone, for a record as for a scalar.
 #[dialog_common::test]
 async fn a_starred_claim_of_a_record_keeps_every_value() -> Result<()> {
     let mut replica = Replica::open(
@@ -991,16 +989,6 @@ async fn a_starred_claim_of_a_record_keeps_every_value() -> Result<()> {
             .len(),
         2
     );
-    for unstarred in [
-        "(claim (:board/label text) {:the :app.board/label :cardinality :many})",
-        "(claim (:board/label {:name text}) {:the :app.board/label :cardinality :many})",
-    ] {
-        let refused = refusal(unstarred)?;
-        assert!(
-            matches!(&refused, Some(Error::Cardinality(..))),
-            "{unstarred}: {refused:?}"
-        );
-    }
     let watched = replica.watch("(select (b:1 :board/view ?v))")?;
     assert_eq!(watched.identity(), ["g"]);
     Ok(())

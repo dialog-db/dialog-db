@@ -231,6 +231,7 @@ SETTLED = (
     '(concept"))',
     '(assert ("))',
     "(assert {place}{value})",
+    '(assert (:todo/create!")',
     "(concept ({word} :grocery/done boolean)",
     '(concept (item:1 :grocery/kind \\"fruit\\"))"),',
     "(concept (todo {:of ?t",

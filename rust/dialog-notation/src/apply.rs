@@ -735,12 +735,13 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
                 // A claim goes whole: under every name it is stored under,
-                // with what was said of it.
+                // with what was said of it. It is one by what is stored of it:
+                // a concept declared in Rust is an entity of the same scheme.
                 let claimed = claims.rows.into_iter().filter(|claim| {
                     crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
                 });
                 let claimed: Vec<_> = claimed.collect();
-                if crate::claimed::is_claim(rule) && !(facts.is_empty() && claimed.is_empty()) {
+                if !claimed.is_empty() {
                     for claim in claimed.into_iter().chain(facts) {
                         transaction = withdraw(transaction, &claim);
                     }
@@ -1399,7 +1400,7 @@ pub async fn apply<E: Writer>(
             None,
             Vec::new(),
             format!(
-                "the claims of this text hold for this session and are not saved yet: {error}. \
+                "the concepts of this text hold for this session and are not saved yet: {error}. \
                  They are saved with the next text that writes something. If the session ends \
                  before that, evaluate this text again"
             ),
