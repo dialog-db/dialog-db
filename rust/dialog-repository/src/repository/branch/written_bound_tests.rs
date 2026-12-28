@@ -977,6 +977,17 @@ async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
             }
         }
         rules.commit().publish().perform(&session).await?;
+        let mut live = Vec::new();
+        for at in 0..sets.len() {
+            for form in ["typed", "blank", "unless"] {
+                let mut query = reading("demo.t/value", json!({ "name": "value" }))?;
+                query.predicate = serde_json::from_value(json!({ "with": { "value": {
+                    "the": format!("demo.t/{form}-{at}"), "cardinality": cardinality
+                } } }))?;
+                let answers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                live.push((form, at, branch.subscribe(query), answers));
+            }
+        }
         let cells: Vec<[&Value; 2]> = values
             .iter()
             .flat_map(|first| values.iter().map(move |second| [first, second]))
@@ -995,6 +1006,23 @@ async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
                 });
             }
             transaction.commit().publish().perform(&session).await?;
+            for (_, _, subscription, answers) in &mut live {
+                let Some(change) = subscription.poll(&session).await? else {
+                    continue;
+                };
+                for row in &change.retracted {
+                    let value = row.source().value_of("value").context("a value")?;
+                    if let Some(of) = answers.get_mut(&row.entity().to_string()) {
+                        of.remove(&format!("{value:?}"));
+                    }
+                }
+                for row in &change.asserted {
+                    let value = row.source().value_of("value").context("a value")?;
+                    let of = answers.entry(row.entity().to_string()).or_default();
+                    of.insert(format!("{value:?}"));
+                }
+                answers.retain(|_, values| !values.is_empty());
+            }
         }
         let asked = async |the: &str, value: &Json| {
             let mut query = reading(the, json!({ "name": "value" }))?;
@@ -1018,6 +1046,14 @@ async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
             }
             anyhow::Ok(found)
         };
+        for (form, at, _, answers) in &live {
+            let fresh = asked(&format!("demo.t/{form}-{at}"), &bare).await?;
+            assert_eq!(
+                answers, &fresh,
+                "{cardinality} {:?}, {form}, live",
+                sets[*at]
+            );
+        }
         let all = asked("demo.t/value", &bare).await?;
         for (at, (set, kind)) in sets.iter().zip(&kinds).enumerate() {
             let kept = asked(&format!("demo.t/premise-{at}"), &bare).await?;
@@ -1229,6 +1265,36 @@ fn it_stores_a_type_on_an_open_field_as_it_is_written() -> Result<()> {
         "rule:2mRirJ4S6g78uJwt16ka9NH5iJxZeuJxxcsw9TdYvebZ",
         "the identity the rule had before its type was held"
     );
+    Ok(())
+}
+
+/// A variable that one premise reads as a natural and another as a text can
+/// hold nothing: the rule is refused where it is compiled, as where a `type`
+/// premise says either.
+#[dialog_common::test]
+fn it_refuses_two_types_on_open_fields_no_value_is_of() -> Result<()> {
+    let natural = json!({ "type": { "uint": {} } });
+    let text = json!({ "type": { "text": {} } });
+    let again = json!({ "when": [{
+        "assert": { "with": { "value": { "the": "demo.t/other" } } },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "value": { "?": { "name": "value", "type": text } }
+        }
+    }] });
+    let premise = keeping(
+        None,
+        Some(natural.clone()),
+        json!({ "when": [of_type(text)] }),
+    );
+    let typed = keeping(None, Some(natural), again);
+    for (form, rule) in [("a type premise", premise), ("a typed read", typed)] {
+        assert!(
+            matches!(rule, Err(TypeError::TypeInference { .. })),
+            "{form}: {:?}",
+            rule.err()
+        );
+    }
     Ok(())
 }
 

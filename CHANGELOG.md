@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a type on what is read of a field that declares none is held
+
+[#0000](https://github.com/dialog-db/dialog-db/pull/0000), for [#2271](https://github.com/dialog-db/dialog-db/issues/2271).
+
+A read of a concept may say a type on the variable or the blank it reads a
+field into, `{"type": {"uint": {}}}`. Where the field declared no type, the
+read answered a text for it when it stood among premises, in a select or in a
+rule, and held the type only when it was asked by itself. It is held in each
+place now, as a `type` premise beside the read holds it.
+
+What this changes for you:
+
+- A rule with such a read answers fewer rows: those whose value is of the
+  type. Under `unless` it denies by those alone, so it answers more.
+- The value is elected among those of the type: of a cell that held the
+  natural 7 and then a text, `uint` reads 7.
+- Two reads that say types no value is both of, a natural and a text, on one
+  variable are refused where the rule is compiled
+  (`TypeError::TypeInference`), as they are where a `type` premise says one.
+- The notation is not affected: it writes such a read as one of the attribute.
+
+Why: a type that is accepted and then not held is neither refused nor kept.
+
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
@@ -118,6 +141,13 @@ took two kinds of thing.
 
 #### Compatibility and migration
 
+- A stored rule that says a type on what it reads of a field that declares none
+  (#2271) keeps its body and its identity, and answers only what is of the
+  type; nothing is rewritten, and `Branch::upgrade_rules` has nothing to do for
+  it. The release before reads the same body and ignores the type, so two
+  replicas on different releases answer such a rule apart. One whose types no
+  value is both of is set aside, reported under `dialog.rule/invalid`; it
+  concluded what it should not have.
 - Nothing stored is rewritten. An older release finds a definition by the same facts, so
   it stops there too, and it reads a body that is left as that of a rule nothing finds.
 - A rule that an older release stored and `Branch::upgrade_rules` has not moved yet is
