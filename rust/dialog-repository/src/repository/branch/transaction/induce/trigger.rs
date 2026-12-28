@@ -456,6 +456,44 @@ impl Trigger {
         })
     }
 
+    /// The rows of `stimulus` that `matched` reads the trigger by, each with
+    /// its place among them and the layer it was written into. A row stands
+    /// for a match that does not say which it read.
+    pub(super) fn read_by<'s>(
+        &'s self,
+        matched: &'s Match,
+        stimulus: &'s Stimulus,
+    ) -> impl Iterator<Item = (usize, &'s Entity, &'s Fact)> {
+        let value = |term: &Term<Any>| matched.lookup(term).ok()?.content().ok();
+        let reads = self.reads.iter();
+        let reads: Vec<_> = reads
+            .map(|read| (read, read.of(matched), value(&read.is), value(&read.layer)))
+            .collect();
+        let rows = stimulus.runs().flat_map(|(layer, start, rows)| {
+            let rows = rows.iter().enumerate();
+            rows.filter_map(move |(at, row)| Some((start + at, layer, row.asserted()?)))
+        });
+        rows.filter(move |(_, layer, fact)| {
+            fact.the == self.relation
+                && reads.iter().any(|(read, of, is, held)| {
+                    read.reads(layer)
+                        && of.as_ref().is_none_or(|of| *of == fact.of)
+                        && is.as_ref().is_none_or(|is| read.reads_as(&fact.is, is))
+                        && held.as_ref().is_none_or(
+                            |held| matches!(held, Value::Entity(held) if held == *layer),
+                        )
+                })
+        })
+    }
+
+    /// Since when the row of the trigger `matched` reads stands, or, where
+    /// it does not say, the newest fact it reads.
+    pub(super) fn stands(&self, matched: &Match) -> Option<Standing> {
+        let mut named = self.reads.iter().filter_map(|read| read.is.name());
+        let stands = named.find_map(|name| matched.standing_of(name));
+        stands.or_else(|| matched.standing())
+    }
+
     /// Whether a round that asserted `asserted`, and in which `derived`
     /// changed derivedly, touched the trigger.
     pub(super) fn wakes(&self, asserted: &[Fact], derived: &BTreeSet<Reach>) -> bool {
