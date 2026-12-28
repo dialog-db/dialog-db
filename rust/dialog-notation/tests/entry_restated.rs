@@ -21,26 +21,26 @@ use session::Notebook;
 /// A claim, the rule deriving it, the statement of its value and the read.
 const RELATIONS: [[&str; 4]; 4] = [
     [
-        "(claim :a/d :the app.a/d :as text)",
-        "(assert (?p :a/d ?t) (?p :r/from ?t))",
+        "(concept :a/d :the app.a/d :as text)",
+        "(rule (deduce (?p :a/d ?t)) (?p :r/from ?t))",
         "(assert (p:1 :a/d \"yes\"))",
         "(select (p:1 :a/d ?v))",
     ],
     [
-        "(claim :a/d :the app.ad :as {text text})",
-        "(assert (?p :a/d {\"k\" ?t}) (?p :r/from ?t))",
+        "(concept :a/d :the app.ad :as {text text})",
+        "(rule (deduce (?p :a/d {\"k\" ?t})) (?p :r/from ?t))",
         "(assert (p:1 :a/d {\"k\" \"yes\"}))",
         "(select (p:1 :a/d {\"k\" ?v}))",
     ],
     [
-        "(claim :a/d :the app.ad :as {text text}) (claim :r/key :the app.r/key :as text)",
-        "(assert (?p :a/d {?k ?t}) (?p :r/from ?t) (?p :r/key ?k))",
+        "(concept :a/d :the app.ad :as {text text}) (concept :r/key :the app.r/key :as text)",
+        "(rule (deduce (?p :a/d {?k ?t})) (?p :r/from ?t) (?p :r/key ?k))",
         "(assert (p:1 :a/d {\"k\" \"yes\"}))",
         "(select (p:1 :a/d {\"k\" ?v}))",
     ],
     [
-        "(claim :a/d :the app.ad :as {text text}) (claim :a/k :the app.ad/k :as text)",
-        "(assert (?p :a/d {\"k\" ?t}) (?p :r/from ?t))",
+        "(concept :a/d :the app.ad :as {text text}) (concept :a/k :the app.ad/k :as text)",
+        "(rule (deduce (?p :a/d {\"k\" ?t})) (?p :r/from ?t))",
         "(assert (p:1 :a/k \"yes\"))",
         "(select (p:1 :a/d {\"k\" ?v}))",
     ],
@@ -52,7 +52,7 @@ async fn answers_what_is_stated_again<E: Writer>(
     mut notebook: Notebook<E>,
 ) -> Result<()> {
     let context = format!("{rule} {statement}, the rule saved before: {apart}");
-    let claims = format!("{claim} (claim :r/from :the app.r/from :as text)");
+    let claims = format!("{claim} (concept :r/from :the app.r/from :as text)");
     let query = {
         let mut reader = Notebook::open().await?;
         reader.submit(&claims).await?;
@@ -124,11 +124,11 @@ async fn it_answers_what_is_stated_again_on_the_filesystem() -> Result<()> {
 }
 
 /// A relation of one value that a rule derives, and an effect that writes it.
-const DERIVED: &str = "(claim :j/a :the app.j/a :as natural)
-    (claim :j/c :the app.j/c :as natural)
-    (claim :j/go :the app.j/go :as natural)
-    (assert (?x :j/a ?v) (?x :j/c ?v))
-    (effect (?x :j/go _) @name :app.j/again (assert (?x :j/a 1)))";
+const DERIVED: &str = "(concept :j/a :the app.j/a :as natural)
+    (concept :j/c :the app.j/c :as natural)
+    (concept :j/go :the app.j/go :as natural)
+    (rule (deduce (?x :j/a ?v)) (?x :j/c ?v))
+    (rule (?x :j/go _) @name :app.j/again (assert (?x :j/a 1)))";
 
 /// A write is what a read answers next where the value read before it is
 /// derived and an older stored claim says the same as that (#2067): written
@@ -206,7 +206,7 @@ async fn answers_nothing_once_the_save_is_retracted<E: Writer>(
     rule: &str,
     concluded: &str,
 ) -> Result<()> {
-    let claims = "(claim :n/e :the app.n/e :as text) (claim :n/r :the app.n/r :as natural)";
+    let claims = "(concept :n/e :the app.n/e :as text) (concept :n/r :the app.n/r :as natural)";
     notebook.submit(&format!("{claims} {rule}")).await?;
     for (document, expected) in [
         ("(assert (p:1 :n/e \"a\"))", Some("a")),
@@ -227,7 +227,10 @@ async fn answers_nothing_once_the_save_is_retracted<E: Writer>(
 }
 
 /// The rule, and what is read once it concludes.
-const CONCLUDES: [(&str, &str); 2] = [("(assert (?p :n/e \"b\") (?p :n/r 1))", "b"), ("", "a")];
+const CONCLUDES: [(&str, &str); 2] = [
+    ("(rule (deduce (?p :n/e \"b\")) (?p :n/r 1))", "b"),
+    ("", "a"),
+];
 
 #[dialog_common::test]
 async fn it_answers_nothing_once_the_save_is_retracted() -> Result<()> {
