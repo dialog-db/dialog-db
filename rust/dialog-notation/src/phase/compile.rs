@@ -19,6 +19,7 @@
 //!   write of data is: a rule of no fact premise would never be woken.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{Entity, Value};
@@ -351,16 +352,36 @@ fn shaped(
     let (value, premises, required) = crate::view::shape::elided(&value, premises);
     let mut shaped =
         crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &required)?;
-    shaped.lowerable()?;
-    shaped.stored = match calls {
-        false => crate::view::stored::rules(&shaped, fact)?,
-        true => {
-            let (value, reads, required) = crate::view::shape::elided(&whole, reads);
-            let whole =
-                crate::view::shape::Shaped::new(relation, &fact.of, &value, reads, &required)?;
-            crate::view::stored::rules(&whole, fact)?
+    // A check compiles a form several times over, and a session checks one it
+    // has checked before: the same form is stored as the same rules, and to
+    // make them takes most of the time.
+    let stored_of = (whole, reads, fact.clone());
+    let kept = shapes
+        .get(relation)
+        .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
+    if !kept.is_some_and(|kept| kept.same_rule(&shaped)) {
+        shaped.lowerable()?;
+    }
+    match kept {
+        Some(kept) => {
+            shaped.stored = kept.stored.clone();
+            shaped.stored_of = kept.stored_of.clone();
         }
-    };
+        None => {
+            shaped.stored = match calls {
+                false => crate::view::stored::rules(&shaped, fact)?,
+                true => {
+                    let (whole, reads, _) = &stored_of;
+                    let (value, reads, required) = crate::view::shape::elided(whole, reads.clone());
+                    let whole = crate::view::shape::Shaped::new(
+                        relation, &fact.of, &value, reads, &required,
+                    )?;
+                    crate::view::stored::rules(&whole, fact)?
+                }
+            };
+            shaped.stored_of = Some(Arc::new(stored_of));
+        }
+    }
     shaped.reads = read;
     Ok(Some(shaped))
 }
