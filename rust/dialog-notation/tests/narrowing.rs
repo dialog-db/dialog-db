@@ -860,8 +860,10 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
                 .iter()
                 .find_map(|step| match step {
                     Step::Deduce(rule) => Some(rule.this().to_string()),
+                    Step::Induce(rule) => Some(rule.this().to_string()),
                     _ => None,
-                });
+                })
+                .expect("the form is a rule");
             if upgrade {
                 let upgraded = notebook
                     .branch
@@ -871,11 +873,7 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
                 assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
             }
             if retract {
-                let gone = match &entity {
-                    Some(rule) => format!("(retract {rule})"),
-                    None => "(retract (effect :do/copy! @name :demo.do/run))".to_string(),
-                };
-                notebook.submit(&gone).await?;
+                notebook.submit(&format!("(uninstall {entity})")).await?;
             }
             notebook.reopen(&[before])?;
             notebook.submit(&format!("{typed} {rule}")).await?;
