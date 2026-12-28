@@ -984,6 +984,27 @@ one that had changed since.
   older release holds the same facts, and may read another of the competing
   values from them until it is upgraded.
 
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. No document waits longer.
+- A write by a name that is looked up takes one round trip less too.
+- Over a stack of three layers a document makes up to four requests more, beside
+  the others.
+
+Why: on a cold replica each round trip is a wait for the network.
+
 ### Breaking: a form with a backtick is a value, and a form is kept as a list
 
 [#2018](https://github.com/dialog-db/dialog-db/pull/2018), for [#1550](https://github.com/dialog-db/dialog-db/issues/1550) and [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
