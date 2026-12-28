@@ -71,18 +71,18 @@ fn round(checked: &Checked) -> Result<Vec<Came>, String> {
 }
 
 const CLAIMS: &str = "
-    (claim :c/n :the xyz.c/n :as natural) (claim :c/i :the xyz.c/i :as integer)
-    (claim :c/f :the xyz.c/f :as float) (claim :c/t :the xyz.c/t :as text)
-    (claim :c/n8 :the xyz.c/n8 :as natural8) (claim :c/ok :the xyz.c/ok :as boolean)
-    (claim :c/a :the xyz.c/a :as any) (claim :c/at :the xyz.c/at :as entity)
-    (claim :c/ns :the xyz.c/ns :as natural)
-    (claim :c/r :the xyz.c/r :as {:k text :m (option natural)})
-    (claim :c/l :the xyz.c/l :as any)
-    (claim :c/e :the xyz.c.e :as {keyword any})
-    (claim :c/p :the xyz.c.p :as {position entity})
-    (claim :out/a :the xyz.out/a :as any) (claim :out/n :the xyz.out/n :as natural)
-    (claim :out/ns :the xyz.out/ns :as natural)
-    (claim :out/r :the xyz.out/r :as any) (claim :out/go :the xyz.out/go :as text)";
+    (concept :c/n :the xyz.c/n :as natural) (concept :c/i :the xyz.c/i :as integer)
+    (concept :c/f :the xyz.c/f :as float) (concept :c/t :the xyz.c/t :as text)
+    (concept :c/n8 :the xyz.c/n8 :as natural8) (concept :c/ok :the xyz.c/ok :as boolean)
+    (concept :c/a :the xyz.c/a :as any) (concept :c/at :the xyz.c/at :as entity)
+    (concept :c/ns :the xyz.c/ns :as natural)
+    (concept :c/r :the xyz.c/r :as {:k text :m (option natural)})
+    (concept :c/l :the xyz.c/l :as any)
+    (concept :c/e :the xyz.c.e :as {keyword any})
+    (concept :c/p :the xyz.c.p :as {position entity})
+    (concept :out/a :the xyz.out/a :as any) (concept :out/n :the xyz.out/n :as natural)
+    (concept :out/ns :the xyz.out/ns :as natural)
+    (concept :out/r :the xyz.out/r :as any) (concept :out/go :the xyz.out/go :as text)";
 
 /// Premises of each kind. Every one stands in a rule of `(?p :c/n ?n)`.
 const PREMISES: &[&str] = &[
@@ -129,18 +129,18 @@ const PREMISES: &[&str] = &[
 
 /// Rules with each kind of head, `%` standing for their premises.
 const RULES: &[&str] = &[
-    "(assert (?p :out/n ?n) (?p :c/n ?n) %)",
-    "(assert (?p :out/ns* (count ?n)) (?p :c/n ?n) %)",
-    "(assert (?p :out/n (max ?n)) (?p :c/n ?n) %)",
-    "(assert (?p :out/a (min ?n)) (?p :c/n ?n) %)",
-    "(assert (?p :out/a (max ?w :by ?n)) (?p :c/n ?n) (?p :c/i ?w) %)",
-    "(assert (?p :out/n ?n :in :session) (?p :c/n ?n) %)",
-    "(assert (?p :out/ns* (count ?n) :in :session) (?p :c/n ?n) %)",
-    "(assert (?p :out/n (max ?n) :in ?l) (?p :c/n ?n :in ?l) %)",
-    "(assert (?p :out/r {:n ?n :l [?n 1]}) (?p :c/n ?n) %)",
-    "(assert (?p :c/e* {:d ?n}) (?p :c/n ?n) %)",
-    "(assert (?p :c/e* {:q ?n}) (?p :c/n ?n) %)",
-    "(effect (?p :out/go! _) (?p :c/n ?n) % (assert (?p :out/n ?n)))",
+    "(rule (deduce (?p :out/n ?n)) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/ns* (count ?n))) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/n (max ?n))) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/a (min ?n))) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/a (max ?w :by ?n))) (?p :c/n ?n) (?p :c/i ?w) %)",
+    "(rule (deduce (?p :out/n ?n :in :session)) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/n (max ?n) :in ?l)) (?p :c/n ?n :in ?l) %)",
+    "(rule (deduce (?p :out/r {:n ?n :l [?n 1]})) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :c/e* {:d ?n})) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :c/e* {:q ?n})) (?p :c/n ?n) %)",
+    "(rule (?p :out/go! _) (?p :c/n ?n) % (assert (?p :out/n ?n)))",
 ];
 
 /// Each premise in each rule, alone and beside each other one.

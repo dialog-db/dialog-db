@@ -26,7 +26,7 @@ mod session;
 use session::Notebook;
 
 /// `(app/overdue ?t)` stands for a fact.
-const OVERDUE: &str = "(assert (?f :syntax-expansion* `(?t :todo/overdue true)) \
+const OVERDUE: &str = "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) \
      (?f :syntax-form `(app/overdue ?t)))";
 
 /// A fact that a rule made of a premise is said where the premise was
@@ -35,9 +35,9 @@ const OVERDUE: &str = "(assert (?f :syntax-expansion* `(?t :todo/overdue true)) 
 #[dialog_common::test]
 async fn a_fact_made_of_a_premise_is_refused_where_the_premise_was_written() -> Result<()> {
     let text = format!(
-        "(claim :todo/title :the app.todo/title :as text)\n\
-         (claim :todo/late :the app.todo/late :as boolean)\n\
-         (claim :todo/overdue :the app.todo/overdue :as text)\n\
+        "(concept :todo/title :the app.todo/title :as text)\n\
+         (concept :todo/late :the app.todo/late :as boolean)\n\
+         (concept :todo/overdue :the app.todo/overdue :as text)\n\
          {OVERDUE}\n\
          (deduce {{:when #{{(?t :todo/title ?x) (app/overdue ?t)}} \
          :assert #{{(?t :todo/late true)}}}})"
@@ -68,7 +68,7 @@ async fn many_forms_inside_one_rule_are_each_expanded() -> Result<()> {
         .join(" ");
     let core = driven::core(
         &[OVERDUE],
-        &format!("(assert (thing:1 :app/all true) {many})"),
+        &format!("(rule (deduce (thing:1 :app/all true)) {many})"),
     )
     .await?;
     assert_eq!(core.when.len(), 200);
@@ -87,11 +87,11 @@ async fn it_derives_through_a_form_inside_a_premise() -> Result<()> {
     notebook
         .submit(
             r#"
-(claim :todo/title :the app.todo/title :as text)
-(claim :todo/done :the app.todo/done :as boolean)
-(claim :todo/open :the app.todo/open :as {:title text})
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/done :the app.todo/done :as boolean)
+(concept :todo/open :the app.todo/open :as {:title text})
 (deduce {:when #{(?f :syntax-form `(app/done ?t))} :assert #{(?f :syntax-expansion* `(?t :todo/done true))}})
-(assert (?t :todo/open {:title ?title})
+(rule (deduce (?t :todo/open {:title ?title}))
   (?t :todo/title ?title)
   (unless (app/done ?t)))
 "#,
