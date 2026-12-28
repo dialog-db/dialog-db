@@ -15,18 +15,18 @@ use spellings::{renamed, spellings};
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-    (claim :w/n :the app.w/n :as natural)
-    (claim :w/n8 :the app.w/n8 :as natural8)
-    (claim :w/i :the app.w/i :as integer)
-    (claim :w/f :the app.w/f :as float)
-    (claim :w/t :the app.w/t :as text)
-    (claim :w/b :the app.w/b :as boolean)
-    (claim :w/a :the app.w/a :as entity)
-    (claim :w/any :the app.w/any :as any)
-    (claim :w/r :the app.w/r :as {:n natural :t text})
-    (claim :w/ns :the app.w/ns :as natural)
-    (claim :w/fs :the app.w/fs :as float)
-    (claim :out/x :the app.out/x :as entity)"#;
+    (concept :w/n :the app.w/n :as natural)
+    (concept :w/n8 :the app.w/n8 :as natural8)
+    (concept :w/i :the app.w/i :as integer)
+    (concept :w/f :the app.w/f :as float)
+    (concept :w/t :the app.w/t :as text)
+    (concept :w/b :the app.w/b :as boolean)
+    (concept :w/a :the app.w/a :as entity)
+    (concept :w/any :the app.w/any :as any)
+    (concept :w/r :the app.w/r :as {:n natural :t text})
+    (concept :w/ns :the app.w/ns :as natural)
+    (concept :w/fs :the app.w/fs :as float)
+    (concept :out/x :the app.out/x :as entity)"#;
 
 /// What `document` is refused with.
 fn refused(analyzer: &Analyzer, document: &str) -> BTreeSet<String> {
@@ -76,7 +76,7 @@ fn said(analyzer: &Analyzer, form: &str, premises: &[&str]) -> Vec<(bool, BTreeS
         .collect()
 }
 
-const FORMS: [&str; 2] = ["(select %)", "(assert (?p :out/x ?p) %)"];
+const FORMS: [&str; 2] = ["(select %)", "(rule (deduce (?p :out/x ?p)) %)"];
 
 /// The two reads a refusal names, and the types it lists, are the same in
 /// every order and with other names.
@@ -199,7 +199,7 @@ fn it_refuses_a_greatest_beside_what_may_be_missing_in_the_same_words() -> Resul
     for premises in bodies {
         for form in [
             "(select (?p :w/a ?q) %)",
-            "(assert (?p :out/x ?p) (?p :w/a ?q) %)",
+            "(rule (deduce (?p :out/x ?p)) (?p :w/a ?q) %)",
         ] {
             let said: BTreeSet<_> = said(&analyzer, form, premises)
                 .into_iter()
