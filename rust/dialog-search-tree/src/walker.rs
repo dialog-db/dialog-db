@@ -1654,6 +1654,30 @@ where
 /// and one put out before the walk comes to it is read twice.
 const READ_WHOLE: usize = 1024;
 
+/// The turns an early read of [`read_whole`] gives other readers before it
+/// asks. Without them it takes a free place a moment before a read that
+/// someone waits for, made in the same round, asks for one, and the two are
+/// never compared by rank.
+///
+/// The number is measured, not derived: two and three recursions at once over
+/// 5,000 entities of three relations took 906 round trips in all with 2 turns,
+/// 880 with 4 and 8, and 874 with 16, 32 and 64. Where they are too few, the
+/// early read is asked for as if there were none. It never waits for longer.
+const COURTESY: usize = 32;
+
+/// Lets every task that is ready go first, `turns` times.
+async fn give_way(mut turns: usize) {
+    std::future::poll_fn(|context| {
+        if turns == 0 {
+            return Poll::Ready(());
+        }
+        turns -= 1;
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
+}
+
 /// Which way to the range's entries a node [`read_whole`] reads is on.
 #[derive(Clone, Copy, PartialEq)]
 enum Lane {
@@ -1667,20 +1691,20 @@ enum Lane {
 }
 
 /// Reads every node below `node` of the range from `start` to `end`. `above` is
-/// the path to `node`, below which the range begins. Each
-/// node is asked for as soon as the one that names it is there, so it takes a
-/// round trip for each level, and none is kept here: the walk that follows
-/// reads them where the environment keeps them. Children that hold nothing
-/// `sought` are not read. Past [`READ_WHOLE`] nodes the range is left to the
-/// read-ahead of the walk.
+/// the path to `node`, below which the range begins. Each node is asked for as
+/// soon as the one that names it is there, so it takes a round trip for each
+/// level, and none is kept here: the walk that follows reads them where the
+/// environment keeps them. Children that hold nothing `sought` are not read.
+/// Past [`READ_WHOLE`] nodes the range is left to the read-ahead of the walk.
 ///
 /// A site carries so many reads at once, and what this asks for sooner than
 /// the walk would must not take the place of what another reader waits for. So
 /// until the first leaf is there, only what the walk would have asked for by
-/// then is asked for as `reading` ranks it, and the rest as [`Priority::Likely`],
-/// which fills the places left over. Then all that is still out is asked for
-/// once more as `reading` ranks it: the reads that wait move up. Only nodes
-/// this replica lacks are, so one it holds is read once.
+/// then is asked for as `reading` ranks it. The rest is asked for as
+/// [`Priority::Likely`], after a few turns ([`COURTESY`]), and fills the places
+/// left over. Once the first leaf is there, all that is still out is asked for
+/// again as `reading` ranks it, and what waits moves up. Only a node this
+/// replica lacks is asked for twice: one it holds is read once.
 ///
 /// A read that fails is left out: the walk reads that node again when it comes
 /// to it, and fails there.
@@ -1708,7 +1732,8 @@ where
     let ahead = reading
         .clone()
         .ranked(reading.priority.min(Priority::Likely));
-    let ask = async |reading: &Reading, name: Blake3Hash| {
+    let ask = async |reading: &Reading, name: Blake3Hash, turns: usize| {
+        give_way(turns).await;
         let node = reading.read(&name).perform(env).await;
         (name, node)
     };
@@ -1766,14 +1791,14 @@ where
                     }
                     let name = index.hash_at(at)?.clone();
                     out.insert(name.clone(), (below, way));
-                    here.push(ask(&held, name));
+                    here.push(ask(&held, name, 0));
                 }
                 parted |= within > from + 1;
             }
             // The first leaf is there, or the way to it is at its end.
             if lane == Lane::First && !goes_on && !entered {
                 entered = true;
-                away.extend(lacking.drain().map(|name| ask(reading, name)));
+                away.extend(lacking.drain().map(|name| ask(reading, name, 0)));
             }
         }
         if out.is_empty() {
@@ -1796,10 +1821,10 @@ where
         if let (true, Ok(None)) = (is_here, &node) {
             let lane = out.get(&name).map(|(lane, _)| *lane);
             if entered || lane != Some(Lane::Rest) {
-                away.push(ask(reading, name));
+                away.push(ask(reading, name, 0));
             } else {
                 lacking.insert(name.clone());
-                away.push(ask(&ahead, name));
+                away.push(ask(&ahead, name, COURTESY));
             }
             continue;
         }
@@ -1812,7 +1837,7 @@ where
             Ok(Some(node)) => next = Some((node, way, lane)),
             _ if lane == Lane::First && !entered => {
                 entered = true;
-                away.extend(lacking.drain().map(|name| ask(reading, name)));
+                away.extend(lacking.drain().map(|name| ask(reading, name, 0)));
             }
             _ => {}
         }
