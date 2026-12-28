@@ -14,6 +14,52 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: an effect fires when all it reads matches, whichever fact comes last
+
+[#0000](https://github.com/dialog-db/dialog-db/pull/0000).
+
+An effect that reads several relations and no command fires on each of them.
+Whichever fact completes the match, the effect writes:
+
+```clj
+(effect (?order :order/paid true) (?order :order/packed true)
+  (assert (?order :order/shipped true)))
+```
+
+What this changes for you:
+
+- Such an effect ships an order as it is packed or as it is paid, whichever
+  comes second. Before, one fired on the first relation it was written with,
+  and nothing was said where the other came last.
+- It fires as an effect of one relation does: each time a fact of one of them
+  is written, for the matches that fact is part of. What stands under `unless`
+  fires nothing, nor does an optional read, `(?order :order/note (option
+  ?note))`, beside one that must hold.
+- `(retract (effect RELATION @name …))` finds it by any of them. It sleeps
+  while the claim of one is revoked, and `dialog.rule/dormant` lists it with
+  each that is.
+- An `induce` takes a set of relations, `:on #{:order/paid :order/packed}`,
+  each of which its premises read. `:on` with one relation fires on that one
+  alone, as before.
+- One that also reads an entry of a collection, `(?order :order/tags* {"a"
+  ?v})`, and no command is refused, `Error::EntryTrigger`.
+- In `dialog-query`, `Label::trigger` is a `Trigger`, which holds one relation
+  or several (`"doc/title".into()` for one), and `definition::Induce::on` is a
+  list. `InductiveRule::fires_on` gives the relations.
+
+Why: an effect is a rule that writes when its premises match. A command is the
+common case and is not the only fact that can complete a match.
+
+#### Compatibility and migration
+
+- An effect that reads a command, or one relation, is stored as it was and
+  keeps its identity. One that reads several relations names them all in its
+  body, under `trigger`, as a list where one is a text. No release reads a body
+  with a list there: 0.5 stores no effect with a trigger.
+- An effect a build before this one stored with one of the several relations it
+  reads fires on that relation alone, as it did. Write it again to have it fire
+  on each, and retract the older one.
+
 ### A rule is retracted whatever a peer said of it
 
 [#2144](https://github.com/dialog-db/dialog-db/pull/2144)
@@ -100,27 +146,14 @@ What fires an effect is told from what it reads now, and not from the order:
 
 - the command it reads, wherever it stands. Of two commands it needs both, in
   one turn;
-- where it reads no command, the one relation it reads, stored or concluded by
-  rules;
-- where it reads no command and several relations, nothing says which. It is
-  refused.
+- where it reads no command, the relations it reads, stored or concluded by
+  rules.
 
 What this changes for you:
 
 - A command, other reads, `(assert …)` and `(retract …)` stand in any order,
   and each order is one stored rule. `@name` and `:description` follow the
   first part, as before.
-- An effect that reads several relations and no command is refused where it is
-  written, `Error::SeveralTriggers`. Read a command in it, or conclude what
-  they say together with a rule and read that:
-
-  ```clj
-  (assert (?order :order/ready true) (?order :order/paid true) (?order :order/packed true))
-  (effect (?order :order/ready true) (assert (?order :order/shipped true)))
-  ```
-
-  What stands under `unless` is not counted, nor is an optional read,
-  `(?order :order/note (option ?note))`, beside one that must hold.
 - `(retract (effect COMMAND @name …))` finds an effect that needs two commands
   by either. It sleeps while the claim of either is revoked, and
   `dialog.rule/dormant` lists it with each that is.
@@ -133,8 +166,7 @@ What this changes for you:
 
 Why: "you could write assert in the head and command it tail it should not
 matter". This replaces the choice of #1361, that the first relation alone fires
-an effect. Firing on each of several relations is left for after #2128: such a
-rule writes every match again at each change today, and a person's edit is lost.
+an effect.
 
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
