@@ -1,6 +1,6 @@
 //! A claim is refused beside another of its name where a value written for
 //! the one can be taken for the other's (#1187): nothing would say which it is
-//! of. The earlier claim is taken back first, by `(uninstall claim:…)`. What a
+//! of. The earlier claim is taken back first, by `(uninstall concept:…)`. What a
 //! peer claimed is said, and refuses nothing.
 //!
 //! Every scenario that stores runs on the volatile and the filesystem

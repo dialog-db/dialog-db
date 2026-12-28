@@ -823,7 +823,7 @@ impl Claim {
         self.the == other.the && (self.same_signature(other) || self.refers() == other.refers())
     }
 
-    /// The line that takes it back, `(uninstall claim:…)`.
+    /// The line that takes it back, `(uninstall concept:…)`.
     pub(crate) fn taking_back(&self) -> String {
         format!("(uninstall {})", self.refers())
     }

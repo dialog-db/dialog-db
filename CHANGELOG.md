@@ -36,7 +36,7 @@ What this changes for you:
     share values: `{:x natural}` and `{:x natural :y text}`.
 - So is a claim of the same attribute as before under another type that shares
   values with the first, `:as natural` and later `:as integer`. To change a type,
-  take the first claim back. The refusal says how: `(uninstall claim:…)`, in the
+  take the first claim back. The refusal says how: `(uninstall concept:…)`, in the
   same document, before or after the new claim, or in an earlier one. As any
   `uninstall`, it is refused where the claim is out already, so take the line out
   of a document that is evaluated again. Or keep the first claim in the document

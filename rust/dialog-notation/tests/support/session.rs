@@ -70,9 +70,9 @@ pub fn leaks(message: &str) -> Vec<String> {
                 .chars()
                 .take_while(char::is_ascii_alphanumeric)
                 .collect();
-            // A rule is retracted by its identity, `(uninstall rule:…)`, and by
-            // nothing else, so a message may say that form.
-            let retracted = marker == "rule:" && rest[..at].ends_with("(uninstall ");
+            // A rule and a concept are taken out by their identity, `(uninstall
+            // rule:…)`, and by nothing else, so a message may say that form.
+            let retracted = rest[..at].ends_with("(uninstall ");
             if id.len() >= 32 && !retracted {
                 found.push(format!("{marker}{id}"));
             }

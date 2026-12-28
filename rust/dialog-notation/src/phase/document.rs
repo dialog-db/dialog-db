@@ -17,8 +17,8 @@ use crate::syntax_rules::is_marked;
 use crate::written::{Path, Segment};
 
 use super::claim::{
-    Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, attribute_shape, misnamed,
-    misspelled, overlaps,
+    Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, misnamed, misspelled,
+    overlaps,
 };
 use super::expand::{Expanded, Walk, Words, owned, placed, several};
 use super::resolve::Judged;
@@ -474,7 +474,7 @@ fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
     }
 }
 
-/// The entity of the claim `tree` takes back, `(uninstall claim:…)`, where it does.
+/// The entity of the claim `tree` takes back, `(uninstall concept:…)`, where it does.
 fn retracted_claim(tree: &Syntax) -> Option<String> {
     let retracts = matches!(tree.applies(), Some(UNINSTALL | crate::compile::UNRULED));
     let [Syntax::Constant(dialog_corpus::Value::Entity(of))] =
@@ -482,8 +482,7 @@ fn retracted_claim(tree: &Syntax) -> Option<String> {
     else {
         return None;
     };
-    let of = of.to_string();
-    of.starts_with("claim:").then_some(of)
+    crate::claimed::is_claim(of).then(|| of.to_string())
 }
 
 /// [`declare`], expanding by `words`.
