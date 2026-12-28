@@ -775,10 +775,7 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
     .await?;
     here.push().perform(&writer).await?;
     pull().await?;
-    assert_eq!(
-        stored(&mut theirs, &there, &reader, &rule).await?,
-        Vec::<String>::new()
-    );
+    out_of_force(&mut theirs, &there, &reader, &rule).await?;
     assert_eq!(
         loud(&mut theirs, &there, &reader).await?,
         Vec::<String>::new(),

@@ -349,7 +349,7 @@ async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
     Ok(())
 }
 
-/// With no command, the fact read is what fires. An `effect` fires on a fact
+/// With no command, the fact read is what fires. A `rule` fires on a fact
 /// that comes to hold and a retraction brings none, so it takes one of the
 /// two and rests, though the other still reads as 4. An `induce` with no
 /// `:on` is read again after a retraction too, and goes on until none is left.
@@ -491,7 +491,7 @@ fn it_shows_the_type_a_number_is_written_through() -> Result<()> {
                 };
                 let text = format!(
                     "{CLAIMS} (concept :s/score :the demo.p/score :as natural8)
-                     (claim (:o/score {}) :demo.p/other)
+                     (concept :o/score :the demo.p/other :as {})
                      ({kind} {{:when #{{{from}}} :{set} #{{(?p {} {is})}}}})",
                     match claim {
                         ":i/score" => "integer",

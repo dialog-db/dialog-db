@@ -41,7 +41,7 @@ pub(crate) fn unranked(
     relations: &Relations,
 ) -> Option<Refusal> {
     let mut read: Option<BTreeMap<String, Bound>> = None;
-    let selects = tree.word() == Some("select");
+    let selects = tree.applies() == Some("select");
     elections(tree).into_iter().find_map(|election| {
         let name = &election.name;
         let all = read.get_or_insert_with(|| types_written(premises, relations));
