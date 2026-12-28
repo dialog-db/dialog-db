@@ -1058,6 +1058,29 @@ async fn it_refuses_the_markup_of_another_view_in_an_attribute() -> Result<()> {
             }
         }
     }
+    // Markup that a rule between the two puts in a list is refused alike.
+    for list in ["[\"/n/\" ?c]", "[\"/n/\" [\"a \" ?c]]"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(held).await?;
+        let between = format!(
+            "(assert (?x :card/item {{:html [:b ?s] :title ?s}}) (?x :card/title ?s))
+             (assert (?x :card/path {{:href {list}}}) (?x :card/item {{:html ?c}}))"
+        );
+        notebook.submit(&between).await?;
+        let read = "(?x :card/path {:href ?c})";
+        let Err(refused) = notebook.submit(&page(read, "?c")).await else {
+            anyhow::bail!("{list} is accepted");
+        };
+        assert!(
+            matches!(
+                refused.downcast_ref::<Error>(),
+                Some(Error::Shape(ShapeError::MarkupInAttribute {
+                    premise, variable, attribute, member: None,
+                })) if **premise == *read && **variable == *"c" && **attribute == *"title"
+            ),
+            "{list}: {refused:?}"
+        );
+    }
     let mut notebook = Notebook::open().await?;
     notebook.submit(held).await?;
     notebook.submit(&item("[:b ?s]")).await?;

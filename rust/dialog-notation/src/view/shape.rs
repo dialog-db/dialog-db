@@ -2275,8 +2275,7 @@ pub(crate) fn called(
             return Err(refused());
         }
         for (name, held) in &bound {
-            let record = matches!(held, Syntax::Map(_)) && !crate::select::is_set(held);
-            if (record || is_element(held))
+            if holds_markup(held)
                 && let Some(attribute) = attribute_of(&value, name)
             {
                 return Err(ShapeError::MarkupInAttribute {
@@ -2391,6 +2390,16 @@ fn sendable(held: &Syntax) -> Option<&str> {
 /// `["/n/" ?n]`.
 fn is_element(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Tuple(items) if items.first().is_some_and(|tag| tag.as_label().is_some()))
+}
+
+/// Whether `held` is a record or an element, or a list that has one at any
+/// depth, `["/n/" [:b ?s]]`. What a set gathers is left out.
+fn holds_markup(held: &Syntax) -> bool {
+    match held {
+        Syntax::Map(_) => !crate::select::is_set(held),
+        Syntax::Tuple(items) => is_element(held) || items.iter().any(holds_markup),
+        _ => false,
+    }
 }
 
 /// The first attribute of an element in `tree` whose value holds `variable`,
