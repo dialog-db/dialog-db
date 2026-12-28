@@ -1850,7 +1850,7 @@ mod tests {
             .with(storage)
             .grant(test_grant().await)
             .await;
-        assert!(matches!(built, Err(PeerError::State(_))), "{built:?}");
+        assert!(matches!(built, Err(PeerError::NoState)), "{built:?}");
         Ok(())
     }
 
