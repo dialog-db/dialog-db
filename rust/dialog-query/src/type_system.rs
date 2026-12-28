@@ -771,32 +771,64 @@ struct BoundRead {
     /// The bound, `None` where its encoding holds no value: nothing lies
     /// within it.
     bound: Option<Value>,
+    /// The bound as a float, where it is one or a whole number below 2^53:
+    /// what a float is compared with, adapted once and not for each value.
+    float: Option<f64>,
     inclusive: bool,
+}
+
+impl BoundRead {
+    fn new(shape: ValueType, bound: Option<Value>, inclusive: bool) -> Self {
+        // Below 2^53 every whole number is a float, which this asks without
+        // the conversion of 128 bits that a wider one takes.
+        let small = |whole: i64| (whole.unsigned_abs() < 1 << 53).then_some(whole as f64);
+        let float = match &bound {
+            Some(Value::Float(float)) => Some(*float),
+            Some(Value::UnsignedInt(whole)) => i64::try_from(*whole).ok().and_then(small),
+            Some(Value::SignedInt(whole)) => i64::try_from(*whole).ok().and_then(small),
+            _ => None,
+        };
+        Self {
+            shape,
+            bound,
+            float,
+            inclusive,
+        }
+    }
+
+    /// Whether `value` lies within this side, `outside` being how a value
+    /// past it is ordered with it.
+    #[inline(always)]
+    fn holds(&self, value: &Value, outside: Ordering) -> bool {
+        let order = match (value, self.float, &self.bound) {
+            (Value::Float(value), Some(bound), _) => value.partial_cmp(&bound),
+            (value, _, Some(bound)) => ordering(value, false, bound, true),
+            (_, _, None) => None,
+        };
+        match order {
+            Some(Ordering::Equal) => self.inclusive,
+            Some(order) => order != outside,
+            // Of one shape, and no order: a NaN is within no bound.
+            None => {
+                let shape = value.data_type();
+                shape != self.shape && !(shape.is_number() && self.shape.is_number())
+            }
+        }
+    }
 }
 
 impl Bounds {
     /// Whether `value` lies within both, a value that a side can not be
     /// ordered with being within it.
+    #[inline(always)]
     pub(crate) fn hold(&self, value: &Value) -> bool {
-        let within = |side: &Option<BoundRead>, outside: Ordering| {
-            let Some(side) = side else {
-                return true;
-            };
-            let order = side
-                .bound
+        self.lower
+            .as_ref()
+            .is_none_or(|side| side.holds(value, Ordering::Less))
+            && self
+                .upper
                 .as_ref()
-                .and_then(|bound| ordering(value, false, bound, true));
-            match order {
-                Some(Ordering::Equal) => side.inclusive,
-                Some(order) => order != outside,
-                // Of one shape, and no order: a NaN is within no bound.
-                None => {
-                    let shape = value.data_type();
-                    shape != side.shape && !(shape.is_number() && side.shape.is_number())
-                }
-            }
-        };
-        within(&self.lower, Ordering::Less) && within(&self.upper, Ordering::Greater)
+                .is_none_or(|side| side.holds(value, Ordering::Greater))
     }
 }
 
@@ -923,11 +955,7 @@ impl Interval {
             {
                 bound = Some(near);
             }
-            BoundRead {
-                shape: side.value_type,
-                bound,
-                inclusive: side.inclusive,
-            }
+            BoundRead::new(side.value_type, bound, side.inclusive)
         };
         Bounds {
             lower: self.lower.as_ref().map(read),
@@ -2303,6 +2331,66 @@ mod tests {
             .with_interval(&Value::Boolean(true), true, true)
             .unwrap();
         assert!(unchanged.refinement().is_none());
+    }
+
+    /// A bound is made a float once, for the floats it is asked of: each is
+    /// held as a comparison with the bound itself holds it, also where no
+    /// float is the bound.
+    #[dialog_common::test]
+    fn it_holds_a_float_as_a_comparison_with_the_bound_does() {
+        let past = (1_i128 << 53) + 1;
+        let bounds = [
+            Value::SignedInt(-3),
+            Value::SignedInt(0),
+            Value::SignedInt(past - 2),
+            Value::SignedInt(1 - past),
+            Value::SignedInt(past),
+            Value::SignedInt(i128::MAX),
+            Value::UnsignedInt(5),
+            Value::UnsignedInt(past as u128),
+            Value::UnsignedInt(u128::MAX),
+            Value::Float(-0.0),
+            Value::Float(5.5),
+            Value::Float(f64::INFINITY),
+            Value::String("5".into()),
+        ];
+        let floats = bounds
+            .iter()
+            .filter_map(|bound| match bound.clone().viewed_as(ValueType::Float) {
+                Some(Value::Float(float)) => Some(float),
+                _ => None,
+            })
+            .chain([
+                f64::NAN,
+                f64::NEG_INFINITY,
+                (past - 1) as f64,
+                (past + 1) as f64,
+                5.0f64.next_down(),
+            ]);
+        for float in floats.map(Value::Float) {
+            for bound in &bounds {
+                for inclusive in [true, false] {
+                    let order = ordering(&float, false, bound, true);
+                    let held = |outside: Ordering| match order {
+                        Some(Ordering::Equal) => inclusive,
+                        Some(order) => order != outside,
+                        None => !bound.data_type().is_number(),
+                    };
+                    for (lower, outside) in [(true, Ordering::Less), (false, Ordering::Greater)] {
+                        let side = IntervalBound {
+                            value_type: bound.data_type(),
+                            encoded: encode_value_owned(bound),
+                            inclusive,
+                        };
+                        assert_eq!(
+                            Interval::bound(side, lower).holds(&float, false),
+                            held(outside),
+                            "{float:?} {bound:?} inclusive={inclusive} lower={lower}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Bounds of different number types meet by value, each kept as it was

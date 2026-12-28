@@ -25,6 +25,7 @@ use futures_util::future::Either;
 
 use crate::Claim;
 use crate::constraint::{Constraint, TypeOf};
+use crate::corpus::Value;
 use crate::error::{EvaluationError, TypeError};
 use crate::parameters::Parameters;
 use crate::premise::Premise;
@@ -34,7 +35,7 @@ use crate::rule::Writes;
 use crate::rule::deductive::rename::change_terms;
 use crate::selection::Selection;
 use crate::term::Term;
-use crate::type_system::{Interval, Type as Kind};
+use crate::type_system::{Bounds, Interval, Primitive, Type as Kind};
 use crate::types::{Any, Typed};
 
 /// The interval `term`, a variable or a blank, states in its type.
@@ -231,22 +232,40 @@ where
     Env: crate::Scope<'a>,
     S: Selection + Unpin + 'a,
 {
-    let bounds = stated_kind(is(&query)).and_then(|kind| {
-        let interval = kind.refinement()?.interval.as_ref()?;
-        Some((interval.bounds(kind.reads_floats()), kind.read_as_is()))
-    });
-    realized_where(query, env, run, move |query, claim| {
-        let Some((bounds, as_is)) = &bounds else {
-            return true;
-        };
-        let value = claim.is();
-        if as_is.contains(value.data_type()) {
-            return bounds.hold(value);
-        }
-        stated_kind(is(query))
-            .and_then(|kind| kind.view(value.clone()))
-            .is_some_and(|read| bounds.hold(&read))
+    let stated = stated_kind(is(&query)).and_then(Stated::of);
+    realized_where(query, env, run, move |_, claim| match &stated {
+        Some(stated) => stated.holds(claim.is()),
+        None => true,
     })
+}
+
+/// The bound the type of a value states, read once to be asked of each claim.
+struct Stated {
+    kind: Kind,
+    bounds: Bounds,
+    /// The types whose values `kind` reads as they are.
+    as_is: Primitive,
+}
+
+impl Stated {
+    fn of(kind: &Kind) -> Option<Self> {
+        let interval = kind.refinement()?.interval.as_ref()?;
+        Some(Self {
+            bounds: interval.bounds(kind.reads_floats()),
+            as_is: kind.read_as_is(),
+            kind: kind.clone(),
+        })
+    }
+
+    /// Whether `value`, a stored one, is read within the bound.
+    fn holds(&self, value: &Value) -> bool {
+        if self.as_is.contains(value.data_type()) {
+            return self.bounds.hold(value);
+        }
+        self.kind
+            .view(value.clone())
+            .is_some_and(|read| self.bounds.hold(&read))
+    }
 }
 
 /// The kind of `term` where it is a variable or a blank.
