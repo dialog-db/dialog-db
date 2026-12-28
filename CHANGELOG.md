@@ -371,6 +371,32 @@ What this changes for you:
 Why: whether an element is drawn must depend on its value alone, not on how the
 value is read or on what else reads it.
 
+### An open page follows its view as it follows a fact
+
+[#2148](https://github.com/dialog-db/dialog-db/issues/2148).
+
+`Live::follow(&analyzer, text, &env)` keeps a select of a view on a page by the
+view the branch holds now. One that another device stores is drawn when it syncs
+in, one defined again replaces what the page shows, and one uninstalled leaves it.
+The same holds for a view placed in another.
+
+What this changes for you:
+
+- A page calls `Live::follow` in place of `check` and `Live::watch`.
+  `Followed::poll` gives a `Shown`: `Unchanged`; `Changed`, a frame for the mount
+  the page has; `Drawn`, the places and the first frame of another view, which the
+  page mounts in place of what it shows; or `Rows`, the answers where no view is
+  drawn.
+- Of several views of one relation the page draws the one stored last, also where
+  its own program defines one. `Followed::said` gives the warnings: that several
+  stand, or that one is not drawn and why.
+- A program that applies its text again stores its view again, and that one is
+  the last from then on.
+- `Live::watch` keeps a select by the view it was checked with, as before.
+
+Why: a view is a rule, and a query follows the rules that answer it as they
+sync. The page read its view once, when it was opened.
+
 ### A rule that rewrites the value it reads is kept
 
 [#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
@@ -476,6 +502,10 @@ is was the exception.
   applied again.
 - An older release has neither formula. It sets a rule that needs one aside and
   answers the rest.
+- How a view becomes rules is a stored format from this release on. A later one
+  that makes other rules of a view writes a `version` with its form. This
+  release answers such a view whole and warns that a newer release wrote it. A
+  view with no `version` is of this release, and a later one can draw it.
 
 ### A rule is taken out of force whatever a peer said of it
 
