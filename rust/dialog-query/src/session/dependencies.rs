@@ -142,7 +142,9 @@ pub enum Polarity {
     /// attribute read no rewrite turned into a read of the collection's
     /// attribute concept (see [`attribute_edges`]): evaluated top-down
     /// whatever cycle it is on, so inside the collection's own cycle it
-    /// would read the collection anew at every step, without end.
+    /// would read the collection anew at every step, without end. Or it asks
+    /// for a fact's cause or pick, or whether it was deduced, which the rows
+    /// of the relation's own cycle do not keep.
     Opaque,
 }
 
@@ -202,7 +204,8 @@ pub enum Absence {
     /// A read a `reduce` clause folds over.
     Folded,
     /// An attribute read of a keyed collection's entries, which reads
-    /// the collection top-down (see [`Polarity::Opaque`]).
+    /// the collection top-down, or one that asks for what the rows of a
+    /// cycle do not keep (see [`Polarity::Opaque`]).
     Opaque,
 }
 
@@ -423,6 +426,15 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
                     false => positive,
                 };
                 let [mut relation, collection] = attribute_edges(read, polarity);
+                // The rows of a cycle keep neither a fact's cause and pick
+                // nor whether it was deduced, so a rule of the cycle that
+                // asks for one is set aside as one that tests absence is.
+                if polarity == Polarity::Positive
+                    && read.occurrence().is_none()
+                    && let Some((_, _, polarity)) = &mut relation
+                {
+                    *polarity = Polarity::Opaque;
+                }
                 if one
                     && let Some((_, _, polarity)) = &mut relation
                     && let Some(query) = read.occurrence()
@@ -3303,9 +3315,10 @@ impl ProgramAnalysis {
         })
     }
 
-    /// The relations and keyed collections the concept premises of `rule`
-    /// read: every field of each, and of the concepts a field of it
-    /// conforms to, however deep.
+    /// The relations and keyed collections the premises of `rule` read: every
+    /// field of a concept, and of the concepts a field of it conforms to,
+    /// however deep, and what an attribute premise names, unless it reads
+    /// written facts alone.
     pub(crate) fn reads_named(rule: &DeductiveRule) -> Vec<The> {
         fn fields(concept: &ConceptDescriptor, named: &mut Vec<The>) {
             for (_, field) in concept.with().iter() {
@@ -3317,10 +3330,19 @@ impl ProgramAnalysis {
         }
         let mut named = Vec::new();
         for premise in rule.analysis().premises() {
-            if let Premise::Assert(Proposition::Concept(query))
-            | Premise::Unless(Negation(Proposition::Concept(query))) = premise
-            {
-                fields(&query.predicate, &mut named);
+            let read = match premise {
+                Premise::Assert(Proposition::Concept(query))
+                | Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    fields(&query.predicate, &mut named);
+                    continue;
+                }
+                Premise::Assert(Proposition::Attribute(read))
+                | Premise::Unless(Negation(Proposition::Attribute(read))) => &**read,
+                Premise::Assert(Proposition::OptionalAttribute(read)) => read.query(),
+                _ => continue,
+            };
+            if !read.written_only() {
+                named.extend(Self::named(read));
             }
         }
         named
@@ -4147,20 +4169,34 @@ mod tests {
         let on = |field: &ConceptFieldDescriptor| {
             Reach::of(field.the()).on_entity().expect("a relation")
         };
-        let derived: HashSet<Entity> = heads.iter().map(|head| on(&head.field)).collect();
-        let reads = |the: &The| {
-            let on = Reach::of(the).on_entity();
-            on.is_some_and(|on| derived.contains(&on))
-        };
+        let derived: BTreeSet<Entity> = heads.iter().map(|head| on(&head.field)).collect();
+        let reads = |the: &The| !Reach::of(the).filed_under().among(&derived).is_empty();
+        // A rule set for each name a rule concludes or reads, with every rule
+        // that concludes a fact of it, as the registry gives them.
+        let mut named: Vec<The> = (heads.iter())
+            .map(|head| head.field.the().clone())
+            .collect();
+        let mut nodes: HashSet<Entity> = HashSet::new();
         let mut bundles: BTreeMap<Entity, ConceptRules> = BTreeMap::new();
-        for ((rule, head), at) in rules.iter().zip(&heads).zip(0..) {
-            let read = head.rule.reading_derived(&reads).ok()?;
-            let bundle = (bundles.entry(on(&head.field)))
-                .or_insert_with(|| ConceptRules::new(head.rule.conclusion()));
-            let head = read.unwrap_or_else(|| head.rule.clone());
-            bundle.install_head(head, Installed::Registered(at), rule);
+        while let Some(the) = named.pop() {
+            let node = Reach::of(&the).on_entity().expect("a relation");
+            if !nodes.insert(node.clone()) {
+                continue;
+            }
+            for ((rule, head), at) in rules.iter().zip(&heads).zip(0..) {
+                let Some(facing) = head.rule.facing(&the).expect("a head") else {
+                    continue;
+                };
+                let read = facing.reading_derived(&reads).ok()?;
+                let bundle = (bundles.entry(node.clone()))
+                    .or_insert_with(|| ConceptRules::new(facing.conclusion()));
+                let facing = read.unwrap_or_else(|| facing.clone());
+                let every = ProgramAnalysis::reads_named(&facing);
+                named.extend(every.into_iter().filter(|the| reads(the)));
+                bundle.install_head(facing, Installed::Registered(at), rule);
+            }
         }
-        let analysis = ProgramAnalysis::analyze_with(&bundles, derived);
+        let analysis = ProgramAnalysis::analyze_with(&bundles, nodes);
         let aside = analysis.quarantined();
         let goes = |rule: &DeductiveRule| {
             let id = rule.this();

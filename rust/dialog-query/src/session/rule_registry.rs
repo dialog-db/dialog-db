@@ -10,7 +10,7 @@ use crate::source::{
     AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled, Verdict,
 };
 use dialog_capability::Provider;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};

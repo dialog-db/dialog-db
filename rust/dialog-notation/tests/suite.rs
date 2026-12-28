@@ -78,6 +78,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "deduced_entry_loop.rs"]
+mod deduced_entry_loop;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
