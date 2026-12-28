@@ -363,9 +363,14 @@ fn shaped(
     };
     crate::view::shape::recursive(relation, &premises)?;
     let calls = premises != reads || value != whole;
-    let (value, premises, required) = crate::view::shape::elided(&value, premises);
-    let mut shaped =
-        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &required)?;
+    // What it comes to follows from its value, its premises and the fact it
+    // concludes alone, which is what `stored_of` holds.
+    let of = |value: &Syntax, premises: Vec<Syntax>| {
+        let (shown, reads, needed) = crate::view::shape::elided(value, premises.clone());
+        crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
+            .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
+    };
+    let mut shaped = of(&value, premises)?;
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
@@ -386,11 +391,7 @@ fn shaped(
                 false => crate::view::stored::rules(&shaped, fact)?,
                 true => {
                     let (whole, reads, _) = &stored_of;
-                    let (value, reads, required) = crate::view::shape::elided(whole, reads.clone());
-                    let whole = crate::view::shape::Shaped::new(
-                        relation, &fact.of, &value, reads, &required,
-                    )?;
-                    crate::view::stored::rules(&whole, fact)?
+                    crate::view::stored::rules(&of(whole, reads.clone())?, fact)?
                 }
             };
             shaped.stored_of = Some(Arc::new(stored_of));

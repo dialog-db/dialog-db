@@ -425,6 +425,9 @@ impl Error {
             Error::BuiltOfOptional(premise, cell, missing) => {
                 Error::BuiltOfOptional(say(&premise), cell, missing)
             }
+            Error::NegatedPattern(premise, instead) => {
+                Error::NegatedPattern(say(&premise), instead)
+            }
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
@@ -533,8 +536,9 @@ pub struct Mistyped {
     /// taken; `None` of any other value.
     pub whole: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
-    /// fallback does not fit and how to have the write taken; `None` of any
-    /// other value.
+    /// fallback does not fit and how to have the write taken; where a premise
+    /// in the primitive form reads it as any value, how to have it read by the
+    /// claim's type. `None` of any other value.
     pub given: Option<String>,
 }
 
@@ -850,6 +854,20 @@ pub struct Unlisted {
 }
 
 impl Unlisted {
+    /// Whether no value the variable is read as is a case listed: a case
+    /// written out that the listing does not list, or a listing with none of
+    /// its cases. Of a wider type some values may be.
+    pub(crate) fn never(&self) -> bool {
+        let cases = |form: &str| -> Option<Vec<String>> {
+            let cases = form.strip_prefix('[')?.strip_suffix(']')?;
+            Some(cases.split_whitespace().map(str::to_string).collect())
+        };
+        match (cases(&self.bound), cases(&self.listing)) {
+            (Some(read), Some(listed)) => !read.iter().any(|case| listed.contains(case)),
+            _ => self.bound.starts_with(':'),
+        }
+    }
+
     /// What is said of the write.
     fn said(&self) -> String {
         match (&self.given, &self.claim) {
@@ -1677,6 +1695,11 @@ pub enum Error {
          `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
     )]
     BuiltOfOptional(String, String, String),
+    /// A premise under `unless` that takes a value apart, `(unless (?i
+    /// :grocery/shop {:name "Corner"}))`, in a rule: the premise as written,
+    /// and how to say it.
+    #[error("{0} takes a value apart, which a rule can't do under `unless` yet. {1}")]
+    NegatedPattern(String, String),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.

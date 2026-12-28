@@ -477,6 +477,7 @@ fn word(error: &Error) -> &str {
         Error::OpenMap(..) => "open-map",
         Error::OwnFallback(..) => "own-fallback",
         Error::BuiltOfOptional(..) => "built-of-optional",
+        Error::NegatedPattern(..) => "negated-pattern",
         Error::Untriggered(_) => "untriggered",
         Error::EntryTrigger(_) => "entry-trigger",
         Error::Unending(_) => "unending",

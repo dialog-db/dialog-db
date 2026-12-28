@@ -4716,6 +4716,10 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             let name = name.map_or("_", |name| name.trim_start_matches('?'));
             Error::SharedOptional(format!(":in ?{name}"), shared.first, shared.second)
         }
+        // Which premise it is as written, [`crate::check`] finds.
+        TypeError::NegatedPattern { premise } => {
+            Error::NegatedPattern(premise, crate::phase::negated::IN_TWO.into())
+        }
         error => refused("the rule", error),
     }
 }
