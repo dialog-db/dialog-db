@@ -80,6 +80,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_trips.rs"]
+mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
 #[path = "deep_chain.rs"]
@@ -414,6 +416,8 @@ mod review_port_a_5;
 mod review_port_a_6;
 #[path = "revision_relations.rs"]
 mod revision_relations;
+#[path = "rewriting_rule.rs"]
+mod rewriting_rule;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]

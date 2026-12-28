@@ -135,6 +135,54 @@ took two kinds of thing.
 - An import takes in a definition out of force as it is.
 - A document that retracts a definition has to be written with `uninstall`.
 
+### Breaking: a rule that groups rows with a list or a count inside answers alike on every device
+
+[#2268](https://github.com/dialog-db/dialog-db/pull/2268), for [#2259](https://github.com/dialog-db/dialog-db/issues/2259) and [#2258](https://github.com/dialog-db/dialog-db/issues/2258).
+
+```clj
+(assert (?l :list/data {:shops [... (distinct {:shop ?s :tags [... (distinct ?g)]})]})
+  (?l :list/name _) (?i :item/list ?l) (?i :item/shop ?s) (?i :item/tag* ?g))
+```
+
+The program that wrote this answered a shop once, with the tags of all its
+items. The rule it stored grouped the tags by item, so every other program
+answered the shop once for each.
+
+What this changes for you:
+
+- **Results differ**: the stored rule groups what stands inside a row by what
+  tells the rows apart, and answers what the program that wrote it does.
+- A rule with a list in its value, and a view, have one identity whatever their
+  variables are called. Where a list shares two or more variables with what it
+  stands in, the identity followed the order of their names.
+- A set whose rows are told apart by two or more variables that it does not show
+  stands in an order that does not hang on their names either.
+
+Why: a rule means the same wherever it is read, and what an author calls a
+variable is no part of it.
+
+#### Compatibility and migration
+
+- A rule of these two kinds is stored as other rules than before. No release has
+  stored one. What an unreleased build of 0.6 stored answers as it did until its
+  text is applied again.
+
+### A row that is a quoted form is answered alike by every program
+
+[#2268](https://github.com/dialog-db/dialog-db/pull/2268), for [#2226](https://github.com/dialog-db/dialog-db/issues/2226).
+
+A rule whose value repeats a form, ``{:r [... (distinct `(shop/f ?t))]}``, was
+answered with two different values. The program that wrote it held each row as
+the bare form, and one that read the stored rule as the form after its quote,
+`'(shop/f "Milk")`. Both printed the same.
+
+What this changes for you:
+
+- A select answers the form after its quote in both, so the two answers are
+  equal and have one identity.
+
+Why: what a rule answers does not depend on which program wrote it.
+
 ### Breaking: an effect fires when all it reads matches, whichever fact comes last
 
 [#2245](https://github.com/dialog-db/dialog-db/pull/2245), #2239.
@@ -284,6 +332,52 @@ What this changes for you:
 
 Why: whether an element is drawn must depend on its value alone, not on how the
 value is read or on what else reads it.
+
+### A rule that rewrites the value it reads is kept
+
+[#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
+[#1824](https://github.com/dialog-db/dialog-db/issues/1824).
+
+```clj
+(assert (?p :n/e "yes") (?p :n/e "open"))
+```
+
+This rule was set aside as one that closes a cycle through an absence test, and
+`:n/e` read `"open"`. It is kept, and `:n/e` reads `"yes"`.
+
+What this changes for you:
+
+- A rule that decides on the value of the cell it concludes answers: the same
+  relation of the same entity and, in a keyed collection, at the same key. That
+  holds for a rule saved alone, one beside rules that do close a cycle, and one
+  from a peer.
+- A value written after the one it read wins over what it concludes, as before.
+- Set aside as before: a rule that makes a new value of the one it reads, one
+  that decides on another entity's value, and one that reads its own relation
+  under `unless`.
+- A rule that decides on another entry of the collection it writes is set aside
+  however it writes the entry's key. It was kept where the key it reads is a
+  variable or `_`: `(assert (?p :n/s {"k" "b"}) (?p :n/s {_ "a"}))`.
+- Rules that lead back to their own relation read it as any rule does: `:x` the
+  last value of the claimed type, `:x*` every one, also where the relation is
+  claimed under several types or read both ways. All of them took the values the
+  first read found, so a rule could miss one that a select of the same name
+  answered.
+- What a rule concludes from premises of constants alone counts as new as the
+  newest of them. It counted as having read nothing.
+
+Why: such a rule was meant to be kept, and was where it reads a concept.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule that was set aside for this answers once
+  the replica runs this release. An older release still sets it aside.
+- A stored rule that decides on another entry through a variable key or `_`
+  answered and is set aside on upgrade, reported under
+  `dialog.rule/quarantined`. An older release goes on answering it. Name the
+  key it writes in what it reads, or conclude under another relation.
+- A stored rule on a cycle over a relation read by several types, or both as `:x`
+  and as `:x*`, can conclude what an older release does not from the same facts.
 
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
