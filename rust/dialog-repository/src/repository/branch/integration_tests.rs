@@ -7555,3 +7555,149 @@ async fn zz_saves_with_the_remote_away(s3: S3Address) -> Result<()> {
     }
     Ok(())
 }
+
+/// Where a plain write lands with the remote away, by what it writes: no rule
+/// runs, so nothing but the write itself can ask the remote.
+#[dialog_common::test]
+async fn zz_where_a_write_lands(s3: S3Address) -> Result<()> {
+    use crate::Download;
+    let mut at = 0;
+    for run in 0..3 {
+        for pulls in ["none", "minimal", "queried", "operational"] {
+            for kind in ["the same entity, a text among the others", "the same entity, a text beside its last", "a new entity, a text beside its last", "a new entity, a text among the others", "an entity never read, a text beside its last"] {
+                at += 1;
+                let download = || match pulls {
+                    "queried" => Download::QueriedRanges,
+                    "operational" => Download::Operational,
+                    _ => Download::MinimalRanges,
+                };
+                let (operator, profile) = test_session_with_peer().await;
+                let (alice_repo, alice) =
+                    setup_repo_with_s3_remote(&operator, &profile, &s3, &format!("where-a{at}")).await?;
+                for batch in 0..40 {
+                    alice.commit(stream::iter(residents(batch))).perform(&operator).await?;
+                }
+                alice.push().perform(&operator).await?;
+                let cable = Cable::to(&s3.endpoint)?;
+                let site = S3SiteAddress::builder(&cable.address).region("us-east-1").bucket(&s3.bucket).build().unwrap();
+                let authorization = S3Credential::new(&s3.access_key_id, &s3.secret_access_key);
+                profile.secrets().site(&site).save(authorization).perform(&profile).await?;
+                let env = Counting::new(operator.clone());
+                let bob_repo = profile.space(unique_name(&format!("where-b{at}"))).open().perform(&env).await?;
+                let origin = connect("cable", site, alice_repo.did(), &env).await?;
+                let bob = bob_repo.branch("main").open().perform(&env).await?;
+                let remote = origin.branch("main").open().perform(&env).await?;
+                bob.set_upstream(remote).perform(&env).await?;
+                bob.pull(download()).perform(&env).await?;
+                for text in ["resident-20-7 a", "resident-20-7 b"] {
+                    bob.commit(stream::iter(vec![named("user:20-7", text)])).perform(&env).await?;
+                }
+                bob.push().perform(&env).await?;
+                if pulls != "none" {
+                    alice.pull(Download::MinimalRanges).perform(&operator).await?;
+                    for batch in 40..48 {
+                        alice.commit(stream::iter(residents(batch))).perform(&operator).await?;
+                    }
+                    alice.push().perform(&operator).await?;
+                    bob.pull(download()).perform(&env).await?;
+                }
+                cable.cut(true);
+                crate::HeldCaches::of(&env).clear();
+                let (mut lands, mut tried) = (0, 0);
+                for (n, batch) in [3usize, 9, 14, 27, 33, 38].into_iter().enumerate() {
+                    let spot = (batch * 11 + run * 17) % 75;
+                    let among = format!("resident-{batch}-{spot} edited");
+                    let beside = format!("resident-20-7 c{n}");
+                    let fresh = format!("user:{batch}-{spot}-new{at}");
+                    let far = format!("user:{batch}-{spot}");
+                    let (of, is) = match kind {
+                        "the same entity, a text among the others" => ("user:20-7".to_string(), among),
+                        "the same entity, a text beside its last" => ("user:20-7".to_string(), beside),
+                        "a new entity, a text beside its last" => (fresh, beside),
+                        "a new entity, a text among the others" => (fresh, among),
+                        _ => (far, beside),
+                    };
+                    tried += 1;
+                    match bob.commit(stream::iter(vec![named(&of, &is)])).perform(&env).await {
+                        Ok(_) => lands += 1,
+                        Err(error) => println!("ZW error {}", format!("{error}").chars().take(110).collect::<String>()),
+                    }
+                }
+                println!("ZW run={run} pull={pulls} | {kind} | lands {lands} of {tried}");
+                cable.cut(false);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A command that writes nothing, with the remote away after a pull: through
+/// a stack opened before the line went, and through one opened after.
+#[dialog_common::test]
+async fn zz_where_a_command_runs(s3: S3Address) -> Result<()> {
+    use crate::Download;
+    let named_changes = |the: &str, of: &str, is: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        changes.associate(the.parse()?, of.parse()?, Value::String(is.to_string()), dialog_corpus::Pick::All);
+        Ok(changes)
+    };
+    let mut at = 0;
+    for run in 0..5 {
+        for pulls in ["none", "minimal", "queried", "operational"] {
+            for opened in ["before", "after"] {
+                at += 1;
+                let download = || match pulls {
+                    "queried" => Download::QueriedRanges,
+                    "operational" => Download::Operational,
+                    _ => Download::MinimalRanges,
+                };
+                let (operator, profile) = test_session_with_peer().await;
+                let (alice_repo, alice) =
+                    setup_repo_with_s3_remote(&operator, &profile, &s3, &format!("tell-a{at}")).await?;
+                for batch in 0..40 {
+                    alice.commit(stream::iter(residents(batch))).perform(&operator).await?;
+                }
+                alice.push().perform(&operator).await?;
+                let cable = Cable::to(&s3.endpoint)?;
+                let site = S3SiteAddress::builder(&cable.address).region("us-east-1").bucket(&s3.bucket).build().unwrap();
+                let authorization = S3Credential::new(&s3.access_key_id, &s3.secret_access_key);
+                profile.secrets().site(&site).save(authorization).perform(&profile).await?;
+                let env = Counting::new(operator.clone());
+                let bob_repo = profile.space(unique_name(&format!("tell-b{at}"))).open().perform(&env).await?;
+                let origin = connect("cable", site, alice_repo.did(), &env).await?;
+                let bob = bob_repo.branch("main").open().perform(&env).await?;
+                let remote = origin.branch("main").open().perform(&env).await?;
+                bob.set_upstream(remote).perform(&env).await?;
+                bob.pull(download()).perform(&env).await?;
+                bob.transaction().assert(named_changes("user/name", "user:20-7", "mine")?).commit().publish().perform(&env).await?;
+                bob.push().perform(&env).await?;
+                let before = bob.stack().perform(&env).await?;
+                before.invoke(named_changes("site/load", "site:1", "first page")?).perform(&env).await?;
+                if pulls != "none" {
+                    alice.pull(Download::MinimalRanges).perform(&operator).await?;
+                    for batch in 40..48 {
+                        alice.commit(stream::iter(residents(batch))).perform(&operator).await?;
+                    }
+                    alice.push().perform(&operator).await?;
+                    bob.pull(download()).perform(&env).await?;
+                }
+                cable.cut(true);
+                crate::HeldCaches::of(&env).clear();
+                let stack = match opened {
+                    "before" => Ok(before),
+                    _ => bob.stack().perform(&env).await.map_err(|error| format!("{error:?}")),
+                };
+                let said = match stack {
+                    Err(error) => format!("NO STACK {error}"),
+                    Ok(stack) => match stack.invoke(named_changes("site/load", "site:1", "next page")?).perform(&env).await {
+                        Ok(_) => "RUNS".to_string(),
+                        Err(error) => format!("REFUSED {error:?}"),
+                    },
+                };
+                println!("ZC run={run} pull={pulls} opened {opened} | {}", said.chars().take(230).collect::<String>());
+                cable.cut(false);
+            }
+        }
+    }
+    Ok(())
+}
