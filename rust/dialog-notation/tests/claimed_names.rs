@@ -1132,7 +1132,7 @@ async fn holds_a_primitive_write<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         desk.submit("(select (?e :c/raw ?x))").await?,
         ["(c:1 :c/raw 7)"]
     );
-    desk.submit_with(&mut told, &format!("(retract {})", stored(ANY)?.this))
+    desk.submit_with(&mut told, &format!("(uninstall {})", stored(ANY)?.this))
         .await?;
     assert!(!verdicts(&told, &seven).await?);
     Ok(())
