@@ -20,11 +20,11 @@ use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Interposing, Under, connect, test_repo};
+use crate::helpers::{Counting, Interposing, Order, Under, connect, test_repo};
 use crate::stack::durable::merge;
 use crate::{
     CommitError, Download, LayerDeclaration, LayerType, MAX_RERUNS, PublishError, PullError,
@@ -71,11 +71,14 @@ fn all() -> [&'static str; 3] {
 }
 
 /// A stack whose replica and a peer each wrote a note into the layer, the
-/// peer's at the upstream and not pulled yet.
-async fn written_by_two<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>) -> Result<Stack> {
+/// peer's at the upstream and not pulled yet; and the peer's stack.
+async fn written_by_two<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<(Stack, Stack)> {
     let repo = test_repo(env, peer).await;
     let upstream = repo.branch("upstream").open().perform(env).await?;
-    let mut ours = None;
+    let mut stacks = Vec::new();
     for name in ["theirs", "ours"] {
         let branch = repo.branch(name).open().perform(env).await?;
         branch.set_upstream(&upstream).perform(env).await?;
@@ -92,9 +95,10 @@ async fn written_by_two<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>) ->
         if name == "theirs" {
             branch.push().perform(env).await?;
         }
-        ours = Some(stack);
+        stacks.push(stack);
     }
-    Ok(ours.expect("two stacks"))
+    let ours = stacks.pop().expect("two stacks");
+    Ok((ours, stacks.pop().expect("two stacks")))
 }
 
 /// The pointer a merge names lands on the head whose claims were merged, or
@@ -103,7 +107,7 @@ async fn written_by_two<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>) ->
 async fn it_refuses_a_merge_of_an_earlier_head() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let env = &operator;
-    let ours = written_by_two(env, &peer).await?;
+    let (ours, _) = written_by_two(env, &peer).await?;
     ours.primary()
         .pull(Download::MinimalRanges)
         .perform(env)
@@ -142,7 +146,7 @@ where
 {
     let mut lost = Vec::new();
     for at in 1.. {
-        let ours = written_by_two(env, peer).await?;
+        let (ours, theirs) = written_by_two(env, peer).await?;
         let interposing = Interposing::new(env.clone());
         let stack = ours.clone();
         interposing.under(Under::NodeRead, at, move |env| {
@@ -171,12 +175,22 @@ where
             assert!(at > 1, "a sync reads a block");
             break;
         }
-        let holds = held(&ours, env).await?;
-        if holds != all() {
-            lost.push((at, holds));
+        let here = held(&ours, env).await?;
+        // Read by a stack opened anew too, which reads where the primary
+        // points the layer, and by the peer once it syncs.
+        let anew = ours.primary().stack().perform(env).await?;
+        let anew = held(&anew, env).await?;
+        ours.sync(Download::MinimalRanges).perform(env).await?;
+        theirs.sync(Download::MinimalRanges).perform(env).await?;
+        let theirs = theirs.primary().stack().perform(env).await?;
+        let there = held(&theirs, env).await?;
+        if here != all() || anew != all() || there != all() {
+            lost.push(format!(
+                "block {at}: here {here:?}, opened anew {anew:?}, at the peer {there:?}"
+            ));
         }
     }
-    assert!(lost.is_empty(), "{lost:?}");
+    assert!(lost.is_empty(), "{lost:#?}");
     Ok(())
 }
 
@@ -202,7 +216,7 @@ fn overtaking<S: PeerSpace>(
     env: &Interposing<Peer<S, Session>>,
     stack: &Stack,
     head: &Option<crate::Revision>,
-    commits: &Arc<AtomicU64>,
+    commits: &Arc<AtomicUsize>,
 ) where
     Peer<S, Session>: Clone,
 {
@@ -241,10 +255,10 @@ async fn it_gives_up_when_always_overtaken<S: PeerSpace>(
 where
     Peer<S, Session>: Clone,
 {
-    let ours = written_by_two(env, peer).await?;
+    let (ours, _) = written_by_two(env, peer).await?;
     let head = ours.primary().revision();
     let interposing = Interposing::new(env.clone());
-    let commits = Arc::new(AtomicU64::new(0));
+    let commits = Arc::new(AtomicUsize::new(0));
     overtaking(&interposing, &ours, &head, &commits);
     let synced = ours
         .sync(Download::MinimalRanges)
@@ -261,7 +275,7 @@ where
         "{synced:?}"
     );
     let commits = commits.load(Ordering::SeqCst);
-    assert!(commits > u64::from(MAX_RERUNS), "{commits}");
+    assert!(commits > MAX_RERUNS as usize, "{commits}");
 
     // The layer still has both sides, the one the pull brought among them.
     let durables = ours.durables();
@@ -320,7 +334,7 @@ enum Overtaken {
 /// peer wrote. Each wrote a row since, and the commit lands under the
 /// `at`-th block the sync reads once its pull landed. `None` where it reads
 /// fewer.
-async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64, u64)>> {
+async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(usize, usize)>> {
     let seed = Seed::new(2016);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -380,7 +394,7 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let counting = Counting::new(session).in_rounds();
+    let counting = Counting::new(session);
     branch
         .pull(Download::MinimalRanges)
         .perform(&counting)
@@ -401,8 +415,8 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
 
     counting.reset();
     let env = Interposing::new(counting);
-    let spent = Arc::new(AtomicU64::new(0));
-    let landed = Arc::new(AtomicU64::new(0));
+    let spent = Arc::new(AtomicUsize::new(0));
+    let landed = Arc::new(AtomicUsize::new(0));
     if overtaken != Overtaken::Never {
         after_the_pull(
             &env,
@@ -413,12 +427,14 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
             &landed,
         );
     }
-    ours.sync(Download::MinimalRanges).perform(&env).await?;
+    let sync = ours.sync(Download::MinimalRanges).perform(&env);
+    let (synced, rounds) = env.inner().rounds(Order::Together, sync).await;
+    synced?;
     env.disarm();
     if overtaken != Overtaken::Never && landed.load(Ordering::SeqCst) == 0 {
         return Ok(None);
     }
-    let took = env.inner().round_trips();
+    let took = rounds.len();
     let spent = spent.load(Ordering::SeqCst);
     Ok(Some((took - spent, spent)))
 }
@@ -430,8 +446,8 @@ fn after_the_pull(
     stack: &Stack,
     head: &Option<crate::Revision>,
     (at, overtaken): (u64, Overtaken),
-    spent: &Arc<AtomicU64>,
-    landed: &Arc<AtomicU64>,
+    spent: &Arc<AtomicUsize>,
+    landed: &Arc<AtomicUsize>,
 ) {
     let (again, stack, head) = (env.clone(), stack.clone(), head.clone());
     let (spent, landed) = (spent.clone(), landed.clone());
@@ -446,7 +462,7 @@ fn after_the_pull(
                 after_the_pull(&again, &stack, &head, place, &spent, &landed);
                 return;
             }
-            let before = inner.round_trips();
+            let before = inner.rounds_so_far();
             let between = dialog_query::the!("doc/note")
                 .of("doc:900".parse::<Entity>().expect("an entity"))
                 .is("between".to_string());
@@ -455,7 +471,7 @@ fn after_the_pull(
                 _ => stack.assert(between).perform(inner).await,
             };
             committed.expect("the commit lands");
-            spent.store(inner.round_trips() - before, Ordering::SeqCst);
+            spent.store(inner.rounds_so_far() - before, Ordering::SeqCst);
             landed.store(1, Ordering::SeqCst);
         })
     });

@@ -474,19 +474,21 @@ impl Match {
 
     /// The standing of a value the row derives from `variable`: as new as
     /// the newest fact the row cites, since each contributed to it, and
-    /// drawn from the fact that bound the variable, where one did.
+    /// drawn from the fact that bound the variable, where one did. A value
+    /// computed from several is drawn from none, and stands as the newest
+    /// alone.
     #[inline]
     pub(crate) fn derived_standing(&self, variable: &str) -> Option<Standing> {
         let (newest, others) = self.newest_among()?;
         // Of a row citing one fact, as most do, that is the one that bound
         // the variable too, where one did.
-        if !others {
+        if !others && !newest.is_drawn_apart() {
             return Some(newest.clone());
         }
         Some(match self.held_standing(variable) {
             Some(own) if *own.newest < *newest => own.drawn.beside(newest),
             Some(own) => own.standing(),
-            None => newest.clone(),
+            None => newest.clone().computed(),
         })
     }
 
@@ -504,7 +506,7 @@ impl Match {
             Some(own) => Some(own.standing()),
             // None is held under the name, so there is none to rank it by.
             None => {
-                let standing = newest.clone();
+                let standing = newest.clone().computed();
                 self.standings.push((variable.clone(), standing.clone()));
                 Some(standing)
             }

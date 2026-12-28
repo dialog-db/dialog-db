@@ -12,9 +12,11 @@ use std::iter::repeat_with;
 
 use crate::compile::Step;
 use crate::declare::{self, Declaration};
+use crate::diagnostic::REFIRES;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::primitive::QUOTE;
+use crate::phase::claim::respelled;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
@@ -680,6 +682,7 @@ fn checked_without(
         checked.steps = steps;
         checked.step_forms = forms;
         checked.analyzed_forms = analysis.origin.clone();
+        refiring(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
         checked.landing = trial.landing(before, &BTreeSet::new());
@@ -852,8 +855,8 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// A warning on each form that writes a rule with the older word
-/// ([`older_word`]).
+/// A warning on each form that writes a rule with the older word, or a claim
+/// in an older way ([`older_word`]).
 fn older(checked: &mut Checked, trees: &[Syntax]) {
     for (at, tree) in trees.iter().enumerate() {
         let Some(mut diagnostic) = older_word(tree, at) else {
@@ -865,9 +868,20 @@ fn older(checked: &mut Checked, trees: &[Syntax]) {
 }
 
 /// The warning on `tree`, the form at `at`, where it writes a rule with the
-/// older word, `concept`, itself or in the template of a macro it defines: it is read as `(assert HEAD premise…)`, the same rule.
+/// older word, `concept`, or a claim in an older way, itself or in the
+/// template of a macro it defines: it is read as `(assert HEAD premise…)`, the
+/// same rule, or as the claim that names its parts.
 pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
-    let form = find(tree, |part| part.applies() == Some(CONCEPT))?;
+    let Some(form) = find(tree, |part| part.applies() == Some(CONCEPT)) else {
+        let now = older_claim(tree)?;
+        return Some(Diagnostic::warned(
+            Some(tree.clone()),
+            vec![Segment::Item(at)],
+            format!(
+                "this is an older way to write a claim: write `{now}`, which is the same claim"
+            ),
+        ));
+    };
     let premised = form.operand().is_some_and(Parameters::premised);
     let message = match premised {
         true => {
@@ -884,6 +898,51 @@ pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
         vec![Segment::Item(at)],
         message.to_string(),
     ))
+}
+
+/// How the first claim `tree` writes in an older way is written now
+/// ([`respelled`]). A form that is a value, after a quote or a backtick, is
+/// that value as it is written, and so is a pattern a rule about syntax reads
+/// a form by: only the template of such a rule makes a claim, and what the
+/// template itself holds after a backtick is a value again.
+fn older_claim(tree: &Syntax) -> Option<Syntax> {
+    let reads = |part: &Syntax| {
+        part.as_label().map(|name| name.trim_end_matches('*')) == Some("syntax-form")
+    };
+    let templates = find(tree, reads).is_some();
+    let mut open = vec![(tree, templates)];
+    while let Some((part, template)) = open.pop() {
+        if let Some(now) = respelled(part) {
+            return Some(now);
+        }
+        match part {
+            _ if part.applies() == Some(QUOTE) => {}
+            _ if part.applies() == Some(QUASIQUOTE) && !template => {}
+            Syntax::Said(form, _) => open.push((form, template)),
+            Syntax::Application(_, operand) => {
+                // A backtick inside the template's own writes a value.
+                let template = template && part.applies() != Some(QUASIQUOTE);
+                open.extend(operand.terms.values().map(|part| (part, template)));
+                let items = operand.items.iter().enumerate();
+                let pattern = |at: usize| at > 0 && reads(&operand.items[at - 1]);
+                open.extend(
+                    items
+                        .rev()
+                        .filter(|(at, _)| !pattern(*at))
+                        .map(|(_, part)| (part, template)),
+                );
+            }
+            Syntax::Tuple(items) => {
+                open.extend(items.iter().rev().map(|part| (part, template)));
+            }
+            Syntax::Map(entries) => {
+                let parts = entries.iter().rev().flat_map(|(key, value)| [value, key]);
+                open.extend(parts.map(|part| (part, template)));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A warning on each rule that needs a command, `(assert (?item
@@ -918,6 +977,78 @@ fn momentary(checked: &mut Checked, trees: &[Syntax]) {
             Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
         diagnostic.span = diagnostic.place(&checked.written);
         checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// A warning on each effect that reads no command and asserts what fires it,
+/// `(effect (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
+/// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
+/// comes to rest works, so it is not refused; one that does not fails the
+/// commit that installs it over facts, and is set aside where they arrive
+/// later. Two effects that fire each other are not told of.
+///
+/// What it reads through a rule counts too. A retraction of what it reads
+/// takes away what it fired on, and is not told of.
+fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
+    use crate::phase::primitive::Definition;
+    let mut found = Vec::new();
+    let concluded = std::cell::LazyCell::new(|| analyzer.concluded_from());
+    // An attribute, and every one it is concluded from, one through another.
+    let rests_on = |attribute: &str| {
+        let mut rests = BTreeSet::new();
+        let mut open = vec![attribute.to_string()];
+        while let Some(attribute) = open.pop() {
+            let from = concluded.get(&attribute).into_iter().flatten();
+            open.extend(from.filter(|read| !rests.contains(*read)).cloned());
+            rests.insert(attribute);
+        }
+        rests
+    };
+    for (tree, at) in checked.analyzed.iter().zip(&checked.analyzed_forms) {
+        if tree.applies() != Some("induce") {
+            continue;
+        }
+        let Some(asserted) = Definition::read(tree)
+            .ok()
+            .and_then(|definition| Some(definition.refires(rests_on)?.to_string()))
+        else {
+            continue;
+        };
+        let written = trees.get(*at).and_then(|form| {
+            find(form, |part| {
+                part.applies() == Some("assert") && {
+                    let fact = part.operand().and_then(|operand| operand.items.first());
+                    let relation = fact.and_then(|fact| crate::phase::fact_parts(fact));
+                    relation.is_some_and(|(_, relation, _)| {
+                        relation.as_label().is_some_and(|name| {
+                            let claims = analyzer.relations().claims(name);
+                            name == asserted || claims.iter().any(|claim| claim.the == asserted)
+                        })
+                    })
+                }
+            })
+        });
+        let written = match written {
+            Some(form) => form.to_string(),
+            None => format!("a write of `:{asserted}`"),
+        };
+        let message = format!(
+            "this effect reads no command, and {written} is what it reads: {REFIRES}. Unless it \
+             comes to rest by itself it does not run: where there are facts for it as it is \
+             defined the commit fails, and where they come later the effect is left out and \
+             writes nothing. To write once, read a command, `(_ :todo/toggle! {{:todo ?todo}})`"
+        );
+        found.push(Diagnostic::warned(
+            trees.get(*at).cloned(),
+            vec![Segment::Item(*at)],
+            message,
+        ));
+    }
+    for mut diagnostic in found {
+        diagnostic.span = diagnostic.place(&checked.written);
+        if !checked.diagnostics.contains(&diagnostic) {
+            checked.diagnostics.push(diagnostic);
+        }
     }
 }
 
@@ -1706,6 +1837,7 @@ fn read_forms(
         spell(diagnostic, &names(&analysis.analyzed));
     }
     unread(&mut checked, &trees, analyzer, &refused);
+    refiring(&mut checked, &trees, analyzer);
     let before = retracted.as_ref().unwrap_or(before);
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
@@ -2140,6 +2272,7 @@ mod tests {
             Error::FormLayer(..) => "form-layer",
             Error::InNoLayer(..) => "in-no-layer",
             Error::BangClaim(..) => "bang-claim",
+            Error::Unspelled(..) => "unspelled",
             Error::Contested(..) => "contested",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
@@ -2160,6 +2293,7 @@ mod tests {
             Error::Inert(_) => "inert",
             Error::DialogOwned(_) => "dialog-owned",
             Error::Approves => "approves",
+            Error::Unkept(..) => "unkept",
             Error::Derived(_) => "derived",
             Error::InvalidRelation(_) => "invalid-relation",
             Error::Unlisted(_) => "unlisted",
@@ -2172,6 +2306,7 @@ mod tests {
             Error::BlankInput(..) => "blank-input",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
+            Error::SeveralTriggers(_) => "several-triggers",
             Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
@@ -2251,9 +2386,9 @@ mod tests {
         let checked = check(
             &Analyzer::new()?,
             r#"(claim :todo/text :the xyz.todo/text :as text)
-               (claim :todo/state* :the xyz.todo/state :as [:open :done])
+               (claim :todo/state :the xyz.todo/state :as [:open :done])
                (claim :todo/list :the xyz.todo/list :as entity)
-               (claim :todo/card* :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
+               (claim :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
                (assert (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
@@ -2510,8 +2645,8 @@ mod tests {
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
-(claim :list/items* :the xyz.list :as {position entity})
-(claim :list/entry* :the demo.list/entry :as {:item entity :key text})
+(claim :list/items :the xyz.list :as {position entity})
+(claim :list/entry :the demo.list/entry :as {:item entity :key text})
 (assert (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
@@ -2818,7 +2953,7 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let claims = check(
             &analyzer,
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :out/m :the xyz.out/m :as integer)",
         );
         assert!(

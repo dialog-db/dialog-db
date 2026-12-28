@@ -5059,7 +5059,8 @@ impl<'a> QueryEnv<'a> {
     /// sorted by rule: an inductive rule whose body fires on an
     /// identifier the primary holds revoked (`dialog.attribute/revoked`)
     /// with no declaration under it standing, as commit-time dispatch
-    /// skips it. A revocation that names no identifier, and a
+    /// skips it. An effect that needs two commands is listed with each
+    /// that is revoked. A revocation that names no identifier, and a
     /// declaration that does not decode, count for nothing, as dispatch
     /// counts them; a rule told by its decoded body alone, never by the
     /// `dialog.rule/trigger` index fact beside it, which a peer may have
@@ -5123,14 +5124,13 @@ impl<'a> QueryEnv<'a> {
             };
             // Read as dispatch reads it (`trigger_identifier`), so the
             // two agree on every effect.
-            let Some(trigger) = &rule.label().trigger else {
-                continue;
-            };
-            if let Some(identifier) = trigger_identifier(trigger)
-                && sleeping.contains(&identifier)
-                && let Ok(trigger) = trigger.parse::<CorpusRelation>()
-            {
-                dormant.push((entity, trigger));
+            for trigger in rule.triggers() {
+                if let Some(identifier) = trigger_identifier(trigger)
+                    && sleeping.contains(&identifier)
+                    && let Ok(trigger) = trigger.parse::<CorpusRelation>()
+                {
+                    dormant.push((entity.clone(), trigger));
+                }
             }
         }
         dormant.sort_by(|a, b| a.0.cmp(&b.0));
