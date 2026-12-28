@@ -24,6 +24,7 @@ use dialog_corpus::{Datum, DialogCorpusError, Key, State, context_entry};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::{Cache, Change, Prefetch, Wanted};
+use futures_util::future::join;
 use futures_util::{StreamExt as _, pin_mut};
 use tracing::warn;
 
@@ -567,7 +568,27 @@ where
             });
         }
         let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
-        let held = match region_entry(&tree, &version.origin, store).await {
+        let (began, held) = join(
+            region_entry(&tree, &parent.origin(), store),
+            region_entry(&tree, &version.origin, store),
+        )
+        .await;
+        // The entry where the chain of the head we take over began, which the
+        // commit is to replace. Where it does not derive that head, the region
+        // is damaged, and nothing else may say so: what the commit wrote over
+        // it would be believed, with whatever writer the region leaves out.
+        // The commit leaves its own entry out then, so its head reads as
+        // damaged too, until a merge mends it.
+        let derives = match began {
+            Ok(Some(began)) => {
+                let mut region = Context::new();
+                region.set(parent.origin(), began);
+                parent.context_from_region(region).is_ok()
+            }
+            Ok(None) | Err(DialogCorpusError::MalformedContext(_)) => false,
+            Err(error) => return Err(error),
+        };
+        let held = match held {
             // The commit writes this entry anew, so what the others hold can
             // wait for the merge that needs them.
             Err(DialogCorpusError::MalformedContext(_)) => {
@@ -590,10 +611,11 @@ where
         return Ok(Successor {
             count: ours.count,
             carried,
-            region: vec![
-                context_entry(&parent.origin(), &theirs),
-                context_entry(&version.origin, &ours),
-            ],
+            region: [(parent.origin(), theirs)]
+                .into_iter()
+                .chain(derives.then_some((version.origin, ours)))
+                .map(|(origin, watermark)| context_entry(&origin, &watermark))
+                .collect(),
             context: None,
         });
     }

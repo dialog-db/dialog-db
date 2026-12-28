@@ -411,16 +411,13 @@ async fn it_goes_on_from_an_adopted_head_nothing_tells_the_context_of() -> Resul
 /// tells: the note stays retracted. Ours to retract, before we adopt the head,
 /// or the sound side's.
 ///
-/// `Malformed::Missing` is left out. The first commit on that head writes the
-/// one entry whose absence can be told, and a context that lacks another writer
-/// is then like any other. A merge of a head we have seen is left out as well:
-/// it brings nothing, so nothing mends ours, and others set it aside until one
-/// of them writes.
+/// A merge of a head we have seen is left out: it brings nothing, so nothing
+/// mends ours, and others set it aside until one of them writes.
 async fn hidden_retraction_holds<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
     disk: F,
 ) -> Result<()> {
     let mut wrong = Vec::new();
-    let cases = [Malformed::Count, Malformed::Key]
+    let cases = EVERY
         .into_iter()
         .flat_map(|how| DAMAGED.map(|forged| (how, forged)))
         .flat_map(|(how, forged)| {
@@ -492,7 +489,7 @@ async fn it_keeps_a_retraction_of_a_hidden_writer_on_a_filesystem_replica() -> R
 /// seen a writer whom only the record of a retraction names, and the note that
 /// was retracted stays so where a sound side still holds it.
 async fn mended_head_tells<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: F) -> Result<()> {
-    let cases = [Malformed::Count, Malformed::Key]
+    let cases = EVERY
         .into_iter()
         .flat_map(|how| DAMAGED.map(|forged| (how, forged)));
     for (how, forged) in cases {
@@ -515,7 +512,12 @@ async fn mended_head_tells<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: 
         peer.malform(how).await?;
         peer.push(0).await?;
         us.pull(0).await?;
-        assert!(!us.region().await?.malformed.is_empty(), "{case}: adopted");
+        let kept = us.region().await?;
+        let own = us.head()?.origin();
+        assert!(
+            !kept.malformed.is_empty() || kept.context.get(&own).is_none(),
+            "{case}: adopted"
+        );
 
         let other = world.replica("other", disk().await?).await?;
         other.pull(0).await?;
@@ -559,7 +561,7 @@ async fn it_names_a_hidden_writer_in_the_head_that_mends_one_on_a_filesystem_rep
 /// one, and was merged with it.
 #[dialog_common::test]
 async fn it_names_a_hidden_writer_in_the_head_a_lost_race_mints() -> Result<()> {
-    for how in [Malformed::Count, Malformed::Key] {
+    for how in EVERY {
         for forged in DAMAGED {
             let case = format!("{how:?}, {forged:?}");
             let (session, peer) = test_session_with_peer().await;
