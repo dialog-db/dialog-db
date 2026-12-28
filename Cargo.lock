@@ -1826,6 +1826,8 @@ dependencies = [
  "dialog-corpus",
  "dialog-credentials",
  "dialog-effects",
+ "dialog-html",
+ "dialog-notation",
  "dialog-peer",
  "dialog-query",
  "dialog-remote-s3",

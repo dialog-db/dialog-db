@@ -24,6 +24,7 @@ mod replica;
 mod rule;
 mod subscribe;
 mod transaction;
+mod view;
 mod window;
 
 /// What a measured phase produced, by name: rows read, facts committed.
@@ -467,6 +468,14 @@ pub fn catalog() -> Vec<Spec> {
             cross_cpu_pct: 0.0,
             layout_pct: 0.0,
             prepare: |size| Box::pin(subscribe::recursive(size)),
+        },
+        Spec {
+            name: "view-open",
+            size: 20,
+            about: "a page of a view opened from the view's text: checked, stored as rules, read and drawn",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(view::open(size)),
         },
     ]
 }
