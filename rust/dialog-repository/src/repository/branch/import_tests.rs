@@ -588,6 +588,24 @@ async fn it_writes_what_a_rule_is_found_by_from_its_body() -> Result<()> {
     Ok(())
 }
 
+/// A rule uninstalled where the file was written is found by nothing there. It
+/// is taken in as it was: its body can be read, and it answers nothing.
+#[dialog_common::test]
+async fn it_leaves_a_rule_out_of_force_that_was_out_of_force() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let rule = deducing("doc/label", "doc/title")?;
+    let mut facts = stored(rule.clone());
+    facts.retain(|fact| fact.the.as_str() != "dialog.rule/derives");
+    let left = facts.len();
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let imported = import(&copy, &session, facts).await?;
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    assert_eq!(rule_facts(&copy, &session, &rule.this()).await?.len(), left);
+    assert_eq!(texts(&copy, &session, "doc/label").await?, []);
+    Ok(())
+}
+
 /// An attribute's declaration that reads as none stays out, and one that does
 /// goes in.
 #[dialog_common::test]

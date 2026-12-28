@@ -490,7 +490,7 @@ pub(crate) const CONCEPT: &str = "concept";
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so
 /// none may be.
-pub const FORMS: [&str; 22] = [
+pub const FORMS: [&str; 23] = [
     "concept",
     "claim",
     "command",
@@ -502,6 +502,7 @@ pub const FORMS: [&str; 22] = [
     "assert*",
     "retract",
     "retract*",
+    "uninstall",
     "unless",
     "expand",
     "syntax",

@@ -50,6 +50,7 @@ use crate::placement::{declaration, layer_type_attr};
 use crate::rules::error::install;
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
+use dialog_query::rule::statement::index_attrs;
 
 use super::transaction::refuse_unwritable_value;
 
@@ -224,6 +225,14 @@ impl Sorted {
         };
         for (body, reason) in refused {
             self.leave(body, reason);
+        }
+        // One uninstalled where the file was written is found by nothing there,
+        // and is taken in as it was.
+        let indexes = index_attrs();
+        let finds = |fact: &Fact| indexes.contains(&fact.the);
+        let mut installed = installed;
+        if !said.iter().any(finds) {
+            installed.retain(|written| !finds(written.fact()));
         }
         for fact in said {
             if !installed.iter().any(|written| *written.fact() == fact) {

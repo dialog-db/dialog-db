@@ -236,7 +236,7 @@ async fn it_forgets_a_rule_once_its_retraction_lands() -> Result<()> {
             _ => None,
         })
         .context("the rule")?;
-    let retraction = taken(check(&kept.analyzer, &format!("(retract {rule})")))?;
+    let retraction = taken(check(&kept.analyzer, &format!("(uninstall {rule})")))?;
     let refused = refusals(&check(&kept.analyzer, VIEW));
     assert!(
         matches!(
@@ -384,7 +384,7 @@ async fn it_reads_a_concept_by_the_definitions_left_in_whatever_order_they_land(
             _ => None,
         })
         .context("the rule")?;
-    let retract = format!("(retract {rule})");
+    let retract = format!("(uninstall {rule})");
     let says = |analyzer: &Analyzer| -> Vec<String> {
         [
             "(select (?t :app.task/part {:name ?n}))",
@@ -478,7 +478,7 @@ async fn it_keeps_a_definition_checked_beside_one_retracted_since() -> Result<()
                 _ => None,
             })
             .context("the rule")?;
-        let retract = format!("(retract {rule})");
+        let retract = format!("(uninstall {rule})");
         let others = [
             None,
             Some(format!(
@@ -572,7 +572,7 @@ async fn it_knows_a_reopened_branch_once_told_what_it_holds() -> Result<()> {
             _ => None,
         })
         .context("the rule")?;
-    let retraction = taken(check(&kept.analyzer, &format!("(retract {rule})")))?;
+    let retraction = taken(check(&kept.analyzer, &format!("(uninstall {rule})")))?;
     kept.land(&retraction).await?;
     let read = check(&kept.analyzer, "(select (?t :app.task/open ?n))");
     assert!(undeclared(&refusals(&read)), "forgotten once retracted");

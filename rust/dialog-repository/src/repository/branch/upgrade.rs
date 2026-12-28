@@ -444,7 +444,7 @@ impl Decoded {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         match self {
             Decoded::Deductive(rule) => rule.encode(),
             Decoded::Inductive(rule) => rule.encode(),

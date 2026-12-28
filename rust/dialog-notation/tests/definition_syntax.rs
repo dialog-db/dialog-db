@@ -126,6 +126,9 @@ impl<E: Writer> Desk<'_, E> {
         let mut changes = Changes::new();
         let source = "dialog.rule/source".parse::<Relation>()?;
         changes.associate(source, of.clone(), body, Cardinality::One);
+        let on = "dialog.rule/on".parse::<Relation>()?;
+        let read = Value::Entity("on:demo.item/name".parse()?);
+        changes.associate(on, of.clone(), read, Cardinality::Many);
         dialog_repository::helpers::arrive(self.branch, self.operator, changes).await?;
         Ok(())
     }
@@ -281,7 +284,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         let found = desk.entities(&format!("`(effect {part} ... _)")).await?;
         assert!(found.contains(&sent), "{part}: {found:?}");
     }
-    desk.submit(&format!("(retract {sent})")).await?;
+    desk.submit(&format!("(uninstall {sent})")).await?;
     // What a variable takes is joined with the rest of the select.
     let rows = desk
         .submit(
@@ -378,7 +381,7 @@ on_both!(
     it_tells_a_quoted_blank_from_one_that_takes_anything_on_a_filesystem_branch
 );
 
-/// What a pattern finds can be retracted by its entity and written anew,
+/// What a pattern finds can be uninstalled by its entity and written anew,
 /// the two steps an edit takes.
 async fn replaces_one_found<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(&format!("{CLAIMS} {TOGGLE}")).await?;
@@ -386,7 +389,7 @@ async fn replaces_one_found<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let [old] = &desk.entities(pattern).await?[..] else {
         panic!("one effect");
     };
-    desk.submit(&format!("(retract {old}) {RENAME}")).await?;
+    desk.submit(&format!("(uninstall {old}) {RENAME}")).await?;
     let rename = desk.entity(RENAME).await?.to_string();
     assert_eq!(desk.entities(pattern).await?, [rename]);
     Ok(())
@@ -396,6 +399,44 @@ on_both!(
     replaces_one_found,
     it_finds_a_definition_to_replace_on_a_volatile_branch,
     it_finds_a_definition_to_replace_on_a_filesystem_branch
+);
+
+/// A definition that is uninstalled is not found, by a pattern or by its entity,
+/// though its body is still stored, and written again it is.
+async fn leaves_out_what_is_uninstalled<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(CLAIMS).await?;
+    let word = "(assert (?f :syntax-expansion* `(assert (?i :item/label \"marked\"))) \
+         (?f :syntax-form `(item/marked ?i)))";
+    for (text, pattern) in [
+        (LABEL, "`(assert (_ :item/label _) ... _)"),
+        (TOGGLE, "`(effect (_ :grocery/toggle! _) ... _)"),
+        (word, "`(assert _ (_ :syntax-form `(item/marked ... _)))"),
+    ] {
+        desk.submit(text).await?;
+        let found = desk.entities(pattern).await?;
+        let [this] = found.as_slice() else {
+            panic!("{pattern}: {found:?}");
+        };
+        let by_entity = format!("(select ({this} :syntax ?form))");
+        assert_eq!(desk.submit(&by_entity).await?.len(), 1, "{pattern}");
+        desk.submit(&format!("(uninstall {this})")).await?;
+        assert_eq!(desk.entities(pattern).await?, [""; 0], "{pattern}");
+        assert_eq!(desk.submit(&by_entity).await?.len(), 0, "{pattern}");
+        let body = format!(
+            "(claim :rule/source :the dialog.rule/source :as any)
+             (select ({this} :rule/source ?body))"
+        );
+        assert_eq!(desk.submit(&body).await?.len(), 1, "{pattern}");
+        desk.submit(text).await?;
+        assert_eq!(desk.entities(pattern).await?, found, "{pattern}");
+    }
+    Ok(())
+}
+
+on_both!(
+    leaves_out_what_is_uninstalled,
+    it_leaves_out_what_is_uninstalled_on_a_volatile_branch,
+    it_leaves_out_what_is_uninstalled_on_a_filesystem_branch
 );
 
 /// What a peer stored that is no definition is a row that says why. It
@@ -453,7 +494,7 @@ on_both!(
 );
 
 /// A select kept open gives a definition once it is stored, and drops it
-/// once it is retracted.
+/// once it is uninstalled.
 async fn is_kept_current<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(CLAIMS).await?;
     let select = "(select (?def :syntax `(effect (_ :grocery/toggle! _) ... _)))";
@@ -469,7 +510,7 @@ async fn is_kept_current<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let rows = standing.poll(desk.operator).await?.unwrap_or_default();
     assert_eq!(rows.len(), 1);
     assert!(rows[0].to_string().contains(&toggle.to_string()));
-    desk.submit(&format!("(retract {toggle})")).await?;
+    desk.submit(&format!("(uninstall {toggle})")).await?;
     assert_eq!(standing.poll(desk.operator).await?, Some(vec![]));
     Ok(())
 }

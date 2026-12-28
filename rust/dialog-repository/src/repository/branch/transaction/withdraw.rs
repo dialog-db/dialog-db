@@ -45,19 +45,27 @@
 //! are read: a rule a layer holds is retracted with its indexes there,
 //! and a body left beside it is inert, as nothing upgrades a layer.
 //!
+//! An uninstall takes a rule's index facts and leaves its body
+//! ([`uninstalled_rules`]). A body that `upgrade_rules` would install again is
+//! withdrawn with them: one stored for the rule under another entity, one in an
+//! earlier format, and one that is not of the entity uninstalled.
+//!
 //! A commit that retracts no rule body pays for two passes over its
 //! writes, one before the rules run and one after, and allocates nothing
 //! for them: the lookups run only for a rule body a commit retracts.
 
 use crate::CommitError;
 use crate::repository::branch::session::{Erased, select_from_source};
-use crate::repository::branch::upgrade::{Decoded, Read};
+use crate::repository::branch::upgrade::{Decoded, Read, moved_to};
 use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
+use dialog_query::rule::body::{FORMAT, format_of};
 use dialog_query::rule::source::names_attr;
-use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
+use dialog_query::rule::statement::{
+    conclusion_attr, derives_attr, induces_attr, on_attr, source_attr,
+};
 use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -65,6 +73,9 @@ use std::sync::LazyLock;
 /// The relation a rule's body is stored under, built once: every commit
 /// looks for it.
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
+
+/// The relations a deduction and an effect are found by.
+static FINDING: LazyLock<[Relation; 2]> = LazyLock::new(|| [derives_attr(), on_attr()]);
 
 /// Each entity `changes` retracts a rule body from, in the order first
 /// retracted. A commit retracting no body pays for one pass over its
@@ -83,6 +94,94 @@ pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
         }
     }
     entities
+}
+
+/// Each entity `changes` uninstalls the rule of: it takes a fact the rule is
+/// found by and none back, and writes nothing of the body.
+pub(crate) fn uninstalled_rules(changes: &Changes) -> Vec<Entity> {
+    let mut taken: Vec<Entity> = Vec::new();
+    let mut kept: HashSet<Entity> = HashSet::new();
+    for (of, the, change) in changes.iter() {
+        let retracts = matches!(change, Change::Retract(_));
+        if FINDING.contains(the) && retracts {
+            if !taken.contains(of) {
+                taken.push(of.clone());
+            }
+        } else if FINDING.contains(the) || *the == *SOURCE {
+            kept.insert(of.clone());
+        }
+    }
+    taken.retain(|of| !kept.contains(of));
+    taken
+}
+
+/// Withdraw, beside the index facts `changes` takes from each of `entities`
+/// (see [`uninstalled_rules`]), every body `upgrade_rules` would install a rule
+/// of again: one under the entity that is not the rule's own as this release
+/// writes it, and one stored for a rule of the entity elsewhere.
+pub(crate) async fn withdraw_uninstalled_rules(
+    source: &Source,
+    entities: &[Entity],
+    changes: &mut Changes,
+    env: &Erased,
+) -> Result<(), CommitError> {
+    let body: &Relation = &SOURCE;
+    for entity in entities {
+        let selector = Selector::new().the(body.clone()).of(entity.clone());
+        let mut withdraw = Vec::new();
+        for (_, _, is) in stored(source, env, selector).await? {
+            let Value::Bytes(bytes) = is else {
+                continue;
+            };
+            let own = match Decoded::read(&bytes) {
+                Read::Rule(rule) => {
+                    let identity = rule.identity();
+                    for place in places(source, env, &rule).await? {
+                        if place != *entity {
+                            withdraw_at(source, env, changes, &place, &identity).await?;
+                        }
+                    }
+                    moved_to(&bytes).as_ref() == Some(entity) && rule.encode() == bytes
+                }
+                // One of a newer release is not this one's to judge: it is no
+                // rule here, and no upgrade here installs it.
+                Read::Unmapped(_) | Read::Undecodable => {
+                    format_of(&bytes).is_some_and(|format| format > FORMAT)
+                }
+            };
+            if !own {
+                withdraw.push(Change::Retract(Value::Bytes(bytes)));
+            }
+        }
+        if !withdraw.is_empty() {
+            // The engine's own retraction, written as machinery.
+            changes.mark_recorded(None, body, entity);
+            changes.put_cell(body.clone(), entity.clone(), withdraw);
+        }
+    }
+    Ok(())
+}
+
+/// Where `rule` may be stored: its entity, and each entity indexed as
+/// concluding what it concludes.
+async fn places(source: &Source, env: &Erased, rule: &Decoded) -> Result<Vec<Entity>, CommitError> {
+    let mut places = vec![rule.identity()];
+    let mut facts = Changes::new();
+    rule.assert_into(&mut facts);
+    let (conclusion, induces) = (conclusion_attr(), induces_attr());
+    let probes: Vec<(Relation, Value)> = facts
+        .iter()
+        .filter(|(_, the, _)| **the == conclusion || **the == induces)
+        .map(|(_, the, change)| (the.clone(), change.value().clone()))
+        .collect();
+    for (the, is) in probes {
+        for (_, of, _) in stored(source, env, Selector::new().the(the).is(is)).await? {
+            if !places.contains(&of) {
+                places.push(of);
+            }
+        }
+    }
+    Ok(places)
 }
 
 /// The bodies `changes` retracts from and asserts under `entity`, each
@@ -156,24 +255,7 @@ pub(crate) async fn withdraw_retracted_rules(
         if asserted.iter().any(|bytes| belongs(bytes).is_some()) {
             continue;
         }
-        // Where the rule may be stored: its entity, and each entity
-        // indexed as concluding what it concludes.
-        let mut places = vec![entity.clone()];
-        let mut facts = Changes::new();
-        rule.assert_into(&mut facts);
-        let (conclusion, induces) = (conclusion_attr(), induces_attr());
-        let probes: Vec<(Relation, Value)> = facts
-            .iter()
-            .filter(|(_, the, _)| **the == conclusion || **the == induces)
-            .map(|(_, the, change)| (the.clone(), change.value().clone()))
-            .collect();
-        for (the, is) in probes {
-            for (_, of, _) in stored(source, env, Selector::new().the(the).is(is)).await? {
-                if !places.contains(&of) {
-                    places.push(of);
-                }
-            }
-        }
+        let places = places(source, env, &rule).await?;
         for place in places {
             withdraw_at(source, env, changes, &place, entity).await?;
         }

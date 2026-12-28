@@ -16,6 +16,7 @@ use crate::diagnostic::REFIRES;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::phase::claim::respelled;
+use crate::phase::document::UNINSTALL;
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
@@ -319,14 +320,15 @@ impl Checked {
 
     /// Which definitions of the document a later form of it retracts by
     /// their rules' entities, in the order written ([`Retracted`]). A rule
-    /// one form defines, a second retracts and a third writes again stands;
-    /// as it is installed where it is first written, its retraction is put
-    /// before that.
+    /// one form defines, a second uninstalls and a third writes again stands.
+    /// It is installed where it is first written, so what uninstalls it before
+    /// that is put first, and what uninstalls it after, which takes nothing but
+    /// what the document wrote and writes again, is left out.
     fn retracted(&mut self) -> Retracted {
         // Each rule the document retracts after it defines it last, with
         // the forms that retract it and those that define it.
         let mut taken: BTreeMap<Entity, (BTreeSet<usize>, BTreeSet<usize>)> = BTreeMap::new();
-        let mut standing = BTreeSet::new();
+        let mut standing = BTreeMap::new();
         for (step, retracts) in self.steps.iter().zip(&self.step_forms) {
             let Step::Unrule(rule) = step else {
                 continue;
@@ -346,7 +348,7 @@ impl Checked {
                 .chain(defining.iter().copied())
                 .collect();
             if written.iter().any(|at| at > retracts) {
-                standing.insert(rule.clone());
+                standing.insert(rule.clone(), written.first().copied());
             } else if !written.is_empty() {
                 let (by, _) = taken
                     .entry(rule.clone())
@@ -389,9 +391,18 @@ impl Checked {
         if !standing.is_empty() {
             let steps = std::mem::take(&mut self.steps);
             let forms = std::mem::take(&mut self.step_forms);
-            let (first, then): (Vec<_>, Vec<_>) = steps.into_iter().zip(forms).partition(
-                |(step, _)| matches!(step, Step::Unrule(rule) if standing.contains(rule)),
-            );
+            let (mut first, mut then) = (Vec::new(), Vec::new());
+            for (step, at) in steps.into_iter().zip(forms) {
+                let written = match &step {
+                    Step::Unrule(rule) => standing.get(rule).copied().flatten(),
+                    _ => None,
+                };
+                match written {
+                    Some(written) if written < at => {}
+                    Some(_) => first.push((step, at)),
+                    None => then.push((step, at)),
+                }
+            }
             (self.steps, self.step_forms) = first.into_iter().chain(then).unzip();
         }
         found
@@ -631,9 +642,6 @@ fn checked_without(
         checked.diagnostics.extend(refused);
         crate::relate::place(&mut steps, &mut forms, facts);
     }
-    checked
-        .diagnostics
-        .extend(unrevocable(&steps, &forms, &trees));
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -645,7 +653,6 @@ fn checked_without(
         // again keeps its clause, and one defined and then retracted
         // does not.
         stored.sort_by_key(|(origin, _, _)| *origin);
-        let mut pending = stored.into_iter().peekable();
         for (step, origin) in steps.iter().zip(&forms) {
             match step {
                 Step::Relate(said) => trial.keep_name(said),
@@ -655,19 +662,8 @@ fn checked_without(
                 }
                 _ => {}
             }
-            if !matches!(step, Step::Revoke { .. }) {
-                continue;
-            }
-            while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
-                trial.keep_stored(at, &tree, rules);
-            }
-            // A rule the document defines again after retracting it
-            // stands.
-            trial.revoke(step, |rule| {
-                pending.clone().any(|(_, _, rules)| rules.contains(rule))
-            });
         }
-        for (origin, tree, rules) in pending {
+        for (origin, tree, rules) in stored {
             trial.keep_stored(origin, &tree, rules);
         }
         trial.settle_derived();
@@ -1174,7 +1170,7 @@ fn installs(step: &Step) -> Option<Entity> {
 fn silenced(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     for (rule, message) in analyzer.silenced() {
         let retracts = |tree: &Syntax| {
-            tree.applies() == Some("retract")
+            tree.applies() == Some(UNINSTALL)
                 && matches!(tree.operand().map(|operand| operand.items.as_slice()),
                     Some([Syntax::Constant(Value::Entity(found))]) if *found == rule)
         };
@@ -1321,42 +1317,6 @@ fn unordered(
                      of `{name}` afterwards may show either value. Assert only the value it \
                      should show, or write the two in transactions of their own",
                     UNORDERED = crate::diagnostic::UNORDERED
-                ),
-            )
-        })
-        .collect()
-}
-
-/// A warning on each name `steps`, whose forms `forms` are, give a rule
-/// that fires on no one attribute, an `induce` with no `:on`: a revoke finds
-/// an effect by its trigger, so none finds this one by the name.
-fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnostic> {
-    let untriggered: BTreeSet<dialog_corpus::Entity> = steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Induce(rule) if rule.label().trigger.is_none() => Some(rule.this()),
-            _ => None,
-        })
-        .collect();
-    let named = steps.iter().zip(forms).filter_map(|(step, at)| match step {
-        Step::Relate(said)
-            if said.the.as_str() == dialog_corpus::tree::META_NAME
-                && untriggered.contains(&said.of) =>
-        {
-            Some((at, crate::relate::called(&said.is)?))
-        }
-        _ => None,
-    });
-    named
-        .map(|(at, name)| {
-            Diagnostic::warned(
-                trees.get(*at).cloned(),
-                vec![Segment::Item(*at)],
-                format!(
-                    "the rule `@name :{name}` {UNREVOCABLE}: to revoke it by `(retract (effect \
-                     <trigger> @name :{name}))`, add `:on <trigger>`, the relation it fires on, \
-                     or write it as an `effect`",
-                    UNREVOCABLE = crate::diagnostic::UNREVOCABLE
                 ),
             )
         })
@@ -1742,7 +1702,7 @@ fn read_forms(
             _ => None,
         })
         .peekable();
-    for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
+    for (origin, tree, steps, rules) in &kept {
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
@@ -1754,11 +1714,6 @@ fn read_forms(
                 analyzer.unname(rule);
                 analyzer.unclaim(rule, *origin);
             }
-            analyzer.revoke(step, |rule| {
-                kept[at + 1..]
-                    .iter()
-                    .any(|(_, _, _, later)| later.contains(rule))
-            });
         }
     }
     for (_, said) in called {
@@ -1829,9 +1784,6 @@ fn read_forms(
         .filter(|(at, earlier)| !refused.contains(at) && !refused.contains(earlier))
         .copied()
         .collect();
-    checked
-        .diagnostics
-        .extend(unrevocable(&checked.steps, &checked.step_forms, &trees));
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -2280,6 +2232,8 @@ mod tests {
             Error::ClaimlessConcept(..) => "claimless-concept",
             Error::RetractedPart(..) => "retracted-part",
             Error::ByName(..) => "by-name",
+            Error::Uninstalls(..) => "uninstalls",
+            Error::NotInstalled(..) => "not-installed",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",
             Error::StarredView(_) => "starred-view",
@@ -2293,6 +2247,7 @@ mod tests {
             Error::Inert(_) => "inert",
             Error::DialogOwned(_) => "dialog-owned",
             Error::Approves => "approves",
+            Error::Unkept(..) => "unkept",
             Error::Derived(_) => "derived",
             Error::InvalidRelation(_) => "invalid-relation",
             Error::Unlisted(_) => "unlisted",

@@ -28,8 +28,9 @@
 //!
 //! A body that does not read, or reads as another definition than the entity
 //! it is stored under, was not written by this release or was made up. Its
-//! row says so, `(refusal "why")`, so that it can be found and retracted, and
-//! the rows of the others stand.
+//! row says so, `(refusal "why")`, so that it can be found and uninstalled, and
+//! the rows of the others stand. A definition that is uninstalled is left out,
+//! though its body stays.
 //!
 //! What is said of a definition beside its body, its `@name` and its
 //! description, is facts of its entity, and no part of the form.
@@ -54,10 +55,10 @@ use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Entity, Fact as Stored, Relation, Selector, Value};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::source_attr;
+use dialog_query::rule::statement::{finding_attrs, source_attr};
 use dialog_query::supplied::{Facts, Output, Selected, SyntaxStored};
 use dialog_query::{DeductiveRule, InductiveRule};
-use futures_util::future::try_join;
+use futures_util::future::{try_join, try_join_all};
 
 use crate::analyze::Analyzer;
 use crate::check::check;
@@ -94,19 +95,13 @@ impl SyntaxStored for Definitions {
     ) -> Selected<'s> {
         Box::pin(async move {
             let wanted = like.map(Wanted::read).transpose()?;
-            let source = Selector::new().the(source_attr());
             let (bodies, claims) = match of {
-                None => {
-                    let both = try_join(facts.select(source), facts.select(claims()?));
-                    both.await?
-                }
+                None => try_join(in_force(None, facts), facts.select(claims()?)).await?,
+                Some(of) if claimed::is_claim(of) => (Vec::new(), facts.select(claims()?).await?),
                 Some(of) => {
-                    let bodies = match claimed::is_claim(of) {
-                        true => Vec::new(),
-                        false => facts.select(source.of(of.clone())).await?,
-                    };
+                    let bodies = in_force(Some(of), facts).await?;
                     // An entity that is no definition is asked nothing more of.
-                    if bodies.is_empty() && !claimed::is_claim(of) {
+                    if bodies.is_empty() {
                         return Ok(Vec::new());
                     }
                     (bodies, facts.select(claims()?).await?)
@@ -137,6 +132,24 @@ impl SyntaxStored for Definitions {
             Ok(rows)
         })
     }
+}
+
+/// The bodies of the definitions in force, of `of` alone where it is given. An
+/// uninstalled one keeps its body and loses what the engine finds it by, which
+/// is read beside the bodies, so that no read waits for another.
+async fn in_force(of: Option<&Entity>, facts: &dyn Facts) -> Result<Vec<Stored>, EvaluationError> {
+    let the = |the: Relation| {
+        let the = Selector::new().the(the);
+        facts.select(match of {
+            Some(of) => the.of(of.clone()),
+            None => the,
+        })
+    };
+    let found = try_join_all(finding_attrs().map(the));
+    let (mut bodies, found) = try_join(the(source_attr()), found).await?;
+    let found: BTreeSet<Entity> = found.into_iter().flatten().map(|fact| fact.of).collect();
+    bodies.retain(|body| found.contains(&body.of));
+    Ok(bodies)
 }
 
 /// The facts that are claims.

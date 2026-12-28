@@ -77,7 +77,7 @@ fn it_keeps_a_shape_once_the_rule_reading_it_as_stored_is_retracted() -> Result<
         refusal(&refused)
     );
     assert!(refused.steps().is_empty(), "nothing is installed");
-    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    checked(&mut analyzer, &format!("(uninstall {rule})"))?;
     let kept = checked(&mut analyzer, VIEW)?;
     assert!(
         kept.steps()
@@ -236,7 +236,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
         })
         .context("the rule reading the view")?;
     let waiting = check(&analyzer, CLAIMS);
-    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    checked(&mut analyzer, &format!("(uninstall {rule})"))?;
     assert!(!analyzer.is_current(&waiting), "a rule was retracted");
     Ok(())
 }

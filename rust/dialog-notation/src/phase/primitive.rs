@@ -504,28 +504,6 @@ impl Definition {
         })
     }
 
-    /// Whether a revoke by the relation `attribute` finds this effect: it is
-    /// the trigger, `:on`, or, where that is a command, another command its
-    /// premises read ([`InductiveRule::triggers`](dialog_query::InductiveRule::triggers)).
-    pub(crate) fn found_by(&self, attribute: &str) -> bool {
-        let Some(on) = self
-            .key("on")
-            .and_then(Syntax::as_label)
-            .filter(|_| self.kind == Kind::Induce)
-        else {
-            return false;
-        };
-        let command = |of: &str| {
-            self.when.iter().any(|premise| {
-                matches!(premise, Premise::Fact(fact)
-                    if super::resolve::is_channel(&fact.layer)
-                        && super::option(&fact.is).is_none()
-                        && matches!(&fact.the, The::Attribute(read) if read == of))
-            })
-        };
-        on == attribute || (command(on) && command(attribute))
-    }
-
     /// Whether a fact of the relation `attribute` fires it: its trigger
     /// where it is written with one, `:on`, and any relation its premises
     /// read where it is not.
