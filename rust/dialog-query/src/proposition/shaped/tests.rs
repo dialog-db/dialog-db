@@ -524,10 +524,7 @@ fn it_refuses_a_negated_shaped_premise_that_is_several() {
             serde_json::from_value(denying(absent.clone())).expect("reads");
         let made = descriptor.compile();
         assert!(
-            matches!(
-                &made,
-                Err(TypeError::TypeInference { reason }) if reason.contains("negated")
-            ),
+            matches!(&made, Err(TypeError::NegatedPattern { .. })),
             "{absent}: {made:?}"
         );
     }

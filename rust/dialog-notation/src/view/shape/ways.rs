@@ -99,6 +99,12 @@ fn within(parts: &[Part], at: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Whether part `at` or one above it writes `name`.
+fn writes_on(parts: &[Part], writes: &[BTreeSet<String>], at: usize, name: &str) -> bool {
+    let mut line = iter::successors(Some(at), |part| parts[*part].parent);
+    line.any(|part| writes[part].contains(name))
+}
+
 /// Each name once, with the least number it has.
 fn least(names: impl IntoIterator<Item = (String, usize)>) -> BTreeMap<String, usize> {
     let mut found = BTreeMap::new();
@@ -132,10 +138,17 @@ pub(super) struct Ways<'a> {
     binds: Vec<bool>,
     /// The premises that bind each variable.
     of: BTreeMap<&'a str, Vec<usize>>,
+    /// The variables that may have no value, read required for the rows that
+    /// show them.
+    required: &'a BTreeSet<String>,
 }
 
 impl<'a> Ways<'a> {
-    pub fn new(premises: &'a [Syntax], read: &'a [Vec<String>]) -> Self {
+    pub fn new(
+        premises: &'a [Syntax],
+        read: &'a [Vec<String>],
+        required: &'a BTreeSet<String>,
+    ) -> Self {
         let binds: Vec<bool> = premises
             .iter()
             .map(|premise| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">=")))
@@ -151,6 +164,7 @@ impl<'a> Ways<'a> {
             read,
             binds,
             of,
+            required,
         }
     }
 
@@ -349,7 +363,10 @@ impl<'a> Ways<'a> {
     /// - one that is one more way between things, by the innermost part that
     ///   goes through one of them.
     ///
-    /// What is beside a part is not on its line, and makes no difference.
+    /// What is beside a part is not on its line, and makes no difference. So
+    /// a read of a value that may be missing is the rows' that show it, and
+    /// of what stands in them: read by a count beside them, it would leave
+    /// out of the count what has no such value.
     pub fn give(
         &self,
         parts: &[Part],
@@ -432,6 +449,12 @@ impl<'a> Ways<'a> {
                 let open = open.filter_map(|name| self.of.get(name.as_str()));
                 premises.extend(open.flatten().copied().collect::<Vec<_>>());
             }
+            premises.retain(|premise| {
+                let mut required = self.read[*premise]
+                    .iter()
+                    .filter(|name| self.required.contains(*name));
+                required.all(|name| writes_on(parts, writes, at, name))
+            });
             if at == 0 && premises.is_empty() {
                 premises = self.nearest(parts, shown, &own);
             }
@@ -497,7 +520,12 @@ impl<'a> Ways<'a> {
         writes: &[BTreeSet<String>],
         subject: &[String],
     ) -> Vec<Own> {
-        let told = self.tells(parts, shown, subject);
+        let mut told = self.tells(parts, shown, subject);
+        // A value read required for the rows that show it is theirs, and is
+        // none of what holds a value that a part beside them shows.
+        for (at, told) in told.iter_mut().enumerate() {
+            told.retain(|name| !self.required.contains(name) || writes_on(parts, writes, at, name));
+        }
         // What a part stands for, to the rows around it: whether they write
         // it too makes no difference.
         let held = self.held(parts, writes, subject, &told);
@@ -1006,7 +1034,8 @@ impl<'a> Ways<'a> {
         let mut by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         loop {
             let mut next: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            for (at, premise) in self.premises.iter().enumerate() {
+            let fixing = self.premises.iter().enumerate();
+            for (at, premise) in fixing.filter(|(at, _)| self.binds[*at]) {
                 for name in fixes(premise, &settled) {
                     if !settled.contains(&name) {
                         next.entry(name).or_default().push(at);

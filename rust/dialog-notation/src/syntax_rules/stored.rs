@@ -10,7 +10,7 @@
 //! or by a spelling of it.
 //!
 //! ```clj
-//! (claim :app-do/part :the app.do.form/part :as any)
+//! (concept :app-do/part :the app.do.form/part :as any)
 //! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
 //!          :assert #{(?f :app-do/part* ?part)}})
 //! ; is stored as
@@ -24,7 +24,7 @@
 //! template means is stored beside them, by the claim of the rule's author:
 //!
 //! ```clj
-//! (claim :app/greeting :the demo.app/greeting :as text)
+//! (concept :app/greeting :the demo.app/greeting :as text)
 //! (deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
 //!          :assert #{(?f :syntax-expansion*
 //!                        `(assert (?who :app/greeting ?text)))}})
@@ -87,10 +87,25 @@ const KEPT: &str = "dialog.syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    stored_by(rule, claims, &claimed_by(claims))
+}
+
+/// [`stored`], where a document that writes `rule` is not refused for the names
+/// its templates write ([`misnamed`]).
+pub(crate) fn saved(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    let relations = claimed_by(claims);
+    match misnamed(rule, &relations) {
+        Some(error) => Err(error),
+        None => stored_by(rule, claims, &relations),
+    }
+}
+
+/// The relations `claims` say.
+fn claimed_by(claims: &[Syntax]) -> Relations {
     let mut relations = Relations::new();
     let read = claims.iter().filter_map(|claim| Claim::read(claim).ok());
     read.for_each(|claim| relations.declare(claim));
-    stored_by(rule, claims, &relations)
+    relations
 }
 
 /// Whether `premise` reads a form by a pattern after a backtick.
@@ -319,7 +334,7 @@ pub fn told<'a>(rules: impl IntoIterator<Item = &'a SyntaxRule>) -> Result<Vec<S
     for rule in rules {
         for (the, _) in named(rule.definition()) {
             if !the.starts_with(KEPT) {
-                claims.insert(format!("(claim :{} :the {the} :as any)", short_of(&the)));
+                claims.insert(format!("(concept :{} :the {the} :as any)", short_of(&the)));
             }
         }
         told.push(form(rule)?);
@@ -769,7 +784,9 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
     let mut kept = Kept::new();
     for claim in claims {
         let read = in_head(claim);
-        let parts = read.operand().filter(|_| claim.applies() == Some("claim"));
+        let parts = read
+            .operand()
+            .filter(|_| claim.applies() == Some("concept"));
         let Some([head, attribute]) = parts.map(|parts| parts.items.as_slice()) else {
             continue;
         };
@@ -793,14 +810,14 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
         };
         let attribute = match (said.as_label(), any) {
             (Some(attribute), true) => Ok(attribute.to_string()),
-            _ => Err(unsupported(claim, "a claim of a type other than `any`")),
+            _ => Err(unsupported(claim, "a concept of a type other than `any`")),
         };
         let bare = name.trim_end_matches('*');
         for name in [bare.to_string(), format!("{bare}*")] {
             // A name claimed twice is claimed for one of them only as `any` is.
             match kept.get(&name) {
                 Some(Ok(known)) if attribute.as_ref() != Ok(known) => {
-                    let twice = unsupported(claim, "a relation claimed twice");
+                    let twice = unsupported(claim, "a relation declared twice");
                     kept.insert(name, Err(twice));
                 }
                 Some(_) => {}
@@ -876,7 +893,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
         (None, Some(of)) => format!("{KEPT}{of}"),
         (None, None) => {
             return Err(Error::Refused(format!(
-                "{written}: no claim says what `:{name}` is kept under"
+                "{written}: no concept says what `:{name}` is kept under"
             )));
         }
     };

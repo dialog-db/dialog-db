@@ -855,9 +855,8 @@ does this:
 
 **Decided by the maintainer, 2026-12-16** (on #1066, R65): `... {?at
 ROW}` for rows in the order of `?at`, `... (distinct ROW)` for a set of
-them. `... (distinct ROW)`, his leaning of 2026-12-13, is not a spelling: it is
-read as the set until the documents that hold it are rewritten (#1505,
-`scripts/respell-spreads.py`), and refused after. A value holds rows as a **spread**, aligned with the
+them. `... #{ROW}`, his leaning of 2026-12-13, is not a spelling and is
+refused (#1505; `scripts/respell-spreads.py` rewrites it). A value holds rows as a **spread**, aligned with the
 spreads the notation already has: a map spreads its entries, `{...
 ?entries}`; a set its members, `#{... ?effect}`; a read the rest of a
 sequence, `?first ... ?more`. The explicit repeat `(... ROW)` is
@@ -939,7 +938,8 @@ storing and syncing. That includes views" (#2041). Built
 - **How a shape becomes rules is a stored format**, from 0.6 on: a change to
   it leaves every view stored before undrawn, though answered. A release that
   needs another way keeps this one beside it, and says which made a view by a
-  version written with its form. A form with none is of this way (#1346).
+  version written with its form. A form with none is of this way, and one of
+  a later version is answered whole with a warning that says so (#1346).
 - **Two views of one relation**, two programs' that did not know of each
   other, are both stored. The program that defines one draws its own; any
   other draws the one stored last that its page's policy takes, by the order
@@ -953,6 +953,16 @@ storing and syncing. That includes views" (#2041). Built
   may turn either over. A drawn view is one view for every subject. Electing
   as the engine does takes a subscription that keeps every candidate and
   replaces the subject's markup whole when the election turns.
+- **An open page follows its view** (#2148, `view/followed.rs`). The levels,
+  the places and the mount of a view are fixed by its shape, so a page that is
+  to show another view starts over: `Live::follow` keeps the select, watches
+  the rules that conclude each relation it is drawn by, and where one arrives,
+  goes or is stored again checks the select and tells the page to draw anew.
+  The branch decides also where the page's own program defines the view, so an
+  open page and one opened now show the same. The look at the rules goes beside
+  the first read and waits for no trip of its own.
+  A form written or taken away beside a rule that is not written to with it is
+  not noticed until the page is opened again. Applying a view writes both.
 - **Only a select of markup looks for a form**: one of a relation claimed
   `:as {:html any}`, or of any value read as `{:html ?html}`. The look comes
   before the read, so it is waited for.

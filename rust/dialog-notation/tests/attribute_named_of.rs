@@ -18,7 +18,7 @@ use session::Notebook;
 const SAID: [&[&str]; 9] = [
     // One text, written over and retracted.
     &[
-        r#"(claim :a/kind :the xyz.a/on :as text)
+        r#"(concept :a/kind :the xyz.a/on :as text)
            (assert (t:1 :a/kind "x")) (assert (t:2 :a/kind "y"))"#,
         "(select (?t :a/kind ?v))",
         r#"(assert (t:1 :a/kind "z")) (retract (t:2 :a/kind "y"))"#,
@@ -28,12 +28,12 @@ const SAID: [&[&str]; 9] = [
     ],
     // Called by its own name.
     &[
-        r#"(claim :a/on :the xyz.a/on :as text) (assert (t:1 :a/on "x"))"#,
+        r#"(concept :a/on :the xyz.a/on :as text) (assert (t:1 :a/on "x"))"#,
         "(select (?t :a/on ?v))",
     ],
     // Several of one entity.
     &[
-        r#"(claim :a/kind :the xyz.a/on :as text)
+        r#"(concept :a/kind :the xyz.a/on :as text)
            (assert (t:1 :a/kind* "x")) (assert (t:1 :a/kind* "y"))"#,
         "(select (?t :a/kind* ?v))",
         r#"(retract (t:1 :a/kind* "x"))"#,
@@ -41,22 +41,22 @@ const SAID: [&[&str]; 9] = [
     ],
     // A record, with a member of that name and with none.
     &[
-        r#"(claim :a/kind :the xyz.a/on :as {:x text})
-           (claim :a/pair :the xyz.b/on :as {:of text :x text})
+        r#"(concept :a/kind :the xyz.a/on :as {:x text})
+           (concept :a/pair :the xyz.b/on :as {:of text :x text})
            (assert (t:1 :a/kind {:x "x"})) (assert (t:1 :a/pair {:of "o" :x "x"}))"#,
         "(select (?t :a/kind {:x ?x}))",
         "(select (?t :a/pair {:of ?o :x ?x}))",
     ],
     // Beside another attribute of the domain, and joined through an entity.
     &[
-        r#"(claim :a/kind :the xyz.a/on :as entity) (claim :a/name :the xyz.a/name :as text)
+        r#"(concept :a/kind :the xyz.a/on :as entity) (concept :a/name :the xyz.a/name :as text)
            (assert (t:1 :a/kind t:2)) (assert (t:1 :a/name "one")) (assert (t:2 :a/name "two"))"#,
         "(select (?t :a/name ?n) (?s :a/kind ?t) (?t :a/name ?n))",
     ],
     // The primitive form.
     &[
-        r#"(claim :a/go :the xyz.a/go :as {:item entity :to text})
-           (claim :a/kind :the xyz.a/on :as text)
+        r#"(concept :a/go :the xyz.a/go :as {:item entity :to text})
+           (concept :a/kind :the xyz.a/on :as text)
            (induce {:when #{(_ :a/go! {:item ?t :to ?v})}
                     :assert #{(:memory claim-one {:the :xyz.a/on :of ?t :is ?v})}})"#,
         r#"(:a/go! {:item t:1 :to "x"})"#,
@@ -64,12 +64,12 @@ const SAID: [&[&str]; 9] = [
     ],
     // Rules that read it, conclude it, and ask that there is none.
     &[
-        r#"(claim :a/kind :the xyz.a/on :as text) (claim :a/name :the xyz.a/name :as text)
-           (claim :a/said :the xyz.a/said :as text) (claim :a/none :the xyz.a/none :as text)
-           (claim :a/of-all :the xyz.c/on :as natural)
-           (assert (?t :a/said ?v) (?t :a/kind ?v))
-           (assert (?t :a/none ?n) (?t :a/name ?n) (unless (?t :a/kind _)))
-           (assert (?t :a/of-all (count ?v)) (?t :a/kind ?v))
+        r#"(concept :a/kind :the xyz.a/on :as text) (concept :a/name :the xyz.a/name :as text)
+           (concept :a/said :the xyz.a/said :as text) (concept :a/none :the xyz.a/none :as text)
+           (concept :a/of-all :the xyz.c/on :as natural)
+           (rule (deduce (?t :a/said ?v)) (?t :a/kind ?v))
+           (rule (deduce (?t :a/none ?n)) (?t :a/name ?n) (unless (?t :a/kind _)))
+           (rule (deduce (?t :a/of-all (count ?v))) (?t :a/kind ?v))
            (assert (t:1 :a/kind "x")) (assert (t:1 :a/name "one")) (assert (t:2 :a/name "two"))"#,
         "(select (?t :a/said ?v))",
         "(select (?t :a/none ?v))",
@@ -77,16 +77,17 @@ const SAID: [&[&str]; 9] = [
     ],
     // An effect that it fires, and that writes it.
     &[
-        r#"(claim :a/kind :the xyz.a/on :as text) (claim :b/kind :the xyz.b/on :as text)
-           (effect (?t :a/kind ?v) @name :xyz.e/copy (assert (?t :b/kind ?v)))"#,
+        r#"(concept :a/kind :the xyz.a/on :as text) (concept :b/kind :the xyz.b/on :as text)
+           (rule (?t :a/kind ?v) @name :xyz.e/copy (unless (?t :b/kind ?v))
+             (assert (?t :b/kind ?v)))"#,
         r#"(assert (t:1 :a/kind "x"))"#,
         "(select (?t :b/kind ?v))",
     ],
     // In a layer, and as a command.
     &[
-        r#"(claim :a/kind :the xyz.a/on :as text)
-           (claim :b/kind :the xyz.b/on :as text)
-           (effect (?t :a/kind! ?v) @name :xyz.e/go (assert (?t :b/kind ?v :in :session)))"#,
+        r#"(concept :a/kind :the xyz.a/on :as text)
+           (concept :b/kind :the xyz.b/on :as text)
+           (rule (?t :a/kind! ?v) @name :xyz.e/go (assert (?t :b/kind ?v :in :session)))"#,
         r#"(assert (t:1 :a/kind! "x"))"#,
         "(select (?t :b/kind ?v :in :session))",
     ],
@@ -144,8 +145,8 @@ async fn answers(standing: &mut Standing, notebook: &Notebook) -> Result<Vec<Str
 async fn it_reads_what_a_peer_wrote_and_follows_it() -> Result<()> {
     let (mut ours, theirs) = Notebook::open_two().await?;
     ours.submit(
-        "(claim :a/of :the xyz.a/of :as text) (claim :a/said :the xyz.a/said :as text)
-         (assert (?t :a/said ?v) (?t :a/of ?v))",
+        "(concept :a/of :the xyz.a/of :as text) (concept :a/said :the xyz.a/said :as text)
+         (rule (deduce (?t :a/said ?v)) (?t :a/of ?v))",
     )
     .await?;
     let live = Live::new(ours.branch.clone());

@@ -80,6 +80,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_trips.rs"]
+mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
 #[path = "deep_chain.rs"]
@@ -90,8 +92,12 @@ mod deep_keyed_chain;
 mod default_layer;
 #[path = "definition_built.rs"]
 mod definition_built;
+#[path = "definition_forms.rs"]
+mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_syntax.rs"]
+mod definition_syntax;
 #[path = "definition_types.rs"]
 mod definition_types;
 #[path = "derived_age.rs"]
@@ -112,6 +118,8 @@ mod distinct_spread;
 mod effect;
 #[path = "effect_after_pull.rs"]
 mod effect_after_pull;
+#[path = "effect_ends.rs"]
+mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
 #[path = "elected_shapes.rs"]
@@ -142,6 +150,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "fold_beside_an_entry.rs"]
+mod fold_beside_an_entry;
 #[path = "folds_over_the_head.rs"]
 mod folds_over_the_head;
 #[path = "form_values.rs"]
@@ -218,6 +228,10 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "landed_together.rs"]
+mod landed_together;
+#[path = "landed_words.rs"]
+mod landed_words;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -296,8 +310,12 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "negated_patterns.rs"]
+mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_commands.rs"]
+mod node_commands;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -366,6 +384,7 @@ mod premise_folds;
 mod premise_layers;
 #[path = "premised.rs"]
 mod premised;
+mod primitive_writes;
 #[path = "query.rs"]
 mod query;
 #[path = "query_word.rs"]
@@ -408,6 +427,8 @@ mod review_port_a_5;
 mod review_port_a_6;
 #[path = "revision_relations.rs"]
 mod revision_relations;
+#[path = "rewriting_rule.rs"]
+mod rewriting_rule;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]
@@ -418,6 +439,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_orders.rs"]
+mod select_orders;
 #[path = "select_trips.rs"]
 mod select_trips;
 #[path = "send.rs"]
@@ -502,12 +525,18 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "uninstall.rs"]
+mod uninstall;
 #[path = "unless_any_key.rs"]
 mod unless_any_key;
+#[path = "unless_beyond_floats.rs"]
+mod unless_beyond_floats;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unranked_listing.rs"]
+mod unranked_listing;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

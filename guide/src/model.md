@@ -17,18 +17,18 @@ Bob wants oat milk on the list. A fact is written as a list of its entity, its r
 Dialog refuses it:
 
 ```
-:grocery/name is a relation no claim declares: declare it,
-`(claim :grocery/name :the domain.name/name :as text)`
+:grocery/name is a relation no concept declares: declare it,
+`(concept :grocery/name :the domain.name/name :as text)`
 ```
 
 Nothing is written. `:grocery/name` is a short name, and so far nothing says which relation it is short for, or what kind of value that relation holds.
 
-## A claim
+## A concept
 
-A **claim** says both:
+A **concept** says both:
 
 ```clj
-(claim :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
 ```
 
 `:the` names the relation, `demo.grocery/name`, which is the attribute of the [Facts](./facts.md) chapter. `:as` names the type of its value. From here on Bob's text says `:grocery/name` and never spells the relation again.
@@ -47,9 +47,9 @@ The repository holds two facts:
 | `demo.grocery/name` | `item:1` | `"Oat milk"` |
 | `demo.grocery/name` | `item:2` | `"Eggs"` |
 
-The claim itself wrote nothing about the groceries. It is how this text reads and writes a relation. A fact knows its relation and not the short name, so another text can claim `:list/title` for `demo.grocery/name` and read the same two facts.
+The concept itself wrote nothing about the groceries. It is how this text reads and writes a relation. A fact knows its relation and not the short name, so another text can name `demo.grocery/name` by a concept `:list/title` and read the same two facts.
 
-A claim is also a promise about the value, and Dialog holds a writer to it. `(assert (item:2 :grocery/name 12))` is refused, because `12` is no text.
+A concept also says what the value is, and Dialog holds a writer to it. `(assert (item:2 :grocery/name 12))` is refused, because `12` is no text.
 
 ## Asking
 
@@ -68,10 +68,10 @@ The answer is every fact that fits, with its blanks filled. Writing a part out n
 
 ## A second relation
 
-A list has to say what is already in the basket. That is a new relation, so it gets a claim, and oat milk is in the basket:
+A list has to say what is already in the basket. That is a new relation, so it gets a concept, and oat milk is in the basket:
 
 ```clj
-(claim :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/done :the demo.grocery/done :as boolean)
 
 (assert (item:1 :grocery/done true))
 ```
@@ -122,10 +122,10 @@ The oat milk should be the one litre carton. Bob asserts the name again:
 
 `(select (item:1 :grocery/name ?name))` now answers `"Oat milk, 1 L"`. A relation named plainly means its last value: the assert wrote over the name, and a read gives the newest. The older fact is still in the history (see [Commits and History](./history.md)).
 
-Of some things an item has several at once. Eggs are for breakfast and for baking. The claim says nothing about how many. That is said at each use, with a star after the name: a starred assert adds a value beside the others, and a starred read gives every value.
+Of some things an item has several at once. Eggs are for breakfast and for baking. The concept says nothing about how many. That is said at each use, with a star after the name: a starred assert adds a value beside the others, and a starred read gives every value.
 
 ```clj
-(claim :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/tag :the demo.grocery/tag :as text)
 
 (assert (item:2 :grocery/tag* "breakfast"))
 (assert (item:2 :grocery/tag* "baking"))
@@ -155,8 +155,8 @@ Bob shops in two places, and a list that says where each thing is bought saves h
 A shop is a thing of its own, so it gets an entity of its own, and an item points at it:
 
 ```clj
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
 
 (assert (shop:market :shop/name "Market"))
 (assert (shop:bakery :shop/name "Bakery"))
@@ -183,21 +183,21 @@ The first pattern is what the answer is made of. The second only says which shop
 
 That last answer is nearly a line of the list, and not quite. A line should say the item's name, the shop's name, and whether it is done, with a plain `false` where nothing was said. Every part of the app that shows a line would have to ask the same three things and make the same decision about what a missing `done` means.
 
-A **rule** says it once. It is written with `assert` too: a fact, followed by the conditions under which it holds.
+A **rule** says it once. `(deduce …)` holds a fact, and after it come the conditions under which that fact holds.
 
 ```clj
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 ```
 
-Read it as: *an item has this line while it has a name and a shop, and the shop has a name*. The value is a **record**, several named values held as one, and the claim says what each member is. The fourth condition reads `done` with `(option …)`. A plain `?ticked` there would leave out every item nobody has ticked, as it left out the eggs. The last condition is a **formula**, which computes a value from others. It is written as its input, its name and a blank for its output, and an input of several parts is a record. `coalesce` gives `?ticked` where there is one and `false` where there is none. A formula Dialog does not have is refused, and the message lists the ones there are.
+Read it as: *an item has this line while it has a name and a shop, and the shop has a name*. The value is a **record**, several named values held as one, and the concept says what each member is. The third condition reads `done` with `(option …)`. A plain `?ticked` there would leave out every item nobody has ticked, as it left out the eggs. The last condition is a **formula**, which computes a value from others. It is written as its input, its name and a blank for its output, and an input of several parts is a record. `coalesce` gives `?ticked` where there is one and `false` where there is none. A formula Dialog does not have is refused, and the message lists the ones there are.
 
 The rule's relation is asked for like any other:
 
@@ -213,7 +213,7 @@ The rule's relation is asked for like any other:
 
 A question can name the members it cares about and leave the rest. `(select (?item :grocery/item {:shop "Market" :done false}))` answers with the eggs.
 
-An `assert` with no conditions holds until it is retracted, and its fact is stored. An `assert` with conditions holds *while they are met*, and its facts are stored nowhere. They are worked out from the stored facts when someone asks. Bob puts the eggs in the basket:
+An asserted fact is stored, and holds until it is retracted. A deduced fact holds *while its conditions are met*, and is stored nowhere. It is worked out from the stored facts when someone asks. Bob puts the eggs in the basket:
 
 ```clj
 (assert (item:2 :grocery/done true))
@@ -267,27 +267,27 @@ He wrote one fact, about `done`. The line follows, because its conditions now fi
 </svg>
 </figure>
 
-A rule concludes a relation, and the relation needs its claim like any other. Without the claim above, the rule is refused, and the message gives the claim to write.
+The relation a rule deduces needs its concept like any other. Without the concept above, the rule is refused, and the message gives the concept to write.
 
 ## Rules that read rules
 
 A derived fact can be a condition of another rule. Bob wants to know which shops he still has to visit, and how much is left in each. First, what is left:
 
 ```clj
-(claim :grocery/left :the demo.grocery/left :as boolean)
+(concept :grocery/left :the demo.grocery/left :as boolean)
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 ```
 
-Then a count of those, shop by shop. `(count ?item)` in the fact a rule concludes gathers the `?item`s that meet the conditions into one number. The rest of that fact says what is counted together: here its entity is `?shop`, so there is one count for each shop.
+Then a count of those, shop by shop. `(count ?item)` in the fact a rule deduces gathers the `?item`s that meet the conditions into one number. The rest of that fact says what is counted together: here its entity is `?shop`, so there is one count for each shop.
 
 ```clj
-(claim :shop/left :the demo.shop/left :as natural)
+(concept :shop/left :the demo.shop/left :as natural)
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
@@ -313,50 +313,50 @@ When he remembers flour, one stored fact moves three derived ones: the flour's l
 
 ## What Bob has
 
-The whole data model is eight claims and three rules:
+The whole data model is eight concepts and three rules:
 
 ```clj
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag :the demo.grocery/tag :as text)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
 
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/left :the demo.grocery/left :as boolean)
-(claim :shop/left :the demo.shop/left :as natural)
+(concept :grocery/left :the demo.grocery/left :as boolean)
+(concept :shop/left :the demo.shop/left :as natural)
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
 Five relations are written and three are derived, and a reader cannot tell which is which from a question. That is the point of the split. What is stored is only what somebody decided: a name, a shop, that something is in the basket. Everything that follows from those decisions is a rule, so it cannot fall out of step with them.
 
-The claims and the rules are data as well. Each is stored as facts in the same tree as the groceries (see [Queries](./queries.md#rules) and [Definitions](./definitions.md#bobs-list)), and travels with them when the repository syncs. A text Bob writes tomorrow can say `:grocery/name` without claiming it again, since the name is looked up among the stored claims.
+The concepts and the rules are data as well. Each is stored as facts in the same tree as the groceries (see [Queries](./queries.md#rules) and [Definitions](./definitions.md#bobs-list)), and travels with them when the repository syncs. A text Bob writes tomorrow can say `:grocery/name` without declaring it again, since the name is looked up among the stored concepts.
 
-The next chapter stays with the questions: what one can say, and what Dialog does to answer it. After that the list gets what it still lacks. So far every change was a line Bob typed, and an app does not type. [Commands and Effects](./commands.md) gives it a way to ask for a change.
+The next chapter stays with the questions: what one can say, and what Dialog does to answer it. After that the list gets what it still lacks. So far every change was a line Bob typed, and an app does not type. [Commands](./commands.md) gives it a way to ask for a change.
 
 ## The forms so far
 
 | Form | What it does |
 |---|---|
-| `(claim :short/name :the domain/name :as type)` | Gives a relation a short name and says what its value is |
+| `(concept :short/name :the domain/name :as type)` | Gives a relation a short name and says what its value is |
 | `:short/name*` in a fact or a pattern | Every value of the relation, where the plain name means the last |
 | `(assert FACT)` | Writes a fact, which holds until it is retracted |
-| `(assert FACT condition…)` | A rule: the fact holds while the conditions are met |
+| `(rule (deduce FACT) condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |
 | `(select FACT condition…)` | Asks for the facts that fit, under the conditions |
 
@@ -369,10 +369,10 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(option ?x)` | The value, or nothing where there is none |
 | `(unless condition)` | Holds when nothing matches the condition |
 | `(?in name ?out)`, `({:a ?x :b ?y} name ?out)` | A formula: `?out` is computed from the input. Several inputs are a record |
-| `(count ?x)` | In what a rule concludes: how many `?x` there are |
+| `(count ?x)` | In the fact a rule deduces: how many `?x` there are |
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_model.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_model.rs), in the chapter's order. What a claim means is in `dialog-notation/src/phase/resolve.rs`, and the rules are run by [`dialog-query`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-query).
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_model.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_model.rs), in the chapter's order. What a concept means is in `dialog-notation/src/phase/resolve.rs`, and the rules are run by [`dialog-query`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-query).
 
 </div>

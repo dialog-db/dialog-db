@@ -17,6 +17,7 @@ use crate::parameters::Parameters;
 use crate::recall::Recall;
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::Match;
+use crate::type_system::Type as Kind;
 
 /// Where a rule deduces what its head concludes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,9 +102,10 @@ enum LayerRead {
 /// The layers the fields of a concept are read in, in the order of the
 /// fields: what tells one read of a concept's stored facts from another.
 /// Empty where no field names one, as in most reads, so that such a read
-/// allocates nothing for it.
+/// allocates nothing for it. In a cycle of rules, with what else tells one
+/// read of a relation from another ([`through`](Self::through)).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct LayersRead(Arc<[LayerRead]>);
+pub struct LayersRead(Arc<[LayerRead]>, Option<Kind>, bool);
 
 impl LayersRead {
     /// The layers a read of `concept` with `terms` reads its fields in. A
@@ -132,9 +134,20 @@ impl LayersRead {
             fields.map(|(_, field)| read(field.descriptor().layer()))
         };
         match layers().all(|read| read == LayerRead::Every) {
-            true => Self(Arc::default()),
-            false => Self(layers().collect()),
+            true => Self(Arc::default(), None, false),
+            false => Self(layers().collect(), None, false),
         }
+    }
+
+    /// This read, of a relation through `kind`, where it is read through a
+    /// type, and of the `last` value of a cell or of each.
+    pub(crate) fn through(self, kind: Option<Kind>, last: bool) -> Self {
+        Self(self.0, kind, last)
+    }
+
+    /// The type the relation is read through, if it is read through one.
+    pub(crate) fn lens(&self) -> Option<&Kind> {
+        self.1.as_ref()
     }
 
     /// Whether the read finds what is deduced in `layer`.

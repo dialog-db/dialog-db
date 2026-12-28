@@ -189,8 +189,10 @@ def respelled(text, start, rust):
     )
 
 
-def respell(text, rust, named=True):
-    """`text` with its claims respelled, how many, and those left."""
+def respell(text, rust, named=True, apart=None):
+    """`text` with its claims respelled, how many, and those left. `apart` gives
+    what cuts a text at the end of the part of it that holds a place."""
+    held = apart(text) if apart else lambda at: text
     out = []
     left = []
     count = 0
@@ -200,7 +202,7 @@ def respell(text, rust, named=True):
         if start < at:
             continue
         try:
-            new, end = respelled(text, start, rust)
+            new, end = respelled(held(start), start, rust)
         except Left as why:
             line = text.count("\n", 0, start) + 1
             left.append((line, str(why), text[start : start + 60].split("\n")[0]))
@@ -219,7 +221,10 @@ def respell(text, rust, named=True):
         name, star, the, colon = match.groups()
         # A claim is refused of a name whose domain has a dot, which is the
         # relation's in full and wants a short one, and of a `!` name.
-        kept = star if "." in name.split("/")[0] or name.endswith("!") else ""
+        # One of Dialog's own has the one name it is declared by.
+        whole = "." in name.split("/")[0] or name.endswith("!")
+        own = not re.search(r"[/{}]", name)
+        kept = star if whole or own else ""
         count += star != kept or bool(colon)
         return name + kept + the
 

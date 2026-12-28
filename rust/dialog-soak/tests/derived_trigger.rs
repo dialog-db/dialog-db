@@ -108,7 +108,7 @@ fn label(shape: Shape) -> Result<DeductiveRule> {
     Ok(rule.compile()?)
 }
 
-/// On `doc/label`, copies the document's kind.
+/// On `doc/label`, copies the document's kind where it is not copied yet.
 fn effect(shape: Shape) -> Result<InductiveRule> {
     let on = match shape {
         Shape::Counted => json!({ "the": "doc/label" }),
@@ -125,7 +125,11 @@ fn effect(shape: Shape) -> Result<InductiveRule> {
                 "assert": { "with": { "kind": { "the": "doc/kind", "as": "text:" } } },
                 "where": { "this": { "?": { "name": "this" } }, "kind": { "?": { "name": "seen" } } }
             }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "seen": { "the": "log/seen", "as": "text:", "in": "memory:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "seen": { "?": { "name": "seen" } } }
+        }]
     }))?;
     Ok(rule.labeled(Label {
         trigger: Some("doc/label".into()),

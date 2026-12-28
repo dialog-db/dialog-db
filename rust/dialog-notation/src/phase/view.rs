@@ -16,7 +16,7 @@
 //! no markup, and a variable no premise binds to markup,
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
-//! `(assert (cfg:list :todo/list {:html ?html}) (?todo :todo/title
+//! `(rule (deduce (cfg:list :todo/list {:html ?html})) (?todo :todo/title
 //! ?title) (?html = [:ul ... (distinct [:li {:on/click (todo/pick! {:item ?todo})}
 //! ?title])]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of
@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::syntax::{CONCEPT, Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
@@ -83,13 +83,8 @@ impl Macro for Html {
         // The markup stays where it is written: a rule puts a list an
         // `=` binds a field of its head to in the head (`syntax-bound`),
         // a rule written by hand as much as this.
-        let word = match operand.premised() {
-            true => "assert",
-            // An `assert` of a head alone is a write.
-            false => CONCEPT,
-        };
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference(word.into())),
+            Box::new(Syntax::Reference(WHILE.into())),
             operand,
         ))
     }
@@ -2611,10 +2606,19 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 /// order, and more may come later, so no refusal rests on them. Each
 /// variable is typed by all that `=` ties it to ([`meet_ties`]).
 pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (mut types, _) = types_taken(premises, relations, Claim::written, rests);
+    let read = read_beside(premises, relations);
+    let (mut types, _) = types_taken(premises, relations, Claim::written, read);
     meet_ties(premises, &mut types);
     types
+}
+
+/// What the check of a write learns of `premises` beside what the claims
+/// they name say: what a pattern leaves of a record, and what a premise in
+/// the primitive form reads.
+fn read_beside(premises: &[Syntax], relations: &Relations) -> Vec<(String, Type)> {
+    let mut read = super::whole::rests(premises, relations);
+    read.extend(super::resolve::primitive_reads(premises, relations));
+    read
 }
 
 /// [`types_with`], with what an equality takes out of a record too,
@@ -2690,8 +2694,8 @@ pub(crate) fn types_checked(
     relations: &Relations,
     typed_by: fn(&Claim) -> &Type,
 ) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (nearest, taken) = types_taken(premises, relations, typed_by, rests);
+    let read = read_beside(premises, relations);
+    let (nearest, taken) = types_taken(premises, relations, typed_by, read);
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
@@ -2705,9 +2709,13 @@ pub(crate) fn types_checked(
     let floats_taken = taken
         .into_iter()
         .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
+    let floats_written = super::resolve::primitive_reads(premises, relations)
+        .into_iter()
+        .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
     for (name, kind) in super::resolve::float_reads(premises, relations, typed_by)
         .into_iter()
         .chain(floats_taken)
+        .chain(floats_written)
     {
         read(&name, Bound::Typed(kind));
     }
@@ -3325,8 +3333,8 @@ fn posted(
         }
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
-                ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
-                 channel by its `!` name, `(claim :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
+                ":on{} posts {}, which is no concept in the channel: a page posts a concept in the \
+                 channel by its `!` name, `(concept :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,
                 bare = command.trim_end_matches('!'),

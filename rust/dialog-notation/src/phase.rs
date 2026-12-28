@@ -12,7 +12,7 @@
 //!
 //! ```clj
 //! ; written
-//! (effect (_ :grocery/toggle! {:item ?item})
+//! (rule (_ :grocery/toggle! {:item ?item})
 //!   @name :grocery/flip
 //!   (?item :grocery/done ?done)
 //!   (?done boolean-not ?flipped)
@@ -59,8 +59,10 @@ pub(crate) mod blank;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
+pub(crate) mod negated;
 pub mod optional;
 pub(crate) mod subject;
+pub(crate) mod unranked;
 pub(crate) mod view;
 pub(crate) mod whole;
 

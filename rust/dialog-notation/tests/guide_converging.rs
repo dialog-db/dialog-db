@@ -13,26 +13,26 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/quantity :the demo.grocery/quantity :as natural)
-(claim :grocery/want :the demo.grocery/want :as natural)
-(claim :grocery/amount :the demo.grocery/amount :as natural)
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/quantity :the demo.grocery/quantity :as natural)
+(concept :grocery/want :the demo.grocery/want :as natural)
+(concept :grocery/amount :the demo.grocery/amount :as natural)
 "#;
 
 const LIST: &str = r#"
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -43,7 +43,7 @@ const LIST: &str = r#"
 
 const AMOUNT: &str = r#"
 ; How many to buy: the most anyone asked for.
-(assert (?item :grocery/amount ?most)
+(rule (deduce (?item :grocery/amount ?most))
   (?item :grocery/want* (max ?most)))
 "#;
 
@@ -205,25 +205,26 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
 }
 
 const NEW_CLAIMS: &str = r#"
-(claim :grocery/shelf :the demo.grocery/shelf :as text)
-(claim :shop/size :the demo.shop/size :as natural)
+(concept :grocery/shelf :the demo.grocery/shelf :as text)
+(concept :shop/size :the demo.shop/size :as natural)
 "#;
 
 const SHELF: &str = r#"
-(effect (?item :grocery/name _)
+(rule (?item :grocery/name _)
+  (unless (?item :grocery/shelf _))
   (assert (?item :grocery/shelf "unsorted")))
 "#;
 
 const SIZE: &str = r#"
-(assert (?shop :shop/size (count ?item))
+(rule (deduce (?shop :shop/size (count ?item)))
   (?item :grocery/shop ?shop))
 "#;
 
 /// Butter named and moved to "dairy" by Alice stays there on both, though the
 /// effect on the name runs on Bob's replica too, and a rule counts it once.
-/// A new name is answered on both as the first was.
+/// A new name leaves it there, and without a shelf it is unsorted again.
 #[dialog_common::test]
-async fn it_keeps_a_shelf_the_effect_would_write_again() -> Result<()> {
+async fn it_keeps_the_shelf_a_person_chose() -> Result<()> {
     let (mut bob, mut alice) = two().await?;
     run(&mut bob, NEW_CLAIMS).await?;
     run(&mut alice, NEW_CLAIMS).await?;
@@ -255,6 +256,8 @@ async fn it_keeps_a_shelf_the_effect_would_write_again() -> Result<()> {
         r#"(assert (item:4 :grocery/name "Salted butter"))"#,
     )
     .await?;
+    assert_eq!(run(&mut alice, shelf).await?, dairy);
+    run(&mut alice, "(retract (item:4 :grocery/shelf _))").await?;
     assert_eq!(run(&mut alice, shelf).await?, unsorted);
     Ok(())
 }

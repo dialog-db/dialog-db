@@ -14,30 +14,30 @@ use session::Notebook;
 
 /// The data model, and the list as the chapter before leaves it.
 const MODEL: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag :the demo.grocery/tag :as text)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
 
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/left :the demo.grocery/left :as boolean)
-(claim :shop/left :the demo.shop/left :as natural)
+(concept :grocery/left :the demo.grocery/left :as boolean)
+(concept :shop/left :the demo.shop/left :as natural)
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 "#;
 
@@ -51,38 +51,38 @@ const LIST: &str = r#"
 (assert (item:4 :grocery/name "Flour" :grocery/shop shop:bakery))
 "#;
 
-const TOGGLE: &str = "(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
+const TOGGLE: &str = "(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
 
 const FLIP: &str = r#"
 ; Toggling an item flips whether it is done.
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 "#;
 
 const ADD: &str = r#"
-(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
 
 ; Adding puts an item on the list, not yet in the basket.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
 "#;
 
 const RENAME: &str = r#"
-(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+(concept :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
 
 ; Renaming gives an item on the list another name.
-(effect (_ :grocery/rename! {:item ?item :name ?name})
+(rule (_ :grocery/rename! {:item ?item :name ?name})
   (?item :grocery/name _)
   (assert (?item :grocery/name ?name)))
 "#;
 
 const CLEAR: &str = r#"
-(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+(concept :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
 ; Clearing takes what is in the basket from a shop off the list.
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
@@ -191,7 +191,7 @@ async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
 #[dialog_common::test]
 async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
     let turned = r#"
-(effect (assert (?item :grocery/done ?flipped))
+(rule (assert (?item :grocery/done ?flipped))
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (_ :grocery/toggle! {:item ?item}))
@@ -199,7 +199,7 @@ async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
     let mut notebook = list().await?;
     run(&mut notebook, FLIP).await?;
     run(&mut notebook, turned).await?;
-    let effects = "(claim :rule/on :the dialog.rule/trigger :as any)
+    let effects = "(concept :rule/on :the dialog.rule/trigger :as any)
         (select (?effect :rule/on* ?relation))";
     let stored = run(&mut notebook, effects).await?;
     assert_eq!(stored.len(), 1, "{stored:?}");
@@ -214,7 +214,7 @@ async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
 #[dialog_common::test]
 async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<()> {
     let endless = r#"
-(effect (?item :grocery/done ?done)
+(rule (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 "#;
@@ -256,20 +256,15 @@ async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<(
     Ok(())
 }
 
-/// Where it takes several facts, a rule gathers them and an effect waits for
-/// what it concludes: whichever comes second, the shop is kept. An effect that
-/// reads both itself is refused, and one of two commands needs one turn.
+/// Where it takes several facts, whichever comes second, the shop is kept.
 #[dialog_common::test]
-async fn it_waits_for_what_a_rule_gathers() -> Result<()> {
+async fn it_waits_for_all_it_reads() -> Result<()> {
     let bought = r#"
-(claim :grocery/bought :the demo.grocery/bought :as {:shop entity})
-(claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
+(concept :grocery/last-shop :the demo.grocery/last-shop :as entity)
 
-(assert (?item :grocery/bought {:shop ?shop})
-  (?item :grocery/done true)
-  (?item :grocery/shop ?shop))
-
-(effect (?item :grocery/bought {:shop ?shop})
+(rule (?item :grocery/done true)
+  (?item :grocery/shop ?shop)
+  (unless (?item :grocery/last-shop ?shop))
   (assert (?item :grocery/last-shop ?shop)))
 "#;
     let mut notebook = Notebook::open().await?;
@@ -292,12 +287,6 @@ async fn it_waits_for_what_a_rule_gathers() -> Result<()> {
         let line = format!("({item} :grocery/last-shop shop:market)");
         assert_eq!(kept, [Vec::new(), vec![line]]);
     }
-
-    let both = "(effect (?item :grocery/done true) (?item :grocery/shop ?shop)
-        (assert (?item :grocery/last-shop ?shop)))";
-    let refused = notebook.submit(both).await.err().context("accepted")?;
-    let refused = refused.downcast::<Error>().map_err(anyhow::Error::msg)?;
-    assert!(matches!(refused, Error::SeveralTriggers(_)), "{refused:?}");
     Ok(())
 }
 
@@ -412,6 +401,202 @@ async fn it_clears_what_is_in_the_basket_from_one_shop_and_nothing_else() -> Res
             r#"(shop:bakery :shop/name "Bakery")"#,
             r#"(shop:market :shop/name "Market")"#,
         ]
+    );
+    Ok(())
+}
+
+const AISLES: &str = r#"
+(concept :product/aisle :the demo.product/aisle :as natural)
+(concept :grocery/product :the demo.grocery/product :as entity)
+(concept :grocery/aisle :the demo.grocery/aisle :as natural)
+
+(assert (product:milk :product/aisle 4))
+"#;
+
+const MILK: &str = r#"(assert (item:5 :grocery/name "Milk" :grocery/shop shop:market :grocery/product product:milk))"#;
+
+/// The aisle of the milk after each of the chapter's five steps, the first
+/// of which writes a rule with the given guard where the milk already is.
+async fn aisles(guard: &str) -> Result<Vec<Vec<String>>> {
+    let mut notebook = list().await?;
+    run(&mut notebook, AISLES).await?;
+    let rule = format!(
+        r#"
+(rule (?item :grocery/product ?product)
+  (?product :product/aisle ?aisle)
+  {guard}
+  (assert (?item :grocery/aisle ?aisle)))
+"#
+    );
+    run(&mut notebook, MILK).await?;
+    let mut seen = Vec::new();
+    for step in [
+        rule.as_str(),
+        "(assert (item:5 :grocery/aisle 7))",
+        "(assert (product:milk :product/aisle 5))",
+        "(retract (item:5 :grocery/aisle _))",
+        "(retract (product:milk :product/aisle _))",
+    ] {
+        run(&mut notebook, step).await?;
+        seen.push(run(&mut notebook, "(select (item:5 :grocery/aisle ?aisle))").await?);
+    }
+    Ok(seen)
+}
+
+/// A rule that writes and ends nothing it acted on fails the commit that
+/// installs it, and nothing of that commit is stored.
+#[dialog_common::test]
+async fn it_refuses_a_rule_that_would_write_for_good() -> Result<()> {
+    let mut notebook = list().await?;
+    run(&mut notebook, AISLES).await?;
+    run(&mut notebook, MILK).await?;
+    let failed = notebook
+        .submit(
+            r#"
+(rule (?item :grocery/product ?product)
+  (?product :product/aisle ?aisle)
+  (assert (?item :grocery/aisle ?aisle)))
+"#,
+        )
+        .await
+        .err()
+        .context("accepted")?;
+    assert!(
+        matches!(failed.root_cause().downcast_ref(), Some(Error::Unending(_))),
+        "{failed:?}"
+    );
+    let said = format!("{failed:#}");
+    assert!(
+        said.contains(
+            "`(product:milk :product/aisle 4)` and `(item:5 :grocery/product product:milk)`"
+        ),
+        "{said}"
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (item:5 :grocery/aisle ?aisle))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// A guard on whether the item has an aisle writes once and then lets
+/// anybody's value stand. It fills the aisle in again once it is taken away.
+#[dialog_common::test]
+async fn it_lets_a_change_stand_under_a_guard_on_any_value() -> Result<()> {
+    let seen = aisles("(unless (?item :grocery/aisle _))").await?;
+    let aisle = |aisle: u8| vec![format!("(item:5 :grocery/aisle {aisle})")];
+    assert_eq!(seen, [aisle(4), aisle(7), aisle(7), aisle(5), aisle(5)]);
+    Ok(())
+}
+
+/// A guard on the very value puts that value back, and follows the market.
+#[dialog_common::test]
+async fn it_puts_its_value_back_under_a_guard_on_that_value() -> Result<()> {
+    let seen = aisles("(unless (?item :grocery/aisle ?aisle))").await?;
+    let aisle = |aisle: u8| vec![format!("(item:5 :grocery/aisle {aisle})")];
+    assert_eq!(seen, [aisle(4), aisle(4), aisle(5), aisle(5), aisle(5)]);
+    Ok(())
+}
+
+/// A rule that takes away what it read is done with it: the message is in
+/// the queue and no longer in the inbox.
+#[dialog_common::test]
+async fn it_moves_a_message_by_retracting_what_it_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    run(
+        &mut notebook,
+        r#"
+(concept :inbox/message :the demo.inbox/message :as text)
+(concept :queue/message :the demo.queue/message :as text)
+
+(rule (?box :inbox/message* ?message)
+  (assert (?box :queue/message* ?message))
+  (retract (?box :inbox/message* ?message)))
+"#,
+    )
+    .await?;
+    run(&mut notebook, r#"(assert (box:1 :inbox/message* "hello"))"#).await?;
+    assert_eq!(
+        run(&mut notebook, "(select (box:1 :queue/message* ?message))").await?,
+        [r#"(box:1 :queue/message* "hello")"#]
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (box:1 :inbox/message* ?message))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// Where Bob's own choice is a fact of its own, a deduction gives his aisle
+/// where he chose one and the market's where he did not, and nothing where
+/// the market lists none.
+#[dialog_common::test]
+async fn it_deduces_the_aisle_from_two_sources() -> Result<()> {
+    let mut notebook = list().await?;
+    run(&mut notebook, AISLES).await?;
+    run(
+        &mut notebook,
+        r#"
+(concept :grocery/moved :the demo.grocery/moved :as natural)
+(concept :grocery/found :the demo.grocery/found :as natural)
+
+(rule (deduce (?item :grocery/found ?aisle))
+  (?item :grocery/product ?product)
+  (?product :product/aisle ?listed)
+  (?item :grocery/moved (option ?moved))
+  ({:source ?moved :fallback ?listed} coalesce ?aisle))
+"#,
+    )
+    .await?;
+    let found = "(select (item:5 :grocery/found ?aisle))";
+    let aisle = |aisle: u8| vec![format!("(item:5 :grocery/found {aisle})")];
+    run(&mut notebook, MILK).await?;
+    assert_eq!(run(&mut notebook, found).await?, aisle(4));
+    run(&mut notebook, "(assert (item:5 :grocery/moved 7))").await?;
+    assert_eq!(run(&mut notebook, found).await?, aisle(7));
+    run(&mut notebook, "(assert (product:milk :product/aisle 5))").await?;
+    assert_eq!(run(&mut notebook, found).await?, aisle(7));
+    run(&mut notebook, "(retract (item:5 :grocery/moved _))").await?;
+    assert_eq!(run(&mut notebook, found).await?, aisle(5));
+    run(&mut notebook, "(retract (product:milk :product/aisle _))").await?;
+    assert_eq!(run(&mut notebook, found).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A rule nothing meets yet is accepted. A fact that meets it later is
+/// stored, the rule writes nothing for it, and a query says why.
+#[dialog_common::test]
+async fn it_sets_aside_what_a_stored_rule_would_never_end() -> Result<()> {
+    let mut notebook = list().await?;
+    run(&mut notebook, AISLES).await?;
+    run(
+        &mut notebook,
+        r#"
+(rule (?item :grocery/product ?product)
+  (?product :product/aisle ?aisle)
+  (assert (?item :grocery/aisle ?aisle)))
+"#,
+    )
+    .await?;
+    run(&mut notebook, MILK).await?;
+    assert_eq!(
+        run(&mut notebook, "(select (item:5 :grocery/name ?name))").await?,
+        [r#"(item:5 :grocery/name "Milk")"#]
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (item:5 :grocery/aisle ?aisle))").await?,
+        Vec::<String>::new()
+    );
+    let why = run(
+        &mut notebook,
+        "(concept :rule/set-aside :the dialog.rule/set-aside :as text)\n\
+         (select (?rule :rule/set-aside* ?why :in :session))",
+    )
+    .await?;
+    assert!(
+        matches!(why.as_slice(), [one] if one.contains("was set aside where it has no end")
+            && one.contains("(item:5 demo.grocery/product product:milk)")),
+        "{why:?}"
     );
     Ok(())
 }
