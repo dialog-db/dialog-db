@@ -15,7 +15,7 @@ use crate::corpus::Type as ValueType;
 use crate::pattern::Pattern;
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 pub use crate::{
     Binding, Cardinality, Environment, EvaluationError, Field, Parameters, Requirement, Schema,
@@ -103,8 +103,17 @@ fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
 /// are bound. A number written out is carried as the number it is, or not
 /// at all where `into`'s type does not hold it ([`Kind::holds_written`]):
 /// `?x = 1.5` gives a natural `?x` no value, and not `1`.
+///
+/// The operand of a quotient ([`Primitive::FRACTIONAL`]) is no join but the
+/// value read as a float, so a whole number is the float nearest it there,
+/// `9007199254740993` too, which no float holds exactly.
 fn propagated(from: &Term<Any>, into: &Term<Any>, value: Value) -> Option<Value> {
     match (from, into.kind()) {
+        (_, Some(Kind::Primitive(Primitive::FRACTIONAL)))
+            if matches!(value, Value::UnsignedInt(_) | Value::SignedInt(_)) =>
+        {
+            value.viewed_as(ValueType::Float)
+        }
         (Term::Variable { .. }, Some(kind)) if from.kind().is_some() => read_in(&kind, &value),
         (Term::Constant(_), Some(kind)) if value.data_type().is_number() => {
             kind.holds_written(&value)
@@ -424,8 +433,36 @@ mod tests {
     use super::*;
     use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
-    use crate::type_system::Primitive;
     use futures_util::TryStreamExt;
+
+    /// The operand of a quotient reads any whole number, as the float nearest
+    /// it (#2154), where a variable that is a float is joined with the exact
+    /// number only.
+    #[dialog_common::test]
+    async fn it_reads_a_whole_number_as_the_nearest_float_for_a_quotient()
+    -> Result<(), EvaluationError> {
+        let beyond = Value::UnsignedInt(9_007_199_254_740_993);
+        let nearest = Value::Float(9_007_199_254_740_992.0);
+        let natural = Term::typed_var("n", Kind::from(ValueType::UnsignedInt));
+        for (kind, carried) in [
+            (Kind::from(Primitive::FRACTIONAL), vec![nearest]),
+            (Kind::from(ValueType::Float), vec![]),
+        ] {
+            let read = Term::typed_var("read", kind);
+            let mut candidate = Match::new();
+            candidate.bind(&Term::var("n"), beyond.clone())?;
+            let rows: Vec<Match> = Equality::new(read.clone(), natural.clone())
+                .evaluate(candidate.seed())
+                .try_collect()
+                .await?;
+            let found = rows
+                .iter()
+                .map(|row| row.lookup(&read).and_then(|binding| binding.content()))
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(found, carried);
+        }
+        Ok(())
+    }
 
     /// Two integer variables, one bound to a float a read of another
     /// number type gave it (#1078): the float is carried into the
