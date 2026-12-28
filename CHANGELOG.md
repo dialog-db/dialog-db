@@ -4589,6 +4589,30 @@ What this changes for you:
 
 Why: the refusal was true of most premises and helped with none.
 
+### Many lookups by value in a derived relation cost one read of it
+
+[#2194](https://github.com/dialog-db/dialog-db/pull/2194), for [#2108](https://github.com/dialog-db/dialog-db/issues/2108).
+
+`(hit ?t ?w)` where `(big ?t ?n)` and `(small ?n ?w)` asks `big` for each `?n`.
+Where rules give `big`, every such lookup went through all of its rows: with
+1,000 facts on each side the read took seconds and gigabytes, and with 4,000 the
+process ran out of memory. Now the relation is read once for all the lookups,
+and each finds its rows by their value.
+
+What this changes for you:
+
+- Such a read takes time and memory in step with the facts on both sides, not
+  with one times the other. 4,000 on each side take about 40 ms.
+- The same holds for a reader of a recursion, by any field it knows, and of a
+  concept with folds.
+- Answers and round trips are the same.
+- One lookup still reads the whole derived relation, as before. A relation that
+  is stored is read by the value alone.
+
+Why: the lookups ask one question that depends on none of them. Where a relation
+holds one value, that value is elected among all a thing was given, so the
+relation has to be read whole; for all the lookups together, not for each.
+
 ### A cold read of a stack asks its layers together
 
 [#1601](https://github.com/dialog-db/dialog-db/pull/1601), for [#1587](https://github.com/dialog-db/dialog-db/issues/1587).
