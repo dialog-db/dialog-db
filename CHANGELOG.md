@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a claim is refused beside one that a written value could be of as well
 
-PRLINK, for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
+[#2232](https://github.com/dialog-db/dialog-db/pull/2232), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
 
 A name may be claimed twice, as `text` and as `natural`, and a use is of the
 claim its value fits. Where the types share values, as `natural` and `integer`
