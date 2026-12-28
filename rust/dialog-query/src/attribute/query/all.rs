@@ -1384,7 +1384,7 @@ impl AttributeQueryAll {
                                     Some(push_bound(selector.take(), number, inclusive, lower));
                             }
                         }
-                        selector = selector.map(Selector::across_numbers);
+                        selector = selector.map(|it| it.across_numbers().read_whole());
                     }
                     Reach::Point if by_places(value) => {
                         selector = Some(match selector {

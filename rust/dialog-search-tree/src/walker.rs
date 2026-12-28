@@ -698,13 +698,26 @@ where
                 Bound::Excluded(start) => start.clone(),
                 Bound::Unbounded => <Key as self::Key>::min(),
             };
-            let Some(search_result) = self
-                .search(&start_key, env, &reading, SearchOptions::default())
-                .await?
-            else {
-                return;
+            // The leaf the range begins in is looked for alone, since a reader
+            // that stops there needs no other. A walk that reads its range
+            // whole goes down from the root instead, and asks beside that leaf
+            // for the others the range has.
+            let mut entering = passing.as_ref().is_some_and(|it| it.sought.reads_whole());
+            let mut search_path = if entering {
+                let Some(root) = &self.root else {
+                    return;
+                };
+                let root = reading.node(env, root).await?;
+                vec![(root, None)]
+            } else {
+                let Some(search_result) = self
+                    .search(&start_key, env, &reading, SearchOptions::default())
+                    .await?
+                else {
+                    return;
+                };
+                search_result.into_indexed()
             };
-            let mut search_path = search_result.into_indexed();
             let mut entered_range = false;
             let mut warming = FuturesUnordered::new();
             let mut queued = HashSet::new();
@@ -716,10 +729,10 @@ where
                     let NodeBody::Index(index) = body else {
                         unreachable!("checked above")
                     };
-                    let mut child_index = if let Some(index) = maybe_index {
-                        index + 1
-                    } else {
-                        0
+                    let mut child_index = match maybe_index {
+                        Some(index) => index + 1,
+                        None if entering && !index.is_empty() => index.route(start_key.as_ref())?,
+                        None => 0,
                     };
 
                     if child_index < index.len() {
@@ -809,6 +822,8 @@ where
                     }
                     continue;
                 }
+
+                entering = false;
 
                 // Ops buffered on the ancestors of this leaf are part of the
                 // tree's content: a write lands in a node's buffer and only
