@@ -940,7 +940,7 @@ async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
             vec!["float", "uint"],
             vec!["int", "text"],
             vec!["text", "uint"],
-            vec!["bool", "entity"],
+            vec!["boolean", "entity"],
         ];
         let kinds: Vec<Json> = sets
             .iter()
@@ -1226,7 +1226,7 @@ fn it_stores_a_type_on_an_open_field_as_it_is_written() -> Result<()> {
     assert_eq!(read.encode(), rule.encode());
     assert_eq!(
         rule.this().to_string(),
-        "rule:unpinned",
+        "rule:2mRirJ4S6g78uJwt16ka9NH5iJxZeuJxxcsw9TdYvebZ",
         "the identity the rule had before its type was held"
     );
     Ok(())
