@@ -56,7 +56,7 @@ const CLAIMS: &str = r#"
 const VIEWS: &str = r#"
 (view/html (?i :item/view [:li ?t [:button {:onclick (:item/check! {:item ?i})} "Done"]])
   (?i :item/title ?t))
-(view/html (?l :list/view [:section [:h1 ?n] [:ul ... #{?row}]])
+(view/html (?l :list/view [:section [:h1 ?n] [:ul ... (distinct ?row)]])
   (?l :list/name ?n) (?i :item/list ?l) (?i :item/view {:html ?row}))
 "#;
 
@@ -308,7 +308,7 @@ async fn it_draws_rows_of_a_member_that_may_be_missing() -> Result<()> {
             r#"
 (assert (l:1 :list/cards* {:t "Milk" :n "two"}))
 (assert (l:1 :list/cards* {:t "Eggs"}))
-(view/html (?l :list/view [:ul ... #{[:li ?t [:b ?n]]}])
+(view/html (?l :list/view [:ul ... (distinct [:li ?t [:b ?n]])])
   (?l :list/name _) (?l :list/cards* {:n (option ?n) :t ?t}))
 "#,
         )
@@ -382,12 +382,12 @@ const LATER: [(&str, &str); 7] = [
     ),
     (
         "rows",
-        "(assert (?l :list/rows {:name ?n :items [... #{{:title ?t}}]})
+        "(assert (?l :list/rows {:name ?n :items [... (distinct {:title ?t})]})
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
     ),
     (
         "deep",
-        "(assert (?l :list/deep {:name ?n :items [... #{{:title ?t :tags [... #{?g}]}}]})
+        "(assert (?l :list/deep {:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]})
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/tag* ?g))",
     ),
     (
@@ -396,7 +396,7 @@ const LATER: [(&str, &str); 7] = [
     ),
     (
         "page",
-        "(view/html (?l :list/page [:section [:h1 ?n] [:ul ... #{[:li ?t]}]])
+        "(view/html (?l :list/page [:section [:h1 ?n] [:ul ... (distinct [:li ?t])]])
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
     ),
 ];

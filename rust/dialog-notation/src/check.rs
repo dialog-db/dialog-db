@@ -598,9 +598,13 @@ fn checked_without(
             Err(_) if failed.contains(origin) => {}
             Err(error) => {
                 failed.insert(*origin);
-                checked
-                    .diagnostics
-                    .extend(compile_refusals(error, &tree, &trees, *origin));
+                checked.diagnostics.extend(compile_refusals(
+                    error,
+                    &tree,
+                    &trees,
+                    *origin,
+                    trial.relations(),
+                ));
             }
         }
     }
@@ -1484,6 +1488,7 @@ fn compile_refusals(
     tree: &Syntax,
     trees: &[Syntax],
     origin: usize,
+    relations: &crate::phase::Relations,
 ) -> Vec<Diagnostic> {
     let written = trees.get(origin).cloned();
     let blank = written.iter().flat_map(crate::phase::blank::premises);
@@ -1507,6 +1512,13 @@ fn compile_refusals(
     if !said.is_empty() {
         return said;
     }
+    let error = match (&error, &written) {
+        (Error::Shape(_), Some(written)) => {
+            let written = written.to_string();
+            error.said(&|premise| called(premise, &written, relations))
+        }
+        _ => error,
+    };
     let shown = &tree.to_string();
     let error = match &written {
         Some(written) => {
@@ -1520,6 +1532,31 @@ fn compile_refusals(
         vec![Segment::Item(origin)],
         error,
     )]
+}
+
+/// `premise`, a read a rule kept as a shape is refused for, `(?t
+/// :app.todo/card ?card)`, with its relation called as `written`, the
+/// author's form, calls it, `:todo/card`, by what `relations` say is kept
+/// under the attribute. One under `unless` is called as the read it negates.
+fn called(premise: &str, written: &str, relations: &crate::phase::Relations) -> String {
+    let negated = premise.strip_prefix("(unless ");
+    if let Some(negated) = negated.and_then(|negated| negated.strip_suffix(')')) {
+        return format!("(unless {})", called(negated, written, relations));
+    }
+    let mut parts = premise.splitn(3, ' ');
+    let (Some(subject), Some(attribute), Some(rest)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return premise.to_string();
+    };
+    let kept = relations.kept_under(attribute.trim_start_matches(':'));
+    let name = kept
+        .iter()
+        .find(|claim| written.contains(&format!(":{} ", claim.name)))
+        .or(kept.first());
+    match name {
+        Some(claim) => format!("{subject} :{} {rest}", claim.name),
+        None => premise.to_string(),
+    }
 }
 
 /// Parse, analyze and compile `text` form by form, by the definitions in
@@ -1661,7 +1698,13 @@ fn read_forms(
             }
             Err(error) => {
                 refused.insert(*origin);
-                late.extend(compile_refusals(error, &tree, &trees, *origin));
+                late.extend(compile_refusals(
+                    error,
+                    &tree,
+                    &trees,
+                    *origin,
+                    analyzer.relations(),
+                ));
             }
         }
     }
