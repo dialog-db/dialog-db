@@ -4399,11 +4399,15 @@ What this changes for you:
 - A read passes over a fact on the list, as over one whose value does not
   decode. **In a cell of one value an older value then answers**, though the
   head holds a newer one. A value that is not on the list stays an error.
-- Each pull asks every remote again for what is on the list, beside its first
-  request and at no round trip more, for up to 16 values in one pull. It waits
-  for the slowest of these remotes. A pull with an empty list is as before.
-- An entry leaves the list once a remote holds the value, or once the head no
-  longer names it.
+- Each pull asks the remotes it pulls from again for what is on the list, beside
+  its first request and at no round trip more, for up to 16 values in one pull.
+  It asks no other remote for it, and waits for none. A pull with an empty list
+  is as before.
+- A remote the branch tracks later may hold such a value.
+  `HeldNowhere::unasked` names the ones not asked yet, a read asks them, and the
+  first pull from one asks it for the whole list.
+- An entry leaves the list once a remote holds the value, once this replica
+  holds it (by a commit of its own, say), or once the head no longer names it.
 - A remote that cannot be reached, or refuses, fails the pull as before: it may
   hold the value. So does a tree node or the record of a revision that is held
   nowhere.
@@ -4411,7 +4415,8 @@ What this changes for you:
   set nothing aside. After such a pull a read of the value fails, and so does
   a commit where it is the body of a rule, until
   `Branch::download(Download::Operational)` has looked for it.
-- `Branch::push` leaves out what is on the list, where it failed for it.
+- `Branch::push` leaves out what is on the list and not here, where it failed
+  for it.
 - Where two sessions of a peer have one branch open and one closes it, the other
   still fetches what it holds by reference. Before this change it had no remote
   left to ask, with or without a value held nowhere.
