@@ -131,6 +131,9 @@ struct Run {
     /// `taken` is then a blank, and each variable of this pattern holds
     /// a tuple, of what it took of each item in turn.
     each: Option<Pattern>,
+    /// Whether `each` is of a shape ([`Pattern::of_any_members`]): its blanks
+    /// say the type of what stands in an item, and none holds a tuple.
+    of_shape: bool,
     /// The last items, in order: the list ends with them.
     after: Vec<Pattern>,
 }
@@ -253,6 +256,7 @@ impl ListPattern {
         self.run = Some(Box::new(Run {
             taken: run,
             each: None,
+            of_shape: false,
             after,
         }));
         self
@@ -279,6 +283,7 @@ impl ListPattern {
         self.run = Some(Box::new(Run {
             taken: Term::blank(),
             each: Some(each),
+            of_shape: false,
             after,
         }));
         self
@@ -297,6 +302,7 @@ impl ListPattern {
         self.run = Some(Box::new(Run {
             taken,
             each,
+            of_shape: false,
             after: after.into_iter().collect(),
         }));
         self
@@ -368,6 +374,58 @@ impl Pattern {
     /// [`ListPattern::with_run`] to take the ones after them.
     pub fn tuple<P: Into<Pattern>>(items: impl IntoIterator<Item = P>) -> Self {
         Pattern::List(ListPattern::tuple(items.into_iter().map(Into::into)))
+    }
+
+    /// The pattern that holds the members of `composite`, each a constant,
+    /// and of a set the pattern of any set. `None` for a map no pattern can be
+    /// written of.
+    pub(crate) fn holding(composite: &Composite) -> Option<Self> {
+        match composite.kind() {
+            CompositeKind::Map => Self::map(composite.entries()).ok(),
+            CompositeKind::Tuple => Some(Self::tuple(composite.items())),
+            CompositeKind::List => Some(Self::list(composite.items())),
+            CompositeKind::Set => Self::any_set(),
+        }
+    }
+
+    /// The pattern of every set, `#{... _}`.
+    fn any_set() -> Option<Self> {
+        Self::set([SetPart::run(Term::<Any>::blank())]).ok()
+    }
+
+    /// This pattern as it says which values it could match, whatever a rule
+    /// holds of its variables. A variable each item of a run is matched by
+    /// holds the tuple of what it took, so its type is none of an item, and an
+    /// item is matched without it ([`Self::every`]). A set is any set: which
+    /// of its members a part holds is settled among the parts.
+    pub(crate) fn of_any_members(&self) -> Pattern {
+        match self {
+            Pattern::Term(term) => Pattern::Term(term.clone()),
+            Pattern::Map(map) => Pattern::Map(MapPattern {
+                entries: map
+                    .entries
+                    .iter()
+                    .map(|(key, part)| (key.clone(), part.of_any_members()))
+                    .collect(),
+                rest: map.rest.clone(),
+            }),
+            Pattern::List(list) => Pattern::List(ListPattern {
+                tuple: list.tuple,
+                items: list.items.iter().map(Pattern::of_any_members).collect(),
+                run: list.run.as_deref().map(|run| {
+                    Box::new(Run {
+                        taken: run.taken.clone(),
+                        each: run
+                            .each
+                            .as_ref()
+                            .map(|each| each.untyped().of_any_members()),
+                        of_shape: true,
+                        after: run.after.iter().map(Pattern::of_any_members).collect(),
+                    })
+                }),
+            }),
+            Pattern::Set(_) => Self::any_set().unwrap_or_else(|| self.clone()),
+        }
     }
 
     /// The leaf this pattern is, when it is one.
@@ -677,6 +735,7 @@ impl Pattern {
                             None => f(&run.taken),
                         },
                         each: run.each.as_ref().map(|each| each.map_terms(f)),
+                        of_shape: run.of_shape,
                         after: run.after.iter().map(|item| item.map_terms(f)).collect(),
                     })
                 }),
@@ -1181,10 +1240,18 @@ impl Pattern {
                 // The run takes what stands between the first items and
                 // the last, which the list ends with.
                 let between = held - named - last.len();
-                if let Some(each) = pattern.each()
-                    && !each.every(items.by_ref().take(between), row)?
-                {
-                    return Ok(false);
+                if let Some(each) = pattern.each() {
+                    let taken = items.by_ref().take(between);
+                    if pattern.run.as_ref().is_some_and(|run| run.of_shape) {
+                        // A shape binds nothing: each item is asked alone.
+                        for item in taken {
+                            if !each.take_apart(&item, &mut Match::new())? {
+                                return Ok(false);
+                            }
+                        }
+                    } else if !each.every(taken, row)? {
+                        return Ok(false);
+                    }
                 }
                 match pattern.run() {
                     _ if pattern.each().is_some() => {}
@@ -1255,7 +1322,13 @@ fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
         Term::Variable { name: None, .. } => term
             .kind()
-            .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),
+            // Only a number is read as another value. What is no number is
+            // asked of the type once: a type may hold a shape whose own
+            // leaves hold others, and twice at each would double with depth.
+            .is_none_or(|kind| {
+                kind.admits(value)
+                    || (value.data_type().is_number() && kind.view(value.clone()).is_some())
+            }),
         variable => row.bind(variable, value.clone()).is_ok(),
     }
 }
