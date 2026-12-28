@@ -231,6 +231,15 @@ impl TryFrom<&Value> for Syntax {
     }
 }
 
+impl Syntax {
+    /// The form `value` is, one a branch keeps of what the notation made: it
+    /// may name a variable the notation makes, which no document may.
+    #[cfg(feature = "repository")]
+    pub(crate) fn of_value(value: &Value) -> Result<Syntax, Error> {
+        form(value)
+    }
+}
+
 /// The form `value` is.
 fn form(value: &Value) -> Result<Syntax, Error> {
     Ok(match value {

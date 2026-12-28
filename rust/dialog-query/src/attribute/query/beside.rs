@@ -4,7 +4,8 @@
 //! this replica holds in part, the answer may be a round trip away, and the
 //! stored facts are read whichever it is. [`beside`] sets out on them while
 //! the answer is on its way, and gives back the rows it took if the answer
-//! asks for another read.
+//! asks for another read. That one asks for the rules, which may be a round
+//! trip away too, and its input goes on meanwhile ([`Ahead`]).
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -13,6 +14,7 @@ use std::task::{Context, Poll};
 
 use dialog_common::ConditionalSend;
 use futures_util::future::{Either, select};
+use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt as _, stream};
 
 use crate::EvaluationError;
@@ -63,6 +65,55 @@ impl Stream for Beside<'_> {
             self.under_way = None;
         }
         next
+    }
+}
+
+/// A selection that goes on while its reader waits for something else.
+pub(super) struct Ahead<'a> {
+    /// The row taken meanwhile, or the end where there was none.
+    first: Option<Option<Row>>,
+    rows: Fuse<Rows<'a>>,
+}
+
+impl<'a> Ahead<'a> {
+    pub(super) fn new(rows: Rows<'a>) -> Self {
+        Self {
+            first: None,
+            rows: rows.fuse(),
+        }
+    }
+
+    /// Wait for `work`, and while it is pending take the first row, to give
+    /// it later: the selection asks for what it would ask for first, and no
+    /// more. Where `work` is done at once, as it is from memory, nothing is
+    /// taken.
+    pub(super) async fn while_waiting<W>(&mut self, work: W) -> W::Output
+    where
+        W: Future + ConditionalSend,
+    {
+        let mut work = pin!(work);
+        poll_fn(|context| {
+            let done = work.as_mut().poll(context);
+            if done.is_pending()
+                && self.first.is_none()
+                && let Poll::Ready(row) = self.rows.poll_next_unpin(context)
+            {
+                self.first = Some(row);
+            }
+            done
+        })
+        .await
+    }
+}
+
+impl Stream for Ahead<'_> {
+    type Item = Row;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Row>> {
+        match self.first.take() {
+            Some(row) => Poll::Ready(row),
+            None => self.rows.poll_next_unpin(context),
+        }
     }
 }
 
@@ -316,6 +367,38 @@ mod tests {
         arrive.send(()).expect("the first read still waits for it");
         assert_eq!(length(Box::pin(read)).await?, 3);
         assert_eq!(arrived.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    /// While its reader waits, a selection goes as far as its first row, which
+    /// is given with the others after. What is done at once has nothing taken
+    /// beside it, and one that has ended is not asked again.
+    #[dialog_common::test]
+    async fn it_takes_one_row_ahead_and_loses_none() -> Result<()> {
+        for count in [0, 1, 5] {
+            let taken = Arc::new(AtomicUsize::new(0));
+            let mut ahead = Ahead::new(Box::pin(rows(count, &taken)));
+            assert_eq!(ahead.while_waiting(async { 7 }).await, 7);
+            assert_eq!(taken.load(Ordering::SeqCst), 0, "of {count}");
+            for _ in 0..2 {
+                ahead.while_waiting(pending(Ok(true))).await?;
+                assert_eq!(taken.load(Ordering::SeqCst), count.min(1), "of {count}");
+            }
+            assert_eq!(length(Box::pin(ahead)).await?, count);
+        }
+        let ended = Arc::new(AtomicUsize::new(0));
+        let counted = ended.clone();
+        let mut ahead = Ahead::new(Box::pin(stream::unfold((), move |()| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { None::<(Row, ())> }
+        })));
+        ahead.while_waiting(pending(Ok(true))).await?;
+        assert_eq!(length(Box::pin(ahead)).await?, 0);
+        assert_eq!(
+            ended.load(Ordering::SeqCst),
+            1,
+            "met beside what it waits for"
+        );
         Ok(())
     }
 

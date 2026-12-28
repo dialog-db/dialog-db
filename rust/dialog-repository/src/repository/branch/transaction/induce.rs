@@ -1444,8 +1444,8 @@ struct OverlayTriggers {
     transient: BTreeSet<Entity>,
     /// Concepts whose transient marker the primary's writes retract.
     unmarked: BTreeSet<Entity>,
-    /// Rule entities whose own `dialog.rule/source` is retracted, each
-    /// from its holder: excluded from dispatch there, even if the
+    /// Rule entities uninstalled or whose own `dialog.rule/source` is
+    /// retracted, each from its holder: excluded from dispatch there, even if the
     /// committed slice still lists them. Withdrawing another body from
     /// beside a rule's own leaves the rule, and so does saving it again
     /// after it is withdrawn.
@@ -1465,7 +1465,47 @@ impl OverlayTriggers {
                 slice.note(&holder, entity, attribute, change);
             }
         }
+        slice.uninstall(changes);
         slice
+    }
+
+    /// Take the rules `changes` uninstalls as removed: those it takes a fact
+    /// from that they are filed by, with nothing written of the body. Where a
+    /// body goes too, which rule goes is told by it ([`note`](Self::note)).
+    fn uninstall(&mut self, changes: &Changes) {
+        let mut taken: BTreeSet<(Holder, Entity)> = BTreeSet::new();
+        let mut note = |holder: Holder, entity: &Entity, the: &Relation, change: &Change| {
+            let files = *the == *ON || *the == *READS;
+            if files && matches!(change, Change::Retract(_)) {
+                taken.insert((holder, entity.clone()));
+            }
+        };
+        for (entity, the, change) in changes.iter() {
+            note(None, entity, the, change);
+        }
+        for (layer, entity, the, change) in changes.iter_in() {
+            if let Some(holder) = holder(layer) {
+                note(holder, entity, the, change);
+            }
+        }
+        if taken.is_empty() {
+            return;
+        }
+        let mut kept = |holder: Holder, entity: &Entity, the: &Relation, change: &Change| {
+            let files = *the == *ON || *the == *READS;
+            if *the == *SOURCE || (files && matches!(change, Change::Assert(..))) {
+                taken.remove(&(holder, entity.clone()));
+            }
+        };
+        for (entity, the, change) in changes.iter() {
+            kept(None, entity, the, change);
+        }
+        for (layer, entity, the, change) in changes.iter_in() {
+            if let Some(holder) = holder(layer) {
+                kept(holder, entity, the, change);
+            }
+        }
+        self.removed.extend(taken);
     }
 
     /// The rule facts the lines' session overlays and the session layers

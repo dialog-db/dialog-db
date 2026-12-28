@@ -10,7 +10,7 @@
 //!   several rows at one position all stand, none overrides another;
 //! - `[:ul ... (distinct [:li ?title])]` holds a row for each match, a set
 //!   with no order its author gives: the rows stand in the order of their
-//!   identity. `... #{[:li ?title]}` is the same.
+//!   identity.
 //!
 //! A row's identity is natural either way: the variables of its part
 //! that nothing above it determines. A field whose value is a spread
@@ -138,9 +138,10 @@ fn distinct(tree: &Syntax) -> bool {
 }
 
 /// The spread `next` says after `...`: a keyed one, `{?at ROW}`, or a set,
-/// `(distinct ROW)` or `#{ROW}`, as the node the shape reads.
+/// `(distinct ROW)`, as the node the shape reads.
 fn node(next: &Syntax) -> Option<Syntax> {
-    // A row that is itself `... form` is no one row: `... #{... #{ROW}}`
+    // A row that is itself `... form` is no one row: `... (distinct
+    // ... (distinct ROW))`
     // spreads a spread.
     let one = |row: &Syntax| *row != Syntax::Blank && crate::pattern::rest_of(row).is_none();
     let items = match next {
@@ -154,8 +155,6 @@ fn node(next: &Syntax) -> Option<Syntax> {
             [(key @ Syntax::Variable(_), row)] if crate::pattern::rest_of(row).is_none() => {
                 vec![row.clone(), key.clone()]
             }
-            // A set's member is under the empty name.
-            [(Syntax::Reference(name), row)] if name.is_empty() && one(row) => vec![row.clone()],
             _ => return None,
         },
         _ => return None,
@@ -173,7 +172,8 @@ fn node(next: &Syntax) -> Option<Syntax> {
 /// each item of a list is matched by, `[... {:sku ?skus}]`, and no
 /// spread of rows: every key of it is written out, the empty record's
 /// among them.
-/// A map a variable keys and a set stay the view's, a spread of rows.
+/// A map a variable keys stays the view's, a spread of rows, and a set is
+/// neither.
 fn each(next: &Syntax) -> bool {
     let Syntax::Map(entries) = next else {
         return false;
@@ -214,6 +214,8 @@ pub(crate) fn said(tree: &Syntax) -> String {
 pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
     Ok(match tree {
         _ if is_rows(tree) => collapsed_rows(tree)?,
+        // A quoted form is data, as it is written.
+        _ if tree.applies() == Some(crate::primitive::QUOTE) => tree.clone(),
         Syntax::Tuple(items) => {
             let mut kept = Vec::with_capacity(items.len());
             let mut at = 0;
@@ -307,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn it_reads_a_keyed_spread_and_a_set_as_repeats() {
+    fn it_reads_a_keyed_spread_and_distinct_as_repeats() {
         let keyed = collapsed(&one("[:ul ... {?at [:li ?title]}]")).unwrap();
         let Syntax::Tuple(items) = &keyed else {
             panic!("{keyed}")
@@ -318,7 +320,7 @@ mod tests {
             Some(("[:li ?title]".into(), Some("at".into())))
         );
         assert_eq!(said(&items[1]), "... {?at [:li ?title]}");
-        let set = collapsed(&one("[:ul ... #{[:li ?title]}]")).unwrap();
+        let set = collapsed(&one("[:ul ... (distinct [:li ?title])]")).unwrap();
         let Syntax::Tuple(items) = &set else {
             panic!("{set}")
         };
@@ -330,26 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn it_reads_distinct_after_the_dots_as_a_set() {
-        for (distinct, set) in [
-            ("[:ul ... (distinct [:li ?t])]", "[:ul ... #{[:li ?t]}]"),
-            ("[... (distinct ?t)]", "[... #{?t}]"),
-            ("[... (distinct {:of ?t})]", "[... #{{:of ?t}}]"),
-            (
-                "[... (distinct {:text ?t :done ?d})]",
-                "[... #{{:text ?t :done ?d}}]",
-            ),
-            (
-                "[:ul ... {?k [:li ... (distinct [:b ?t])]}]",
-                "[:ul ... {?k [:li ... #{[:b ?t]}]}]",
-            ),
-        ] {
-            assert_eq!(
-                collapsed(&one(distinct)).unwrap(),
-                collapsed(&one(set)).unwrap()
-            );
-        }
-        // Without the dots it gathers.
+    fn it_gathers_distinct_without_the_dots() {
         let gathered = collapsed(&one("[:p (distinct ?t)]")).unwrap();
         let Syntax::Tuple(items) = &gathered else {
             panic!("{gathered}")
@@ -375,6 +358,8 @@ mod tests {
             "... (distinct [:li ?a] [:li ?b])",
             "... (distinct [:li ?a] by: ?a)",
             "... (distinct)",
+            "... #{[:li ?a]}",
+            "... #{[:li ?a] [:li ?b]}",
         ] {
             assert!(
                 matches!(
@@ -383,6 +368,13 @@ mod tests {
                 ),
                 "{spread}"
             );
+        }
+    }
+
+    #[test]
+    fn it_leaves_a_quoted_form_as_it_is_written() {
+        for text in ["'[1 ... #{2}]", "'[... (distinct ?t)]", "'{:n (count ?t)}"] {
+            assert_eq!(collapsed(&one(text)).unwrap(), one(text), "{text}");
         }
     }
 

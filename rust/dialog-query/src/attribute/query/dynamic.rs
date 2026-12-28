@@ -25,7 +25,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
-use super::beside::{Answered, Beside, beside};
+use super::beside::{Ahead, Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -147,6 +147,14 @@ impl DynamicAttributeQuery {
         match self {
             DynamicAttributeQuery::All(q) => q.is(),
             DynamicAttributeQuery::Only(q) => q.is(),
+        }
+    }
+
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_value(is)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_value(is)),
         }
     }
 
@@ -624,18 +632,22 @@ impl DynamicAttributeQuery {
 
     /// The read of a relation some rule may derive: the relation's
     /// candidates as its attribute concept gathers them, written and
-    /// deduced, or the scan when the rules found for it are none.
-    async fn derived<'a, Env, M: Selection + 'a>(
+    /// deduced, or the scan when the rules found for it are none. The rules
+    /// may be a round trip away, and the rows it reads by are asked for
+    /// meanwhile.
+    async fn derived<'a, Env>(
         self,
         env: &'a Env,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
         descent: Descent<'a>,
     ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
+        let mut selection = Ahead::new(selection);
         if let Some((read, ranking)) = self.relation_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
@@ -647,7 +659,8 @@ impl DynamicAttributeQuery {
         // the scan where no rule derives that: through the collection it
         // would go round a cycle the analysis draws no edge for.
         if let Some((read, ranking, attribute)) = self.entries_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {
