@@ -67,7 +67,7 @@ Both answer nothing. Three things follow from a command being this short-lived.
 **A rule cannot invoke one.** What a rule concludes holds for as long as its conditions do, and a fact in a channel lasts a turn. The two cannot both be true, so a rule that concludes a command is refused:
 
 ```clj
-(assert (_ :grocery/toggle! {:item ?item})
+(rule (deduce (_ :grocery/toggle! {:item ?item}))
   (?item :grocery/done true))
 ```
 
@@ -85,10 +85,10 @@ The list would be more use at the shop if it said what things cost. Dialog canno
 That is a command again, with one difference. `:channel` is the channel an app's own effects listen on. A channel can also have a name of its own, and such a channel has an **outside end**, where the program that embeds Dialog reads what was written. An effect writes there by naming the layer, with no `!`:
 
 ```clj
-(claim :shop/quote :the demo.shop/quote :as {:item entity :name text})
+(concept :shop/quote :the demo.shop/quote :as {:item entity :name text})
 
 ; Adding an item also asks what it costs.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (:shop/quote {:item ?item :name ?name} :in channel:prices)))
 ```
 
@@ -125,11 +125,11 @@ loop {
 The host does its work, which here is a request to a price service, and then it does *not* write the price into the repository. It says what happened, the way a page says that a checkbox changed: it invokes a command.
 
 ```clj
-(claim :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
-(claim :grocery/price :the demo.grocery/price :as natural)
+(concept :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
+(concept :grocery/price :the demo.grocery/price :as natural)
 
 ; A price that comes back is kept with the item.
-(effect (_ :grocery/priced! {:item ?item :cents ?cents})
+(rule (_ :grocery/priced! {:item ?item :cents ?cents})
   (?item :grocery/name _)
   (assert (?item :grocery/price ?cents)))
 ```

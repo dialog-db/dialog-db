@@ -50,19 +50,19 @@ async fn it_parts_the_rows_with_and_without_the_read() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             let claimed = notebook
                 .submit(&format!(
-                    "(claim :c/w* :the up.c/v :as any) (claim :c/v* :the up.c/v :as {outer})
-                     (claim :a/one :the up.a/one :as any) (claim :a/two :the up.a/two :as any)
-                     (claim :r/one :the up.a/held :as {read}) (claim :r/p :the up.r/p :as {read})
-                     (claim :s/p :the up.r/p :as any) (claim :a/held* :the up.a/held :as any)
-                     (assert (?x :s/p ?v) (?x :a/one ?v)) (assert (?x :s/p ?v) (?x :a/two ?v))
-                     (claim :o/with* :the up.o/with :as any) (claim :o/without* :the up.o/without :as any)
-                     (claim :o/kept* :the up.o/kept :as any) (claim :o/left* :the up.o/left :as any)
-                     (claim :c/x* :the up.c/x :as entity) (claim :o/all* :the up.o/all :as any)
-                     (assert (?x :o/all* ?v) (_ :c/x* ?x) (_ :c/v* ?v))
-                     (assert (?x :o/with* ?v) (_ :c/x* ?x) (_ :c/v* ?v) (?x :r/p ?v))
-                     (assert (?x :o/without* ?v) (_ :c/x* ?x) (_ :c/v* ?v) (unless (?x :r/p ?v)))
-                     (assert (?x :o/kept* ?v) (_ :c/x* ?x) (_ :c/v* ?v) (?x :r/one ?v))
-                     (assert (?x :o/left* ?v) (_ :c/x* ?x) (_ :c/v* ?v) (unless (?x :r/one ?v)))"
+                    "(concept :c/w :the up.c/v :as any) (concept :c/v :the up.c/v :as {outer})
+                     (concept :a/one :the up.a/one :as any) (concept :a/two :the up.a/two :as any)
+                     (concept :r/one :the up.a/held :as {read}) (concept :r/p :the up.r/p :as {read})
+                     (concept :s/p :the up.r/p :as any) (concept :a/held :the up.a/held :as any)
+                     (rule (deduce (?x :s/p ?v)) (?x :a/one ?v)) (rule (deduce (?x :s/p ?v)) (?x :a/two ?v))
+                     (concept :o/with :the up.o/with :as any) (concept :o/without :the up.o/without :as any)
+                     (concept :o/kept :the up.o/kept :as any) (concept :o/left :the up.o/left :as any)
+                     (concept :c/x :the up.c/x :as entity) (concept :o/all :the up.o/all :as any)
+                     (rule (deduce (?x :o/all* ?v)) (_ :c/x* ?x) (_ :c/v* ?v))
+                     (rule (deduce (?x :o/with* ?v)) (_ :c/x* ?x) (_ :c/v* ?v) (?x :r/p ?v))
+                     (rule (deduce (?x :o/without* ?v)) (_ :c/x* ?x) (_ :c/v* ?v) (unless (?x :r/p ?v)))
+                     (rule (deduce (?x :o/kept* ?v)) (_ :c/x* ?x) (_ :c/v* ?v) (?x :r/one ?v))
+                     (rule (deduce (?x :o/left* ?v)) (_ :c/x* ?x) (_ :c/v* ?v) (unless (?x :r/one ?v)))"
                 ))
                 .await;
             // A read of another type than the premise beside it is refused:
@@ -158,12 +158,13 @@ async fn it_parts_the_rows_with_and_without_the_read() -> Result<()> {
 /// rule derives; each holds an older text and a newer
 /// value of another type for `x:*`, the text alone for `y:*`, and another text
 /// for `z:*`.
-const KEPT: &str = "(claim :c/label* :the up.c/label :as text) (claim :c/x* :the up.c/x :as entity)
-    (claim :k/w* :the up.k/w :as any) (claim :k/p :the up.k/w :as any)
-    (claim :k/d :the up.k/d :as any) (claim :k/one :the up.k/one :as any)
-    (claim :k/two :the up.k/two :as any)
-    (assert (?x :k/d ?v) (?x :k/one ?v)) (assert (?x :k/d ?v) (?x :k/two ?v))
-    (claim :o/v* :the up.o/v :as text) (claim :g/poke :the up.g/poke :as {:node entity})";
+const KEPT: &str =
+    "(concept :c/label :the up.c/label :as text) (concept :c/x :the up.c/x :as entity)
+    (concept :k/w :the up.k/w :as any) (concept :k/p :the up.k/w :as any)
+    (concept :k/d :the up.k/d :as any) (concept :k/one :the up.k/one :as any)
+    (concept :k/two :the up.k/two :as any)
+    (rule (deduce (?x :k/d ?v)) (?x :k/one ?v)) (rule (deduce (?x :k/d ?v)) (?x :k/two ?v))
+    (concept :o/v :the up.o/v :as text) (concept :g/poke :the up.g/poke :as {:node entity})";
 
 /// A premise and its `unless` part the rows of a few subjects and of many, in
 /// a select, a live one, a rule, an effect and an `induce`, from one layer and
@@ -183,7 +184,7 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
                     for (what, rule) in [
                         (
                             "rule",
-                            format!("(assert (?x :o/v* \"kept\") {beside} {form})"),
+                            format!("(rule (deduce (?x :o/v* \"kept\")) {beside} {form})"),
                         ),
                         (
                             "induce",
@@ -195,7 +196,7 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
                         (
                             "effect",
                             format!(
-                                "(effect (_ :g/poke! {{:node _}}) @name :up.e/go {beside} {form} \
+                                "(rule (_ :g/poke! {{:node _}}) @name :up.e/go {beside} {form} \
                                  (assert (?x :o/v* \"kept\")))"
                             ),
                         ),

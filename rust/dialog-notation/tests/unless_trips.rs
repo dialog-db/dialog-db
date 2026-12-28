@@ -21,12 +21,12 @@ mod replicas;
 use replicas::Origin;
 
 const CLAIMS: &str =
-    "(claim :c/label* :the up.c/label :as text) (claim :c/x* :the up.c/x :as entity)
-    (claim :k/w* :the up.k/w :as any) (claim :k/p :the up.k/w :as any)
-    (claim :k/d :the up.k/d :as any) (claim :k/one :the up.k/one :as any)
-    (claim :k/two :the up.k/two :as any)
-    (assert (?x :k/d ?v) (?x :k/one ?v)) (assert (?x :k/d ?v) (?x :k/two ?v))
-    (claim :fill/v :the up.fill/v :as text)";
+    "(concept :c/label :the up.c/label :as text) (concept :c/x :the up.c/x :as entity)
+    (concept :k/w :the up.k/w :as any) (concept :k/p :the up.k/w :as any)
+    (concept :k/d :the up.k/d :as any) (concept :k/one :the up.k/one :as any)
+    (concept :k/two :the up.k/two :as any)
+    (rule (deduce (?x :k/d ?v)) (?x :k/one ?v)) (rule (deduce (?x :k/d ?v)) (?x :k/two ?v))
+    (concept :fill/v :the up.fill/v :as text)";
 
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_no_more_trips_than_a_read_of_every_type() -> Result<()> {
