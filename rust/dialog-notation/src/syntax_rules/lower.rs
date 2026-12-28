@@ -1181,7 +1181,8 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     // That two rules are approved together is a member's to say and none
     // of what a rule about syntax is given to read, in a template of one
     // no more than in its own facts.
-    if mentions(written, APPROVED) || mentions(written, APPROVED_WITH) {
+    let claims = !super::approval::claims(written).is_empty();
+    if claims || mentions(written, APPROVED) || mentions(written, APPROVED_WITH) {
         return Err(Error::Approves);
     }
     if written.word() == Some(WHILE)

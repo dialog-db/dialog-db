@@ -585,7 +585,7 @@ async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<(
             notebook
                 .submit(&format!(
                     "(claim :c/a :the xyz.c/a :as any)
-                     (claim :o/v* :the xyz.o/v :as any)
+                     (claim :o/v :the xyz.o/v :as any)
                      (assert (c:1 {relation} {{:n 2}}))
                      (assert (c:2 {relation} {{:n 3 :m \"t\"}}))
                      (assert (c:3 {relation} {{:n 4 :m :k}}))

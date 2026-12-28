@@ -19,9 +19,9 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :o/r* :the xyz.o/r :as any) \
+const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :o/r :the xyz.o/r :as any) \
     (claim :c/m :the xyz.c/m :as natural) (claim :c/l :the xyz.c/l :as any) \
-    (claim :k/r* :the xyz.k/r :as any)";
+    (claim :k/r :the xyz.k/r :as any)";
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [

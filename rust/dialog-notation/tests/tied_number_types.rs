@@ -176,7 +176,7 @@ async fn written_scenario(form: usize) -> Result<()> {
                     ),
                     (
                         format!(
-                            "(claim :rule/k{at}* :the mt.rule/k{at} :as {into})
+                            "(claim :rule/k{at} :the mt.rule/k{at} :as {into})
                              (assert (?c :rule/k{at}* ?n) {premises})"
                         ),
                         format!("(select (?c :rule/k{at}* ?v))"),
@@ -274,7 +274,7 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
         notebook
             .submit(&format!(
                 "(claim :c/a :the mt.c/a :as {kind}) (claim :c/g :the mt.c/g :as float)
-                 (claim :o/x :the mt.o/x :as {into}) (claim :r/x* :the mt.r/x :as {into})
+                 (claim :o/x :the mt.o/x :as {into}) (claim :r/x :the mt.r/x :as {into})
                  (claim :send/x :the mt.send/x :as {{:x {into}}}) {facts}"
             ))
             .await?;
@@ -343,7 +343,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
         ),
         (
             format!(
-                "(claim :rule/k* :the mt.rule/k :as float) (assert (?c :rule/k* ?n) {premises})"
+                "(claim :rule/k :the mt.rule/k :as float) (assert (?c :rule/k* ?n) {premises})"
             ),
             "(select (?c :rule/k* ?v))".to_string(),
             "(c:1 :rule/k* 3.0)",
@@ -400,7 +400,7 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
                 ),
                 (
                     format!(
-                        "(claim :rule/k{at}* :the mt.rule/k{at} :as {into})
+                        "(claim :rule/k{at} :the mt.rule/k{at} :as {into})
                          (assert (?c :rule/k{at}* ?n) {premises})"
                     ),
                     format!("(select (?c :rule/k{at}* ?v))"),
@@ -429,7 +429,7 @@ fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<
     let mut analyzer = Analyzer::new()?;
     let claims =
         "(claim :u/f :the mt.u/f :as float) (claim :u/i :the mt.u/i :as integer) (claim :u/n :the mt.u/n :as natural)
-        (claim :u/out* :the mt.u/out :as natural) (claim :u/real* :the mt.u/real :as float)
+        (claim :u/out :the mt.u/out :as natural) (claim :u/real :the mt.u/real :as float)
         (assert (?p :app.u/c ?x) (?p :u/f ?x)) (assert (?p :app.u/d ?x) (?p :u/i ?x))
         (assert (?p :app.u/e ?x) (?p :u/n ?x))";
     let claimed = check(&analyzer, claims);

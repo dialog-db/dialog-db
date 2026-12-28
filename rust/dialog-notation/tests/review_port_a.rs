@@ -29,7 +29,7 @@ const CLAIMS: &str = r#"(claim :t/rec :the xyz.t/rec :as {:b text :a integer :c 
     (claim :t/real :the xyz.t/real :as float)
     (claim :t/ref :the xyz.t/ref :as entity)
     (claim :t/nest :the xyz.t/nest :as {:inner any})
-    (claim :t/at* :the xyz.t.at :as {text entity})
+    (claim :t/at :the xyz.t.at :as {text entity})
     (claim :t/name :the xyz.t/name :as text)
     (claim :u/name :the xyz.u/name :as text)"#;
 

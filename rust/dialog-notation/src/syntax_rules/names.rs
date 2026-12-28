@@ -167,12 +167,13 @@ fn concluded(core: &Core) -> impl Iterator<Item = &Syntax> {
     (core.assert.iter()).filter_map(|member| member.form.operand()?.items.get(1))
 }
 
-/// The names the claims in `node` are of: those a template makes.
+/// The names the claims in `node` are of, with no star: those a template
+/// makes.
 fn claims_made(node: &Syntax, made: &mut BTreeSet<String>) {
     if node.applies() == Some("claim")
         && let Some(name) = phase::claim::claimed(node)
     {
-        made.insert(name.to_string());
+        made.insert(unstarred(name).0.to_string());
     }
     let mut each = |part: &Syntax| claims_made(part, made);
     match node {
@@ -186,6 +187,13 @@ fn claims_made(node: &Syntax, made: &mut BTreeSet<String>) {
     }
 }
 
+/// The names the templates of `core` write, with no `!`.
+fn templates(core: &Core) -> BTreeSet<String> {
+    let mut written = BTreeSet::new();
+    concluded(core).for_each(|value| names_in(value, &mut written));
+    written.iter().map(|name| unsent(name).0.into()).collect()
+}
+
 /// The claims among `relations`, which the author of `core` has given, of the
 /// names its templates write, but for one a template claims itself: that is
 /// claimed where the macro is used.
@@ -193,22 +201,18 @@ fn claims_made(node: &Syntax, made: &mut BTreeSet<String>) {
 /// The claim a concept infers for its own name is none: a definition of the
 /// concept may be written anywhere, and each is read by the name.
 pub(super) fn of_author(core: &Core, relations: &Relations) -> Vec<Claim> {
-    let (mut written, mut made) = (BTreeSet::new(), BTreeSet::new());
-    for value in concluded(core) {
-        names_in(value, &mut written);
-        claims_made(value, &mut made);
-    }
-    let named: BTreeSet<&str> = written.iter().map(|name| unsent(name).0).collect();
-    named
-        .into_iter()
-        .filter(|name| !made.contains(*name))
+    let mut made = BTreeSet::new();
+    concluded(core).for_each(|value| claims_made(value, &mut made));
+    templates(core)
+        .iter()
+        .filter(|name| !made.contains(unstarred(name).0))
         .flat_map(|name| own(relations, name))
         .cloned()
         .collect()
 }
 
 /// The relations the forms a rule expands to are sure to read or write, and
-/// the names they define themselves.
+/// the names they define themselves, with no star.
 ///
 /// A keyword is a relation where it stands as one in a fact of Dialog's own
 /// words, and where a handler of a page posts it. As a value, elsewhere in
@@ -288,7 +292,8 @@ impl Named {
             // The first part names what the form defines.
             Some(word @ (WHILE | HTML)) => {
                 if let Some((head, body)) = items.split_first() {
-                    self.defined.extend(relations_of(head));
+                    let defined = relations_of(head).into_iter();
+                    (self.defined).extend(defined.map(|name| unstarred(&name).0.to_string()));
                     if word == HTML {
                         self.posted(head);
                     }
@@ -360,7 +365,7 @@ pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
     let is_claimed = |name: &str| {
         attribute_shape(name)
             || of_syntax(name)
-            || named.defined.contains(name)
+            || named.defined.contains(unstarred(name).0)
             || read.names.iter().any(|claim| claim.name == name)
             || relations.claims(name).iter().any(|claim| !claim.concept)
     };
@@ -371,6 +376,14 @@ pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
     })
 }
 
+/// Why the text that defines the rule `read` is refused for how a claim of a
+/// name its templates write is spelled, its own `:names` or one `relations`
+/// has. A rule already stored is not asked: it means what its claims say.
+pub(super) fn unspelled(read: &Read, relations: &Relations) -> Option<Error> {
+    let claims = of_author(&read.core, relations);
+    (read.names.iter().chain(&claims)).find_map(Claim::unspelled)
+}
+
 /// The claims `relations` has of `name` that a document wrote.
 fn own<'a>(relations: &'a Relations, name: &str) -> impl Iterator<Item = &'a Claim> {
     let claims = relations.claims(name).iter();
@@ -378,7 +391,8 @@ fn own<'a>(relations: &'a Relations, name: &str) -> impl Iterator<Item = &'a Cla
 }
 
 /// The claims the rule `core` says its names by, `:names #{(claim …)}`; `None`
-/// where it says none.
+/// where it says none. Each is of the name the templates use it by, with a star
+/// or without, whichever it is written with.
 pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
     let Some(names) = core.key(NAMES) else {
         return Ok(None);
@@ -389,10 +403,18 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
              write, `#{{(claim :app/greeting :the demo.app/greeting :as text)}}`"
         ))
     })?;
-    let claims = claims
-        .into_iter()
-        .map(|claim| Claim::read(claim).map_err(|(_, error)| error));
-    claims.collect::<Result<Vec<_>, _>>().map(Some)
+    let written = templates(core);
+    let mut said = Vec::new();
+    for claim in claims {
+        let (claim, _) = Claim::marked(claim).map_err(|(_, error)| error)?;
+        let names = claim.names().into_iter();
+        let used: Vec<_> = names.filter(|of| written.contains(&of.name)).collect();
+        match used.is_empty() {
+            true => said.push(claim),
+            false => said.extend(used),
+        }
+    }
+    Ok(Some(said))
 }
 
 /// `claims` as a rule about syntax says them ([`said`]).
@@ -425,14 +447,17 @@ pub(super) fn read(names: &Names) -> Result<Vec<Claim>, Error> {
                 ))
             };
             let claim = of(name, held)
-                .and_then(|form| Claim::read(&form).ok())
+                .and_then(|form| Claim::marked(&form).ok())
+                .map(|(claim, _)| claim)
                 .ok_or_else(unread)?;
             // One claim is written in one way, and is one line to write.
             let line = crate::parse(&claim.form.to_string()).map_err(|_| unread())?;
             let [line] = line.as_slice() else {
                 return Err(unread());
             };
-            let again = Claim::read(line).ok().and_then(|line| claimed(&line).ok());
+            let again = Claim::marked(line)
+                .ok()
+                .and_then(|(line, _)| claimed(&line).ok());
             if again.as_ref() != Some(held) {
                 return Err(unread());
             }
@@ -1015,7 +1040,7 @@ impl Meanings {
                 let form = renamed(&claim.form, &mut |of| {
                     (of == claim.name).then(|| name.clone())
                 });
-                Claim::read(&form).ok()
+                Claim::marked(&form).ok().map(|(claim, _)| claim)
             })
         })
     }
