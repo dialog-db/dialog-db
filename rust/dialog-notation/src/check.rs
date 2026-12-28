@@ -20,7 +20,7 @@ use crate::primitive::QUOTE;
 use crate::syntax::WHILE;
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
-use crate::written::{Segment, Written};
+use crate::written::{Path, Segment, Written};
 use dialog_corpus::{Entity, Value};
 
 /// What the three phases made of a text.
@@ -68,6 +68,11 @@ pub struct Checked {
     /// rule's author claims marked with what it means there.
     #[cfg(feature = "repository")]
     pub(crate) made: Vec<Syntax>,
+    /// The views its selects are drawn by, and those they read: the rule
+    /// each is of, `None` for a relation that is looked for as one and that
+    /// no view is drawn of.
+    #[cfg(feature = "repository")]
+    pub(crate) views: BTreeMap<String, Option<dialog_corpus::Entity>>,
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -268,6 +273,8 @@ impl Checked {
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
+                #[cfg(feature = "repository")]
+                views: BTreeMap::new(),
                 diagnostics: parsed.diagnostics,
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),
@@ -291,6 +298,8 @@ impl Checked {
         for (declaration, at) in self.declarations.iter().zip(&self.declaration_forms) {
             let entities = defined.entry(*at).or_default();
             match declaration {
+                // What is said of a view is said of its rule alone.
+                Declaration::Claim(claim) if claim.claim.concept => {}
                 Declaration::Claim(claim) => {
                     entities.insert(claim.stored.this.clone());
                 }
@@ -330,7 +339,10 @@ impl Checked {
     ) -> BTreeSet<usize> {
         let mut declared: Vec<(usize, Declaration)> = Vec::new();
         let mut failed = BTreeSet::new();
-        for (at, claim) in analyzer.document_claims() {
+        // A view of a name no claim declares brings the claim along, so that
+        // whoever holds the view can ask for it by that name.
+        let brought = analyzer.relations().brought();
+        for (at, claim) in analyzer.document_claims().iter().chain(&brought) {
             if refused.contains(at) {
                 continue;
             }
@@ -1399,13 +1411,12 @@ fn compile_refusals(
     relations: &crate::phase::Relations,
 ) -> Vec<Diagnostic> {
     let written = trees.get(origin).cloned();
+    let placed = |(at, premise, error): (Path, Syntax, Error)| {
+        let at = std::iter::once(Segment::Item(origin)).chain(at).collect();
+        Diagnostic::refused(Some(premise), at, error)
+    };
     let blank = written.iter().flat_map(crate::phase::blank::premises);
-    let mut said: Vec<Diagnostic> = blank
-        .map(|(at, premise, error)| {
-            let at = std::iter::once(Segment::Item(origin)).chain(at).collect();
-            Diagnostic::refused(Some(premise), at, error)
-        })
-        .collect();
+    let mut said: Vec<Diagnostic> = blank.map(placed).collect();
     if said.is_empty() {
         let made = crate::phase::blank::premises(tree).into_iter();
         let mut made: Vec<Error> = made.map(|(_, _, error)| error).collect();
@@ -1416,6 +1427,10 @@ fn compile_refusals(
                 Diagnostic::refused(written.clone(), vec![Segment::Item(origin)], error)
             }),
         );
+    }
+    if said.is_empty() && matches!(error, Error::NegatedPattern(..)) {
+        let negated = written.iter().flat_map(crate::phase::negated::premises);
+        said.extend(negated.map(placed));
     }
     if !said.is_empty() {
         return said;
@@ -2273,8 +2288,10 @@ mod tests {
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
             Error::BlankInput(..) => "blank-input",
+            Error::NegatedPattern(..) => "negated-pattern",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
+            Error::Unending(_) => "unending",
             Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",

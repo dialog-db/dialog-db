@@ -2386,26 +2386,30 @@ async fn finds_in(facts: &str, body: &[&str], expected: &str) -> Result<()> {
     Ok(())
 }
 
-/// A quarter of what a test draws. A case is drawn in up to 120 orders of
-/// its premises, and a browser takes longer over all the cases of one of
-/// these tests than one test may, so each is four: every fourth case is of
-/// one part, and each case of one of them.
+/// A part of what a test draws. A case is drawn in up to 120 orders of its
+/// premises, and a browser takes longer over all the cases of one of these
+/// tests than one test may, so each is several: of eight, every eighth case is
+/// of one part, and each case of one of them.
 struct Part {
     at: usize,
+    of: usize,
     seen: usize,
 }
 
 impl Part {
-    const ALL: usize = 4;
-
-    fn new(at: usize) -> Self {
-        assert!(at < Self::ALL);
-        Self { at, seen: 0 }
+    /// The part of the test `name` among `tests`, those of the same cases.
+    fn new(name: &str, tests: &[&str]) -> Self {
+        let at = tests.iter().position(|test| *test == name);
+        Self {
+            at: at.expect("a test is among those of its cases"),
+            of: tests.len(),
+            seen: 0,
+        }
     }
 
     /// As [`finds_in`], where the case is of this part.
     async fn finds_in(&mut self, facts: &str, body: &[&str], expected: &str) -> Result<()> {
-        let mine = self.seen % Self::ALL == self.at;
+        let mine = self.seen % self.of == self.at;
         self.seen += 1;
         if mine {
             finds_in(facts, body, expected).await?;
@@ -2414,29 +2418,26 @@ impl Part {
     }
 }
 
-/// The four tests of each of these.
+/// The tests of each of these: as many parts as there are names.
 macro_rules! in_parts {
-    ($($cases:ident: [$first:ident, $second:ident, $third:ident, $fourth:ident $(,)?],)*) => {$(
-        #[dialog_common::test]
-        async fn $first() -> Result<()> {
-            $cases(Part::new(0)).await
-        }
+    ($($cases:ident: $tests:tt,)*) => {$(
+        parts!($cases $tests $tests);
+    )*};
+}
 
+macro_rules! parts {
+    ($cases:ident [$($test:ident),* $(,)?] $tests:tt) => {$(
         #[dialog_common::test]
-        async fn $second() -> Result<()> {
-            $cases(Part::new(1)).await
-        }
-
-        #[dialog_common::test]
-        async fn $third() -> Result<()> {
-            $cases(Part::new(2)).await
-        }
-
-        #[dialog_common::test]
-        async fn $fourth() -> Result<()> {
-            $cases(Part::new(3)).await
+        async fn $test() -> Result<()> {
+            $cases(Part::new(stringify!($test), &names!($tests))).await
         }
     )*};
+}
+
+macro_rules! names {
+    ([$($test:ident),* $(,)?]) => {
+        [$(stringify!($test)),*]
+    };
 }
 
 in_parts! {
@@ -2445,12 +2446,20 @@ in_parts! {
         it_takes_nothing_away_for_a_condition_that_holds_second,
         it_takes_nothing_away_for_a_condition_that_holds_third,
         it_takes_nothing_away_for_a_condition_that_holds_fourth,
+        it_takes_nothing_away_for_a_condition_that_holds_fifth,
+        it_takes_nothing_away_for_a_condition_that_holds_sixth,
+        it_takes_nothing_away_for_a_condition_that_holds_seventh,
+        it_takes_nothing_away_for_a_condition_that_holds_eighth,
     ],
     keeps_what_a_list_ties_together_whatever_other_lists_use: [
         it_keeps_what_a_list_ties_together_whatever_other_lists_use_first,
         it_keeps_what_a_list_ties_together_whatever_other_lists_use_second,
         it_keeps_what_a_list_ties_together_whatever_other_lists_use_third,
         it_keeps_what_a_list_ties_together_whatever_other_lists_use_fourth,
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_fifth,
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_sixth,
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_seventh,
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_eighth,
     ],
     keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside: [
         it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside_first,
@@ -2505,6 +2514,18 @@ in_parts! {
         it_draws_the_rows_that_the_four_sentences_say_second,
         it_draws_the_rows_that_the_four_sentences_say_third,
         it_draws_the_rows_that_the_four_sentences_say_fourth,
+    ],
+    writes_in_a_row_what_the_page_writes_too: [
+        it_writes_in_a_row_what_the_page_writes_too_first,
+        it_writes_in_a_row_what_the_page_writes_too_second,
+    ],
+    ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show: [
+        it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show_first,
+        it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show_second,
+    ],
+    leaves_out_a_page_whose_list_shows_one_of_many_of_its_author: [
+        it_leaves_out_a_page_whose_list_shows_one_of_many_of_its_author_first,
+        it_leaves_out_a_page_whose_list_shows_one_of_many_of_its_author_second,
     ],
 }
 
@@ -3099,8 +3120,9 @@ async fn keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside(
 /// it or inside it shows on the way there. Two rooms of a page with three
 /// messages: a message has topics, a topic is of one room, and the third has
 /// none.
-#[dialog_common::test]
-async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> Result<()> {
+async fn ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show(
+    mut part: Part,
+) -> Result<()> {
     let page = r#"
     (assert (page:1 :s/title "Home"))
     (assert (page:1 :s/block* e:1))
@@ -3137,7 +3159,7 @@ async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> R
     ];
     for (lists, one, two) in row {
         let view = format!("(?view = [:main ... (distinct [:p [:b ?r] [:div ... {lists}]])])");
-        finds_in(
+        part.finds_in(
             page,
             &[
                 "(?p :s/title _)",
@@ -3156,7 +3178,7 @@ async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> R
     }
     // Of the messages in a log that lead to a room, one is of the page: the
     // key it has in the page's log stands beside the key it has the room by.
-    finds_in(
+    part.finds_in(
         r#"
     (assert (page:1 :s/title "Home"))
     (assert (page:1 :s/log {"a" m:1}))
@@ -3771,8 +3793,7 @@ async fn it_finds_the_rows_of_a_list_by_no_order_of_names() -> Result<()> {
 
 /// A list writes again what the page writes: each row shows it, as with the
 /// page not writing it.
-#[dialog_common::test]
-async fn it_writes_in_a_row_what_the_page_writes_too() -> Result<()> {
+async fn writes_in_a_row_what_the_page_writes_too(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by a:1))
         (assert (a:1 :s/name "ann")) (assert (a:1 :s/tag* "x")) (assert (a:1 :s/tag* "y"))"#;
     let read = [
@@ -3793,7 +3814,8 @@ async fn it_writes_in_a_row_what_the_page_writes_too() -> Result<()> {
             let view = format!("(?view = [:main {page} [:div ... (distinct [:p {row}])]])");
             let rows: String = shows.iter().map(|row| format!("<p>{row}</p>")).collect();
             let drawn = format!("<main>{own}<div>{rows}</div></main>");
-            finds_in(facts, &[&read[..], &[&view]].concat(), &drawn).await?;
+            part.finds_in(facts, &[&read[..], &[&view]].concat(), &drawn)
+                .await?;
         }
     }
     Ok(())
@@ -4685,8 +4707,9 @@ async fn it_takes_no_row_away_for_a_second_way_of_the_list_inside_it() -> Result
 /// A name stands for who has it, and one of many does not: a page whose one
 /// author has no name is not there, whether its list is of the author's tags
 /// or of their messages. A list of what the name is lifts that.
-#[dialog_common::test]
-async fn it_leaves_out_a_page_whose_list_shows_one_of_many_of_its_author() -> Result<()> {
+async fn leaves_out_a_page_whose_list_shows_one_of_many_of_its_author(
+    mut part: Part,
+) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by a:1))
         (assert (a:1 :s/tag* "t")) (assert (a:1 :s/has* m:1))"#;
     let named = format!("{facts} (assert (a:1 :s/name \"ann\"))");
@@ -4705,12 +4728,13 @@ async fn it_leaves_out_a_page_whose_list_shows_one_of_many_of_its_author() -> Re
     ] {
         let alone = format!("(?view = [:main {list}])");
         let body = [&author[..], &[many, &alone]].concat();
-        finds_in(facts, &body, "").await?;
+        part.finds_in(facts, &body, "").await?;
         let page = format!("<main><div>{row}</div></main>");
-        finds_in(&named, &body, &page).await?;
+        part.finds_in(&named, &body, &page).await?;
         let beside = format!("(?view = [:main {list} [:div ... (distinct [:b ?n])]])");
         let page = format!("<main><div>{row}</div><div></div></main>");
-        finds_in(facts, &[&author[..], &[many, &beside]].concat(), &page).await?;
+        part.finds_in(facts, &[&author[..], &[many, &beside]].concat(), &page)
+            .await?;
     }
     Ok(())
 }
