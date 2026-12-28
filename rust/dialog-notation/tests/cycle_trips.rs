@@ -275,3 +275,32 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
     assert_eq!(dearer, []);
     Ok(())
 }
+
+/// A recursion takes every row of the relation it starts from, so it asks for
+/// all its leaves together, and answers in no more trips than a select of the
+/// same facts without a rule. That one waits for its first leaf alone, as its
+/// reader may stop there.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_a_recursion_than_for_its_facts() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let texts = ["(select (?p :n/e ?v))"];
+    let rule = r#"(assert (?p :n/e "b") (?p :n/e "a"))"#;
+    for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
+        let facts = costs("", &texts, layers, ahead).await?.remove(0);
+        let recursion = costs(rule, &texts, layers, ahead).await?.remove(0);
+        // Seen with `--nocapture`.
+        println!(
+            "{layers} layers, ahead {ahead}: {} trips, {} without a rule",
+            recursion.trips, facts.trips
+        );
+        assert!(facts.answers.concat().len() > 600);
+        assert_ne!(recursion.answers, facts.answers, "the rule answers");
+        assert!(
+            recursion.trips <= facts.trips,
+            "{layers} layers, ahead {ahead}: {} trips, {} without a rule",
+            recursion.trips,
+            facts.trips
+        );
+    }
+    Ok(())
+}

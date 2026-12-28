@@ -192,6 +192,16 @@ impl Conjunction {
         plan
     }
 
+    /// This plan for a reader that takes every row it answers: its first scan
+    /// is read [whole](DynamicAttributeQuery::taken_whole). The scans after it
+    /// look up what its rows bind, each a narrow range of its own.
+    pub(crate) fn taken_whole(mut self) -> Self {
+        if let Some(Plan::Scan(_, query)) = self.steps.first_mut() {
+            **query = (**query).clone().taken_whole();
+        }
+        self
+    }
+
     /// This plan with each named variable narrowed on its scans and nested
     /// concept reads: `narrowed` names a field whose caller narrowed it to a
     /// type (a primitive, sized number view, prefix, or other refinement)

@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A recursion asks for all the blocks it starts from together
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1818](https://github.com/dialog-db/dialog-db/issues/1818).
+
+A scan waits for its first leaf alone and then asks for the others, so that a
+reader who stops early fetches little. A recursion takes every row before it
+answers, and now says so.
+
+What this changes for you:
+
+- A rule that leads back to its own relation answers a round trip sooner on a
+  replica that does not hold the relation's blocks. It asks for the same blocks.
+- `Selector::taken_whole` says that a reader takes every row, and
+  `PersistentTree::whole` and `Reading::whole` say so of a tree and a read. Two
+  selectors that differ in it alone are equal, and select the same facts. A
+  reader that says so and stops early gets the same rows, and has fetched more.
+- `Reading` has a new public field, `whole`.
+
+Why: no scan was told how much its reader wants, so each one was read as if its
+reader might stop.
+
 ### A rule that rewrites the value it reads is kept
 
 [#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and

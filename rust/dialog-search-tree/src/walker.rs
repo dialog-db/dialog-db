@@ -1017,6 +1017,9 @@ where
     /// one that does may have asked for index nodes further on in it. The
     /// rest of it is left to the read-ahead of the walk, which starts when its
     /// reader wants more than the first leaf.
+    ///
+    /// Where the reader takes the range [whole](Reading::whole), all of it is
+    /// read from the first node on that has two children in it.
     async fn enter<'a, Env, Sought>(
         &self,
         start: &Key,
@@ -1050,6 +1053,8 @@ where
         let mut beside: Option<Box<Beside<_>>> = None;
         // Whether an ancestor's children told already how far the range goes.
         let mut parted = false;
+        // Whether all of the range is still to be read at once.
+        let mut whole = reading.whole;
 
         loop {
             if path.len() > MAXIMUM_TREE_DEPTH {
@@ -1078,6 +1083,16 @@ where
             };
             let child = index.route(start.as_ref())?;
             let hash = index.hash_at(child)?.clone();
+
+            if whole && index.children_within(end)? > child + 1 {
+                // What is read here is at hand for the rest of the way down
+                // and for the walk. Boxed, as most scans never come here.
+                let sought = passing.as_deref().map(|it| it.sought.clone());
+                let below = (node.clone(), path.clone(), true);
+                Box::pin(read_whole(below, start, end, env, reading, sought)).await?;
+                whole = false;
+                parted = true;
+            }
 
             if parted {
                 // Children after the one taken are in the range as well, so
@@ -1630,6 +1645,84 @@ where
         name = first.clone();
         if sought.is_some() {
             above.push((node, Some(0)));
+        }
+    }
+}
+
+/// How many nodes [`read_whole`] reads. The walk that follows finds them in a
+/// cache bounded by bytes ([`NODE_CACHE_BUDGET`](crate::NODE_CACHE_BUDGET)),
+/// and one put out before the walk comes to it is read twice.
+const READ_WHOLE: usize = 1024;
+
+/// Reads every node below `node` of the range from `start` to `end`. `above` is
+/// the path to `node`, and `first` says that the range begins below it. Each
+/// node is asked for as soon as the one that names it is there, so it takes a
+/// round trip for each level, and none is kept here: the walk that follows
+/// reads them where the environment keeps them. Children that hold nothing
+/// `sought` are not read. Past [`READ_WHOLE`] nodes the range is left to the
+/// read-ahead of the walk.
+///
+/// A read that fails is left out: the walk reads that node again when it comes
+/// to it, and fails there.
+async fn read_whole<Key, Value, Env, Sought>(
+    below: (PersistentNode<Key, Value>, IndexedPath<Key, Value>, bool),
+    start: &Key,
+    end: Bound<&[u8]>,
+    env: &Env,
+    reading: &Reading,
+    sought: Option<Arc<Sought>>,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'b> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'b>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+    Sought: Relevance,
+{
+    let mut reads = FuturesUnordered::new();
+    let mut next = Some(below);
+    let mut left = READ_WHOLE;
+    loop {
+        if let Some((node, above, first)) = next.take()
+            && let NodeBody::Index(index) = node.body()
+        {
+            let from = match first && !index.is_empty() {
+                true => index.route(start.as_ref())?,
+                false => 0,
+            };
+            for at in from..index.children_within(end)? {
+                if let Some(sought) = &sought
+                    && !may_hold(&**sought, &above, index, at)?
+                {
+                    continue;
+                }
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                let name = index.hash_at(at)?.clone();
+                // The way is only asked for by what is sought.
+                let mut way = Vec::new();
+                if sought.is_some() {
+                    way.extend(above.iter().cloned());
+                    way.push((node.clone(), Some(at)));
+                }
+                reads.push(async move {
+                    let node: Result<PersistentNode<Key, Value>, _> =
+                        reading.node(env, &name).await;
+                    (node, way, first && at == from)
+                });
+            }
+        }
+        match reads.next().await {
+            Some((Ok(node), way, first)) => next = Some((node, way, first)),
+            Some((Err(_), ..)) => {}
+            None => return Ok(()),
         }
     }
 }

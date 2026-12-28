@@ -220,6 +220,10 @@ where
     /// several. A store holding one layer ignores it; a read over several
     /// takes rows from this one alone.
     layer: Option<Entity>,
+    /// Whether the reader takes every row ([`Selector::taken_whole`]). It
+    /// says nothing of which facts are selected, so two selectors that differ
+    /// in it alone are equal.
+    whole: bool,
     state_type: PhantomData<State>,
 }
 
@@ -319,6 +323,7 @@ impl Selector<Unconstrained> {
             value_lower: None,
             value_upper: None,
             layer: None,
+            whole: false,
             state_type: PhantomData,
         }
     }
@@ -355,6 +360,7 @@ where
             value_lower: None,
             value_upper: None,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         })
     }
@@ -454,6 +460,7 @@ where
             attribute_range: self.attribute_range,
             value_upper: self.value_upper,
             layer: Some(layer),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -473,6 +480,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -492,6 +500,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -511,6 +520,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -588,6 +598,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -655,6 +666,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -675,6 +687,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -697,6 +710,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -725,6 +739,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -798,6 +813,7 @@ where
             value_lower: Some(bound),
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -816,6 +832,7 @@ where
             value_lower: self.value_lower,
             value_upper: Some(bound),
             layer: self.layer.clone(),
+            whole: self.whole,
             state_type: PhantomData,
         }
     }
@@ -855,6 +872,19 @@ impl Selector<Constrained> {
             bound.narrowing = bound.value.data_type().is_number();
         }
         self
+    }
+
+    /// Say that the reader takes every row. The blocks a scan reads are then
+    /// asked for together, and it waits for no first one alone. A reader that
+    /// says so and stops early has fetched them for nothing.
+    pub fn taken_whole(mut self) -> Self {
+        self.whole = true;
+        self
+    }
+
+    /// Whether the reader takes every row ([`taken_whole`](Self::taken_whole)).
+    pub fn is_taken_whole(&self) -> bool {
+        self.whole
     }
 
     /// This selector as a tree written under `manifest` can scan it: bounds
@@ -911,8 +941,24 @@ impl Selector<Constrained> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::Selector;
     use crate::{Entity, Relation, Value};
+
+    /// Whether the reader takes every row says nothing of which facts are
+    /// selected, so a selector that says so is equal to one that does not.
+    #[dialog_common::test]
+    fn it_selects_the_same_taken_whole() {
+        let the: Relation = "person/name".parse().expect("an attribute");
+        let plain = Selector::new().the(the);
+        let whole = plain.clone().taken_whole();
+        assert!(whole.is_taken_whole() && !plain.is_taken_whole());
+        assert_eq!(plain, whole);
+        assert_eq!(HashSet::from([plain, whole.clone()]).len(), 1);
+        let narrowed = whole.is(Value::String("Alice".into()));
+        assert!(narrowed.is_taken_whole(), "and keeps it as it is narrowed");
+    }
 
     /// A selector's cells keep its entity and attribute bounds and
     /// drop its value bounds; a selector bounding only the value has

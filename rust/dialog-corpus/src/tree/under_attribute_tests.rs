@@ -8,7 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 
-use dialog_search_tree::helpers::test_subject;
+use dialog_search_tree::helpers::{Holding, test_subject};
 use dialog_search_tree::{Manifest, PersistentTree, Relevance as _};
 use futures_util::{TryStreamExt as _, stream};
 
@@ -74,6 +74,19 @@ async fn scanned(
         .try_collect()
         .await?;
     let reads = store.reads();
+
+    store.reset();
+    let cold = Corpus::at(test_subject(), tree.root().clone());
+    let whole: Vec<Fact> = cold
+        .scan_owned(
+            Holding::new(store),
+            spill_cache(),
+            selector.clone().taken_whole(),
+        )
+        .try_collect()
+        .await?;
+    assert_eq!(whole, rows, "taken whole, the rows are the same");
+    assert_eq!(store.reads(), reads, "and so are the blocks");
 
     let cold = Corpus::at(test_subject(), tree.root().clone());
     let reverse: Vec<_> = cold

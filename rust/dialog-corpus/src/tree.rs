@@ -1214,6 +1214,10 @@ impl CorpusExt for Corpus {
             let manifest = tree.manifest(&storage).await?;
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
+            let tree = match selector.is_taken_whole() {
+                true => tree.whole(),
+                false => tree,
+            };
 
             let stream = tree.stream_range_handles(range, &storage, UnderAttribute::of(&selector));
             // Stage one, synchronous per entry: parse the key ONCE into
@@ -1368,6 +1372,10 @@ impl CorpusExt for Corpus {
             let manifest = tree.manifest(&storage).await?;
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
+            let tree = match selector.is_taken_whole() {
+                true => tree.whole(),
+                false => tree,
+            };
 
             let stream = tree.stream_range_handles(range, &storage, UnderAttribute::of(&selector));
             // The two stages of `scan`, reconstructing whole facts: every
