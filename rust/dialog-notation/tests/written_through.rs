@@ -20,11 +20,11 @@ mod session;
 use session::Notebook;
 
 /// One relation claimed as each type, and a command.
-const CLAIMS: &str = "(claim :i/score :the demo.p/score :as integer)
-    (claim :n/score :the demo.p/score :as natural)
-    (claim :f/score :the demo.p/score :as float)
-    (claim :a/score :the demo.p/score :as any)
-    (claim :p/touch :the demo.p/touch :as {:item entity :to any})";
+const CLAIMS: &str = "(concept :i/score :the demo.p/score :as integer)
+    (concept :n/score :the demo.p/score :as natural)
+    (concept :f/score :the demo.p/score :as float)
+    (concept :a/score :the demo.p/score :as any)
+    (concept :p/touch :the demo.p/touch :as {:item entity :to any})";
 
 /// The number stored, the claim it is written over through, the number
 /// written, and the number then stored.
@@ -47,7 +47,7 @@ fn ways(claim: &str, number: &str, layer: &str) -> [(&'static str, Vec<String>);
     let write = |of: &str, is: &str| format!("({of} {claim} {is}{layer})");
     let effect = |premises: &str, is: &str| {
         format!(
-            "(effect (_ :p/touch! {{:item ?p :to ?to}}) @name :demo.p/touched {premises}
+            "(rule (_ :p/touch! {{:item ?p :to ?to}}) @name :demo.p/touched {premises}
                (assert {}))",
             write("?p", is)
         )
@@ -137,7 +137,7 @@ async fn it_writes_the_number_where_its_round_retracts_what_it_reads() -> Result
         let four = write(":i/score", "4");
         let effects = |bodies: &[&str]| -> String {
             let named = bodies.iter().enumerate().map(|(at, body)| {
-                format!("(effect (_ :p/touch! {{:item ?p}}) @name :demo.e/e{at} {body})")
+                format!("(rule (_ :p/touch! {{:item ?p}}) @name :demo.e/e{at} {body})")
             });
             named.collect::<Vec<_>>().join(" ")
         };
@@ -188,7 +188,7 @@ async fn it_retracts_the_number_its_type_reads() -> Result<()> {
     for layer in ["", " :in :session"] {
         let fact = |of: &str, claim: &str, is: &str| format!("({of} {claim} {is}{layer})");
         let effect = |at: usize, body: &str| {
-            format!("(effect (_ :p/touch! {{:item ?p :to {at}}}) @name :demo.e/e{at} {body})")
+            format!("(rule (_ :p/touch! {{:item ?p :to {at}}}) @name :demo.e/e{at} {body})")
         };
         let touch = |at: usize| format!("(:p/touch! {{:item p:1 :to {at}}})");
         for (claim, number, after, rewritten) in [
@@ -319,8 +319,7 @@ async fn kept(notebook: &Notebook) -> Result<Vec<String>> {
 /// that command once, so it takes one of the two.
 #[dialog_common::test]
 async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
-    const COMMAND: &str =
-        "(effect (_ :p/touch! {:item ?p :to _}) (?p :i/score ?n) @name :demo.e/once
+    const COMMAND: &str = "(rule (_ :p/touch! {:item ?p :to _}) (?p :i/score ?n) @name :demo.e/once
          (retract (?p :i/score ?n)))";
     let touch = "(:p/touch! {:item p:1 :to 4})";
     let mut wrong = Vec::new();
@@ -356,8 +355,8 @@ async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
 /// takes neither. Synced by a peer, or of another commit, it is set aside.
 #[dialog_common::test]
 async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
-    const ONE: &str = "(effect (?p :i/score ?n) @name :demo.e/one (retract (?p :i/score ?n)))";
-    const EVERY: &str = "(effect (?p :i/score* ?n) @name :demo.e/all (retract (?p :i/score* ?n)))";
+    const ONE: &str = "(rule (?p :i/score ?n) @name :demo.e/one (retract (?p :i/score ?n)))";
+    const EVERY: &str = "(rule (?p :i/score* ?n) @name :demo.e/all (retract (?p :i/score* ?n)))";
     const INDUCE: &str = "(induce {:when #{(?p :i/score ?n)} :retract #{(?p :i/score ?n)}})";
     let both = || vec!["Float(4.3)".to_string(), "Float(4.7)".to_string()];
     let mut wrong = Vec::new();
@@ -365,7 +364,7 @@ async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
         for pulled in [false, true] {
             let (mut ours, mut theirs) = Notebook::open_two().await?;
             ours.submit(CLAIMS).await?;
-            ours.submit("(claim :t/label :the demo.t/label :as text)")
+            ours.submit("(concept :t/label :the demo.t/label :as text)")
                 .await?;
             if pulled {
                 ours.submit(rule).await?;
@@ -416,8 +415,8 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// the stored rule says the type it writes through.
 #[dialog_common::test]
 async fn it_writes_through_the_type_a_stored_rule_says() -> Result<()> {
-    const THEIRS: &str = "(claim :a/score :the demo.p/score :as any)
-        (claim :p/touch :the demo.p/touch :as {:item entity :to any})";
+    const THEIRS: &str = "(concept :a/score :the demo.p/score :as any)
+        (concept :p/touch :the demo.p/touch :as {:item entity :to any})";
     let mut wrong = Vec::new();
     for (held, claim, number, after) in WRITES {
         for (way, documents) in ways(claim, number, "") {
@@ -498,8 +497,8 @@ fn it_shows_the_type_a_number_is_written_through() -> Result<()> {
                     _ => format!("(?p {claim} ?n) (_ :p/touch! {{:item ?p :to _}})"),
                 };
                 let text = format!(
-                    "{CLAIMS} (claim :s/score :the demo.p/score :as natural8)
-                     (claim (:o/score {}) :demo.p/other)
+                    "{CLAIMS} (concept :s/score :the demo.p/score :as natural8)
+                     (concept :o/score :the demo.p/other :as {})
                      ({kind} {{:when #{{{from}}} :{set} #{{(?p {} {is})}}}})",
                     match claim {
                         ":i/score" => "integer",

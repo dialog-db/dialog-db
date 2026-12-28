@@ -730,15 +730,15 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
                 // A claim goes whole: under every name it is stored under,
-                // with what was said of it.
+                // with what was said of it. It is one by what is stored of it:
+                // a concept declared in Rust is an entity of the same scheme.
                 let claimed = claims.rows.into_iter().filter(|claim| {
                     crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
                 });
                 let claimed: Vec<_> = claimed.collect();
                 // One that no commit has stored yet is in force as well.
                 let owes = owed.claims.iter().any(|claim| claim.this == *rule);
-                let stored = !(facts.is_empty() && claimed.is_empty());
-                if crate::claimed::is_claim(rule) && (stored || owes) {
+                if !claimed.is_empty() || owes {
                     for claim in claimed.into_iter().chain(facts) {
                         transaction = withdraw(transaction, &claim);
                     }
@@ -883,7 +883,7 @@ fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
 fn stored_claims() -> dialog_query::attribute::query::all::AttributeQueryAll {
     use dialog_query::Term;
     dialog_query::attribute::query::all::AttributeQueryAll::new(
-        Term::from(dialog_query::the!("dialog.claim/value")),
+        Term::from(dialog_query::the!("dialog.concept/value")),
         Term::var("of"),
         Term::var("is"),
         Term::var("cause"),
@@ -1302,7 +1302,7 @@ pub async fn apply<E: Writer>(
             None,
             Vec::new(),
             format!(
-                "the claims of this text hold for this session and are not saved yet: {error}. \
+                "the concepts of this text hold for this session and are not saved yet: {error}. \
                  They are saved with the next text that writes something. If the session ends \
                  before that, evaluate this text again"
             ),

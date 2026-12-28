@@ -23,16 +23,16 @@ it acts on, or it would act for good. There are three ways:
 
 ```clj
 ; It reads a command, which is gone after its turn.
-(effect (_ :grocery/buy! {:item ?item})
+(rule (_ :grocery/buy! {:item ?item})
   (assert (?item :grocery/done true)))
 
 ; It retracts what it reads.
-(effect (?item :grocery/inbox ?text)
+(rule (?item :grocery/inbox ?text)
   (assert (?item :grocery/queue ?text))
   (retract (?item :grocery/inbox ?text)))
 
 ; It says when there is nothing left to do.
-(effect (?item :grocery/name _)
+(rule (?item :grocery/name _)
   (unless (?item :grocery/shelf _))
   (assert (?item :grocery/shelf "unsorted")))
 ```
@@ -76,6 +76,58 @@ match is a mistake that showed only as an edit that did not stay.
   `unless`, and uninstall the older one. An older release still runs it.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
   this: it runs as before.
+
+### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
+
+For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
+[#2247](https://github.com/dialog-db/dialog-db/issues/2247).
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/seen :the app.todo/seen :as boolean)
+(concept :todo/new :the app.todo/new :as text)
+(concept :todo/see :the app.todo/see :as {:item entity})
+
+(rule (deduce (?item :todo/new ?title))
+  (?item :todo/title ?title)
+  (unless (?item :todo/seen true)))
+
+(rule (_ :todo/see! {:item ?item})
+  (?item :todo/title _)
+  (assert (?item :todo/seen true)))
+```
+
+A `concept` declares a relation: its short name, the attribute its facts are kept
+under and the type of its value. A `rule` has conditions. With a `deduce` it
+concludes a fact while they hold; with an `assert` or a `retract` it writes when they
+come to hold. Its parts stand in any order.
+
+What this changes for you:
+
+- **Refused**, as any word that is none: `(claim …)`, `(effect …)`, and
+  `(concept (?t :a/b ?x) premise…)`.
+- **Refused**, showing the rule it was: `(assert HEAD premise…)`, which is
+  `(rule (deduce HEAD) premise…)`. `(assert FACT)` stores the fact, wherever it is.
+- A rule may hold several `deduce`s, and is then as many rules, one a conclusion. One
+  that has a `deduce` beside an `assert` or a `retract` is refused, and so is one with
+  no condition: `(assert FACT)` stores what always holds.
+- **Refused** as well are the older spellings of a claim: its name applied to its
+  type, `(claim (:todo/title text) :app.todo/title)`, a star on its name, and a
+  keyword after `:the`. A use still says the star, `:todo/tag*`.
+- A macro gives a concept with `:syntax-concept*`, before `:syntax-claim*`.
+- The codes `claim-layer` and `bang-claim` are `concept-layer` and `bang-concept`,
+  and `claimless-concept` is `undeclared-conclusion`.
+- `python3 scripts/rename-words.py PATH…` rewrites documents, and the notation in
+  programs and in Markdown. It rewrites the older spellings too and lists what it
+  leaves. It may be run again.
+- `claim-one`, `claim-many`, `claim-max` and `claim-min` stay, and so do the names
+  of the Rust API.
+
+Why: "concept" was the word for two things, and "claim" named neither what it
+declares nor what it is for. An `assert` stored a fact in one place and held it for a
+while in another, and the two kinds of rule had two words that said nothing of what
+they share. Now `assert` always stores, and what a rule concludes says which kind it
+is.
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
@@ -330,6 +382,52 @@ What this changes for you:
 
 Why: whether an element is drawn must depend on its value alone, not on how the
 value is read or on what else reads it.
+
+### A rule that rewrites the value it reads is kept
+
+[#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
+[#1824](https://github.com/dialog-db/dialog-db/issues/1824).
+
+```clj
+(assert (?p :n/e "yes") (?p :n/e "open"))
+```
+
+This rule was set aside as one that closes a cycle through an absence test, and
+`:n/e` read `"open"`. It is kept, and `:n/e` reads `"yes"`.
+
+What this changes for you:
+
+- A rule that decides on the value of the cell it concludes answers: the same
+  relation of the same entity and, in a keyed collection, at the same key. That
+  holds for a rule saved alone, one beside rules that do close a cycle, and one
+  from a peer.
+- A value written after the one it read wins over what it concludes, as before.
+- Set aside as before: a rule that makes a new value of the one it reads, one
+  that decides on another entity's value, and one that reads its own relation
+  under `unless`.
+- A rule that decides on another entry of the collection it writes is set aside
+  however it writes the entry's key. It was kept where the key it reads is a
+  variable or `_`: `(assert (?p :n/s {"k" "b"}) (?p :n/s {_ "a"}))`.
+- Rules that lead back to their own relation read it as any rule does: `:x` the
+  last value of the claimed type, `:x*` every one, also where the relation is
+  claimed under several types or read both ways. All of them took the values the
+  first read found, so a rule could miss one that a select of the same name
+  answered.
+- What a rule concludes from premises of constants alone counts as new as the
+  newest of them. It counted as having read nothing.
+
+Why: such a rule was meant to be kept, and was where it reads a concept.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule that was set aside for this answers once
+  the replica runs this release. An older release still sets it aside.
+- A stored rule that decides on another entry through a variable key or `_`
+  answered and is set aside on upgrade, reported under
+  `dialog.rule/quarantined`. An older release goes on answering it. Name the
+  key it writes in what it reads, or conclude under another relation.
+- A stored rule on a cycle over a relation read by several types, or both as `:x`
+  and as `:x*`, can conclude what an older release does not from the same facts.
 
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
@@ -21014,6 +21112,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
+  stored go on working: none holds the word. A macro keeps its template as it was
+  written. One that writes an older word is refused where it is used, and one that
+  gave a claim gives nothing: define it again, and retract the old one. Short names
+  are kept under `dialog.concept/value` and no longer `dialog.claim/value`, so apply
+  a document that declares them again. No release has stored either, and nothing is
+  rewritten.
 - **A record with a member such as `Bad` or `tags*`** that an older release or
   a peer stored is kept and read as before; nothing is rewritten. No claim of
   this release can declare the member, so it is read through a claim typed

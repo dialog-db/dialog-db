@@ -27,21 +27,21 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
 
-const CLAIMS: &str = r#"(claim :g/name :the app.g/name :as text)
-(claim :g/known :the app.g/known :as text)
-(claim :g/aisle :the app.g/aisle :as text)
-(claim :g/tag :the app.g/tag :as text)
-(claim :g/stock :the app.g/stock :as text)
-(claim :g/list :the app.g/list :as entity)
-(claim :g/price :the app.g/price :as integer)
-(claim :g/items :the app.g/items :as integer)
-(claim :g/total :the app.g/total :as integer)
-(claim :g/other :the app.g/other :as text)
-(claim :g/add :the app.g/add :as {:item entity :name text})
-(claim :g/file :the app.g/file :as {:item entity :aisle text})"#;
+const CLAIMS: &str = r#"(concept :g/name :the app.g/name :as text)
+(concept :g/known :the app.g/known :as text)
+(concept :g/aisle :the app.g/aisle :as text)
+(concept :g/tag :the app.g/tag :as text)
+(concept :g/stock :the app.g/stock :as text)
+(concept :g/list :the app.g/list :as entity)
+(concept :g/price :the app.g/price :as integer)
+(concept :g/items :the app.g/items :as integer)
+(concept :g/total :the app.g/total :as integer)
+(concept :g/other :the app.g/other :as text)
+(concept :g/add :the app.g/add :as {:item entity :name text})
+(concept :g/file :the app.g/file :as {:item entity :aisle text})"#;
 
 /// What a new item is filed under. One that has an aisle is left there.
-const FILES: &str = r#"(effect (?i :g/name _) (unless (?i :g/aisle _))
+const FILES: &str = r#"(rule (?i :g/name _) (unless (?i :g/aisle _))
     (assert (?i :g/aisle "unsorted")))"#;
 
 /// A replica holding the claims and `rules`.
@@ -134,7 +134,7 @@ async fn completes_a_match_from_both_sides<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let files = r#"(effect (?i :g/name _) (?i :g/stock "yes")
+    let files = r#"(rule (?i :g/name _) (?i :g/stock "yes")
         (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let (name, stock) = (
         r#"(assert (i:milk :g/name "milk"))"#,
@@ -183,13 +183,13 @@ async fn keeps_an_edit<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let concluded = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
-        (effect (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
+    let concluded = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
+        (rule (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let command =
-        format!("(effect (_ :g/add! {{:item ?i :name ?n}}) (assert (?i :g/name ?n)))\n{FILES}");
-    let sent = r#"(effect (?i :g/name _) (unless (?i :g/aisle _))
+        format!("(rule (_ :g/add! {{:item ?i :name ?n}}) (assert (?i :g/name ?n)))\n{FILES}");
+    let sent = r#"(rule (?i :g/name _) (unless (?i :g/aisle _))
           (assert (:g/file! {:item ?i :aisle "unsorted"})))
-        (effect (_ :g/file! {:item ?i :aisle ?a}) (assert (?i :g/aisle ?a)))"#;
+        (rule (_ :g/file! {:item ?i :aisle ?a}) (assert (?i :g/aisle ?a)))"#;
     let adds = r#"(assert (item:1 :g/name "butter"))"#;
     let invokes = r#"(:g/add! {:item item:1 :name "butter"})"#;
     for (case, rules, add) in [
@@ -246,8 +246,8 @@ async fn keeps_an_edit_beside_own_writes<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let concluded = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
-        (effect (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
+    let concluded = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
+        (rule (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let adds = r#"(assert (item:1 :g/name "butter"))"#;
     let edit = r#"(assert (item:1 :g/aisle "dairy"))"#;
     let read = "(select (item:1 :g/aisle* ?a))";
@@ -255,8 +255,8 @@ where
     for rules in [FILES, concluded] {
         for then in [
             r#"(assert (item:9 :g/name "jam"))"#,
-            "(assert (?i :g/stock ?n) (?i :g/other ?n))",
-            r#"(effect (?i :g/price _) (unless (?i :g/other "priced")) (assert (?i :g/other "priced")))"#,
+            "(rule (deduce (?i :g/stock ?n)) (?i :g/other ?n))",
+            r#"(rule (?i :g/price _) (unless (?i :g/other "priced")) (assert (?i :g/other "priced")))"#,
         ] {
             let [mut theirs, mut ours] = two(&operator, &repository, rules).await?;
             theirs.submit(adds).await?;
@@ -274,8 +274,8 @@ where
 
     // The item is known again by what the commit takes away. It has an aisle
     // still, so the effect does not run.
-    let hides = r#"(assert (?i :g/known ?n) (?i :g/name ?n) (unless (?i :g/tag "hidden")))
-        (effect (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
+    let hides = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n) (unless (?i :g/tag "hidden")))
+        (rule (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let [mut theirs, mut ours] = two(&operator, &repository, hides).await?;
     theirs.submit(adds).await?;
     theirs.submit(edit).await?;
@@ -298,11 +298,11 @@ async fn keeps_an_edit_in_the_same_commit<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let concluded = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
-        (effect (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
-    let tags = r#"(effect (?i :g/name _) (unless (?i :g/tag* "new"))
+    let concluded = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
+        (rule (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
+    let tags = r#"(rule (?i :g/name _) (unless (?i :g/tag* "new"))
         (assert (?i :g/tag* "new")))"#;
-    let takes = r#"(effect (?i :g/name _) (?i :g/tag* "new") (retract (?i :g/tag* "new")))"#;
+    let takes = r#"(rule (?i :g/name _) (?i :g/tag* "new") (retract (?i :g/tag* "new")))"#;
     let name = r#"(assert (item:1 :g/name "butter"))"#;
     let dairy = r#"(assert (item:1 :g/aisle "dairy"))"#;
     let new = r#"(assert (item:1 :g/tag "new"))"#;
@@ -356,8 +356,8 @@ async fn keeps_an_edit_through_a_note<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(effect (?i :g/name _) (assert (?i :g/tag* "new")))
-        (effect (?i :g/tag "new")
+    let rules = r#"(rule (?i :g/name _) (assert (?i :g/tag* "new")))
+        (rule (?i :g/tag "new")
           (assert (?i :g/aisle "unsorted")) (retract (?i :g/tag "new")))"#;
     let steps = [
         r#"(assert (item:1 :g/name "butter"))"#,
@@ -382,7 +382,7 @@ async fn writes_a_count_both_had_replaced<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(assert (?l :g/items (count ?i)) (?i :g/list ?l) (?i :g/tag "in"))
+    let rules = r#"(rule (deduce (?l :g/items (count ?i))) (?i :g/list ?l) (?i :g/tag "in"))
         (induce {:on :g/other
                  :when #{(?i :g/other _) (?i :g/list ?l) (?l :g/items ?n)
                           (unless (?l :g/total ?n))}
@@ -420,7 +420,7 @@ async fn follows_what_it_reads<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(effect (?i :g/stock "low") (unless (?i :g/tag* "buy"))
+    let rules = r#"(rule (?i :g/stock "low") (unless (?i :g/tag* "buy"))
         (assert (?i :g/tag* "buy")))"#;
     let low = r#"(assert (item:1 :g/stock "low"))"#;
     let filled = r#"(assert (item:1 :g/stock "full")) (retract (item:1 :g/tag "buy"))"#;
@@ -447,7 +447,7 @@ async fn takes_whichever_came_first<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let takes = r#"(effect (?i :g/name _) (?i :g/tag* "new") (retract (?i :g/tag* "new")))"#;
+    let takes = r#"(rule (?i :g/name _) (?i :g/tag* "new") (retract (?i :g/tag* "new")))"#;
     let name = r#"(assert (item:1 :g/name "butter"))"#;
     let tag = r#"(assert (item:1 :g/tag "new"))"#;
     for (case, steps) in [("after", [name, tag]), ("before", [tag, name])] {
@@ -477,14 +477,15 @@ where
     let priced = "(induce {:on :g/price
         :when #{(?i :g/price _) (?i :g/list ?l) (?l :g/items ?n) (unless (?l :g/total ?n))}
         :assert #{(?l :g/total ?n)}})";
-    let folded = "(effect (?l :g/items ?n) (unless (?l :g/total ?n)) (assert (?l :g/total ?n)))";
+    let folded = "(rule (?l :g/items ?n) (unless (?l :g/total ?n)) (assert (?l :g/total ?n)))";
     let folds = [("(count ?i)", [1, 1], 2), ("(max ?p)", [3, 5], 5)];
     let cases = folds
         .into_iter()
         .flat_map(|fold| [priced, folded].map(|effect| (fold, effect)));
     for ((fold, alone, together), effect) in cases {
-        let rules =
-            format!("(assert (?l :g/items {fold}) (?i :g/list ?l) (?i :g/price ?p))\n{effect}");
+        let rules = format!(
+            "(rule (deduce (?l :g/items {fold})) (?i :g/list ?l) (?i :g/price ?p))\n{effect}"
+        );
         let read = "(select (?l :g/total ?n))";
         let total = |n: i32| [format!("(list:1 :g/total {n})")];
         for [ours_first, theirs_first] in [[0, 0], [0, 3], [3, 0]] {
@@ -573,13 +574,13 @@ async fn keeps_an_edit_in_a_layer<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let stored = r#"(effect (?i :g/name _ :in memory:a)
+    let stored = r#"(rule (?i :g/name _ :in memory:a)
         (unless (?i :g/aisle _ :in memory:a)) (assert (?i :g/aisle "unsorted" :in memory:a)))"#;
-    let concluded = r#"(assert (?i :g/known ?n :in memory:a) (?i :g/name ?n :in memory:a))
-        (effect (?i :g/known _ :in memory:a) (unless (?i :g/aisle _ :in memory:a))
+    let concluded = r#"(rule (deduce (?i :g/known ?n :in memory:a)) (?i :g/name ?n :in memory:a))
+        (rule (?i :g/known _ :in memory:a) (unless (?i :g/aisle _ :in memory:a))
           (assert (?i :g/aisle "unsorted" :in memory:a)))"#;
-    let beside = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
-        (effect (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
+    let beside = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
+        (rule (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let cases = [
         (stored, "memory:a"),
         (concluded, "memory:a"),

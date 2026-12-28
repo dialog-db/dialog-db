@@ -54,10 +54,10 @@ fn refusal(text: &str) -> Result<(Option<Error>, usize)> {
 
 /// A board's scores, many a board.
 const SCORES: &str = r#"
-(claim :board/name :the app.board/name :as text)
-(claim :board/score :the app.board/score :as integer)
-(claim :board/view :the app.board/view :as any)
-(claim :board/page :the app.board/page :as {:html any})"#;
+(concept :board/name :the app.board/name :as text)
+(concept :board/score :the app.board/score :as integer)
+(concept :board/view :the app.board/view :as any)
+(concept :board/page :the app.board/page :as {:html any})"#;
 
 /// A formula given its inputs as a record determines its output only
 /// once every input is determined. A sum of one of a board's many scores
@@ -67,7 +67,7 @@ const SCORES: &str = r#"
 fn it_refuses_a_root_showing_a_formula_over_an_undetermined_input() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{SCORES}
-(assert (?b :board/page {{:html [:p ?s]}})
+(rule (deduce (?b :board/page {{:html [:p ?s]}}))
   (?b :board/name _)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -87,7 +87,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
     let shaped = shaped(
         &format!(
             "{SCORES}
-(assert (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}})
+(rule (deduce (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -104,7 +104,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
 async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
     let notebook_text = format!(
         "{SCORES}
-(assert (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}})
+(rule (deduce (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -129,8 +129,8 @@ async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
 
 /// Titles kept in layers, one a todo in each layer.
 const LAYERED: &str = r#"
-(claim :todo/title :the app.todo/title :as text)
-(claim :todo/view :the app.todo/view :as {:html any})"#;
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/view :the app.todo/view :as {:html any})"#;
 
 /// A cardinality-one read `:in` a layer a variable nothing else binds
 /// reads one value a layer, many a subject (R45): a root that shows it in
@@ -139,7 +139,7 @@ const LAYERED: &str = r#"
 #[dialog_common::test]
 fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
     let (refused, steps) = refusal(&format!(
-        "{LAYERED}\n(assert (?t :todo/view {{:html [:p ?title]}})
+        "{LAYERED}\n(rule (deduce (?t :todo/view {{:html [:p ?title]}}))
   (?t :todo/title ?title :in ?layer))"
     ))?;
     assert!(
@@ -149,10 +149,10 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
     assert_eq!(steps, 0, "nothing is kept");
     let (refused, _) = refusal(&format!(
         "{LAYERED}
-(claim :list/todo :the app.list/todo :as entity)
-(claim :list/view :the app.list/view :as any)
-(claim :list/name :the app.list/name :as text)
-(assert (?l :list/view {{:titles [... (distinct {{:title ?title}})]}})
+(concept :list/todo :the app.list/todo :as entity)
+(concept :list/view :the app.list/view :as any)
+(concept :list/name :the app.list/name :as text)
+(rule (deduce (?l :list/view {{:titles [... (distinct {{:title ?title}})]}}))
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?title :in ?layer))"
@@ -167,9 +167,9 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
 fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{LAYERED}
-(claim :list/name :the app.list/name :as text)
-(claim :list/view :the app.list/view :as {{:html any}})
-(assert (?l :list/view {{:html [:p ?n ?title]}})
+(concept :list/name :the app.list/name :as text)
+(concept :list/view :the app.list/view :as {{:html any}})
+(rule (deduce (?l :list/view {{:html [:p ?n ?title]}}))
   (?l :list/name ?n)
   (_ :todo/title ?title))"
     ))?;
@@ -186,11 +186,11 @@ fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
 #[dialog_common::test]
 fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
     let shaped = shaped(
-        "(claim :todo/title :the app.todo/title :as text)
-(claim :list/todo :the app.list/todo :as entity)
-(claim :list/name :the app.list/name :as text)
-(claim :list/view :the app.list/view :as any)
-(assert (?l :list/view {:titles [... (distinct {:title ?b})]})
+        "(concept :todo/title :the app.todo/title :as text)
+(concept :list/todo :the app.list/todo :as entity)
+(concept :list/name :the app.list/name :as text)
+(concept :list/view :the app.list/view :as any)
+(rule (deduce (?l :list/view {:titles [... (distinct {:title ?b})]}))
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?a)
@@ -207,10 +207,10 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_root_showing_a_starred_record() -> Result<()> {
     let (refused, steps) = refusal(
-        "(claim :chat/channels :the app.chat/channels :as {:name text})
-(claim :chat/view :the app.chat/view :as {:html any})
-(claim :chat/title :the app.chat/title :as text)
-(assert (?c :chat/view {:html [:p ?t ?n]})
+        "(concept :chat/channels :the app.chat/channels :as {:name text})
+(concept :chat/view :the app.chat/view :as {:html any})
+(concept :chat/title :the app.chat/title :as text)
+(rule (deduce (?c :chat/view {:html [:p ?t ?n]}))
   (?c :chat/title ?t)
   (?c :chat/channels* {:name ?n}))",
     )?;
@@ -230,12 +230,12 @@ fn it_refuses_a_root_showing_a_starred_record() -> Result<()> {
 #[dialog_common::test]
 async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> Result<()> {
     const CLAIMS: &str = r#"
-(claim :doc/imported-title :the app.doc/imported-title :as text)
-(claim :doc/edited-title :the app.doc/edited-title :as text)"#;
-    const IMPORTED: &str = "(claim :doc/card :the app.doc/card :as {:title text})
-                            (assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
-    const EDITED: &str = "(claim :doc/card :the app.doc/card :as {:title text})
-                          (assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
+(concept :doc/imported-title :the app.doc/imported-title :as text)
+(concept :doc/edited-title :the app.doc/edited-title :as text)"#;
+    const IMPORTED: &str = "(concept :doc/card :the app.doc/card :as {:title text})
+                            (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/imported-title ?t))";
+    const EDITED: &str = "(concept :doc/card :the app.doc/card :as {:title text})
+                          (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/edited-title ?t))";
     for (first, second) in [(IMPORTED, EDITED), (EDITED, IMPORTED)] {
         let mut notebook = Notebook::open().await?;
         notebook
@@ -266,11 +266,11 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
 
 /// Lists of todos, each at a key of the list's keyed collection.
 const LISTED: &str = r#"
-(claim :list/name :the app.list/name :as text)
-(claim :list/item :the app.list.item :as {text entity})
-(claim :todo/title :the app.todo/title :as text)
-(claim :list/view :the app.list/view :as any)
-(assert (?l :list/view {:name ?n :items [... {?k {:title ?title}}]})
+(concept :list/name :the app.list/name :as text)
+(concept :list/item :the app.list.item :as {text entity})
+(concept :todo/title :the app.todo/title :as text)
+(concept :list/view :the app.list/view :as any)
+(rule (deduce (?l :list/view {:name ?n :items [... {?k {:title ?title}}]}))
   (?l :list/name ?n)
   (?l :list/item {?k ?t})
   (?t :todo/title ?title))"#;
@@ -375,8 +375,8 @@ impl Keyed {
         let checked = check(
             &analyzer,
             &format!(
-                "{LISTED} (claim :list/keys :the app.list/keys :as any)
-                 (assert (?l :list/keys {{:rows [{view}) (?l :list/name _))
+                "{LISTED} (concept :list/keys :the app.list/keys :as any)
+                 (rule (deduce (?l :list/keys {{:rows [{view}) (?l :list/name _))
                  (select (list:1 :list/keys ?v))"
             ),
         );
@@ -427,9 +427,9 @@ impl Keyed {
 /// that one goes. In a set it was the greatest (#1561).
 #[dialog_common::test]
 async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
-    let set = "... (distinct {:of ?t :key ?k})]}) (?l :list/item {?k ?t}";
-    let keyed = "... {?k {:of ?t :key ?k}}]}) (?l :list/item {?k ?t}";
-    let inside = "... (distinct {:name ?n :in [... (distinct {:of ?t :key ?k})]})]})
+    let set = "... (distinct {:of ?t :key ?k})]})) (?l :list/item {?k ?t}";
+    let keyed = "... {?k {:of ?t :key ?k}}]})) (?l :list/item {?k ?t}";
+    let inside = "... (distinct {:name ?n :in [... (distinct {:of ?t :key ?k})]})]}))
         (?l :list/item {?k ?t}) (?t :todo/title ?n";
     for [first, second] in [["a", "b"], ["b", "a"]] {
         let mut opened = Notebook::open_branches(&["here", "there"])
@@ -505,9 +505,9 @@ async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> 
 #[dialog_common::test]
 fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
     let (refused, steps) = refusal(
-        "(claim :doc/local-card :the app.doc/local-card :as {:state [:draft :published] :title text})
-(claim :doc/card :the app.doc/card :as {:state any :title text})
-(assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+        "(concept :doc/local-card :the app.doc/local-card :as {:state [:draft :published] :title text})
+(concept :doc/card :the app.doc/card :as {:state any :title text})
+(rule (deduce (?d :doc/card {:state ([:draft :published] ?state) :title ?t}))
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
     assert!(
@@ -526,7 +526,7 @@ fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
 fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{SCORES}
-(assert (?b :app.board/total {{:sum ?s}})
+(rule (deduce (?b :app.board/total {{:sum ?s}}))
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
     ))?;
@@ -545,9 +545,9 @@ fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result
 /// A site's parameters, a keyed collection with no star: one member a
 /// key.
 const PARAMS: &str = r#"
-(claim :site/param :the app.site.param :as {keyword any})
-(claim :item/title :the app.item/title :as text)
-(claim :site/page :the app.site/page :as {:html any})"#;
+(concept :site/param :the app.site.param :as {keyword any})
+(concept :item/title :the app.item/title :as text)
+(concept :site/page :the app.site/page :as {:html any})"#;
 
 /// One entry of a keyed collection with no star, its key a constant,
 /// `(?s :site/param {:list ?l})`, is the attribute of that key, which
@@ -603,13 +603,13 @@ async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> R
 /// A collection of one value a key, one of many, and what they are read
 /// along.
 const COPIED: &str = r#"
-(claim :k/s :the app.k.s :as {text integer})
-(claim :k/m :the app.k.m :as {text integer})
-(claim :k/up :the app.k/up :as entity)
-(claim :k/ups :the app.k/ups :as entity)
-(claim :k/n :the app.k/n :as integer)
-(claim :k/one :the app.k/one :as integer)
-(claim :k/which :the app.k/which :as text)"#;
+(concept :k/s :the app.k.s :as {text integer})
+(concept :k/m :the app.k.m :as {text integer})
+(concept :k/up :the app.k/up :as entity)
+(concept :k/ups :the app.k/ups :as entity)
+(concept :k/n :the app.k/n :as integer)
+(concept :k/one :the app.k/one :as integer)
+(concept :k/which :the app.k/which :as text)"#;
 
 /// The key of the entry a head concludes is given with its subject: a rule
 /// that copies every entry of a collection of one value a key gives each
@@ -621,7 +621,7 @@ async fn it_takes_a_rule_that_copies_every_entry_of_an_unstarred_collection() ->
     let (_, said) = notebook
         .submit(&format!(
             r#"{COPIED}
-(assert (?p :k/s {{?k ?t}}) (?p :k/up ?u) (?u :k/s {{?k ?t}}))
+(rule (deduce (?p :k/s {{?k ?t}})) (?p :k/up ?u) (?u :k/s {{?k ?t}}))
 (assert (n:1 :k/s {{"a" 1}}))
 (assert (n:1 :k/s {{"b" 2}}))
 (assert (n:2 :k/up n:1))
@@ -649,11 +649,11 @@ async fn it_takes_a_rule_that_copies_every_entry_of_an_unstarred_collection() ->
 #[dialog_common::test]
 fn it_refuses_an_entry_its_key_does_not_determine() -> Result<()> {
     for rule in [
-        "(assert (?p :k/s {?k ?t}) (?p :k/m* {?k ?t}))",
-        "(assert (?p :k/s {?k ?t}) (?p :k/s {?k _}) (?p :k/up ?u) (?u :k/s {?j ?t}))",
-        "(assert (?p :k/s {\"a\" ?t}) (?p :k/up ?u) (?u :k/s {?k ?t}))",
-        "(assert (?p :k/s {?k ?t}) (?p :k/ups* ?u) (?u :k/s {?k ?t}))",
-        "(assert (?p :k/s {?k ?t}) (?p :k/up ?u) (?u :k/s {?k _}) (?u :k/n* ?t))",
+        "(rule (deduce (?p :k/s {?k ?t})) (?p :k/m* {?k ?t}))",
+        "(rule (deduce (?p :k/s {?k ?t})) (?p :k/s {?k _}) (?p :k/up ?u) (?u :k/s {?j ?t}))",
+        "(rule (deduce (?p :k/s {\"a\" ?t})) (?p :k/up ?u) (?u :k/s {?k ?t}))",
+        "(rule (deduce (?p :k/s {?k ?t})) (?p :k/ups* ?u) (?u :k/s {?k ?t}))",
+        "(rule (deduce (?p :k/s {?k ?t})) (?p :k/up ?u) (?u :k/s {?k _}) (?u :k/n* ?t))",
     ] {
         let (refused, steps) = refusal(&format!("{COPIED}\n{rule}"))?;
         assert!(
@@ -676,7 +676,7 @@ async fn it_takes_one_value_of_an_entry_whose_key_the_subject_determines() -> Re
     let (_, said) = notebook
         .submit(&format!(
             r#"{COPIED}
-(assert (?p :k/one ?t) (?p :k/which ?k) (?p :k/s {{?k ?t}}))
+(rule (deduce (?p :k/one ?t)) (?p :k/which ?k) (?p :k/s {{?k ?t}}))
 (assert (n:1 :k/s {{"a" 1}}))
 (assert (n:1 :k/s {{"b" 2}}))
 (assert (n:1 :k/which "b"))"#
@@ -693,61 +693,61 @@ async fn it_takes_one_value_of_an_entry_whose_key_the_subject_determines() -> Re
 /// an aggregate in its place, is named for a plain relation alone.
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Result<()> {
-    const COUNTED: &str = "(claim :k/count :the app.k/count :as integer)
-(assert (?p :k/count (count ?t)) (?p :k/n* ?t))";
-    const GATHERED: &str = "(claim :k/all :the app.k/all :as any)
-(claim :k/sets :the app.k.sets :as {text any})
-(assert (?p :k/all (distinct ?t)) (?p :k/n* ?t))";
+    const COUNTED: &str = "(concept :k/count :the app.k/count :as integer)
+(rule (deduce (?p :k/count (count ?t))) (?p :k/n* ?t))";
+    const GATHERED: &str = "(concept :k/all :the app.k/all :as any)
+(concept :k/sets :the app.k.sets :as {text any})
+(rule (deduce (?p :k/all (distinct ?t))) (?p :k/n* ?t))";
     // What is refused, what the message names, and the rule that takes it,
     // with what that answers of `n:1`.
     let remedies = [
         (
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "a relation named with no `*`",
             "",
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n ?t))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n ?t))",
             r#"(n:1 :k/s {"w" 7})"#,
         ),
         (
-            "(assert (?p :k/s {?k ?t}) (?p :k/m* {?k ?t}))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/m* {?k ?t}))",
             "a collection named with no `*`, at the key the head writes",
             "",
-            "(assert (?p :k/s {?k ?t}) (?p :k/m {?k ?t}))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/m {?k ?t}))",
             r#"(n:1 :k/s {"w" 6})"#,
         ),
         (
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "`(max ?t)`",
             "",
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* (max ?t)))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* (max ?t)))",
             r#"(n:1 :k/s {"w" 9})"#,
         ),
         (
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "`(min ?t)`",
             "",
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* (min ?t)))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* (min ?t)))",
             r#"(n:1 :k/s {"w" 7})"#,
         ),
         (
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "`(count ?t)`",
             COUNTED,
-            "(assert (?p :k/s {?k ?c}) (?p :k/which ?k) (?p :k/count ?c))",
+            "(rule (deduce (?p :k/s {?k ?c})) (?p :k/which ?k) (?p :k/count ?c))",
             r#"(n:1 :k/s {"w" 2})"#,
         ),
         (
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "`(distinct ?t)`",
             GATHERED,
-            "(assert (?p :k/sets {?k ?c}) (?p :k/which ?k) (?p :k/all ?c))",
+            "(rule (deduce (?p :k/sets {?k ?c})) (?p :k/which ?k) (?p :k/all ?c))",
             r#"(n:1 :k/sets {"w" #{7 9}})"#,
         ),
         (
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/one ?t :in ?l))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in ?l))",
             "`:in _`",
             "",
-            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/one ?t :in _))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in _))",
             r#"(n:1 :k/s {"w" 5})"#,
         ),
     ];
@@ -782,8 +782,8 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
     // An entry takes neither, so the message does not send its reader there.
     for word in ["max", "min", "count", "distinct"] {
         for refused in [
-            format!("(assert (?p :k/s {{?k ({word} ?t)}}) (?p :k/m* {{?k ?t}}))"),
-            format!("(assert (?p :k/s {{?k ?t}}) (?p :k/m* {{?k ({word} ?t)}}))"),
+            format!("(rule (deduce (?p :k/s {{?k ({word} ?t)}})) (?p :k/m* {{?k ?t}}))"),
+            format!("(rule (deduce (?p :k/s {{?k ?t}})) (?p :k/m* {{?k ({word} ?t)}}))"),
         ] {
             let (error, _) = refusal(&format!("{COPIED}\n{refused}"))?;
             assert!(error.is_some(), "{refused} is taken now: name it");

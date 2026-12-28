@@ -17,11 +17,11 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-(claim :e/at :the xyz.e/at :as integer)
-(claim :p/lo :the xyz.p/lo :as integer)
-(claim :app/best :the xyz.best :as {text integer})
-(claim :app/top :the xyz.app/top :as integer)
-(claim :rule/quarantined :the dialog.rule/quarantined :as entity)
+(concept :e/at :the xyz.e/at :as integer)
+(concept :p/lo :the xyz.p/lo :as integer)
+(concept :app/best :the xyz.best :as {text integer})
+(concept :app/top :the xyz.app/top :as integer)
+(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
 "#;
 
 /// Not in their order, so that the newest is neither the greatest nor the
@@ -35,7 +35,7 @@ const FACTS: [&str; 5] = [
 ];
 
 /// A rule of another entry of the collection.
-const BESIDE: &str = r#"(assert (?p :app/best* {"v" ?t}) (?p :p/lo ?t))"#;
+const BESIDE: &str = r#"(rule (deduce (?p :app/best* {"v" ?t})) (?p :p/lo ?t))"#;
 
 /// How the rules reach the replica.
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +105,7 @@ const ASIDE: &str = "(select (?r :rule/quarantined* ?c))";
 async fn it_picks_beside_a_rule_of_another_entry() -> Result<()> {
     for (pick, value) in [("max", 5), ("min", 1)] {
         let picks = format!(
-            r#"(assert (?p :app/top ({pick} ?t)) (?p :e/at* ?t) (?p :app/best* {{"w" ?u}}))"#
+            r#"(rule (deduce (?p :app/top ({pick} ?t))) (?p :e/at* ?t) (?p :app/best* {{"w" ?u}}))"#
         );
         for rules in [[picks.as_str(), BESIDE], [BESIDE, picks.as_str()]] {
             for arrival in ARRIVALS {
@@ -129,10 +129,13 @@ async fn it_picks_beside_a_rule_of_another_entry() -> Result<()> {
 /// answer.
 #[dialog_common::test]
 async fn it_sets_aside_a_pick_on_a_loop() -> Result<()> {
-    let itself = vec!["(assert (?p :app/top (max ?t)) (?p :app/top ?t))", BESIDE];
+    let itself = vec![
+        "(rule (deduce (?p :app/top (max ?t))) (?p :app/top ?t))",
+        BESIDE,
+    ];
     let through = vec![
-        r#"(assert (?p :app/top (max ?t)) (?p :app/best* {"q" ?t}))"#,
-        r#"(assert (?p :app/best* {"q" ?t}) (?p :app/top ?t))"#,
+        r#"(rule (deduce (?p :app/top (max ?t))) (?p :app/best* {"q" ?t}))"#,
+        r#"(rule (deduce (?p :app/best* {"q" ?t})) (?p :app/top ?t))"#,
         BESIDE,
     ];
     for rules in [itself, through] {

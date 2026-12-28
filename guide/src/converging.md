@@ -33,7 +33,7 @@ The effect turned a request that depends on when it runs, *flip*, into a fact th
 The list gets a quantity, and the first idea is a relation like the name:
 
 ```clj
-(claim :grocery/quantity :the demo.grocery/quantity :as natural)
+(concept :grocery/quantity :the demo.grocery/quantity :as natural)
 ```
 
 Bob wants two loaves, because his parents are coming. Alice wants three, because hers are. Each writes a quantity, they sync, and the election picks one of the two numbers. Both devices agree on it, and one family is a loaf short without anyone having been told.
@@ -43,7 +43,7 @@ For a name, the last word was fine. For an amount it is wrong, and no better ele
 So both are kept. Each ask is written with a star, which adds a value beside the others, and what to make of them is said where they are read. The star would do that for `:grocery/quantity` too. Bob gives the asks a relation of their own, so that nobody reads or writes one plainly by habit:
 
 ```clj
-(claim :grocery/want :the demo.grocery/want :as natural)
+(concept :grocery/want :the demo.grocery/want :as natural)
 
 (assert (item:3 :grocery/want* 2))   ; on Bob's phone
 (assert (item:3 :grocery/want* 3))   ; on Alice's laptop
@@ -73,10 +73,10 @@ A read can pick from them by rank. `(max ?n)` in the place of the value takes th
 Bob gives the answer a name, so the rest of the list does not have to know how it is come by:
 
 ```clj
-(claim :grocery/amount :the demo.grocery/amount :as natural)
+(concept :grocery/amount :the demo.grocery/amount :as natural)
 
 ; How many to buy: the most anyone asked for.
-(assert (?item :grocery/amount ?most)
+(rule (deduce (?item :grocery/amount ?most))
   (?item :grocery/want* (max ?most)))
 ```
 
@@ -115,9 +115,9 @@ Three loaves, on both devices. Nobody's ask was dropped to get there, and the an
 Bob wants a new item to have a shelf from the start:
 
 ```clj
-(claim :grocery/shelf :the demo.grocery/shelf :as text)
+(concept :grocery/shelf :the demo.grocery/shelf :as text)
 
-(effect (?item :grocery/name _)
+(rule (?item :grocery/name _)
   (unless (?item :grocery/shelf _))
   (assert (?item :grocery/shelf "unsorted")))
 ```
@@ -129,9 +129,9 @@ It stays because of the `unless`. The butter's shelf arrives with its name, so o
 Counting is the case to keep away from effects. An effect that reads a number, adds one and writes it back does so on each device, and one item is counted twice. A rule reads what is there and stores nothing, so it counts each item once wherever it runs:
 
 ```clj
-(claim :shop/size :the demo.shop/size :as natural)
+(concept :shop/size :the demo.shop/size :as natural)
 
-(assert (?shop :shop/size (count ?item))
+(rule (deduce (?shop :shop/size (count ?item)))
   (?item :grocery/shop ?shop))
 ```
 

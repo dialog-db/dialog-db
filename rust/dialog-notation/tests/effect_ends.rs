@@ -29,29 +29,29 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
 
-const CLAIMS: &str = r#"(claim :g/title :the app.g/title :as text)
-(claim :g/aisle :the app.g/aisle :as text)
-(claim :g/shelf :the app.g/shelf :as text)
-(claim :g/inbox :the app.g/inbox :as text)
-(claim :g/queue :the app.g/queue :as text)
-(claim :g/count :the app.g/count :as integer)
-(claim :g/bought :the app.g/bought :as boolean)
-(claim :g/ready :the app.g/ready :as text)
-(claim :g/note :the app.g/note :as text)
-(claim :g/other :the app.g/other :as text)
-(claim :g/add :the app.g/add :as {:item entity :title text})
-(claim :g/ask :the app.g/ask :as {:item entity :title text})
-(claim :g/asked :the app.g/asked :as text)
-(claim :g/me :the app.g/me :as text)
-(claim :g/owner :the app.g/owner :as text)
-(claim :rule/aside :the dialog.rule/set-aside :as text)"#;
+const CLAIMS: &str = r#"(concept :g/title :the app.g/title :as text)
+(concept :g/aisle :the app.g/aisle :as text)
+(concept :g/shelf :the app.g/shelf :as text)
+(concept :g/inbox :the app.g/inbox :as text)
+(concept :g/queue :the app.g/queue :as text)
+(concept :g/count :the app.g/count :as integer)
+(concept :g/bought :the app.g/bought :as boolean)
+(concept :g/ready :the app.g/ready :as text)
+(concept :g/note :the app.g/note :as text)
+(concept :g/other :the app.g/other :as text)
+(concept :g/add :the app.g/add :as {:item entity :title text})
+(concept :g/ask :the app.g/ask :as {:item entity :title text})
+(concept :g/asked :the app.g/asked :as text)
+(concept :g/me :the app.g/me :as text)
+(concept :g/owner :the app.g/owner :as text)
+(concept :rule/aside :the dialog.rule/set-aside :as text)"#;
 
 /// Files an item that has no aisle.
-const FILES: &str = r#"(effect (?i :g/title _) (unless (?i :g/aisle _))
+const FILES: &str = r#"(rule (?i :g/title _) (unless (?i :g/aisle _))
     (assert (?i :g/aisle "unsorted")))"#;
 
 /// The same, with nothing that says when it is done.
-const ALWAYS: &str = r#"(effect (?i :g/title _) (assert (?i :g/aisle "unsorted")))"#;
+const ALWAYS: &str = r#"(rule (?i :g/title _) (assert (?i :g/aisle "unsorted")))"#;
 
 async fn replica<S: PeerSpace + 'static>(
     operator: &Peer<S, Session>,
@@ -137,7 +137,7 @@ where
         assert_eq!(desk.branch.revision(), revision, "{held}");
     }
 
-    let beside = r#"(effect (?i :g/title ?t) (unless (?i :g/note _)) (assert (?i :g/note ?t)))"#;
+    let beside = r#"(rule (?i :g/title ?t) (unless (?i :g/note _)) (assert (?i :g/note ?t)))"#;
     let mut desk = replica(&operator, &repository, &format!("{ALWAYS}\n{beside}")).await?;
     desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
     assert_eq!(
@@ -176,8 +176,8 @@ async fn stops_nothing_beside_what_has_no_end<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(effect (?m :g/inbox ?text) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))
-        (assert (?m :g/inbox ?text) (?m :g/note ?text))"#;
+    let rules = r#"(rule (?m :g/inbox ?text) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))
+        (rule (deduce (?m :g/inbox ?text)) (?m :g/note ?text))"#;
     let queued = "(select (?m :g/queue ?text))";
     let mut desk = replica(&operator, &repository, rules).await?;
     desk.submit(r#"(assert (m:b :g/note "b")) (assert (m:a :g/inbox "a"))"#)
@@ -213,8 +213,8 @@ async fn holds_by_another_entity<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let copies = "(effect (_ :g/inbox ?text) (assert (x:1 :g/note ?text)))";
-    let takes = "(effect (?m :g/inbox ?text) (?m :g/title _) (retract (?m :g/inbox ?text)))";
+    let copies = "(rule (_ :g/inbox ?text) (assert (x:1 :g/note ?text)))";
+    let takes = "(rule (?m :g/inbox ?text) (?m :g/title _) (retract (?m :g/inbox ?text)))";
     let mut desk = replica(&operator, &repository, takes).await?;
     desk.submit(r#"(assert (m:b :g/inbox "hi"))"#).await?;
     let installed = desk
@@ -245,12 +245,13 @@ async fn takes_every_way_to_end<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let moves = r#"(effect (?m :g/inbox ?text) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
-    let steps = r#"(effect (?m :g/inbox ?text) (assert (?m :g/note ?text)))
-        (effect (?m :g/note ?text) (assert (?m :g/queue ?text)) (retract (?m :g/note ?text)) (retract (?m :g/inbox ?text)))"#;
+    let moves =
+        r#"(rule (?m :g/inbox ?text) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
+    let steps = r#"(rule (?m :g/inbox ?text) (assert (?m :g/note ?text)))
+        (rule (?m :g/note ?text) (assert (?m :g/queue ?text)) (retract (?m :g/note ?text)) (retract (?m :g/inbox ?text)))"#;
     let guards =
-        r#"(effect (?m :g/inbox ?text) (unless (?m :g/queue ?text)) (assert (?m :g/queue ?text)))"#;
-    let twice = r#"(effect (?m :g/inbox* ?text) (unless (?m :g/queue _)) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
+        r#"(rule (?m :g/inbox ?text) (unless (?m :g/queue ?text)) (assert (?m :g/queue ?text)))"#;
+    let twice = r#"(rule (?m :g/inbox* ?text) (unless (?m :g/queue _)) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
     for (rules, left) in [(moves, 0), (steps, 0), (guards, 1), (twice, 0)] {
         let mut desk = replica(&operator, &repository, rules).await?;
         for text in ["a", "b"] {
@@ -274,7 +275,7 @@ where
 
     // A move without the retraction: the example of the message queue.
     let mut desk = replica(&operator, &repository, r#"(assert (m:a :g/inbox "a"))"#).await?;
-    let copies = "(effect (?m :g/inbox ?text) (assert (?m :g/queue ?text)))";
+    let copies = "(rule (?m :g/inbox ?text) (assert (?m :g/queue ?text)))";
     assert!(is_held(desk.submit(copies).await));
     Ok(())
 }
@@ -288,8 +289,8 @@ async fn lets_a_command_pass<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(effect (_ :g/add! {:item ?i :title ?t}) (assert (?i :g/title ?t)))
-        (effect (_ :g/add! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))"#;
+    let rules = r#"(rule (_ :g/add! {:item ?i :title ?t}) (assert (?i :g/title ?t)))
+        (rule (_ :g/add! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))"#;
     let mut desk = replica(&operator, &repository, rules).await?;
     desk.submit("(assert (i:milk :g/count 0))").await?;
     for count in 1..=2 {
@@ -324,7 +325,7 @@ where
     desk.submit(r#"(retract (i:milk :g/aisle "3"))"#).await?;
     assert_eq!(rows(&mut desk, AISLE).await?, unsorted);
 
-    let back = r#"(effect (?i :g/shelf ?a) (unless (?i :g/aisle ?a)) (assert (?i :g/aisle ?a)))"#;
+    let back = r#"(rule (?i :g/shelf ?a) (unless (?i :g/aisle ?a)) (assert (?i :g/aisle ?a)))"#;
     let mut desk = replica(&operator, &repository, back).await?;
     desk.submit(r#"(assert (i:milk :g/shelf "7"))"#).await?;
     for write in [
@@ -339,8 +340,8 @@ where
     assert!(aside(&mut desk).await?.is_empty());
 
     // A guard over what a rule concludes, and one said of another entity.
-    let derived = r#"(assert (?i :g/ready ?t) (?i :g/note ?t))
-        (effect (?i :g/title _) (unless (?i :g/ready _)) (assert (?i :g/note "new")))"#;
+    let derived = r#"(rule (deduce (?i :g/ready ?t)) (?i :g/note ?t))
+        (rule (?i :g/title _) (unless (?i :g/ready _)) (assert (?i :g/note "new")))"#;
     let mut desk = replica(&operator, &repository, derived).await?;
     desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
     desk.submit(r#"(assert (i:milk :g/note "old"))"#).await?;
@@ -354,7 +355,7 @@ where
         ["(i:milk :g/ready \"new\")"]
     );
 
-    let elsewhere = r#"(effect (?i :g/title ?t) (unless (_ :g/inbox ?t)) (unless (?i :g/bought true)) (assert (?i :g/bought true)))"#;
+    let elsewhere = r#"(rule (?i :g/title ?t) (unless (_ :g/inbox ?t)) (unless (?i :g/bought true)) (assert (?i :g/bought true)))"#;
     let mut desk = replica(&operator, &repository, elsewhere).await?;
     desk.submit(r#"(assert (m:1 :g/inbox "Milk")) (assert (i:milk :g/title "Milk"))"#)
         .await?;
@@ -382,7 +383,7 @@ async fn fires_on_an_optional_read<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(effect (?i :g/title ?t) (?i :g/shelf (option ?s)) ({:source ?s :fallback "none"} coalesce ?a)
+    let rules = r#"(rule (?i :g/title ?t) (?i :g/shelf (option ?s)) ({:source ?s :fallback "none"} coalesce ?a)
         (unless (?i :g/note ?a)) (assert (?i :g/note ?a)))"#;
     let mut desk = replica(&operator, &repository, rules).await?;
     let steps = [
@@ -408,9 +409,9 @@ async fn ends_what_a_rule_holds<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rule = "(assert (?i :g/ready ?t) (?i :g/title ?t) (?i :g/shelf _))";
-    let ends = "(effect (?i :g/ready ?t) (assert (?i :g/note ?t)) (retract (?i :g/title ?t)))";
-    let holds = "(effect (?i :g/ready ?t) (assert (?i :g/note ?t)))";
+    let rule = "(rule (deduce (?i :g/ready ?t)) (?i :g/title ?t) (?i :g/shelf _))";
+    let ends = "(rule (?i :g/ready ?t) (assert (?i :g/note ?t)) (retract (?i :g/title ?t)))";
+    let holds = "(rule (?i :g/ready ?t) (assert (?i :g/note ?t)))";
     let facts = r#"(assert (i:milk :g/title "Milk")) (assert (i:milk :g/shelf "3"))"#;
     let mut desk = replica(&operator, &repository, &format!("{rule} {ends}")).await?;
     desk.submit(facts).await?;
@@ -442,7 +443,7 @@ where
     Peer<S, Session>: Writer,
 {
     const AISLE: &str = "(select (i:milk :g/aisle* ?a))";
-    let both = r#"(effect (?i :g/title _) (?i :g/shelf _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
+    let both = r#"(rule (?i :g/title _) (?i :g/shelf _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let [mut theirs, mut ours] = two(&operator, &repository, both).await?;
     theirs
         .submit(r#"(assert (i:milk :g/title "Milk"))"#)
@@ -487,9 +488,9 @@ where
     Peer<S, Session>: Writer,
 {
     // The command is heard by an effect that counts what it hears.
-    let hears = "(effect (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))";
+    let hears = "(rule (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))";
     let asks =
-        "(effect (?i :g/title ?t) (unless (?i :g/note _)) (unless (?i :g/asked ?t :in :session))
+        "(rule (?i :g/title ?t) (unless (?i :g/note _)) (unless (?i :g/asked ?t :in :session))
         (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
     let [mut theirs, mut ours] = two(&operator, &repository, &format!("{hears} {asks}")).await?;
     let count = "(select (i:milk :g/count ?n))";
@@ -552,7 +553,7 @@ async fn agrees_on_what_a_device_says<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let owns = "(effect (?i :g/title _) (x:here :g/me ?me :in :session) (unless (?i :g/owner _))
+    let owns = "(rule (?i :g/title _) (x:here :g/me ?me :in :session) (unless (?i :g/owner _))
         (assert (?i :g/owner ?me)))";
     let owner = "(select (i:milk :g/owner* ?me))";
     for apart in [true, false] {
@@ -598,8 +599,8 @@ where
     Peer<S, Session>: Writer,
 {
     let rules =
-        "(effect (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))
-        (effect (?i :g/title ?t) (unless (?i :g/asked ?t :in :session))
+        "(rule (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))
+        (rule (?i :g/title ?t) (unless (?i :g/asked ?t :in :session))
         (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
     let name = dialog_peer::helpers::unique_name("branch");
     let open = || repository.branch(name.clone()).open().perform(&operator);
