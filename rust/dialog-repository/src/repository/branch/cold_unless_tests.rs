@@ -183,7 +183,7 @@ async fn most(
 #[dialog_common::test]
 async fn it_asks_an_unless_of_what_it_holds() -> Result<()> {
     for budget in [FetchBudget::ZERO, FetchBudget::default()] {
-        for count in [15, 16, 40, 100] {
+        for count in [15, 16, 40, 200] {
             let case = (count, Seen::Beside, Held::Kinds);
             assert_eq!(
                 most(case, true, budget).await?,
@@ -195,10 +195,9 @@ async fn it_asks_an_unless_of_what_it_holds() -> Result<()> {
     Ok(())
 }
 
-/// Where a document's leaf does not say whether it was seen, only some of the
-/// leaves are held, or the rows are too many to ask that of each, the relation
-/// is read once for all the rows. The
-/// trips are of the whole read, and the same as without looking first.
+/// Where a document's leaf does not say whether it was seen, or only some of
+/// the leaves are held, the relation is read once for all the rows. The trips
+/// are of the whole read, and the same as without looking first.
 #[dialog_common::test]
 async fn it_reads_the_relation_of_an_unless_once_where_a_row_is_not_held() -> Result<()> {
     for (count, seen, held, on_demand, ahead) in [
@@ -207,7 +206,6 @@ async fn it_reads_the_relation_of_an_unless_once_where_a_row_is_not_held() -> Re
         (40, Seen::Layer, Held::Kinds, 5, 4),
         (40, Seen::Layer, Held::Half, 2, 2),
         (40, Seen::Beside, Held::Half, 2, 2),
-        (200, Seen::Beside, Held::Kinds, 6, 5),
     ] {
         for (budget, allowed) in [
             (FetchBudget::ZERO, on_demand),
@@ -219,6 +217,87 @@ async fn it_reads_the_relation_of_an_unless_once_where_a_row_is_not_held() -> Re
                 taken <= allowed,
                 "{case:?} {budget:?}: {taken} trips, {blocks} blocks"
             );
+        }
+    }
+    Ok(())
+}
+
+/// What was said of whether the document in place `at` was seen, the older
+/// first, and whether it is kept: the newer value is the one that counts, of
+/// whatever type it is.
+fn said(at: usize) -> (Option<Value>, Option<Value>, bool) {
+    let kind = || Some(Value::String("kind".into()));
+    match at % 5 {
+        0 => (kind(), None, false),
+        1 => (None, None, true),
+        2 => (kind(), Some(Value::UnsignedInt(1)), true),
+        3 => (Some(Value::UnsignedInt(1)), kind(), false),
+        _ => (Some(Value::String("other".into())), None, true),
+    }
+}
+
+/// An `unless` looks its rows up or reads its relation once, by how many they
+/// are and by what the replica holds. It keeps the same rows either way,
+/// under the number from which the relation is read once and from it on.
+#[dialog_common::test]
+async fn it_keeps_the_same_rows_however_an_unless_is_read() -> Result<()> {
+    let one = |the: &str, this: Json, value: Json| -> Result<Proposition> {
+        Ok(serde_json::from_value(json!({
+            "assert": { "with": { "value": { "the": the, "cardinality": "one" } } },
+            "where": { "this": this, "value": value }
+        }))?)
+    };
+    for count in [15, 16, 200] {
+        for relation_held in [false, true] {
+            let (env, branch) = replica_of(&Seed::new(1441), async |upstream, operator| {
+                let (mut older, mut newer) = (Vec::new(), Vec::new());
+                for at in 0..count {
+                    let of = document(at);
+                    let item = Value::Entity(of.parse()?);
+                    older.push(fact("list/item", "list:1", item)?);
+                    older.push(fact("doc/body", &of, Value::String(format!("{at:0>300}")))?);
+                    older.push(fact("doc/kind", &of, Value::String("kind".into()))?);
+                    let (first, then, _) = said(at);
+                    for (value, facts) in [(first, &mut older), (then, &mut newer)] {
+                        if let Some(value) = value {
+                            facts.push(fact("log/seen", &of, value)?);
+                        }
+                    }
+                }
+                for facts in [older, newer] {
+                    let facts = facts.into_iter().collect::<Changes>();
+                    let written = upstream.transaction().integrate(facts).commit();
+                    written.publish().perform(operator).await?;
+                }
+                Ok(())
+            })
+            .await?;
+            let stack = branch.stack().perform(&env).await?;
+            let source = stack.query();
+            if relation_held {
+                let seen = Premise::Assert(one("log/seen", var("this"), var("value"))?);
+                let seen = PremiseQuery::new(vec![seen], ["this"])?;
+                source.select(seen).perform(&env).try_vec().await?;
+            }
+            let query = PremiseQuery::new(
+                vec![
+                    Premise::Assert(read("list/item", "entity:", json!("list:1"), var("this"))?),
+                    Premise::Assert(one("doc/kind", var("this"), var("kind"))?),
+                    Premise::Unless(Negation(one("log/seen", var("this"), var("kind"))?)),
+                ],
+                ["this"],
+            )?;
+            let rows = source.select(query).perform(&env).try_vec().await?;
+            let mut kept: Vec<String> = Vec::new();
+            for row in &rows {
+                match row.get("this") {
+                    Some(Value::Entity(of)) => kept.push(of.to_string()),
+                    other => panic!("a row of no document: {other:?}"),
+                }
+            }
+            kept.sort();
+            let expected: Vec<String> = (0..count).filter(|at| said(*at).2).map(document).collect();
+            assert_eq!(kept, expected, "{count} rows, held: {relation_held}");
         }
     }
     Ok(())

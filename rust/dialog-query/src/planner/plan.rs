@@ -29,7 +29,7 @@ use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
 use dialog_capability::Provider;
-use dialog_corpus::{AtHand, Selector};
+use dialog_corpus::{AtHand, EachAtHand, Selector};
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -445,13 +445,6 @@ const BULK_NEGATION: usize = 16;
 /// beside the candidates and probing them is the cheaper join.
 const BULK_NEGATION_READ_FACTOR: usize = 16;
 
-/// Up to how many candidates a negation asks whether the replica holds what
-/// each of them needs, before it reads the relation once for all of them.
-/// The question costs about as much as the lookup it is about, and on a
-/// replica that never reads the relation it is asked every time: some 4 ms
-/// at this many candidates and 25 ms at 1,000, to spare a round trip once.
-const PROBED_AT_HAND: usize = 128;
-
 fn negate<'a, Env, M: Selection + 'a>(
     inner: Plan,
     selection: M,
@@ -480,8 +473,10 @@ where
         if candidates.is_empty() {
             return;
         }
+        // On the heap: a chain of rules nests this stream once a rule, and
+        // the state of the question would be on the stack of each.
         let bulk = if candidates.len() >= BULK_NEGATION
-            && !only_probes_at_hand(&inner, &candidates, env).await?
+            && !Box::pin(only_probes_at_hand(&inner, &candidates, env)).await?
         {
             negate_in_bulk(&inner, &candidates, env, &descent).await?
         } else {
@@ -538,8 +533,12 @@ where
 /// Whether asking `inner` for each of `candidates` fetches nothing while
 /// reading its relation once would. A replica that read a fact of an entity
 /// often holds the entity's others beside it, and none of the relation's own
-/// leaves. More than [`PROBED_AT_HAND`] candidates are not looked at, and nor
-/// is a relation some rule derives, since the rule reads others.
+/// leaves. A relation some rule derives is not looked at, since the rule
+/// reads others.
+///
+/// Where a replica never reads the relation this is asked every time, so one
+/// walk answers it for all the candidates: it costs what the leaves they lie
+/// in cost, however many the candidates are.
 async fn only_probes_at_hand<'a, Env>(
     inner: &Plan,
     candidates: &[Match],
@@ -548,9 +547,6 @@ async fn only_probes_at_hand<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    if candidates.len() > PROBED_AT_HAND {
-        return Ok(false);
-    }
     let Premise::Assert(proposition) = inner.as_premise() else {
         return Ok(false);
     };
@@ -577,6 +573,7 @@ where
     {
         return Ok(false);
     }
+    let mut entities = BTreeSet::new();
     for candidate in candidates {
         let of = match entity.as_constant() {
             Some(of) => Some(of),
@@ -585,11 +582,13 @@ where
         let Some(Value::Entity(of)) = of else {
             return Ok(false);
         };
-        if !Provider::<AtHand>::execute(env, relation.clone().of(of.clone())).await {
-            return Ok(false);
-        }
+        entities.insert(of);
     }
-    Ok(true)
+    let lookups = entities
+        .into_iter()
+        .map(|of| relation.clone().of(of.clone()))
+        .collect();
+    Ok(Provider::<EachAtHand>::execute(env, lookups).await)
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
