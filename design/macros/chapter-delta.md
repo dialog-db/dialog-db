@@ -14,7 +14,7 @@ here comes from a form of 0.5.
 
 | Chapter | It says | Now | His words |
 |---|---|---|---|
-| Expanding | A rule about syntax is `(deduce {:when #{(expand (assert ?head …)) (:fact ?head)} :assert #{(syntax (induce …))} :name :assert})` | An ordinary rule: it reads ``(?f :syntax/form `(assert ?head …))`` and concludes ``(?f :syntax/expansion* `(induce …))`` | "syntax rules should be regular rules not something made to look like them" (12-23) |
+| Expanding | A rule about syntax is `(deduce {:when #{(expand (rule (deduce ?head) …)) (:fact ?head)} :assert #{(syntax (induce …))} :name :assert})` | An ordinary rule: it reads ``(?f :syntax/form `(rule (deduce ?head) …))`` and concludes ``(?f :syntax/expansion* `(induce …))`` | "syntax rules should be regular rules not something made to look like them" (12-23) |
 | Expanding | Nothing on how it runs | The engine runs it as any rule; matching a pattern ahead of the engine is an optimisation only | "inversion should be implementation detail like JIT … we need to fill engine gaps" (12-23) |
 | Reading, Expanding | `:name :grocery/flip` after the head, and `:name`, `:description` as keys of the rule | `@name :grocery/flip`: a relation on the form, a fact on each definition the form gives | "Use at sign"; "On each definition" (12-24) |
 | Compiling | The name and description are dropped from the hash | Unchanged, and said of every `@key value` | "Outside identity" (12-24) |

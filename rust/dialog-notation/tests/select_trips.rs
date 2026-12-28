@@ -38,7 +38,7 @@ fn relation(at: usize, of: usize) -> usize {
 
 fn claims() -> String {
     (0..HELD).fold(String::new(), |mut claims, at| {
-        let _ = writeln!(claims, "(claim :k{at}/v :the app.k{at}/v :as text)");
+        let _ = writeln!(claims, "(concept :k{at}/v :the app.k{at}/v :as text)");
         claims
     })
 }
@@ -63,14 +63,14 @@ impl Kind {
                     Kind::Plain => writeln!(text, "(select (?t :k{at}/v* ?x))"),
                     Kind::View => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
                            (?line = [:li ... (distinct [:b ?x]) ... (distinct [:i ?x])]))
                          (select (?t :v{at}/line {{:html ?line}}))"
                     ),
                     Kind::Page => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (app:main :v{at}/line ?line)
                            (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
                            (?line = [:li ... (distinct [:b {{:id ?a}} ?x]) ... (distinct [:i {{:id ?b}} ?y])]))
@@ -79,7 +79,7 @@ impl Kind {
                     ),
                     Kind::Folding => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* (count ?n))
                            (?line = [:li ?n]))
                          (select (?t :v{at}/line {{:html ?line}}))"
@@ -373,7 +373,7 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
             let _ = write!(shown, " ... (distinct [:b {{:id ?t{at}}} ?x{at}])");
         }
         format!(
-            "(claim :page/line :the app.page/line :as {{:html any}})
+            "(concept :page/line :the app.page/line :as {{:html any}})
              (view/html (app:main :page/line ?line){premises} (?line = [:li{shown}]))
              (select (?t :page/line {{:html ?line}}))"
         )
@@ -468,13 +468,13 @@ const BESIDE: [&str; 8] = [
 #[tokio::test(start_paused = true)]
 async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Result<()> {
     let _alone = simulation::counting().await;
-    const HEAD: &str = "(claim :a/v :the app.a/v :as natural) \
-         (claim :b/v :the app.b/v :as natural) \
-         (claim :d/v :the app.d/v :as natural) \
-         (claim :s/v :the out.s/v :as any)";
+    const HEAD: &str = "(concept :a/v :the app.a/v :as natural) \
+         (concept :b/v :the app.b/v :as natural) \
+         (concept :d/v :the app.d/v :as natural) \
+         (concept :s/v :the out.s/v :as any)";
     let rules = format!(
-        "{HEAD} (assert (?p :d/v ?x) (?p :a/v ?x)) \
-         (assert (?p :s/v ?x) (?p :d/v ?x) (?p :b/v ?f) (?x <= ?f))"
+        "{HEAD} (rule (deduce (?p :d/v ?x)) (?p :a/v ?x)) \
+         (rule (deduce (?p :s/v ?x)) (?p :d/v ?x) (?p :b/v ?f) (?x <= ?f))"
     );
     let text = format!("{HEAD} (select (?p :s/v ?v))");
     for layers in [1, 3] {
@@ -511,13 +511,16 @@ async fn it_reads_no_more_of_a_derived_relation_than_a_few_cards_need() -> Resul
 async fn it_computes_beside_two_reads_in_the_trips_of_the_reads() -> Result<()> {
     let _alone = simulation::counting().await;
     const HEAD: &str =
-        "(claim :a/v :the app.a/v :as natural) (claim :b/v :the app.b/v :as natural)";
-    let claim = |at: usize| format!("(claim :s{at}/v :the out.s{at}/v :as any)");
+        "(concept :a/v :the app.a/v :as natural) (concept :b/v :the app.b/v :as natural)";
+    let claim = |at: usize| format!("(concept :s{at}/v :the out.s{at}/v :as any)");
     let rules = BESIDE
         .iter()
         .enumerate()
         .fold(HEAD.to_string(), |rules, (at, body)| {
-            format!("{rules} {} (assert (?p :s{at}/v ?x) {body})", claim(at))
+            format!(
+                "{rules} {} (rule (deduce (?p :s{at}/v ?x)) {body})",
+                claim(at)
+            )
         });
     let texts: Vec<String> = (0..BESIDE.len())
         .map(|at| format!("{HEAD} {} (select (?p :s{at}/v ?v))", claim(at)))
