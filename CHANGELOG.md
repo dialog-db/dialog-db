@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an effect fires when all it reads matches, whichever fact comes last
 
-[#0000](https://github.com/dialog-db/dialog-db/pull/0000), #2239.
+[#2245](https://github.com/dialog-db/dialog-db/pull/2245), #2239.
 
 An effect that reads several relations and no command fires on each of them.
 Whichever fact completes the match, the effect writes:
