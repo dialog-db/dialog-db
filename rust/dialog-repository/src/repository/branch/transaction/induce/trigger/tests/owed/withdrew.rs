@@ -21,13 +21,17 @@ enum Taken {
     ByPeerAndHere,
     /// This replica did, a peer installed it again and then retracted it.
     HereAndByPeer,
+    /// A peer did, and then this replica retracted the rule that answered in
+    /// its place, so what that derived came and went.
+    ByPeerAndGone,
 }
 
-const TAKEN: [Taken; 4] = [
+const TAKEN: [Taken; 5] = [
     Taken::Here,
     Taken::ByPeer,
     Taken::ByPeerAndHere,
     Taken::HereAndByPeer,
+    Taken::ByPeerAndGone,
 ];
 
 /// An effect that fires for each `x/v`, which rules derive.
@@ -63,6 +67,10 @@ fn change(rule: &DeductiveRule, installs: bool) -> Changes {
 /// effect ends as on a replica that reads the layer all along: it fires for
 /// that where a peer retracted the rule, and not where this replica did, and in
 /// both it fires for a fact written meanwhile.
+///
+/// It runs on what stands when its layer is back, not on what came and went:
+/// where the other rule was retracted too before that, it fires nothing, though
+/// a replica that read all along has fired while that rule answered.
 async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let closing = copied("x/v", "x/v", None)?;
     let rules = [
@@ -73,7 +81,7 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
     for in_layer in [false, true] {
         for taken in TAKEN {
             // The layer alone is moved by a peer in one step here.
-            if in_layer && matches!(taken, Taken::ByPeerAndHere | Taken::HereAndByPeer) {
+            if in_layer && !matches!(taken, Taken::Here | Taken::ByPeer) {
                 continue;
             }
             let repo = test_repo(&operator, &peer).await;
@@ -98,7 +106,6 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
             let without = mint_apart(&repo, &operator, "rules", change(&closing, false)).await?;
 
             let mut asked: HashSet<Blake3Hash> = HashSet::new();
-            let mut ends = Vec::new();
             for reads in [true, false] {
                 let case = format!("{taken:?}, rules in the layer: {in_layer}, reads: {reads}");
                 let name = format!("reads-{reads}");
@@ -152,9 +159,20 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
                     }
                     (Taken::HereAndByPeer, _) => {
                         stacked!(through, &failing, here.clone());
-                        arrive(&through, &failing, change(&closing, true)).await?;
+                        // The rule is the newest then, so the one set aside. The
+                        // other is installed after it, to be that again.
+                        for (rule, installs) in
+                            [(&closing, true), (&rules[2], false), (&rules[2], true)]
+                        {
+                            arrive(&through, &failing, change(rule, installs)).await?;
+                        }
                         stacked!(through, &failing, note("doc:12")?);
                         arrive(&through, &failing, here).await?;
+                    }
+                    (Taken::ByPeerAndGone, _) => {
+                        arrive(&through, &failing, here).await?;
+                        stacked!(through, &failing, note("doc:12")?);
+                        stacked!(through, &failing, change(&rules[2], false));
                     }
                 }
                 stacked!(through, &failing, note("doc:13")?);
@@ -170,17 +188,19 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
                 stacked!(branch, &operator, note("doc:11")?);
                 assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: once");
                 stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:2", "a")?);
-                assert_eq!(
-                    fired(&branch, &operator).await?,
-                    [row("doc:2", "a")],
-                    "{case}: a fact"
-                );
+                let gone = taken == Taken::ByPeerAndGone;
+                let fact = [row("doc:2", "a")];
+                let fact = &fact[usize::from(gone)..];
+                assert_eq!(fired(&branch, &operator).await?, fact, "{case}: a fact");
+                let fires = match taken {
+                    Taken::Here => false,
+                    Taken::ByPeerAndGone => reads,
+                    _ => true,
+                };
                 let expected = [row("doc:1", "a")];
-                let expected = &expected[usize::from(taken == Taken::Here)..];
+                let expected = &expected[usize::from(!fires)..];
                 assert_eq!(late, expected, "{case}");
-                ends.push(late);
             }
-            assert_eq!(ends[0], ends[1], "{taken:?}, in the layer: {in_layer}");
         }
     }
     Ok(())
