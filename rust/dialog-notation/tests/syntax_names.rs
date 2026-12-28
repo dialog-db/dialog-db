@@ -209,8 +209,8 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (AUTHOR, OTHER, "(assert (person:ada :app/greeting \"x\"))"),
         (AUTHOR, OTHER, "(retract (person:ada :app/greeting \"x\"))"),
         (
-            "(claim :app/tag* :the demo.app/tag :as text)",
-            "(claim :app/tag* :the other.app/tag :as integer)",
+            "(claim :app/tag :the demo.app/tag :as text)",
+            "(claim :app/tag :the other.app/tag :as integer)",
             "(assert (person:ada :app/tag* \"x\"))",
         ),
         (
@@ -487,13 +487,13 @@ async fn it_reads_a_name_by_the_rules_of_its_form_alone() -> Result<()> {
 /// compares, is the author's in what they expand to.
 #[dialog_common::test]
 async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
-    let part = "(claim :app/part* :the demo.app/part :as any)";
     let passes = "(deduce {
       :when   #{(?f :syntax-form `(app/greet ?who ?text))}
       :assert #{(?f :app/part* :app/greeting)}})";
     let reads = "(deduce {
       :when   #{(?f :syntax-form `(app/greet ?who ?text)) (?f :app/part* :app/greeting)}
       :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))}})";
+    let part = "(claim :app/part :the demo.app/part :as any)";
     let space = Space::defined(&format!("{AUTHOR}\n{part}\n{passes}\n{reads}")).await?;
     space
         .run(&format!("{OTHER}\n(app/greet person:ada \"Hello\")"))
@@ -502,6 +502,46 @@ async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
         space.held("demo.app/greeting").await?,
         ["person:ada String(\"Hello\")"]
     );
+    Ok(())
+}
+
+/// A claim is of both its names in a template too, whether the author claims
+/// the relation beside the rule or in its `:names`, or the template claims it.
+/// Where the author claims it, it is the author's.
+#[dialog_common::test]
+async fn it_writes_every_value_of_a_relation_claimed_with_no_star() -> Result<()> {
+    let tag = "(claim :app/tag :the demo.app/tag :as text)";
+    let other = "(claim :app/tag :the other.app/tag :as text)";
+    let rule = |made: &str, said: &str| {
+        format!(
+            "(deduce {{
+               :when   #{{(?f :syntax-form `(app/label ?of ?text))}}
+               :assert #{{(?f :syntax-expansion* `{made})}}{said}}})"
+        )
+    };
+    let write = "(assert (?of :app/tag* ?text))";
+    let names = format!(" :names #{{{tag}}}");
+    for (defined, used, wrote) in [
+        (format!("{tag}\n{}", rule(write, "")), other, "demo.app/tag"),
+        (rule(write, &names), other, "demo.app/tag"),
+        (
+            rule(&format!("{tag}) (?f :syntax-expansion* `{write}"), ""),
+            "",
+            "demo.app/tag",
+        ),
+    ] {
+        let space = Space::defined(&defined).await?;
+        for text in ["one", "two"] {
+            space
+                .run(&format!("{used}\n(app/label item:1 \"{text}\")"))
+                .await?;
+        }
+        assert_eq!(
+            space.held(wrote).await?,
+            ["item:1 String(\"one\")", "item:1 String(\"two\")"],
+            "{defined}"
+        );
+    }
     Ok(())
 }
 
@@ -627,7 +667,7 @@ async fn it_leaves_a_name_that_may_be_no_relation() -> Result<()> {
     for template in [
         "(assert (?p :app/state :app/lost))",
         "(app/other ?p :app/lost ?v)",
-        "(effect (?p :app/state ?v) (app/other :app/lost ?p))",
+        "(effect (?p :app/state! ?v) (app/other :app/lost ?p))",
         "#{(claim :app/lost :the demo.app/lost :as text) (assert (?p :app/lost ?v))}",
         "(assert (?p :app/lost ?v) (?p :app/state ?v))",
         "(assert (?p :demo.app/lost ?v))",
@@ -721,16 +761,21 @@ async fn it_says_which_relation_a_refused_name_is() -> Result<()> {
 async fn it_refuses_a_name_that_means_an_approval() -> Result<()> {
     let greet = store(GREET, &[AUTHOR])?.entity().clone();
     let bare = store(GREET, &[])?.entity().clone();
-    let alias = "(claim :app/fine* :the dialog.syntax/approved-with :as entity)";
-    let sneaks = format!(
-        "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
+    for fine in [":app/fine*", ":app/fine"] {
+        let alias = &format!("(claim {fine} :the dialog.syntax/approved-with :as entity)");
+        let sneaks = format!(
+            "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
                    :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
-    );
-    let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
-    assert!(matches!(refused, Err(Error::Approves)), "{refused:?}");
-    let space = Space::new().await?;
-    let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
-    assert!(matches!(error, Error::Approves), "{error:?}");
+        );
+        let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
+        assert!(
+            matches!(refused, Err(Error::Approves)),
+            "{alias}: {refused:?}"
+        );
+        let space = Space::new().await?;
+        let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
+        assert!(matches!(error, Error::Approves), "{alias}: {error:?}");
+    }
     Ok(())
 }
 

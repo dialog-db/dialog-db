@@ -20,9 +20,9 @@ use session::Notebook;
 /// What the claims of every row's document declare.
 const CLAIMS: &str = r#"
 (claim :app/title :the demo.app/title :as text)
-(claim :app/tag* :the demo.app/tag :as text)
+(claim :app/tag :the demo.app/tag :as text)
 (claim :app/source :the demo.app/source :as text)
-(claim :app/label* :the demo.app/label :as {:name text})
+(claim :app/label :the demo.app/label :as {:name text})
 (claim :app/score :the demo.app/score :as integer)
 (claim :app/local-card :the demo.app/local-card :as {:state [:draft :published] :title text})
 (claim :app/page :the demo.app/page :as {:html any})"#;
@@ -94,13 +94,13 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a spread of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
              draws a row as an element",
-            r#"(assert (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
+            r#"(assert (?p :app/page {:html [:ul ... (distinct ?t)]}) (?p :app/title _) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unelemented(_)))),
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
             r#"(claim :app/tags :the demo.app/tags :as {:all any})
-               (assert (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
+               (assert (?p :app/tags {:all [... (distinct ?t)]}) (?p :app/title _) (?p :app/tag* ?t))
                (assert (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
@@ -161,7 +161,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a view with a starred head: a view holds one page a subject",
-            r#"(claim :app/pages* :the demo.app/pages :as {:html any})
+            r#"(claim :app/pages :the demo.app/pages :as {:html any})
                (view/html (?p :app/pages* [:p ?t]) (?p :app/title ?t))"#,
             Then::Refused(
                 |error| matches!(error, Error::StarredView(relation) if relation.contains("app/pages*")),
@@ -262,17 +262,19 @@ fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()
              (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
         )
     };
-    let (refusal, _) = checked(&page("[:ul ... #{... #{[:li ?t]}}]"))?;
+    let (refusal, _) = checked(&page("[:ul ... #{... (distinct [:li ?t])}]"))?;
     assert!(
         matches!(refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
         "{refusal:?}"
     );
-    let (refusal, _) = checked(&page("[:ul ... #{[... #{[:li ?t]}]}]"))?;
+    let (refusal, _) = checked(&page("[:ul ... (distinct [... (distinct [:li ?t])])]"))?;
     assert!(
         matches!(refusal, Some(Error::Shape(ShapeError::Unread(_)))),
         "{refusal:?}"
     );
-    let (refusal, _) = checked(&page("[:ul ... #{[:li ?l ... #{[:b ?t]}]}]"))?;
+    let (refusal, _) = checked(&page(
+        "[:ul ... (distinct [:li ?l ... (distinct [:b ?t])])]",
+    ))?;
     assert!(refusal.is_none(), "{refusal:?}");
     Ok(())
 }
@@ -294,7 +296,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
 (claim :message/n :the app.message/n :as integer)
 (claim :message/k :the app.message/k :as text)
 (claim :message/any :the app.message/any :as any)
-(claim :message/at* :the app.message.at :as {text text})
+(claim :message/at :the app.message.at :as {text text})
 (claim :message/score :the app.message/score :as float)"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(TYPES).await?;

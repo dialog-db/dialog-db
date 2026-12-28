@@ -42,7 +42,7 @@ fn chain() -> String {
             _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
+            "(claim :chain/c{at} :the xyz.chain/c{at} :as {{:v any}})
              (assert (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
         ));
     }
@@ -105,7 +105,7 @@ async fn answers_however_deep<E: Writer>(
         operator,
         &format!(
             r#"(claim :chain/shown :the xyz.chain/shown :as {{:html any}})
-               (view/html (?x :chain/shown [:ul ... #{{[:li ?v]}}])
+               (view/html (?x :chain/shown [:ul ... (distinct [:li ?v])])
                  (?x :chain/base _)
                  (?x :chain/c{}* {{:v ?v}}))"#,
             DEPTH - 1

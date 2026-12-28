@@ -203,7 +203,7 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
 }
 
 const COLLECTIONS: &str = "
-    (claim :notebook/entry* :the xyz.example.notebook :as {position entity})
+    (claim :notebook/entry :the xyz.example.notebook :as {position entity})
     (claim :element/method :the xyz.tonk.element.method :as {text text})";
 
 /// A collection's entries are a keyed claim's: a notebook's blocks by
@@ -272,7 +272,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         .submit(
             r#"(claim :move/to :the xyz.move/to :as entity)
                (claim :move/at :the xyz.move/at :as text)
-               (claim :block/placed* :the xyz.block/placed :as {:at text})
+               (claim :block/placed :the xyz.block/placed :as {:at text})
                (assert (?x :block/placed* {:at ?p}) (?b :notebook/entry* {?p ?x}))
                (induce {:when   #{(?x :move/to ?b)
                                   (?x :move/at ?p)}
@@ -294,7 +294,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // stray when another of its notebook's entries sorts first.
     notebook
         .submit(
-            "(claim :block/stray* :the xyz.block/stray :as {:at text})
+            "(claim :block/stray :the xyz.block/stray :as {:at text})
              (assert (?x :block/stray* {:at ?p})
                (?b :notebook/entry* {?p ?x})
                (?b :notebook/entry* {?q ?y})
@@ -503,7 +503,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
                (induce {{:when   #{{(_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
                                     ({{:member ?x :after ?lo :before ?hi}} position ?at)}}
                         :assert #{{(?b :notebook/entry* {{?at ?x}})}}}})
-               (claim :block/between* :the xyz.block/between :as {{:at text}})
+               (claim :block/between :the xyz.block/between :as {{:at text}})
                (assert (?x :block/between* {{:at ?k}})
                  (?b :notebook/entry* {{?k ?x}})
                  (?b :notebook/entry* {{?lo block:a}})
@@ -988,7 +988,8 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     use dialog_notation::{
-        Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, phase::Claim,
+        Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, StoredClaim,
+        phase::Claim,
     };
     let text = include_str!("fixtures/todo.clj");
     let checked = dialog_notation::compiler::check(&dialog_notation::Analyzer::new()?, text);
@@ -1014,6 +1015,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         let claim = Claim::read(&dialog_notation::parse(&canonical)?[0])
             .map_err(|(_, why)| why)?;
         expected.push(Declaration::Claim(DeclaredClaim {
+            stored: Box::new(StoredClaim::of(&claim)?),
             claim,
             description: description.map(str::to_string),
             source: source(at),
@@ -1026,8 +1028,10 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         source(9).span.and_then(|span| span.text(text)),
         Some(written_form)
     );
+    let claim = Claim::read(&dialog_notation::parse(written_form)?[0]).map_err(|(_, why)| why)?;
     expected.push(Declaration::Claim(DeclaredClaim {
-        claim: Claim::read(&dialog_notation::parse(written_form)?[0]).map_err(|(_, why)| why)?,
+        stored: Box::new(StoredClaim::of(&claim)?),
+        claim,
         description: None,
         source: source(9),
         descriptor: serde_json::from_value(json!({"the": "xyz.todo/pending"}))?,
@@ -1194,8 +1198,8 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
 
     // A positional collection, read by its key.
     let keyed = concept(
-        "(claim :n/at* :the xyz.n.at :as {position entity})
-(claim :n/placed* :the demo.n/placed :as {:at text :block entity})
+        "(claim :n/at :the xyz.n.at :as {position entity})
+(claim :n/placed :the demo.n/placed :as {:at text :block entity})
 (assert (?n :n/placed* {:at ?k :block ?b}) (?n :n/at* {?k ?b}))",
     )?;
     assert_eq!(
@@ -1346,7 +1350,7 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
     tagged
         .submit(
             r#"(claim :item/title :the xyz.item/title :as text)
-               (claim :item/tag* :the xyz.item/tag :as text)
+               (claim :item/tag :the xyz.item/tag :as text)
                (claim :item/retag :the xyz.item/retag :as {:subject entity :from text :to text})
                (induce {:when    #{(_ :item/retag! {:subject ?t :from ?from :to ?to})
                                    (?t :item/title ?title :item/tag* ?from)}
@@ -1418,7 +1422,7 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
             r#"(claim :todo/title :the xyz.todo/title :as text)
                (claim :todo/state :the xyz.todo/state :as [:open :done])
                (claim :todo/list :the xyz.todo/list :as entity)
-               (claim :todo/tag* :the xyz.todo/tag :as text)
+               (claim :todo/tag :the xyz.todo/tag :as text)
                (claim :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :title text})
                (assert (?i :todo/item {:list ?l :title ?t :state ?s})
                  (?i :todo/title ?t)
@@ -1495,14 +1499,14 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
 /// read gives the least or the greatest of what is held. A concept with
 /// no elector chooses nothing: the read gives every claim. The elector
 /// written on a premise's value is
-/// `it_elects_by_the_elector_on_a_premise_over_a_listed_type`.
+/// `it_elects_by_the_elector_on_a_premise_as_the_head_does`.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing"]
+#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type are refused until a ranking by the listing is written (#1195)"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(claim :account/status* :the xyz.account/status
+            "(claim :account/status :the xyz.account/status
                :as [:suspended :active :registered :archived])
              (claim :account/least :the xyz.account/least :as {:status any})
              (assert (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
@@ -1543,27 +1547,23 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     Ok(())
 }
 
-/// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise, `(?a :account/status*
-/// (min ?s))`, is accepted, its member typed by the claim the premise
-/// reads, and elects alike: one row an account, the claim the head's
-/// elector chooses. Before, the member was typed `entity` and the
-/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
-/// over a listing waits for A2 and is pinned by the head's test; this
-/// one holds whichever they choose. A rule writing the elected value
-/// where text stands is still refused, `Error::Mistyped` (a guard: that
-/// write check typed the elected read before this fix too), and the
-/// concepts answer after it as they did before it.
+/// An elector on the value of a concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise reads,
+/// and elects as the head's does: one row an account. Before, a member typed by
+/// a claim narrower than `entity` was typed `entity` and the concept refused,
+/// `Error::Mistyped`. A rule writing the elected value where text stands is
+/// refused so, and the concepts answer after it as they did before it. Over a
+/// listing of cases both are refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
+async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(claim :account/status* :the xyz.account/status
-               :as [:suspended :active :registered :archived])
-             (claim :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
+            "(claim :account/status :the xyz.account/status
+               :as entity)
+             (claim :account/standing :the xyz.account/standing :as {:status entity})
              (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
-             (claim :account/topmost :the xyz.account/topmost :as {:status [:active :archived :registered :suspended]})
+             (claim :account/topmost :the xyz.account/topmost :as {:status entity})
              (assert (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
              (claim :account/least :the xyz.account/least :as {:status any})
              (assert (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
@@ -1622,8 +1622,8 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
 }
 
 /// An elector on a premise's value over a `keyword` claim, `(?a
-/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
-/// type does: the member is typed `keyword`, the claim's, where before it
+/// :badge/tag* (min ?k))`, is accepted and runs as one over an entity
+/// does: the member is typed `keyword`, the claim's, where before it
 /// was taken for `entity` and the concept refused, `Error::Mistyped`.
 /// Each account answers once, with the claim the head's elector chooses.
 #[dialog_common::test]
@@ -1631,7 +1631,7 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(claim :badge/tag* :the xyz.badge/tag :as keyword)
+            "(claim :badge/tag :the xyz.badge/tag :as keyword)
              (claim :badge/first :the xyz.badge/first :as {:tag keyword})
              (assert (?a :badge/first {:tag ?k}) (?a :badge/tag* (min ?k)))
              (claim :badge/least :the xyz.badge/least :as {:tag any})
@@ -1674,7 +1674,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(claim :pref/tag* :the xyz.pref/tag :as text)
+            "(claim :pref/tag :the xyz.pref/tag :as text)
              (claim :pref/note :the xyz.pref/note :as text)
              (claim :pref/first :the xyz.pref/first :as {:s (option text)})
              (assert (?a :pref/first {:s ?s})
@@ -2095,7 +2095,7 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
             _ => None,
         })
         .expect("the counting rule");
-    notebook.submit(&format!("(retract {rule})")).await?;
+    notebook.submit(&format!("(uninstall {rule})")).await?;
     let (_, said) = notebook
         .submit("(:counter/increment! {:counter counter:a})")
         .await?;
@@ -2184,7 +2184,7 @@ async fn it_reads_and_writes_a_backlink_through_a_concept() -> Result<()> {
     notebook
         .submit(
             r#"(claim :todo/list :the xyz.todo/list :as entity)
-               (claim :list/item* :the xyz.list/item :as {:todo entity})
+               (claim :list/item :the xyz.list/item :as {:todo entity})
                (assert (?l :list/item* {:todo ?t}) (?t :todo/list ?l))
                (assert (todo:1 :todo/list list:home))
                (assert (todo:2 :todo/list list:home))
@@ -2214,9 +2214,9 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :person/name* :the io.person/name :as text)
-               (claim :contact/email* :the io.contact/email :as text)
-               (claim :person/author* :the io.person/author :as {:email text :name text})
+            r#"(claim :person/name :the io.person/name :as text)
+               (claim :contact/email :the io.contact/email :as text)
+               (claim :person/author :the io.person/author :as {:email text :name text})
                (assert (?p :person/author* {:name ?n :email ?e})
                  (?p :person/name* ?n)
                  (?p :contact/email* ?e))
@@ -2275,7 +2275,7 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
                  (?i :item/name ?n :item/price ?p)
                  (?p < 10))
 
-               (claim :shop/pair* :the demo.shop/pair :as {:with entity :total natural})
+               (claim :shop/pair :the demo.shop/pair :as {:with entity :total natural})
                (assert (?a :shop/pair* {:with ?b :total ?t})
                  (?a :shop/offer {:price (natural ?p)})
                  (?b :shop/offer {:price (natural ?q)})
@@ -2472,7 +2472,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
     notebook
         .submit(&format!(
             "{MOVE}
-             (claim :todo/moving* :the xyz.todo/moving :as {{:from entity :to entity}})
+             (claim :todo/moving :the xyz.todo/moving :as {{:from entity :to entity}})
              (assert (?t :todo/moving* {{:to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
@@ -2505,12 +2505,12 @@ async fn it_derives_a_relation_from_itself() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :fam/parent* :the fam.parent/child :as entity)
+            "(claim :fam/parent :the fam.parent/child :as entity)
              (assert (person:ann :fam/parent* person:bea))
              (assert (person:bea :fam/parent* person:cal))
              (assert (person:cal :fam/parent* person:dee))
 
-             (claim :fam/ancestor* :the demo.fam/ancestor :as {:descendant entity})
+             (claim :fam/ancestor :the demo.fam/ancestor :as {:descendant entity})
              (assert (?a :fam/ancestor* {:descendant ?c})
                (?a :fam/parent* ?c))
              (assert (?a :fam/ancestor* {:descendant ?c})
@@ -2778,7 +2778,7 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     // branch derives from it.
     notebook
         .submit(
-            "(claim :note/by* :the xyz.note/by :as {:author any})
+            "(claim :note/by :the xyz.note/by :as {:author any})
                  (assert (?n :note/by* {:author ?who}) (?n :note/about {:author ?who}))",
         )
         .await?;
@@ -3444,7 +3444,7 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let rows = report(
         &mut notebook,
-        "(claim :tour/morning* :the demo.tour/morning :as {:total any :with entity})
+        "(claim :tour/morning :the demo.tour/morning :as {:total any :with entity})
          (assert (?a :tour/morning* {:with ?b :total ?t})
            (?a :todo/hours ?p)
            (?b :todo/hours ?q)
@@ -3765,25 +3765,12 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             "xyz..t/name",
         ),
         (
-            "(claim :t/title :the xyz.t/title :as text)
-             (view/html (?t :todo/Card [:b ?x]) (?t :t/title ?x))",
-            "invalid relation \"concept.todo/Card\": name must start with a lowercase letter",
-            "(?t :todo/Card [:b ?x])",
-        ),
-        (
-            "(claim :t/title :the xyz.t/title :as text)
-             (view/html (?t :Todo/card [:b ?x]) (?t :t/title ?x))",
-            "invalid relation \"concept.Todo/card\": domain must contain only lowercase letters, \
-             digits, hyphens, or dots",
-            "(?t :Todo/card [:b ?x])",
-        ),
-        (
             "(claim :n/x :the Xyz.n :as {text entity})",
             "Invalid attribute: Invalid symbol \"Xyz.n\": Symbol must start with a lowercase letter",
             "Xyz.n",
         ),
         (
-            "(claim :n/x* :the xyz..n :as {position entity})",
+            "(claim :n/x :the xyz..n :as {position entity})",
             "`xyz..n` has a domain with an empty part between its dots",
             "xyz..n",
         ),
@@ -3989,19 +3976,19 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
             "dialog.meta/description",
         ),
         (
-            "(claim :rule/invalid* :the dialog.rule/invalid :as text)
+            "(claim :rule/invalid :the dialog.rule/invalid :as text)
              (assert (?t :rule/invalid* ?n) (?t :t/n ?n))",
             "dialog.rule/invalid",
         ),
         // Into the session, where the engine admits the write, the
         // check refuses it all the same, of a deduction as of an induction.
         (
-            "(claim :rule/aside* :the dialog.rule/set-aside :as text)
+            "(claim :rule/aside :the dialog.rule/set-aside :as text)
              (assert (?t :rule/aside* ?n :in :session) (?t :t/n ?n))",
             "dialog.rule/set-aside",
         ),
         (
-            "(claim :rule/aside* :the dialog.rule/set-aside :as text)
+            "(claim :rule/aside :the dialog.rule/set-aside :as text)
              (induce {:when   #{(?t :t/n ?n)}
                       :assert #{(?t :rule/aside* ?n :in :session)}})",
             "dialog.rule/set-aside",
@@ -4301,8 +4288,8 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :c/v* :the xyz.c/v :as any)
-               (claim :d/v* :the xyz.d/v :as any)
+            r#"(claim :c/v :the xyz.c/v :as any)
+               (claim :d/v :the xyz.d/v :as any)
                (assert (c:1 :c/v* 3))
                (assert (c:1 :c/v* -5))
                (assert (c:1 :c/v* 2.5))
@@ -4343,7 +4330,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :c/name :the xyz.c/name :as text)
              (claim :out/m :the xyz.out/m :as integer)
              (assert (c:1 :c/v* 3))
@@ -4486,7 +4473,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :c/name :the xyz.c/name :as text)
              (claim :out/m :the xyz.out/m :as integer)
              (claim :out/any :the xyz.out/any :as any)
@@ -4585,11 +4572,12 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                 if why.contains("syntax-read") && why.contains("supplied formula"))
             },
         ),
+        // The cases of a listing have no order to pick by.
+        (
+            "(select (?t :out/level (max ?v)) (?t :c/kw ?v))",
+            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "[:low :high]"),
+        ),
         // Only a head of a word folds.
-        ("(select (?t :out/level (max ?v)) (?t :c/kw ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/level") && why.contains("a claim of [:low :high]"))
-        }),
         ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
             matches!(error, Error::Unsupported(why)
                 if why.contains(":out/kw") && why.contains("a claim of keyword"))
@@ -4799,7 +4787,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         let checked = driven::check(
             &dialog_notation::Analyzer::new()?,
             &format!(
-                "(claim :c/v* :the xyz.c/v :as integer)
+                "(claim :c/v :the xyz.c/v :as integer)
                  (claim :c/k :the xyz.c/k :as natural)
                  (claim :out/m :the xyz.out/m :as integer)
                  {document}"
@@ -4893,9 +4881,9 @@ async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
 /// concept concludes too, with nothing of the concept's in it.
 #[dialog_common::test]
 async fn it_folds_what_a_claimed_concept_concludes() -> Result<()> {
-    const DEFINED: &str = "(claim :c/v* :the xyz.c/v :as integer)
+    const DEFINED: &str = "(claim :c/v :the xyz.c/v :as integer)
          (claim :out/m :the xyz.out/m :as integer)
-         (claim :k/w* :the xyz.k/w :as integer)
+         (claim :k/w :the xyz.k/w :as integer)
          (claim :k/z :the xyz.k/z :as integer)
          (assert (?x :k/w* ?v) (?x :c/v* ?v))
          (assert (?x :k/z 7) (?x :c/v* _))
@@ -4928,7 +4916,7 @@ async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> 
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :out/m :the xyz.out/m :as integer)
              (assert (c:1 :c/v* 3))
              (assert (c:1 :c/v* 100 :in :session))
@@ -4965,7 +4953,7 @@ async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> 
 #[dialog_common::test]
 async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Result<()> {
     const BASE: &str = "(claim :c/k :the xyz.c/k :as natural)
-         (claim :c/v* :the xyz.c/v :as natural)
+         (claim :c/v :the xyz.c/v :as natural)
          (claim :out/m :the xyz.out/m :as natural)
          (claim :k/a :the xyz.k/a :as natural)
          (assert (c:1 :c/v* 1))
@@ -5057,7 +5045,7 @@ async fn it_folds_a_selects_head_past_a_peers_fact_of_its_fold() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :out/m :the xyz.out/m :as integer)
              (claim :c/name :the xyz.c/name :as text)
              (assert (c:1 :c/v* 3))
@@ -5116,7 +5104,7 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :out/m :the xyz.out/m :as integer)
              (assert (c:1 :c/v* 3))
              (assert (c:1 :c/v* -5))",
@@ -5300,9 +5288,8 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
 /// does not hold, does not stop the replica:
 /// it reads the branch again, the concept still answers the row it
 /// derives of another subject, and an unrelated read answers as before.
-/// The same fact of a subject the concept derives a row of hides that
-/// row: `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`,
-/// a finding not fixed here.
+/// The same fact of a subject the concept derives a row of hides no row
+/// either: `it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject`.
 #[dialog_common::test]
 async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -5340,14 +5327,12 @@ async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result
     Ok(())
 }
 
-/// Finding, not fixed here, pinned as it is (it was so before this check
-/// was added): a fact of a concept's relation a peer wrote for a subject
-/// the concept derives a row of, of a value its record does not hold,
-/// hides that row. Data never breaks a working system: the derived row
-/// should answer, and the peer's fact be set aside and reported. A
-/// read-side change, for the maintainer; a fix flips the assertion.
+/// A fact of a concept's relation a peer wrote for a subject the concept
+/// derives a row of, of a value that is no record of it, does not hide that
+/// row from a reader of the record: the read elects among the values of the
+/// record's shape (#1753). Nothing reports the peer's fact yet.
 #[dialog_common::test]
-async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<()> {
+async fn it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(HOME).await?;
     let statement = dialog_query::AttributeStatement {
@@ -5368,8 +5353,8 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
     assert_eq!(
         rows,
-        Vec::<String>::new(),
-        "the finding: the peer's fact hides the only row the concept derives"
+        vec![r#"(todo:1 :todo/home {:name "Tea"})"#],
+        "the peer's fact is no record, and hides none"
     );
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/name ?n))").await?,
@@ -5379,11 +5364,11 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     Ok(())
 }
 
-/// A fact a peer wrote of a concept's relation, hiding the row the
-/// concept derives of its subject
-/// (`it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`), is
-/// taken away by a primitive retract naming the attribute in full, which
-/// the check lets through, and the row answers again.
+/// A fact a peer wrote of a concept's relation, beside the row the concept
+/// derives of its subject
+/// (`it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject`), is the
+/// newest value to a reader of any, and is taken away by a primitive retract
+/// naming the attribute in full, which the check lets through.
 #[dialog_common::test]
 async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retract() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -5403,8 +5388,11 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let select = "(select (?t :todo/home {:name ?n}))";
-    assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
+    let select = "(select (?t :todo/home ?v))";
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![r#"(todo:1 :todo/home "written by a peer")"#]
+    );
     notebook
         .submit(
             r#"(induce {:retract #{(:memory claim-one {:the :xyz.todo/home :of todo:1 :is "written by a peer"})}})"#,
@@ -5563,7 +5551,7 @@ fn reversed_names(text: &str) -> std::collections::BTreeMap<String, String> {
 }
 
 /// The claims a head fold below reads, and its head.
-const HEAD_FOLD_CLAIMS: &str = "(claim :c/v* :the xyz.c/v :as integer)
+const HEAD_FOLD_CLAIMS: &str = "(claim :c/v :the xyz.c/v :as integer)
      (claim :c/name :the xyz.c/name :as text)
      (claim :c/tag :the xyz.c/tag :as text)
      (claim :out/m :the xyz.out/m :as integer)";
@@ -5890,9 +5878,9 @@ fn it_refuses_a_head_fold_of_hundreds_of_alike_premises_promptly() -> Result<()>
 /// values read as several kinds is not yet alike in every order (#1202).
 #[dialog_common::test]
 fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Result<()> {
-    const CLAIMS: &str = "(claim :c/v* :the xyz.c/v :as integer)
-         (claim :c/t* :the xyz.c/t :as text)
-         (claim :c/b* :the xyz.c/b :as boolean)
+    const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as integer)
+         (claim :c/t :the xyz.c/t :as text)
+         (claim :c/b :the xyz.c/b :as boolean)
          (claim :out/m :the xyz.out/m :as integer)";
     let cases: [(&[&str], &str); 1] = [(
         &["(?c :c/v* ?k)", "(?c :c/t* ?n)", "(?c :c/b* ?n)"],
@@ -5925,8 +5913,8 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
 /// is held by the other, as an integer among floats, is what both read.
 #[dialog_common::test]
 fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -> Result<()> {
-    const CLAIMS: &str = "(claim :c/v* :the xyz.c/v :as integer)
-         (claim :d/f* :the xyz.d/f :as float)
+    const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as integer)
+         (claim :d/f :the xyz.d/f :as float)
          (claim :o/t :the xyz.o/t :as text)";
     for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
         let rule = format!("(assert (?c :o/t ?n) {})", order.join(" "));

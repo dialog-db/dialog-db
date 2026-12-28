@@ -2,7 +2,7 @@
 
 Bob has a list that draws itself on his phone. A grocery list for one person is a note. The reason to build it this way is the second person: Alice wants to add the things she is out of, from her laptop, and see what Bob has already picked up.
 
-The last three chapters ran on one phone, and no part of the app ran anywhere else. That stays so. Alice's laptop gets its own copy of what Bob built and the two copies are brought into agreement through a remote peer that stores blocks and runs nothing. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
+The app so far ran on one phone, and no part of the app ran anywhere else. That stays so. Alice's laptop gets its own copy of what Bob built and the two copies are brought into agreement through a remote peer that stores blocks and runs nothing. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
 
 ## Who is who
 
@@ -64,10 +64,12 @@ A pull brings the repository's facts. The groceries are facts, so they arrive. S
 | | On Alice's laptop after the pull |
 |---|---|
 | The items and the shops | there: they are stored facts |
+| The claims, which give the relations their short names | there: a claim is stored under each name it gives |
 | The rule that derives a line of the list | there: a rule is stored as facts, in the same tree |
 | The effects that receive toggle, add, rename and clear | there, for the same reason |
+| The views that draw a row, a shop's list and the page | there: a view is stored as rules too |
 
-Her laptop was never given the rule or the effects as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
+Her laptop was never given the claims, the rule, the effects or the views as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
 
 ```clj
 (select (?item :grocery/item ?line))
@@ -88,8 +90,13 @@ The command was invoked on her laptop, and the effect that received it is the on
 
 Bob did not ship Alice a program and then some data for it to open. What the list *does* came with what the list *holds*. When Bob adds a rule tomorrow, Alice's next pull brings it, and her list answers as his does.
 
-<!-- #1558: claims are text an app loads until they are stored and synced. -->
-A view that is one row is a rule, and arrives like one. What her laptop reads as text are the claims, which give the relations the short names a question is asked in, and the views that spread rows, which are compiled where they are drawn. Those come with the app that Alice opened to see the list.
+The page came the same way. A view is stored as rules, so the page on her laptop asks for the one question of [The View](./view.md#drawing-it) and draws the answer, and it holds the markup that arrived to the same checks as markup written there. It takes one thing more of Bob. A view needs no claim in the text that defines it, but a short name means something on another device only through a stored claim. So before he pushes, he claims the relations of his three views, and the claims travel with the rest:
+
+```clj
+(claim :grocery/row :the demo.grocery/row :as {:html any})
+(claim :shop/list :the demo.shop/list :as {:html any})
+(claim :grocery/page :the demo.grocery/page :as {:html any})
+```
 
 ## Two people, one list
 

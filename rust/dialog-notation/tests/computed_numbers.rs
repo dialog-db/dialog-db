@@ -21,8 +21,8 @@ const FACTS: &str = r#"
 (claim :c/n :the fm.c/n :as natural) (claim :c/i :the fm.c/i :as integer)
 (claim :c/j :the fm.c/j :as integer8) (claim :c/f :the fm.c/f :as float)
 (claim :c/a :the fm.c/a :as any) (claim :c/z :the fm.c/z :as any)
-(claim :c/l :the fm.c/l :as text) (claim :c/x :the fm.c/x :as text) (claim :c/s* :the fm.c/s :as text)
-(claim :c/u :the fm.c/u :as entity) (claim :c/m* :the fm.c/m :as natural)
+(claim :c/l :the fm.c/l :as text) (claim :c/x :the fm.c/x :as text) (claim :c/s :the fm.c/s :as text)
+(claim :c/u :the fm.c/u :as entity) (claim :c/m :the fm.c/m :as natural)
 (claim :c/k :the fm.c/k :as natural) (assert (c:1 :c/k 6)) (assert (c:2 :c/k 2))
 (assert (c:1 :c/m* 6)) (assert (c:1 :c/m* 2)) (assert (c:2 :c/m* 2))
 (assert (c:1 :c/n 6 :c/i 6 :c/j 6 :c/f 6.0 :c/a 6 :c/z 6.0 :c/l "one" :c/x "abcdef" :c/u c:1))
@@ -366,8 +366,8 @@ async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()
     assert_eq!(rows, ["(c:1 :o/float 6.0)"]);
     notebook
         .submit(
-            "(claim :aside/cycle* :the dialog.rule/quarantined :as any)
-             (claim :aside/why* :the dialog.rule/invalid :as any)",
+            "(claim :aside/cycle :the dialog.rule/quarantined :as any)
+             (claim :aside/why :the dialog.rule/invalid :as any)",
         )
         .await?;
     let (aside, _) = notebook

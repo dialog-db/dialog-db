@@ -6,6 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
+use dialog_notation::{Analyzer, Error, apply, check_on};
 
 #[path = "support/session.rs"]
 mod session;
@@ -96,6 +97,94 @@ async fn it_brings_the_facts_the_rules_and_the_effects() -> Result<()> {
     assert_eq!(run(&mut alice, LINES).await?, [BREAD, FLOUR]);
     run(&mut alice, "(:grocery/toggle! {:item item:3})").await?;
     assert_eq!(run(&mut alice, LINES).await?, [BOUGHT, FLOUR]);
+    Ok(())
+}
+
+/// The claims arrive too: a replica that was given no text at all asks for
+/// the lines, and invokes the toggle, by the short names Bob claimed.
+#[dialog_common::test]
+async fn it_brings_the_claims() -> Result<()> {
+    let (mut bob, mut alice) = Notebook::open_two().await?;
+    for text in [CLAIMS, RULES, LIST] {
+        run(&mut bob, text).await?;
+    }
+    pull(&mut alice, &bob).await?;
+    let mut lines = Vec::new();
+    for text in [LINES, "(:grocery/toggle! {:item item:3})", LINES] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, &alice.branch, text, &alice.operator).await?;
+        let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        lines.push(rows);
+    }
+    assert_eq!(lines, [vec![BREAD, FLOUR], vec![], vec![BOUGHT, FLOUR]]);
+    Ok(())
+}
+
+/// The views arrive as well, cut down here to their rows: a replica that
+/// was given no text asks for the page by the claim Bob stored and is
+/// answered its markup. Without the claims of the views' relations the same
+/// question is refused there, since nothing says what the short name means.
+#[dialog_common::test]
+async fn it_brings_the_views_and_names_them_by_their_claims() -> Result<()> {
+    let claims = r#"
+(claim :grocery/row :the demo.grocery/row :as {:html any})
+(claim :shop/list :the demo.shop/list :as {:html any})
+(claim :grocery/page :the demo.grocery/page :as {:html any})
+"#;
+    let views = r#"
+(view/html (?item :grocery/row [:li
+                                [:input {:type "checkbox" :checked ?done
+                                         :onchange (:grocery/toggle! {:item ?item})}]
+                                ?name])
+  (?item :grocery/item {:name ?name :done ?done}))
+
+(view/html (?shop :shop/list [:section [:h2 ?where] [:ul ... (distinct ?row)]])
+  (?shop :shop/name ?where)
+  (?item :grocery/shop ?shop)
+  (?item :grocery/row {:html ?row}))
+
+(view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
+  (?shop :shop/list {:html ?list}))
+"#;
+    let select = "(select (app:grocery :grocery/page {:html ?page}))";
+    for claimed in [false, true] {
+        let (mut bob, mut alice) = Notebook::open_two().await?;
+        for text in [CLAIMS, RULES, LIST] {
+            run(&mut bob, text).await?;
+        }
+        if claimed {
+            run(&mut bob, claims).await?;
+        }
+        run(&mut bob, views).await?;
+        pull(&mut alice, &bob).await?;
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, &alice.branch, select, &alice.operator).await?;
+        if !claimed {
+            let refused: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            assert!(
+                matches!(refused.as_slice(), [Error::Undeclared(..)]),
+                "{refused:?}"
+            );
+            continue;
+        }
+        let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        assert!(
+            matches!(rows.as_slice(), [drawn] if drawn.contains("\"Rye bread\"") && drawn.contains("\"Flour\"")),
+            "{rows:?}"
+        );
+    }
     Ok(())
 }
 

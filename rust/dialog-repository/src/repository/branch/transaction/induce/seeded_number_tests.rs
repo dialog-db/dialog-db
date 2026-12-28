@@ -392,7 +392,9 @@ async fn it_sends_an_untyped_number_alike_whichever_commit_it_came_in() -> Resul
 
 /// A number the written field's type does not have is sent in the narrowest
 /// type that has it, whichever commit its row came in, and one it has in the
-/// field's own.
+/// field's own. A deduction of that head concludes what the type reads it as,
+/// or nothing (`concept_number_tests`): a conclusion left out is only not
+/// seen, a command left out is lost.
 #[dialog_common::test]
 async fn it_sends_a_number_a_sized_field_does_not_have_alike() -> Result<()> {
     for (head, number, expected) in [
@@ -410,6 +412,30 @@ async fn it_sends_a_number_a_sized_field_does_not_have_alike() -> Result<()> {
                     sent(&rule, commits, from_ref(&number)).await?,
                     from_ref(&expected),
                     "{number:?} into {head} in the commits {commits:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An effect that reads a `number:` and writes a whole one sends no fraction,
+/// whichever commit its row came in. A deduction of that head concludes what
+/// the type reads it as.
+#[dialog_common::test]
+async fn it_sends_no_fraction_read_as_a_number_into_a_whole_one() -> Result<()> {
+    for (head, whole) in [
+        ("natural:", Value::UnsignedInt(7)),
+        ("integer:", Value::SignedInt(7)),
+    ] {
+        let rule = sending(Some(head), rows(Some("number:")))?;
+        for commits in COMMITS {
+            for (number, expected) in [(7.5, None), (7.0, Some(&whole))] {
+                let sent = sent(&rule, commits, &[Value::Float(number)]).await?;
+                assert_eq!(
+                    sent.iter().collect::<Vec<_>>(),
+                    expected.into_iter().collect::<Vec<_>>(),
+                    "{number} into {head} in the commits {commits:?}"
                 );
             }
         }

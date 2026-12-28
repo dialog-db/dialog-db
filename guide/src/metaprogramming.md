@@ -253,7 +253,7 @@ The message then names the part after the form: *`(app/toggle :grocery/toggle-we
 
 A form with an error is refused, and with it the whole text, as with any refusal. `:syntax-warning*` takes the same record and refuses nothing.
 
-A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, and the line compiles to another effect, on a stored fact and not on a command.
+A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, so the effect the line comes to reads two stored relations and no command, and writes one of the two. Dialog warns of it, in its own words: its own write fires it again.
 
 ## The tap that does nothing
 
@@ -274,24 +274,24 @@ Alice mends it there. A flag that is missing should count as false. `(option ?va
 
 She applies it, and with it the two lines of the list's text again. Each line gets a warning:
 
-*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#6hyeJN` and `syntax-expansion*#BRa1cP` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe :syntax-approved-with* deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj))`. Where it is not, retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
+*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#6hyeJN` and `syntax-expansion*#BRa1cP` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe :syntax-approved-with* deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj))`. Where it is not, uninstall one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
 
 A rule is named by what it means. Alice's rule means something else than Bob's, so it is another rule, with another name, and Bob's is still there. Nothing was edited. Both rules read the same form and both conclude. That is what the star in `:syntax-expansion*` says: a form can have several expansions, and Dialog compiles each one. The warning shows each rule by the start of its name, and gives both names in full in the fact it spells out.
 
-Here one rule is meant to replace the other. A rule is retracted by its name, and Alice takes Bob's from the warning:
+Here one rule is meant to replace the other. A rule is uninstalled by its name, and Alice takes Bob's from the warning:
 
 ```clj
-(retract deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj)
+(uninstall deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj)
 ```
 
 She applies the two lines again. They expand by her rule alone, and the warning is gone. A tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
 
-One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The effect that Bob's rule made of the weekly line was compiled and stored then, and it is a definition in its own right. Retracting the rule does not retract it. So the store now holds two effects for `:grocery/toggle-weekly!`, the old and the mended, and a tap runs both.
+One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The effect that Bob's rule made of the weekly line was compiled and stored then, and it is a definition in its own right. Uninstalling the rule does not uninstall it. So the store now holds two effects for `:grocery/toggle-weekly!`, the old and the mended, and a tap runs both.
 
-That does no harm here. Both read the flag as it stood when the command arrived, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old effect is retracted like the rule, by its name:
+That does no harm here. Both read the flag as it stood when the command arrived, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old effect is uninstalled like the rule, by its name:
 
 ```clj
-(retract rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
+(uninstall rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
 ```
 
 ## When both are meant

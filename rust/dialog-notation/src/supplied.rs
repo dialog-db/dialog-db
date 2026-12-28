@@ -274,7 +274,13 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
             .keys()
             .filter_map(|at| Some((*at, BTreeSet::from(["rule:analyzed".parse().ok()?]))))
             .collect();
-        let (_, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &analyzer);
+        let (_, refused) = crate::relate::relate(
+            &relations,
+            &defined,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &analyzer,
+        );
         diagnostics.extend(refused);
     }
     for diagnostic in &diagnostics {
@@ -358,6 +364,7 @@ fn word(error: &Error) -> &str {
         Error::Unclaimed(_) => "unclaimed",
         Error::ReadUnmarked(_) => "read-unmarked",
         Error::OnlyOptional(..) => "only-optional",
+        Error::SharedOptional(..) => "shared-optional",
         Error::WritesOptional(..) => "writes-optional",
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
@@ -394,16 +401,21 @@ fn word(error: &Error) -> &str {
         Error::AttributeDomain(..) => "attribute-domain",
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ElectsOne(..) => "elects-one",
+        Error::Unranked(..) => "unranked",
         Error::ClaimLayer(..) => "claim-layer",
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
         Error::BangClaim(..) => "bang-claim",
+        Error::Unspelled(..) => "unspelled",
+        Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
         Error::ClaimlessConcept(..) => "claimless-concept",
         Error::RetractedPart(..) => "retracted-part",
         Error::ByName(..) => "by-name",
+        Error::Uninstalls(..) => "uninstalls",
+        Error::NotInstalled(..) => "not-installed",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",
@@ -416,6 +428,7 @@ fn word(error: &Error) -> &str {
         Error::Inert(_) => "inert",
         Error::DialogOwned(_) => "dialog-owned",
         Error::Approves => "approves",
+        Error::Unkept(..) => "unkept",
         Error::Derived(_) => "derived",
         Error::InvalidRelation(_) => "invalid-relation",
         Error::Unlisted(_) => "unlisted",

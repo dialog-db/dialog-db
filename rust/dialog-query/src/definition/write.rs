@@ -39,13 +39,19 @@ impl Definition {
     /// [`Self::write`], not made yet: a set in it may say a member twice.
     pub(super) fn draft(&self) -> Result<Draft, WriteError> {
         let (opens, when, assert, retract, on) = match self {
-            Definition::Deduce(rule) => ("deduce", &rule.when, &rule.assert, [].as_slice(), None),
+            Definition::Deduce(rule) => (
+                "deduce",
+                &rule.when,
+                &rule.assert,
+                [].as_slice(),
+                [].as_slice(),
+            ),
             Definition::Induce(rule) => (
                 "induce",
                 &rule.when,
                 &rule.assert,
                 rule.retract.as_slice(),
-                rule.on.as_ref(),
+                rule.on.as_slice(),
             ),
         };
         if assert.is_empty() && retract.is_empty() {
@@ -71,8 +77,14 @@ impl Definition {
         if let Definition::Deduce(rule) = self {
             entries.extend(super::names::write(&rule.names)?);
         }
-        if let Some(on) = on {
-            entries.push((text("on"), named(on.as_str())?));
+        match on {
+            [] => {}
+            [on] => entries.push((text("on"), named(on.as_str())?)),
+            several => {
+                let several = several.iter().map(|on| named(on.as_str()));
+                let several = several.collect::<Result<Vec<_>, _>>()?;
+                entries.push((text("on"), Draft::Set(several)));
+            }
         }
         list(vec![words(opens)?, map(entries)?])
     }
@@ -140,7 +152,7 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
             of,
             is,
         }) => {
-            if matches!(is, Fold::List { .. }) {
+            if matches!(is, Fold::List { .. } | Fold::Pick { .. }) {
                 return unwritable(Part::Premise, format!("{is:?}"));
             }
             let entries = vec![
@@ -209,6 +221,17 @@ fn fold(fold: &Fold) -> Result<Draft, WriteError> {
             words(word::BY)?,
             variable(by)?,
         ],
+        Fold::Pick { greatest, of, by } => {
+            let pick = match greatest {
+                true => word::MAX,
+                false => word::MIN,
+            };
+            let mut parts = vec![words(pick)?, variable(of)?];
+            if let Some(by) = by {
+                parts.extend([words(word::BY)?, variable(by)?]);
+            }
+            parts
+        }
     })
 }
 

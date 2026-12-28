@@ -346,21 +346,21 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
 /// Records under claims that say nothing of their members, or of one deeper,
 /// and claims of records to write what a pattern takes out of them into.
 const RECORDS: &str = r#"
-(claim :any/v* :the demo.any/v :as any)
-(claim :any/in* :the demo.any/in :as {:r any})
-(claim :any/odd* :the demo.any/odd :as any)
+(claim :any/v :the demo.any/v :as any)
+(claim :any/in :the demo.any/in :as {:r any})
+(claim :any/odd :the demo.any/odd :as any)
 (assert (x:1 :any/odd* {:a 1}))
-(claim :any/by* :the demo.any.by :as {text any})
-(claim :any/whole* :the demo.any/whole :as any)
+(claim :any/by :the demo.any.by :as {text any})
+(claim :any/whole :the demo.any/whole :as any)
 (assert (?x :any/whole* ?v) (?x :any/v* ?v))
-(claim :any/inner* :the demo.any/inner :as {:r any})
+(claim :any/inner :the demo.any/inner :as {:r any})
 (assert (?x :any/inner* {:r ?v}) (?x :any/v* ?v))
-(claim :out/t* :the demo.out/t :as {:v text})
-(claim :out/r* :the demo.out/o :as {:v (option text)})
+(claim :out/t :the demo.out/t :as {:v text})
+(claim :out/r :the demo.out/o :as {:v (option text)})
 (claim :out/o :the demo.out/none :as text)
-(claim :out/n* :the demo.out/n :as {:v natural})
-(claim :out/two* :the demo.out/two :as {:v text :w natural})
-(claim :out/k* :the demo.out/k :as {:v keyword})
+(claim :out/n :the demo.out/n :as {:v natural})
+(claim :out/two :the demo.out/two :as {:v text :w natural})
+(claim :out/k :the demo.out/k :as {:v keyword})
 (claim :do/copy :the demo.do/copy :as {:on entity})
 (assert (x:1 :any/v* {:a "t"})) (assert (x:1 :any/v* {:a 1})) (assert (x:1 :any/v* {:a :zz}))
 (assert (x:1 :any/v* {:b "only b"})) (assert (x:1 :any/v* "word"))
@@ -509,11 +509,11 @@ const FALLBACKS: [&str; 7] = [
 /// Four subjects: `x:1` and `x:3` with no source, `x:2` and `x:4` with one.
 /// The fallback is no text of the first two, and one of the last two.
 const FALLING: &str = r#"
-(claim :any/one* :the demo.any/one :as any)
-(claim :any/two* :the demo.any/one :as any)
-(claim :any/odd* :the demo.any/odd :as any)
+(claim :any/one :the demo.any/one :as any)
+(claim :any/two :the demo.any/one :as any)
+(claim :any/odd :the demo.any/odd :as any)
 (claim :out/o :the demo.out/none :as text)
-(claim :out/t* :the demo.out/t :as {:v text})
+(claim :out/t :the demo.out/t :as {:v text})
 (claim :do/copy :the demo.do/copy :as {:on entity})
 (assert (x:1 :any/one* 1)) (assert (x:1 :any/odd* {:a 1}))
 (assert (x:2 :any/one* 1)) (assert (x:2 :any/odd* {:a 1})) (assert (x:2 :out/o "here"))
@@ -611,8 +611,8 @@ async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
-                r#"(claim :any/one* :the demo.any/one :as any) (claim :no/o :the demo.no/o :as {kind})
-                   (claim :out/a* :the demo.out/a :as {kind}) (claim :out/b* :the demo.out/b :as {kind})
+                r#"(claim :any/one :the demo.any/one :as any) (claim :no/o :the demo.no/o :as {kind})
+                   (claim :out/a :the demo.out/a :as {kind}) (claim :out/b :the demo.out/b :as {kind})
                    (assert (x:1 :any/one* 3)) (assert (x:2 :any/one* -3))
                    (assert (x:3 :any/one* 2.5)) (assert (x:4 :any/one* "t"))
                    (assert (x:5 :any/one* :kw)) (assert (x:6 :any/one* {{:a 1}}))
@@ -642,8 +642,8 @@ async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
 fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Result<()> {
     let identity = |into: &str, read: &str| -> Result<String> {
         let text = format!(
-            "(claim :any/odd* :the demo.any/odd :as any) (claim :out/o :the demo.out/none :as text)
-             (claim :ty/t* :the demo.ty/t :as {{:a text}}) (claim :out/t* :the demo.out/t :as {{:v {into}}})
+            "(claim :any/odd :the demo.any/odd :as any) (claim :out/o :the demo.out/none :as text)
+             (claim :ty/t :the demo.ty/t :as {{:a text}}) (claim :out/t :the demo.out/t :as {{:v {into}}})
              (assert (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u))
                ({{:source ?u :fallback ?f}} coalesce ?a))"
         );
@@ -706,7 +706,7 @@ async fn it_narrows_the_members_of_a_record_written_out_alone() -> Result<()> {
 #[dialog_common::test]
 fn it_makes_one_rule_of_a_type_inferred_and_a_type_written() -> Result<()> {
     let identity = |rule: &str| -> Result<String> {
-        let text = format!("{RECORDS} (claim :ty/t* :the demo.ty/t :as {{:a text}}) {rule}");
+        let text = format!("{RECORDS} (claim :ty/t :the demo.ty/t :as {{:a text}}) {rule}");
         let checked = check(&Analyzer::new()?, &text);
         assert_eq!(checked.refusals().next(), None, "{rule}");
         checked
@@ -746,9 +746,9 @@ fn it_makes_one_rule_of_a_type_inferred_and_a_type_written() -> Result<()> {
 /// record to and however many equalities stand between.
 #[dialog_common::test]
 fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Result<()> {
-    let claims = "(claim :ty/t* :the demo.ty/t :as {:a text :n (option integer)})
-         (claim :c/n* :the demo.c/n :as natural) (claim :out/n* :the demo.out/n :as {:v natural})
-         (claim :out/l* :the demo.out/l :as {:n (option integer)}) (claim :out/t* :the demo.out/t :as {:v text})
+    let claims = "(claim :ty/t :the demo.ty/t :as {:a text :n (option integer)})
+         (claim :c/n :the demo.c/n :as natural) (claim :out/n :the demo.out/n :as {:v natural})
+         (claim :out/l :the demo.out/l :as {:n (option integer)}) (claim :out/t :the demo.out/t :as {:v text})
          (claim :do/copy :the demo.do/copy :as {:on entity})";
     let refusal = |rule: &str| -> Result<Option<Error>> {
         let checked = check(&Analyzer::new()?, &format!("{claims} {rule}"));
@@ -834,12 +834,12 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
 /// its name for an effect and by its entity for a deduction, one is left.
 #[dialog_common::test]
 async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result<()> {
-    let untyped = "(claim :out/t* :the demo.out/t :as {:v any})";
-    let typed = "(claim :out/t* :the demo.out/t :as {:v text})";
+    let untyped = "(claim :out/t :the demo.out/t :as {:v any})";
+    let typed = "(claim :out/t :the demo.out/t :as {:v text})";
     let effect = "(effect (?x :do/copy! {:on _}) @name :demo.do/run (?x :any/odd* {:a ?a}) (assert (?x :out/t* {:v ?a})))";
     let deduce = "(assert (?x :out/t* {:v ?a}) (?x :any/odd* {:a ?a}))";
     let before =
-        "(claim :any/odd* :the demo.any/odd :as any) (claim :do/copy :the demo.do/copy :as {:on entity})
+        "(claim :any/odd :the demo.any/odd :as any) (claim :do/copy :the demo.do/copy :as {:on entity})
          (assert (x:1 :any/odd* {:a 1})) (assert (x:1 :any/odd* {:a \"t\"}))";
     let (one, both) = (
         vec![r#"(x:1 :out/t* {:v "t"})"#],
@@ -860,8 +860,10 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
                 .iter()
                 .find_map(|step| match step {
                     Step::Deduce(rule) => Some(rule.this().to_string()),
+                    Step::Induce(rule) => Some(rule.this().to_string()),
                     _ => None,
-                });
+                })
+                .expect("the form is a rule");
             if upgrade {
                 let upgraded = notebook
                     .branch
@@ -871,11 +873,7 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
                 assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
             }
             if retract {
-                let gone = match &entity {
-                    Some(rule) => format!("(retract {rule})"),
-                    None => "(retract (effect :do/copy! @name :demo.do/run))".to_string(),
-                };
-                notebook.submit(&gone).await?;
+                notebook.submit(&format!("(uninstall {entity})")).await?;
             }
             notebook.reopen(&[before])?;
             notebook.submit(&format!("{typed} {rule}")).await?;

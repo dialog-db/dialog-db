@@ -1,18 +1,19 @@
-//! Triggers: an effect fires on the relation in its head and on no other
-//! premise.
+//! Triggers: an effect fires on the relations it is written with, whichever
+//! of them completes the match, and on no other premise.
 //!
 //! An effect is an inductive rule written with a trigger
-//! (`dialog.rule/trigger`). Its other premises are its circumstance: they
+//! (`dialog.rule/trigger`), one relation or several: the command it reads, or
+//! each relation it reads where it must hold. Its other premises are its circumstance: they
 //! are read when the trigger fires it, and none of them fires it. The
 //! index a commit finds a rule by, `dialog.rule/on`, names every relation
 //! the rule reads, an effect's too, and a peer may have written it. So
-//! the trigger is read here from the rule's body, which its identity
+//! its triggers are read here from the rule's body, which its identity
 //! hashes, once the index has given the rule.
 //!
-//! Waking an effect on its trigger alone is half of it. An evaluation in
+//! Waking an effect on its triggers alone is half of it. An evaluation in
 //! full finds every match that holds, and one whose trigger row is old
 //! holds as well as one whose row is new. So a match is written only
-//! where its trigger row is one the round touched:
+//! where one of its trigger rows is one the round touched:
 //!
 //! - a row the round asserted, in the layer the premise reads; asserted
 //!   again while it holds, it fires again;
@@ -40,8 +41,8 @@
 //! trigger is derived, where a row comes to hold for it: of a fact a rule
 //! reads under `unless`, of the largest value under `max`, or of a rule.
 //!
-//! The trigger is kept as a relation and not as a premise, so an effect
-//! reading its head's relation twice fires on either.
+//! A trigger is kept as a relation and not as a premise, so an effect
+//! reading one relation twice fires on either.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -54,7 +55,7 @@ use dialog_corpus::{
     Selector, Update as _, Value,
 };
 use dialog_query::concept::query::affected::{affected_by_premise, reads_of_premise};
-use dialog_query::rule::statement::Reach;
+use dialog_query::rule::statement::{Reach, direct_reach};
 use dialog_query::selection::Standing;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
@@ -63,6 +64,7 @@ use dialog_query::{
 use futures_util::future::{Either, join, select, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
+use super::later::Brought;
 use super::{Emits, SOURCE, emit_matches, evaluation, planning};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::{Composite, QueryEnv};
@@ -170,15 +172,11 @@ impl Stimulus {
         }
     }
 
-    /// The facts of `the` asserted, each with the layer it was written
-    /// into.
-    fn asserted<'s>(&'s self, the: &'s Relation) -> impl Iterator<Item = (&'s Entity, &'s Fact)> {
+    /// The facts asserted, each with the layer it was written into.
+    fn asserted(&self) -> impl Iterator<Item = (&Entity, &Fact)> {
         self.runs()
             .flat_map(|(layer, _, rows)| rows.iter().map(move |row| (layer, row)))
-            .filter_map(move |(layer, row)| match row.asserted() {
-                Some(fact) if fact.the == *the => Some((layer, fact)),
-                _ => None,
-            })
+            .filter_map(|(layer, row)| Some((layer, row.asserted()?)))
     }
 }
 
@@ -263,8 +261,8 @@ pub(super) fn arrivals_undone<'a, 's>(
 
 /// An effect's trigger, and where its body reads it.
 pub(super) struct Trigger {
-    /// The relation the effect fires on.
-    relation: Relation,
+    /// The relations the effect fires on.
+    relations: Vec<Relation>,
     /// The rule's premises, each that reads the trigger naming the entity
     /// and the value it reads.
     premises: Vec<Premise>,
@@ -276,6 +274,8 @@ pub(super) struct Trigger {
 /// the terms a match says its row by.
 struct Read {
     at: usize,
+    /// The relation it reads, or the half of a domain a collection is.
+    the: Reach,
     of: Term<Any>,
     is: Term<Any>,
     /// The layer the premise reads; blank for every one.
@@ -302,7 +302,15 @@ fn through(rule: &InductiveRule, field: Option<Kind>, is: &Term<Any>) -> Vec<Kin
 /// premise says one.
 type Row = (Entity, Value, Option<Value>);
 
+/// The rows each premise reading a trigger holds, in the order of its reads.
+pub(super) type Rows = Vec<HashSet<Row>>;
+
 impl Read {
+    /// Whether the two read one relation in different layers.
+    fn parts(&self, other: &Read) -> bool {
+        self.the.overlaps(&other.the) && self.layer != other.layer
+    }
+
     /// Whether the premise reads what is written into `layer`.
     fn reads(&self, layer: &Entity) -> bool {
         match &self.layer {
@@ -380,7 +388,11 @@ impl Trigger {
     /// The trigger of `rule`, `None` for a rule written with none, which
     /// fires on every premise.
     pub(super) fn of(rule: &InductiveRule) -> Option<Self> {
-        let relation: Relation = rule.label().trigger.as_ref()?.parse().ok()?;
+        let relations = rule.fires_on();
+        if relations.is_empty() {
+            return None;
+        }
+        let fires = |reach: &Reach| relations.iter().any(|the| reach.covers(the));
         let mut premises = rule.analysis().premises.clone();
         let mut reads = Vec::new();
         for at in rule.trigger_premises() {
@@ -388,11 +400,16 @@ impl Trigger {
                 continue;
             };
             let (of, is) = (format!("~of#{at}"), format!("~is#{at}"));
+            let direct = direct_reach(premise);
             match premise {
                 Proposition::Attribute(query) => {
                     **query = query.reading(named(query.of(), of), named(query.is(), is));
+                    let Some(the) = direct else {
+                        continue;
+                    };
                     reads.push(Read {
                         at,
+                        the,
                         of: Term::<Any>::from(query.of()),
                         is: query.is().clone(),
                         through: through(rule, None, query.is()),
@@ -401,8 +418,12 @@ impl Trigger {
                 }
                 Proposition::OptionalAttribute(query) => {
                     **query = query.reading(named(query.of(), of), named(query.is(), is));
+                    let Some(the) = direct else {
+                        continue;
+                    };
                     reads.push(Read {
                         at,
+                        the,
                         of: Term::<Any>::from(query.of()),
                         is: query.is().clone(),
                         through: through(rule, None, query.is()),
@@ -414,12 +435,13 @@ impl Trigger {
                         .predicate
                         .with()
                         .iter()
-                        .filter(|(_, field)| Reach::of(field.descriptor().the()).covers(&relation))
-                        .map(|(name, field)| {
+                        .map(|(name, field)| (name, field, Reach::of(field.descriptor().the())))
+                        .filter(|(.., reach)| fires(reach))
+                        .map(|(name, field, reach)| {
                             let layer = field.descriptor().layer().map(Term::<Any>::from);
                             let declared = field.descriptor().content_type().map(Kind::from);
                             let layer = layer.unwrap_or_else(Term::blank);
-                            (name.to_string(), layer, declared)
+                            (name.to_string(), layer, declared, reach)
                         })
                         .collect();
                     let mut name = |operand: &str, variable: String| {
@@ -435,10 +457,11 @@ impl Trigger {
                         term
                     };
                     let of = name("this", of);
-                    for (field, layer, declared) in fields {
+                    for (field, layer, declared, reach) in fields {
                         let is = name(&field, format!("{is}/{field}"));
                         reads.push(Read {
                             at,
+                            the: reach,
                             of: of.clone(),
                             through: through(rule, declared, &is),
                             is,
@@ -450,21 +473,99 @@ impl Trigger {
             }
         }
         Some(Trigger {
-            relation,
+            relations,
             premises,
             reads,
         })
     }
 
+    /// The rows of `stimulus` that `matched` reads the trigger by, each with
+    /// its place among them and the layer it was written into. A row stands
+    /// for a match that does not say which it read.
+    pub(super) fn read_by<'s>(
+        &'s self,
+        matched: &'s Match,
+        stimulus: &'s Stimulus,
+    ) -> impl Iterator<Item = (usize, &'s Entity, &'s Fact)> {
+        let value = |term: &Term<Any>| matched.lookup(term).ok()?.content().ok();
+        let reads = self.reads.iter();
+        let reads: Vec<_> = reads
+            .map(|read| (read, read.of(matched), value(&read.is), value(&read.layer)))
+            .collect();
+        let rows = stimulus.runs().flat_map(|(layer, start, rows)| {
+            let rows = rows.iter().enumerate();
+            rows.filter_map(move |(at, row)| Some((start + at, layer, row.asserted()?)))
+        });
+        rows.filter(move |(_, layer, fact)| {
+            reads.iter().any(|(read, of, is, held)| {
+                read.the.covers(&fact.the)
+                    && read.reads(layer)
+                    && of.as_ref().is_none_or(|of| *of == fact.of)
+                    && is.as_ref().is_none_or(|is| read.reads_as(&fact.is, is))
+                    && held
+                        .as_ref()
+                        .is_none_or(|held| matches!(held, Value::Entity(held) if held == *layer))
+            })
+        })
+    }
+
+    /// Whether a row of the trigger `matched` reads is among `rows`.
+    pub(super) fn is_among(&self, matched: &Match, rows: &Rows) -> bool {
+        let reads = self.reads.iter().zip(rows);
+        reads
+            .filter_map(|(read, rows)| Some((read.row(matched)?, rows)))
+            .any(|(row, rows)| rows.contains(&row))
+    }
+
+    /// The rows of the trigger that `view` holds at the entities `matches`
+    /// read it at.
+    async fn held_at(
+        &self,
+        rule: &InductiveRule,
+        matches: &[&Match],
+        view: &QueryEnv<'_>,
+    ) -> Result<Rows, Unread> {
+        let mut at: BTreeMap<usize, BTreeSet<Entity>> = BTreeMap::new();
+        for read in &self.reads {
+            let of = matches.iter().filter_map(|matched| read.of(matched));
+            at.entry(read.at).or_default().extend(of);
+        }
+        let few = at.values().all(|at| at.len() <= MOST);
+        let at = Moved(at);
+        self.held(rule, view, few.then_some(&at)).await
+    }
+
+    /// Since when the rows of the trigger `matched` reads all stand: the
+    /// newest of them, or, where one does not say, as one read by a value
+    /// written out, the newest fact the match reads.
+    pub(super) fn stands(&self, matched: &Match) -> Option<Standing> {
+        let reads = self.reads.iter();
+        let stands = reads.map(|read| read.is.name().and_then(|name| matched.standing_of(name)));
+        let stands: Option<Vec<Standing>> = stands.collect();
+        let newest = stands.and_then(|stands| stands.into_iter().max());
+        newest.or_else(|| matched.standing())
+    }
+
+    /// Whether the effect fires on several relations.
+    pub(super) fn is_several(&self) -> bool {
+        self.relations.len() > 1
+    }
+
     /// Whether a round that asserted `asserted`, and in which `derived`
     /// changed derivedly, touched the trigger.
     pub(super) fn wakes(&self, asserted: &[Fact], derived: &BTreeSet<Reach>) -> bool {
-        asserted.iter().any(|fact| fact.the == self.relation) || self.derived(derived)
+        let mut asserted = asserted.iter();
+        asserted.any(|fact| self.relations.contains(&fact.the)) || self.derived(derived)
+    }
+
+    /// Whether `reach` holds a relation the effect fires on.
+    fn is_of(&self, reach: &Reach) -> bool {
+        self.relations.iter().any(|the| reach.covers(the))
     }
 
     /// Whether the trigger is among what changed derivedly.
     pub(super) fn derived(&self, derived: &BTreeSet<Reach>) -> bool {
-        derived.iter().any(|reach| reach.covers(&self.relation))
+        derived.iter().any(|reach| self.is_of(reach))
     }
 
     /// Whether the effect is evaluated in full: no row seeds a trigger
@@ -473,19 +574,23 @@ impl Trigger {
     /// seed binds a row into every premise that names its relation.
     pub(super) fn in_full(&self, direct: &BTreeSet<Reach>, derived: &BTreeSet<Reach>) -> bool {
         self.derived(derived)
-            || direct.iter().any(|reach| reach.covers(&self.relation))
+            || direct.iter().any(|reach| self.is_of(reach))
             || self
                 .reads
-                .windows(2)
-                .any(|two| two[0].layer != two[1].layer)
+                .iter()
+                .enumerate()
+                .any(|(at, read)| self.reads[at..].iter().any(|other| read.parts(other)))
     }
 
     /// The rows of the trigger `stimulus` asserts that seed the effect:
     /// those written into the layer its premises read it in.
     pub(super) fn rows(&self, stimulus: &Stimulus) -> Vec<Fact> {
         stimulus
-            .asserted(&self.relation)
-            .filter(|(written, _)| self.reads.iter().any(|read| read.reads(written)))
+            .asserted()
+            .filter(|(written, fact)| {
+                let mut reads = self.reads.iter();
+                reads.any(|read| read.the.covers(&fact.the) && read.reads(written))
+            })
             .map(|(_, fact)| fact.clone())
             .collect()
     }
@@ -784,6 +889,26 @@ pub(super) async fn fire_triggered<'a>(
     if matches.is_empty() {
         return Ok(());
     }
+    // Which of them the commit's own writes did not bring. What this reads the
+    // firing has just read, but for those writes.
+    if let Some(order) = emits.order
+        && let Brought::Of(arrived, rows) = &order.brought
+    {
+        let untold = matches.iter().filter(|matched| !order.is_told(matched));
+        let untold: Vec<_> = untold.collect();
+        if !untold.is_empty() {
+            let held = match trigger.held_at(rule, &untold, arrived).await {
+                Ok(held) => held,
+                // It is not known then, and the effect writes.
+                Err(Unread::Planning(_)) => Rows::new(),
+                Err(Unread::Evaluation(error)) => {
+                    evaluation(rule, "what its trigger held", error)?;
+                    Rows::new()
+                }
+            };
+            let _ = rows.set(held);
+        }
+    }
     emit_matches(rule, transient_head, matches, view, emits).await
 }
 
@@ -889,12 +1014,11 @@ async fn touched_matches(
     let (matches, held) = join(trigger.matches(rule, view, within), held).await;
     let mut matches = matches.map_err(|unread| ("its firing in full", unread))?;
     let held = held.map_err(|unread| ("its trigger's rows before the round", unread))?;
-    let mut asserted: HashMap<&Entity, Vec<(&Entity, &Value)>> = HashMap::new();
-    for (layer, fact) in stimulus.asserted(&trigger.relation) {
-        asserted
-            .entry(&fact.of)
-            .or_default()
-            .push((layer, &fact.is));
+    let mut asserted: HashMap<&Entity, Vec<(&Entity, &Fact)>> = HashMap::new();
+    for (layer, fact) in stimulus.asserted() {
+        if trigger.relations.contains(&fact.the) {
+            asserted.entry(&fact.of).or_default().push((layer, fact));
+        }
     }
     let touched = |at: usize, row: &Row| {
         let (of, is, layer) = row;
@@ -902,8 +1026,10 @@ async fn touched_matches(
             .get(of)
             .into_iter()
             .flatten()
-            .any(|(written, value)| {
-                trigger.reads[at].reads_as(value, is)
+            .any(|(written, fact)| {
+                let read = &trigger.reads[at];
+                read.the.covers(&fact.the)
+                    && read.reads_as(&fact.is, is)
                     && layer.as_ref().is_none_or(
                         |layer| matches!(layer, Value::Entity(read) if read == *written),
                     )

@@ -23,7 +23,7 @@ mod support {
 const CLAIMS: &str = "(claim :grocery/name :the demo.grocery/name :as text)
 (claim :grocery/bought :the demo.grocery/bought :as entity)
 (claim :grocery/item :the demo.grocery/item :as {:name text})
-(claim :grocery/label* :the demo.grocery/label :as text)";
+(claim :grocery/label :the demo.grocery/label :as text)";
 
 const CONCEPTS: &str = "(claim :grocery/item :the demo.grocery/item :as {:name text})
                         (assert (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))
@@ -294,7 +294,7 @@ async fn it_refuses_a_concept_no_claim_declares() -> Result<()> {
         ),
         (
             "(assert (?i :grocery/label* ?n) (?i :grocery/name ?n))",
-            "(claim :grocery/label* :the domain.name/label :as text)",
+            "(claim :grocery/label :the domain.name/label :as text)",
             LABEL,
             "(item:milk :grocery/label* \"Milk\")".to_string(),
         ),
@@ -356,7 +356,7 @@ async fn an_earlier_rule_stands(mut notebook: Notebook) -> Result<()> {
             _ => None,
         })
         .expect("a rule");
-    notebook.submit(&format!("(retract {rule})")).await?;
+    notebook.submit(&format!("(uninstall {rule})")).await?;
     assert!(notebook.submit(READ).await?.0.is_empty());
     assert_eq!(notebook.submit(ITEM).await?.0, [item("Oat milk")]);
     Ok(())

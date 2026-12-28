@@ -27,7 +27,7 @@ use crate::Premise;
 use crate::Proposition;
 use crate::Requirement;
 use crate::Term;
-use crate::constraint::Constraint;
+use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
@@ -35,12 +35,14 @@ use crate::matching::reads_several;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
-use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
+use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
+use crate::type_system::{Among, Primitive};
 use crate::types::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::slice::from_ref;
+use std::sync::Arc;
 
 mod read;
 
@@ -202,6 +204,45 @@ impl Slots {
     }
 }
 
+/// How many shapes within one another are read into the type of a variable
+/// ([`TypeEnv::tie_to_shapes`]), where each is written as a variable of its
+/// own. One deeper is of its kind, and of any members.
+const SHAPES_WITHIN: usize = 32;
+
+/// How many leaves of a value the shapes of a variable look at beyond those
+/// its rule writes ([`TypeEnv::tie_to_shapes`]). A rule that uses one shape in
+/// many places of others needs more than it writes; no rule may make a read
+/// take a time that doubles with each of its premises.
+const SHAPE_CHECKS: usize = 1024;
+
+/// The variables `equalities` set equal to each other, by each of them.
+fn same_variable<'a>(equalities: &[&'a Equality]) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut beside: HashMap<&str, Vec<&str>> = HashMap::new();
+    for equality in equalities {
+        if let (Some(a), Some(b)) = (equality.this.name(), equality.is.name()) {
+            beside.entry(a).or_default().push(b);
+            beside.entry(b).or_default().push(a);
+        }
+    }
+    let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
+    for start in beside.keys() {
+        if groups.contains_key(start) {
+            continue;
+        }
+        let mut group = vec![*start];
+        let mut seen = HashSet::from([*start]);
+        let mut next = 0;
+        while let Some(name) = group.get(next).copied() {
+            next += 1;
+            group.extend(beside[name].iter().filter(|name| seen.insert(**name)));
+        }
+        for name in &group {
+            groups.insert(name, group.clone());
+        }
+    }
+    groups
+}
+
 impl TypeEnv {
     /// Empty environment: no variables inferred.
     pub fn new() -> Self {
@@ -233,7 +274,7 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
     ) -> Result<Self, InferenceError> {
-        Self::infer_requiring(premises, head, &|_| false)
+        Self::infer_requiring(premises, head, &|_| false, false)
     }
 
     /// [`Self::infer_for`] for a head that concludes nothing without the
@@ -241,25 +282,31 @@ impl TypeEnv {
     /// member binds is present where another member requires it, so the
     /// rule concludes from the rows that hold it.
     ///
+    /// With `decimals`, a head reads through its type what the body reads
+    /// through one that holds fractions, apart from the body, as a sized one
+    /// does what a concept read of `float:` binds ([`Self::concluded_apart`]).
+    ///
     /// A rule stored before such a head was refused where it is written is
     /// read so (see [`Self::relaxed`]).
     pub(crate) fn infer_requiring(
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
+        decimals: bool,
     ) -> Result<Self, InferenceError> {
-        Self::infer_by(premises, head, required, Slots::AsHeld)
+        Self::infer_by(premises, head, required, decimals, Slots::AsHeld)
             // Two slots of one premise may each conflict, and the refusal
             // says the first visited, so a rule refused is inferred again
             // with each premise's slots by name: one rule is refused with
             // one message in every process. A rule accepted pays nothing.
-            .or_else(|_| Self::infer_by(premises, head, required, Slots::ByName))
+            .or_else(|_| Self::infer_by(premises, head, required, decimals, Slots::ByName))
     }
 
     fn infer_by(
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
+        decimals: bool,
         slots: Slots,
     ) -> Result<Self, InferenceError> {
         let mut ctx = Context::new();
@@ -497,7 +544,7 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
-        let mut concluded = Self::concluded_apart(premises, head);
+        let mut concluded = Self::concluded_apart(premises, head, decimals);
         for (field, declared) in head {
             let Some(var) = named.get(field) else {
                 continue;
@@ -627,16 +674,127 @@ impl TypeEnv {
         let reads = Self::number_reads(premises, &[]);
         let mut apart = Self::typed_by_others(premises, &reads, &by_name);
         apart.extend(Self::read_apart(Self::number_ways(premises, &[], true)));
-        Ok(Self {
+        let mut types = Self {
             tied,
-            typed_slots: fit::typed(premises, &by_name),
+            typed_slots: Typed::default(),
             apart,
             concluded,
             by_name,
             narrowings,
             dead_optionality,
             relaxed,
-        })
+        };
+        types.tie_to_shapes(premises);
+        types.typed_slots = fit::typed(premises, &types.by_name);
+        Ok(types)
+    }
+
+    /// Give each variable an equality sets equal to a map, a tuple or a list,
+    /// written out or of terms, the shape of it ([`ValueShape`]), and each
+    /// variable set equal to one of those the same. So a read of the variable
+    /// elects among the values of that shape, as a read of a variable tied to
+    /// a constant elects among those of its type. One whose type holds no
+    /// value of the shape is left as it is: the equality holds of no row, and
+    /// refuses none.
+    fn tie_to_shapes(&mut self, premises: &[Premise]) {
+        let equalities: Vec<&Equality> = premises
+            .iter()
+            .filter_map(|premise| match premise {
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
+                    Some(equality)
+                }
+                _ => None,
+            })
+            .collect();
+        let holds_shape = |side: &Pattern| {
+            side.is_composite()
+                || matches!(side, Pattern::Term(Term::Constant(Value::Composite(_))))
+        };
+        let tying: Vec<&Equality> = equalities
+            .iter()
+            .copied()
+            .filter(|equality| holds_shape(&equality.this) || holds_shape(&equality.is))
+            .collect();
+        if tying.is_empty() {
+            return;
+        }
+        let holding = |side: &Pattern| match side {
+            Pattern::Term(Term::Constant(Value::Composite(value))) => Pattern::holding(value),
+            pattern => pattern.is_composite().then(|| pattern.clone()),
+        };
+        // A variable's shapes look at no more leaves of a value than the
+        // rule writes, and [`SHAPE_CHECKS`]. What each pattern says is all
+        // kept where the rule uses each once. A rule may use one many times
+        // over, as two patterns that each hold a variable that is equal to
+        // two more, and the leaves then double at each level: past the bound
+        // a shape is read without those of its members, and a variable by
+        // the first of its shapes, whatever order the premises are in.
+        let most = tying
+            .iter()
+            .flat_map(|equality| [&equality.this, &equality.is])
+            .filter_map(holding)
+            .fold(SHAPE_CHECKS, |most, side| {
+                most.saturating_add(ValueShape::of(&side).checks())
+            });
+        let groups = same_variable(&equalities);
+        let alike = |name: &str| {
+            groups
+                .get(name)
+                .and_then(|group| group.iter().min().copied())
+        };
+        let bare = (self.by_name.clone(), self.tied.clone());
+        // A member may be a variable that is itself set equal to a shape, so
+        // what a shape holds is known once those are: one more round for each
+        // shape within another. A variable set equal to what holds it has no
+        // value, and is typed as far as the rounds go.
+        for _ in 0..tying.len().min(SHAPES_WITHIN) {
+            let mut found: BTreeMap<String, BTreeSet<Arc<ValueShape>>> = BTreeMap::new();
+            for equality in &tying {
+                for (side, other) in [
+                    (&equality.this, &equality.is),
+                    (&equality.is, &equality.this),
+                ] {
+                    let (Some(pattern), Some(name)) = (holding(side), other.name()) else {
+                        continue;
+                    };
+                    let shape = ValueShape::within(&Equality::typed_side(pattern, self), most);
+                    let name = alike(name).unwrap_or(name).to_string();
+                    found.entry(name).or_default().insert(Arc::new(shape));
+                }
+            }
+            let (mut by_name, mut tied) = bare.clone();
+            for (name, shapes) in found {
+                let mut checks = 0_usize;
+                let within = shapes.into_iter().take_while(|shape| {
+                    checks = checks.saturating_add(shape.checks());
+                    checks <= most
+                });
+                let among = Arc::new(Among::Shapes(within.collect()));
+                let one = groups
+                    .get(name.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| vec![name.as_str()]);
+                for name in one {
+                    if let Some(kind) = by_name
+                        .get(name)
+                        .and_then(|kind| kind.clone().with_shapes(&among))
+                    {
+                        by_name.insert(name.to_string(), kind);
+                    }
+                    let held = tied.get(name).cloned();
+                    let held = held.unwrap_or(Kind::from(Primitive::ALL));
+                    if let Some(kind) = held.with_shapes(&among) {
+                        tied.insert(name.to_string(), kind);
+                    }
+                }
+            }
+            let settled = by_name == self.by_name;
+            self.by_name = by_name;
+            self.tied = tied;
+            if settled {
+                break;
+            }
+        }
     }
 
     /// Whether a variable the head requires was taken as present though only
@@ -1543,24 +1701,36 @@ impl TypeEnv {
         })
     }
 
-    /// The variables of `head` in a field of a sized number type that the
-    /// head reads apart from the body, each with the type
-    /// ([`Self::concluded`]): all but two kinds.
+    /// The variables of `head` in a field of a number type that the head
+    /// reads apart from the body, each with the type ([`Self::concluded`]).
+    ///
+    /// Of a sized whole number, all but two kinds.
     ///
     /// One a premise reads through that very type is what the type reads
     /// already. One that a single read binds and nothing else mentions is
     /// compared with nothing, so the read takes it through the type. In both,
     /// a value the head is asked for is one to look up where it is read.
     /// A concept read of a `float:` field is of neither: it gives none of its
-    /// fractions to a type of whole numbers.
-    fn concluded_apart(premises: &[Premise], head: &[(String, Kind)]) -> BTreeMap<String, Kind> {
+    /// fractions to a type of whole numbers. With `decimals`, nor is a read
+    /// through a number type that holds decimals.
+    ///
+    /// Of `natural:`, `integer:` or a decimal of so many places, with
+    /// `decimals`, one read through another type that holds fractions and
+    /// shares a number type with it ([`Self::read_through`]). One that shares
+    /// none is refused ([`InferenceError::Conflict`]).
+    fn concluded_apart(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        decimals: bool,
+    ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
         for (field, declared) in head {
-            if declared.sized_view().is_none() {
-                continue;
-            }
             // One written into two fields is read through both types.
             let kind = declared.clone().required();
+            if kind.sized_view().is_none() && !(decimals && Self::reads_fractions_as_others(&kind))
+            {
+                continue;
+            }
             let kind = match concluded.get(field) {
                 Some(other) => other.intersect(&kind).unwrap_or(kind),
                 None => kind,
@@ -1572,7 +1742,7 @@ impl TypeEnv {
         }
         let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
         let reads = Self::number_reads(premises, &[]);
-        let floats = Self::read_as_floats(premises);
+        let fractional = Self::read_as_fractions(premises, decimals);
         concluded.retain(|field, kind| {
             let ways = reads.get(field).map(Vec::as_slice).unwrap_or_default();
             let own = kind.number_reading();
@@ -1589,6 +1759,14 @@ impl TypeEnv {
             }) {
                 names.insert(name);
             }
+            if kind.sized_view().is_none() {
+                return Self::read_through(premises, &names).iter().any(|way| {
+                    let way = way.primitive_part();
+                    let fractions =
+                        way.contains(ValueType::Float) || way.contains(ValueType::Decimal);
+                    fractions && way.intersect(kind.primitive_part()).is_some()
+                });
+            }
             let mut mentions = 0;
             let mut read = false;
             for premise in premises {
@@ -1603,30 +1781,91 @@ impl TypeEnv {
                     && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
             }
             let sized = ways.iter().any(|way| way.sized_view().is_some());
-            mentions != 1 || !read || sized || floats.contains(field)
+            let fractional = names.iter().any(|name| fractional.contains(*name));
+            mentions != 1 || !read || sized || fractional
         });
         concluded
     }
 
-    /// The variables a concept read of `premises` binds through `float:`.
-    fn read_as_floats(premises: &[Premise]) -> HashSet<String> {
-        let float = Primitive::from(ValueType::Float);
-        let mut floats = HashSet::new();
+    /// Whether `kind`, a number type with no sized view, reads some fraction as
+    /// another number: `natural:`, `integer:`, or a decimal of so many places.
+    fn reads_fractions_as_others(kind: &Kind) -> bool {
+        let own = kind.primitive_part();
+        let whole = Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt));
+        let places = kind.refinement().is_some_and(|refinement| {
+            let mut views = refinement.views.iter();
+            views.any(|view| matches!(view, ValueType::DecimalPlaces(_)))
+        });
+        Primitive::NUMBERS.includes(own) && (places || whole.includes(own))
+    }
+
+    /// The number types the reads of `premises` name for the variables `names`,
+    /// the type of a concept's field or of an attribute read's variable. A read
+    /// that names none, or one that holds more than numbers, is not among them.
+    fn read_through(premises: &[Premise], names: &HashSet<&str>) -> Vec<Kind> {
+        let named = |name: Option<&str>| name.is_some_and(|name| names.contains(name));
+        let mut kinds = Vec::new();
         for premise in premises {
-            let Premise::Assert(Proposition::Concept(query)) = premise else {
-                continue;
-            };
-            for (field, term) in query.terms.iter() {
-                let way =
-                    field_kind(&query.predicate, field).and_then(|kind| kind.number_reading());
-                if let Some((name, way)) = term.name().zip(way)
-                    && way.primitive_part() == float
-                {
-                    floats.insert(name.to_string());
+            match premise {
+                Premise::Assert(Proposition::Attribute(query)) if named(query.is().name()) => {
+                    kinds.extend(query.is().kind());
                 }
+                Premise::Assert(Proposition::Concept(query)) => {
+                    let fields = query.terms.iter();
+                    kinds.extend(
+                        fields
+                            .filter(|(_, term)| named(term.name()))
+                            .filter_map(|(field, _)| field_kind(&query.predicate, field)),
+                    );
+                }
+                _ => {}
             }
         }
-        floats
+        let numbers = Primitive::NUMBERS.union(Primitive::NOTHING);
+        kinds.retain(|kind| numbers.includes(kind.primitive_part()));
+        kinds
+    }
+
+    /// The variables a concept read of `premises` binds through `float:`, or
+    /// with `decimals` one of either kind through a number type that holds
+    /// decimals.
+    fn read_as_fractions(premises: &[Premise], decimals: bool) -> HashSet<String> {
+        let float = Primitive::from(ValueType::Float);
+        let holds_decimals = |kind: &Kind| {
+            let own = kind.primitive_part();
+            decimals
+                && kind.sized_view().is_none()
+                && own.contains(ValueType::Decimal)
+                && Primitive::NUMBERS.union(Primitive::NOTHING).includes(own)
+        };
+        let mut read = HashSet::new();
+        for premise in premises {
+            match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    if let Some(name) = query.is().name()
+                        && query.is().kind().as_ref().is_some_and(holds_decimals)
+                    {
+                        read.insert(name.to_string());
+                    }
+                }
+                Premise::Assert(Proposition::Concept(query)) => {
+                    for (field, term) in query.terms.iter() {
+                        if let Some((name, kind)) =
+                            term.name().zip(field_kind(&query.predicate, field))
+                            && (holds_decimals(&kind)
+                                || kind
+                                    .number_reading()
+                                    .is_some_and(|way| way.primitive_part() == float))
+                        {
+                            read.insert(name.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        read
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -2765,7 +3004,7 @@ mod tests {
         for premises in [[read.clone(), built.clone()], [built, read]] {
             let env = TypeEnv::infer(&premises)?;
             assert!(env.get("y").expect("y inferred").is_optional());
-            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y")?;
+            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y", false)?;
             assert!(!env.get("y").expect("y inferred").is_optional());
         }
         Ok(())

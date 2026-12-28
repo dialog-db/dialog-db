@@ -27,17 +27,17 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 /// title, and the authors twice under one `li`, two sibling repeats.
 const AUTHORED: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)
+    (claim :todo/author :the xyz.todo/author :as text)
     (claim :todo/byline :the xyz.todo/byline :as {:html any})
     (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li ?title ... #{[:span ?name]}]))
+      (?line = [:li ?title ... (distinct [:span ?name])]))
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]))"#;
 
 /// The select at the end of `text`, of a view, as the subscription
 /// [`Live::watch`] keeps.
@@ -112,7 +112,7 @@ async fn authored() -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// `[:li ?title ... #{[:span ?name]}]`: one chain, the to-do and its
+/// `[:li ?title ... (distinct [:span ?name])]`: one chain, the to-do and its
 /// authors. An author retracted is one row removed, and the title changed
 /// is one hole set on the to-do's row, every frame the mount's to apply.
 #[dialog_common::test]
@@ -155,7 +155,7 @@ async fn it_says_a_repeat_per_author_as_one_chain() -> Result<()> {
     Ok(())
 }
 
-/// `[:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]`: two
+/// `[:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]`: two
 /// chains, the `i`s hanging from the to-do's. The to-do gone, both chains
 /// say their rows went in one frame, and the mount takes the to-do once.
 #[dialog_common::test]
@@ -398,7 +398,7 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
 /// one `position` makes.
 const ORDER: &str = r#"
     (claim :notebook/name :the xyz.example.notebook/name :as text)
-    (claim :notebook/blocks* :the xyz.example.notebook :as {position entity})
+    (claim :notebook/blocks :the xyz.example.notebook :as {position entity})
     (claim :notebook/insert :the xyz.example.notebook/insert
       :as {:notebook entity :block entity :after text :before text})
     (induce {:when   #{(_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
@@ -859,7 +859,7 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
 /// an optional field of an entity a many-valued read reaches.
 const BLOCKS: &str = r#"
     (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block* :the xyz.nb/block :as entity)
+    (claim :nb/block :the xyz.nb/block :as entity)
     (claim :blk/label :the xyz.blk/label :as text)
     (claim :blk/tag :the xyz.blk/tag :as text)
     (claim :nb/item :the xyz.nb/item :as {:html any})
@@ -867,7 +867,7 @@ const BLOCKS: &str = r#"
       (?n :nb/name _)
       (?n :nb/block* ?b)
       (?b :blk/label ?l :blk/tag (option ?t))
-      (?item = [:div ... #{[:span {:data-block ?b :title ?t} ?l]}]))"#;
+      (?item = [:div ... (distinct [:span {:data-block ?b :title ?t} ?l])]))"#;
 
 /// The blocks of a notebook, each with an optional tag, drawn by a `span`
 /// that mentions the tag itself: the block's own outermost element. That
@@ -950,7 +950,7 @@ fn tagged(element: &str) -> String {
            (?n :nb/name _)
       (?n :nb/block* ?b)\n  \
            (?b :blk/label ?l :blk/tag (option ?t))\n  \
-           (?item = [:ul ... #{{[:li {{:data-block ?b}} ?l {element}]}}]))\n\
+           (?item = [:ul ... (distinct [:li {{:data-block ?b}} ?l {element}])]))\n\
          (select (?n :nb/tagged {{:html ?item}}))"
     )
 }
@@ -1057,16 +1057,16 @@ async fn it_leaves_out_the_element_an_absent_optional_field_is_an_attribute_of()
 /// empty, shown in a repeat inside the block's element.
 const NOTED: &str = r#"
     (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block* :the xyz.nb/block :as entity)
+    (claim :nb/block :the xyz.nb/block :as entity)
     (claim :blk/label :the xyz.blk/label :as text)
-    (claim :blk/note* :the xyz.blk/note :as text)
+    (claim :blk/note :the xyz.blk/note :as text)
     (claim :nb/noted :the xyz.nb/noted :as {:html any})
     (view/html (?n :nb/noted ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)
       (?b :blk/label ?l)
       (?b :blk/note* ?x)
-      (?item = [:div ... #{[:span {:data-block ?b} ?l ... #{[:i ?x]}]}]))"#;
+      (?item = [:div ... (distinct [:span {:data-block ?b} ?l ... (distinct [:i ?x])])]))"#;
 
 /// A block with no notes keeps its row beside a block that has two, and
 /// draws no element that mentions a note: an element that mentions a

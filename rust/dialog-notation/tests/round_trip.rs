@@ -49,7 +49,7 @@ const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 
 /// The toggle written with its retraction.
 const TOGGLE: &str = "(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done* :the demo.grocery/done :as boolean)
+(claim :grocery/done :the demo.grocery/done :as boolean)
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (induce {:when    #{(_ :grocery/toggle! {:item ?item})
                     (?item :grocery/done* ?done)
@@ -57,22 +57,32 @@ const TOGGLE: &str = "(claim :grocery/name :the demo.grocery/name :as text)
          :retract #{(?item :grocery/done* ?done)}
          :assert  #{(?item :grocery/done* ?flipped)}})";
 
+/// A node's entries and the parts of their keys, read of the tree, and a node
+/// that must not be of a kind.
+const TREE: &str = "(claim :look/open* :the demo.look/open :as entity)
+(claim :entry/part* :the demo.entry/part :as text)
+(deduce {:when   #{(_ :look/open* ?node)
+                   (?node tree-entry {:entry ?entry :key ?key})
+                   (?key key-part {:kind \"attribute\" :text ?text})
+                   (unless (?node tree-node {:kind \"index\"}))}
+         :assert #{(?entry :entry/part* ?text)}})";
+
 /// A rule writing two entities from one match.
-const PAIR: &str = r#"(claim :pair/left* :the demo.pair/left :as text)
-(claim :pair/right* :the demo.pair/right :as text)
-(claim :pair/with* :the demo.pair/with :as entity)
+const PAIR: &str = r#"(claim :pair/left :the demo.pair/left :as text)
+(claim :pair/right :the demo.pair/right :as text)
+(claim :pair/with :the demo.pair/with :as entity)
 (induce {:when   #{(?a :pair/with* ?b)}
          :assert #{(?a :pair/right* "seen") (?b :pair/left* "seen")}})"#;
 
 /// A retraction of whatever a cell holds, in the layer it names.
-const CLEAR: &str = "(claim :grocery/done* :the demo.grocery/done :as boolean)
+const CLEAR: &str = "(claim :grocery/done :the demo.grocery/done :as boolean)
 (claim :grocery/clear :the demo.grocery/clear :as {:item entity})
 (induce {:when    #{(_ :grocery/clear! {:item ?item})}
          :retract #{(:memory claim-many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
 const KEYED: &str = "(claim :list/item :the app.list.item :as {text entity})
-(claim :todo/listed* :the app.todo/listed :as text)
+(claim :todo/listed :the app.todo/listed :as text)
 (induce {:when   #{(?list :list/item {?position ?todo})}
          :assert #{(?todo :todo/listed* ?position)}})";
 
@@ -112,7 +122,7 @@ const SIZED: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
 const PING: &str = r#"(claim :demo/ping :the demo.test/ping :as {:n text})
-(claim :demo/heard* :the demo.test/heard :as text)
+(claim :demo/heard :the demo.test/heard :as text)
 (claim :demo/go :the demo.test/go :as text)
 (claim :demo/button :the demo.test/button :as {:html any})
 (induce {:when   #{(?task :demo/ping! {:n ?n})}
@@ -129,7 +139,7 @@ const SCHEDULE: &str = r#"(claim :todo/due :the app.todo/due :as text)
 (claim :todo/plan :the app.todo/plan :as {:todo entity})
 (claim :todo/schedule :the app.todo/schedule
   :as {:todo entity :due (option text)})
-(claim :todo/scheduled* :the app.todo/scheduled :as entity)
+(claim :todo/scheduled :the app.todo/scheduled :as entity)
 (induce {:when   #{(_ :todo/plan! {:todo ?todo})
                    (?todo :todo/due (option ?due))}
          :assert #{(:todo/schedule! {:todo ?todo :due (option ?due)})}})
@@ -184,9 +194,16 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
 /// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
     if let Some(trigger) = &rule.label().trigger {
-        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+        let relations: Vec<String> = (trigger.relations())
+            .map(|relation| format!(":{relation}"))
+            .collect();
+        let on = match relations.as_slice() {
+            [one] => one.clone(),
+            several => format!("#{{{}}}", several.join(" ")),
+        };
+        let [keyword] = dialog_notation::parse(&on)?
             .try_into()
-            .map_err(|_| anyhow!("one keyword"))?;
+            .map_err(|_| anyhow!("one form"))?;
         shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
@@ -506,6 +523,7 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("grocery", GROCERY, 2),
         ("haiku-todo", TODO, 5),
         ("toggle", TOGGLE, 1),
+        ("tree", TREE, 1),
         ("pair", PAIR, 1),
         ("ping", PING, 2),
         ("schedule", SCHEDULE, 2),

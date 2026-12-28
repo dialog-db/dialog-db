@@ -22,7 +22,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// with one.
 const SCORES: &str = r#"
 (claim :board/name :the app.board/name :as text)
-(claim :board/score* :the app.board/score :as integer)
+(claim :board/score :the app.board/score :as integer)
 (assert (b:1 :board/name "Home"))
 (assert (b:2 :board/name "Away"))
 (assert (b:3 :board/name "Solo"))
@@ -115,10 +115,10 @@ impl<E: Writer + Pulls> Replica<E> {
 
 /// The rules a branch reports it does not evaluate, each with why.
 const ERRORS: &str =
-    "(claim :rule/error* :the dialog.rule/error :as text) (select (?r :rule/error* ?v))";
+    "(claim :rule/error :the dialog.rule/error :as text) (select (?r :rule/error* ?v))";
 
 /// The rules a commit set aside, each with why, kept in the session.
-const ASIDE: &str = "(claim :rule/aside* :the dialog.rule/set-aside :as text)
+const ASIDE: &str = "(claim :rule/aside :the dialog.rule/set-aside :as text)
      (select (?r :rule/aside* ?v :in :session))";
 
 /// The counts each board's tally answers, as `b:N n` text.
@@ -275,7 +275,7 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
     there
         .write(&format!(
             "{NAMES}
-(claim :board/score* :the app.other/points :as integer)
+(claim :board/score :the app.other/points :as integer)
 (assert (b:1 :board/score* 10))
 (assert (b:2 :board/score* 20))
 (assert (b:2 :board/score* 21))
@@ -479,7 +479,7 @@ async fn retracted_as_a_peer<E: Writer>(
 }
 
 /// A definition reading a fold never answers from a missing fold rule
-/// (C31 item 3). The author's `(retract rule:…)` of the rule the
+/// (C31 item 3). The author's `(uninstall rule:…)` of the rule the
 /// notation stored for the fold is refused when it is applied,
 /// `ApplyError::Generated`, and nothing is retracted. A peer can take the
 /// rule away (its facts retracted as data, not through the check): the
@@ -504,7 +504,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     here.write(SCORES).await?;
     let rule = fold_rule(&here.analyzer, tally)?;
     here.write(tally).await?;
-    let retract = format!("(retract {rule})");
+    let retract = format!("(uninstall {rule})");
     let checked = check(&here.analyzer, &retract);
     let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
     assert!(
@@ -521,7 +521,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     there
         .write(
             "(claim :board/name :the app.board/name :as text)\n\
-                 (claim :board/score* :the app.board/score :as integer)\n\
+                 (claim :board/score :the app.board/score :as integer)\n\
                  (claim :p/tally :the app.p/tally :as {:n any})",
         )
         .await?;
@@ -765,7 +765,7 @@ async fn need_arrives_again_by_sync<E: Writer + Pulls + Clone>(
     there
         .write(
             "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
+             (claim :board/score :the app.board/score :as integer)\n\
              (claim :p/tally :the app.p/tally :as {:n any})",
         )
         .await?;
@@ -899,7 +899,7 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
     replica
         .write(&format!(
             "{SCORES}
-(claim :board/pick* :the app.board/pick :as {{:v integer}})
+(claim :board/pick :the app.board/pick :as {{:v integer}})
 (assert (b:1 :board/pick* {{:v 4}}))
 (assert (b:1 :board/pick* {{:v 6}}))
 (claim :p/two :the app.p/two :as {{:n natural :s any}})
@@ -1107,7 +1107,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     there
         .write(
             "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
+             (claim :board/score :the app.board/score :as integer)\n\
              (claim :p/flag :the app.p/flag :as text)",
         )
         .await?;
@@ -1387,7 +1387,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
     let base = format!(
         "{SCORES}
 (claim :nb/name :the app.nb/name :as text)
-(claim :nb/block* :the app.nb.block :as {{text entity}})"
+(claim :nb/block :the app.nb.block :as {{text entity}})"
     );
     type Expected = fn(&Error) -> bool;
     let cases: [(&str, Expected); 4] = [
@@ -1501,7 +1501,7 @@ async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result
     replica
         .write(
             "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
+             (claim :board/score :the app.board/score :as integer)\n\
              (claim :p/tally :the app.p/tally :as {:n any})",
         )
         .await?;
@@ -1542,7 +1542,7 @@ async fn it_sets_aside_a_fold_reader_when_opened_again_without_its_rule() -> Res
     replica
         .write(
             "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
+             (claim :board/score :the app.board/score :as integer)\n\
              (claim :p/tally :the app.p/tally :as {:n any})",
         )
         .await?;
@@ -1645,7 +1645,7 @@ async fn sets_aside_a_malformed_fold_rule<E: Writer + Pulls + Clone>(
     there
         .write(
             "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
+             (claim :board/score :the app.board/score :as integer)\n\
              (claim :p/tally :the app.p/tally :as {:n any})",
         )
         .await?;
@@ -1764,7 +1764,7 @@ fn concludes(rule: &dialog_query::DeductiveRule) -> String {
 /// nothing. A peer's arrives already written: the replica that pulls it
 /// answers every count as before, a select's, a stored concept's and a
 /// standing select's, and `dialog.rule/error` says it is set aside. It is
-/// no rule of the notation's, so `(retract rule:…)` takes it away, while
+/// no rule of the notation's, so `(uninstall rule:…)` takes it away, while
 /// the fold's own is refused still.
 async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     operator: E,
@@ -1861,7 +1861,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     fresh
         .write(
             "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
+             (claim :board/score :the app.board/score :as integer)\n\
              (claim :p/tally :the app.p/tally :as {:n any})",
         )
         .await?;
@@ -1883,14 +1883,14 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
         );
     }
 
-    let checked = check(&here.analyzer, &format!("(retract {own})"));
+    let checked = check(&here.analyzer, &format!("(uninstall {own})"));
     let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
     assert!(
         matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == own),
         "{refused:?}"
     );
     for rule in &forged {
-        here.write(&format!("(retract {rule})")).await?;
+        here.write(&format!("(uninstall {rule})")).await?;
     }
     let errors = here.rows(ERRORS).await?;
     assert!(errors.is_empty(), "nothing is set aside: {errors:?}");
@@ -1931,7 +1931,7 @@ async fn it_keeps_folds_of_one_attribute_at_two_types_apart() -> Result<()> {
         let branch = repo.branch("here").open().perform(&operator).await?;
         let claims = |kind: &str| {
             format!(
-                "(claim :w/v* :the app.w/v :as {kind})
+                "(claim :w/v :the app.w/v :as {kind})
 (claim :w/{kind} :the app.w/{kind} :as {{:n any}})"
             )
         };
@@ -2054,7 +2054,7 @@ async fn it_sets_aside_a_fold_under_another_name_until_it_is_stored_again() -> R
     assert_eq!(here.rows(select).await?, Vec::<String>::new());
     here.write(text).await?;
     assert_eq!(here.rows(select).await?, TALLIES);
-    here.write(&format!("(retract {fold})")).await?;
+    here.write(&format!("(uninstall {fold})")).await?;
     let errors = here.rows(ERRORS).await?;
     assert!(
         !errors.iter().any(|row| row.contains(&fold.to_string())),
@@ -2075,12 +2075,12 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
     let branch = repo.branch("here").open().perform(&operator).await?;
     let mut here = Replica::new(operator, branch)?;
     here.write(
-        r#"(claim :nb/title* :the app.nb/title :as text)
+        r#"(claim :nb/title :the app.nb/title :as text)
            (claim :nb/rank :the app.nb/rank :as integer)
-           (claim :nb/any* :the app.nb/any :as any)
-           (claim :nb/blocks* :the app.nb.block :as {position text})
+           (claim :nb/any :the app.nb/any :as any)
+           (claim :nb/blocks :the app.nb.block :as {position text})
            (claim :nb/tag :the app.nb.tag :as {text text})
-           (claim :nb/tags* :the app.nb.tags :as {text text})
+           (claim :nb/tags :the app.nb.tags :as {text text})
            (assert (nb:1 :nb/title* "a")) (assert (nb:1 :nb/rank 1)) (assert (nb:1 :nb/any* "a"))
            (assert (nb:1 :nb/blocks* {"N1" "a"})) (assert (nb:1 :nb/tag {"k" "a"}))
            (assert (nb:1 :nb/tags* {"k" "a"}))"#,

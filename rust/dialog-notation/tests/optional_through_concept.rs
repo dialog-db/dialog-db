@@ -168,9 +168,8 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
              (assert (t:2 :todo/raw {:x "without"}))
              (assert (?t :todo/up ?x) (?t :concept.c/opt {:x ?x :y (option ?y)}))
              (assert (?t :todo/plain (text ?x)) (?t :todo/raw {:x ?x :y (option (text ?y))}))
-             (effect (?t :todo/title ?x)
-               (?t :concept.c/opt {:x ?x :y (option ?y)})
-               (assert (?t :todo/seen ?x)))"#,
+             (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+               :assert #{(?t :todo/seen ?x)}})"#,
         )
         .await?;
     for relation in [":todo/up", ":todo/plain", ":todo/seen"] {
@@ -255,15 +254,16 @@ const OPTIONAL: [&str; 5] = [
 
 /// Rules whose head says `?y` itself, `BODY` standing for their premises,
 /// and what each concludes.
-const CONCLUDING: [(&str, &str); 4] = [
+const CONCLUDING: [(&str, &str); 5] = [
     (
         "(assert (?t :concept.c/read {:x ?x :top (max ?y)}) BODY)",
         ":concept.c/read",
     ),
     ("(assert (?t :concept.c/read ?y) BODY)", ":concept.c/read"),
     ("(assert (?t :todo/copy ?y) BODY)", ":todo/copy"),
+    ("(assert (?t :todo/copy (max ?y)) BODY)", ":todo/copy"),
     (
-        "(effect (?t :todo/go _) BODY (assert (?t :todo/copy ?y)))",
+        "(effect (?t :todo/go! _) BODY (assert (?t :todo/copy ?y)))",
         ":todo/copy",
     ),
 ];
@@ -311,6 +311,25 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
     Ok(())
 }
 
+/// A member that may be missing is left out of the record a rule picks, and
+/// the row is picked from all the same.
+#[dialog_common::test]
+async fn it_picks_a_record_that_misses_a_field() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DEFINED).await?;
+    notebook.submit(TODOS).await?;
+    notebook
+        .submit(
+            "(assert (?t :concept.c/read {:x (max ?x) :y ?y})
+               (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
+        )
+        .await?;
+    let mut rows = notebook.submit("(select (?t :concept.c/read ?v))").await?.0;
+    rows.sort();
+    assert_eq!(rows, [WITH, WITHOUT]);
+    Ok(())
+}
+
 /// What that refusal says to write, `?y` in place of the `(option …)`, is
 /// taken for every one of the rules it refuses.
 #[dialog_common::test]
@@ -350,7 +369,7 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
                 let rule = rule.replace("BODY", &format!("{body} {held}"));
                 notebook.submit(&rule).await?;
                 notebook
-                    .submit(r#"(assert (t:1 :todo/go "x")) (assert (t:2 :todo/go "x"))"#)
+                    .submit(r#"(assert (t:1 :todo/go! "x")) (assert (t:2 :todo/go! "x"))"#)
                     .await?;
                 let rows = notebook
                     .submit(&format!("(select (?t {name} ?v))"))
@@ -390,12 +409,6 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
                 !(matches!(premise, Proposition::Attribute(_))
                     && format!("{premise:?}").contains("app.todo/flag"))
             });
-            // A fold is ranked by a rule of its own, over what this one
-            // concludes.
-            if when.len() == before {
-                stored = stored.assert((**rule).clone());
-                continue;
-            }
             stripped += before - when.len();
             let rule = descriptor.compile()?;
             assert!(matches!(
@@ -502,9 +515,8 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     let installed = r#"
         (claim :todo/seen :the app.todo/seen :as any)
         (claim :todo/other :the app.todo/other :as text)
-        (effect (?t :todo/title ?x)
-          (?t :concept.c/opt {:x ?x :y (option ?y)})
-          (assert (?t :todo/seen {:x ?x :y ?y})))"#;
+        (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+               :assert #{(?t :todo/seen {:x ?x :y ?y})}})"#;
     let third = r#"(t:3 :todo/seen {:x "new"})"#;
     for (submitted, expected) in [
         (installed, &[FIRST, SECOND][..]),
@@ -520,19 +532,17 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     Ok(())
 }
 
-/// Who does not want an effect to write where the field is missing retracts
+/// Who does not want an effect to write where the field is missing uninstalls
 /// it, or installs in its place one whose body requires the field.
 #[dialog_common::test]
 async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Result<()> {
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     let effect = |field: &str| {
         format!(
-            "(effect (?t :todo/title ?x) @name :app/seen
-               (?t :concept.c/opt {{:x ?x :y {field}}})
-               (assert (?t :todo/seen {{:x ?x :y ?y}})))"
+            "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})}}
+               :assert #{{(?t :todo/seen {{:x ?x :y ?y}})}}}} @name :app/seen)"
         )
     };
-    let retracted = "(retract (effect :todo/title @name :app/seen))";
     let wakes = r#"(assert (t:3 :todo/title "new"))"#;
     for replacement in [None, Some(effect("?y"))] {
         let mut notebook = Notebook::open().await?;
@@ -540,8 +550,16 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         notebook
             .submit("(claim :todo/seen :the app.todo/seen :as any)")
             .await?;
-        notebook.submit(&effect("(option ?y)")).await?;
-        notebook.submit(retracted).await?;
+        let optional = effect("(option ?y)");
+        notebook.submit(&optional).await?;
+        let told = format!("{DEFINED} (claim :todo/seen :the app.todo/seen :as any) {optional}");
+        let checked = compiler::check(&Analyzer::new()?, &told);
+        let stored = checked.steps().iter().find_map(|step| match step {
+            Step::Induce(rule) => Some(rule.this()),
+            _ => None,
+        });
+        let stored = stored.expect("the effect is a rule");
+        notebook.submit(&format!("(uninstall {stored})")).await?;
         if let Some(replacement) = &replacement {
             notebook.submit(replacement).await?;
         }
@@ -571,7 +589,7 @@ async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<(
             notebook
                 .submit(&format!(
                     "(claim :c/a :the xyz.c/a :as any)
-                     (claim :o/v* :the xyz.o/v :as any)
+                     (claim :o/v :the xyz.o/v :as any)
                      (assert (c:1 {relation} {{:n 2}}))
                      (assert (c:2 {relation} {{:n 3 :m \"t\"}}))
                      (assert (c:3 {relation} {{:n 4 :m :k}}))
