@@ -4,7 +4,9 @@
 use anyhow::{Context, Result, bail};
 use dialog_corpus::{Changes, Composite, Entity, Selector, Statement as _, Value};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Checked, Meta, Said, Step, Syntax, answer, apply, check};
+use dialog_notation::{
+    Analyzer, Checked, Meta, Parameters, Said, Step, Syntax, answer, apply, check,
+};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::rule::statement::source_attr;
 use dialog_query::stream::TryStreamExt as _;
@@ -99,6 +101,15 @@ fn keyed(row: Syntax) -> Syntax {
             Syntax::Map(entries)
         }
         Syntax::Tuple(items) => Syntax::Tuple(all(items)),
+        Syntax::Application(of, Parameters { items, terms }) => Syntax::Application(
+            of,
+            Parameters {
+                items: all(items),
+                terms: (terms.into_iter())
+                    .map(|(key, value)| (key, keyed(value)))
+                    .collect(),
+            },
+        ),
         Syntax::Said(of, said) => Syntax::Said(
             of,
             (said.into_iter())
