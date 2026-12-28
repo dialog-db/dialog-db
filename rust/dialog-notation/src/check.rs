@@ -451,6 +451,16 @@ impl Checked {
                 }
             }
         }
+        // A view it writes takes the place of the one before it, though the
+        // document uninstalls it after: neither is in force.
+        let replaced = read.steps.iter().zip(&read.step_forms);
+        let replaced = replaced.filter_map(|(step, at)| match step {
+            Step::Shaped(view) if passed.contains(at) => Some(view.replaced.as_ref()?.this()),
+            _ => None,
+        });
+        for rule in replaced {
+            self.landing.supersede(rule);
+        }
         between(
             &mut self.steps,
             &mut self.step_forms,

@@ -626,6 +626,11 @@ pub(crate) struct Landing {
 }
 
 impl Landing {
+    /// Have it let go of `rule`, a view that another took the place of.
+    pub(crate) fn supersede(&mut self, rule: Entity) {
+        self.rules.insert(0, Ruled::Supersedes(rule));
+    }
+
     /// Whether it changes nothing a check of another document reads: the
     /// document only writes facts and asks.
     fn defines_nothing(&self) -> bool {
