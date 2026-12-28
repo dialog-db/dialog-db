@@ -109,7 +109,7 @@ A rule describes. An effect changes. Neither is a procedure that some code has t
 
 An effect may read two commands. It runs in the turn that holds both. A command is gone after its turn, so one tap now and the other a moment later run nothing.
 
-An effect may also read stored relations and no command. It runs when all its conditions match, whichever fact came last and whoever wrote it. That suits what should be noted down whenever something is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
+An effect may also read stored relations and no command. It runs when all its conditions are met, whichever fact came last and whoever wrote it. That suits what should be noted down whenever something is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
 
 ```clj
 (claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
@@ -121,7 +121,7 @@ An effect may also read stored relations and no command. It runs when all its co
 
 It makes no difference which came first, the tick or the shop.
 
-An effect usually writes something that ends the match, or reads a command, which is gone after its turn. So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions match again after each flip:
+An effect usually writes something that ends its own conditions, or reads a command, which is gone after its turn. So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions are met again after each flip:
 
 ```clj
 (effect (?item :grocery/done ?done)
