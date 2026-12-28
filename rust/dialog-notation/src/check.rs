@@ -62,12 +62,19 @@ pub struct Checked {
     /// The claims the document took from a database, by the name it uses
     /// each by.
     pub(crate) taken: Vec<crate::claimed::Taken>,
+    /// Whether a relation it names in the primitive form was looked up.
+    pub(crate) looked_up: bool,
     /// What a database held under a name the document uses, set aside.
     pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// The forms rules about syntax made of the document's, each name its
     /// rule's author claims marked with what it means there.
     #[cfg(feature = "repository")]
     pub(crate) made: Vec<Syntax>,
+    /// The views its selects are drawn by, and those they read: the rule
+    /// each is of, `None` for a relation that is looked for as one and that
+    /// no view is drawn of.
+    #[cfg(feature = "repository")]
+    pub(crate) views: BTreeMap<String, Option<dialog_corpus::Entity>>,
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -265,9 +272,12 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 taken: Vec::new(),
+                looked_up: false,
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
+                #[cfg(feature = "repository")]
+                views: BTreeMap::new(),
                 diagnostics: parsed.diagnostics,
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),
@@ -2201,6 +2211,7 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::Unshown(..) => "unshown",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",

@@ -59,7 +59,7 @@ use crate::{Error, Syntax};
 #[cfg(feature = "repository")]
 mod read;
 #[cfg(feature = "repository")]
-pub(crate) use read::read;
+pub(crate) use read::{read, read_of};
 
 /// What texts said of claims that no commit has stored yet: the next commit
 /// takes it along.
@@ -194,7 +194,8 @@ pub struct Taken {
 /// What a database holds under a name that is no claim that can be used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetAside {
-    /// The name the document uses, `todo/tag`.
+    /// The name the document uses, `todo/tag`, or the relation it names in the
+    /// primitive form, `app.todo/tag`, or the domain of a collection.
     pub name: String,
     /// The entity a claim stored as this would be, `concept:<reference>`.
     pub this: Entity,
@@ -208,6 +209,9 @@ pub enum Aside {
     /// The value is no claim this release reads.
     #[error("it is no concept this release reads")]
     Unread,
+    /// It is stored under a relation, and claims another.
+    #[error("it claims another relation")]
+    Elsewhere,
 }
 
 impl std::fmt::Display for SetAside {

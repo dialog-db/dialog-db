@@ -265,7 +265,21 @@ fn lowered(
             .into());
     };
     if !is_fact(&first) && !is_resolver(&first) {
-        return Err((vec![Segment::Item(0)], Error::Unknown(first.to_string())).into());
+        // A premise that is no fact shows nothing; any other form is none, and
+        // so is a pick that says what a fact does not.
+        let pick = |name: &str| super::primitive::Selector::of(name).is_some();
+        let premise = formula_parts(&first).is_some_and(|(_, name, _)| !pick(name))
+            || super::typed(&first).is_some()
+            || first.applies() == Some("unless");
+        let error = match premise {
+            true => {
+                let shown = |item: &&Syntax| is_fact(item) || is_resolver(item);
+                let fact = operand.items.iter().find(shown).map(Syntax::to_string);
+                Error::Unshown(first.to_string(), fact)
+            }
+            false => Error::Unknown(first.to_string()),
+        };
+        return Err((vec![Segment::Item(0)], error).into());
     }
     // `(select (?def :syntax ?form) …)` reports what it asks, so the head is
     // a premise too.
