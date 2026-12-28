@@ -109,12 +109,12 @@ use dialog_corpus::history::{
     CausalityCache, Context, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord,
     TreeHistory, Version, novelty,
 };
-use dialog_corpus::merge::unacquainted;
+use dialog_corpus::merge::{history_scope, screen_history, unacquainted};
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
-    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKey, EntityKeyPart,
-    Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value,
-    make_reference,
+    ArchiveDelta, AttributeKey, AttributeKeyPart, Changes, Datum, DialogCorpusError, Entity,
+    EntityKey, EntityKeyPart, Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _,
+    Update as _, Value, make_reference,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -122,10 +122,12 @@ use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::{Import as BlobImport, Load as BlobLoad, Read as BlobRead};
 use dialog_effects::memory::Resolve;
-use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
+use dialog_search_tree::{
+    Change, DialogSearchTreeError, NodeBody, NoveltyOp, Prefetch, Wanted, nodes,
+};
 use dialog_storage::DialogStorageError;
-use futures_util::StreamExt as _;
 use futures_util::future::{join, join_all, try_join};
+use futures_util::{StreamExt as _, pin_mut, stream};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -2132,6 +2134,43 @@ pub(crate) async fn integrate_difference(
     from(Some(&empty), ours).await
 }
 
+/// The history records of `tree` that cover a claim, a retraction's or a
+/// replacement's, where the head it is of may have seen more than `known`
+/// says. None where it says all: nothing is read.
+async fn covering_records(
+    empty: &Index,
+    tree: &Index,
+    known: &Known,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Change<Key, State<Datum>>>, CommitError> {
+    let mut found = Vec::new();
+    if known.sound {
+        return Ok(found);
+    }
+    let scope = history_scope();
+    let (prefetch, wanted) = (Prefetch::Eager, Wanted::Difference);
+    let records = empty.compare_within(tree, &scope, &store, &store, prefetch, wanted);
+    pin_mut!(records);
+    while let Some(change) = records.next().await {
+        let change = change?;
+        if !covered_by(&change).is_empty() {
+            found.push(change);
+        }
+    }
+    Ok(found)
+}
+
+/// The versions of the claims that the record `change` adds covers.
+fn covered_by(change: &Change<Key, State<Datum>>) -> &[Version] {
+    match change {
+        Change::Add(entry) => match &entry.value {
+            State::Added(datum) => &datum.supersedes,
+            _ => &[],
+        },
+        _ => &[],
+    }
+}
+
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
 /// branch pull merges an upstream head into its own: the side that has
 /// seen the other stands; otherwise every claim and record `theirs`
@@ -2170,35 +2209,72 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     }
     let upstream = aligned_in(rewrites, at(&theirs), store, env).await?;
     let local = aligned_in(rewrites, local, store, env).await?;
-    let strangers = unacquainted(&ours_context.context, &theirs_context.context);
     // A context worked out from the records may leave out what the tree
-    // holds, and comparing the trees rests on its leaving nothing out.
+    // holds: comparing the trees rests on its leaving nothing out, and so
+    // does telling that the two sides never met.
     let both_sound = ours_context.sound && theirs_context.sound;
+    let strangers = both_sound && unacquainted(&ours_context.context, &theirs_context.context);
+    let empty = Index::empty_in(subject.clone());
+    let own = local.clone();
+    let merging = async {
+        if strangers || !both_sound {
+            integrate::<CommitError>(
+                (Some(&empty), &upstream, local),
+                ours_context.context.clone(),
+                strangers,
+                None,
+                durables.archive(),
+                store,
+            )
+            .await
+        } else {
+            integrate_difference(
+                &subject,
+                (local, &ours_context.context),
+                (&upstream, &theirs_context.context),
+                durables.archive(),
+                store,
+            )
+            .await
+        }
+    };
+    let covering = try_join(
+        Box::pin(covering_records(&empty, &own, &ours_context, store)),
+        Box::pin(covering_records(&empty, &upstream, &theirs_context, store)),
+    );
+    let (integrated, (covering, named)) = Box::pin(try_join(merging, covering)).await?;
     let Integrated {
         mut merged,
         mut delta,
-        context,
+        mut context,
         unseen: _,
-    } = if strangers || !both_sound {
-        integrate::<CommitError>(
-            (Some(&Index::empty_in(subject.clone())), &upstream, local),
-            ours_context.context.clone(),
-            strangers,
-            None,
-            durables.archive(),
-            store,
-        )
-        .await?
-    } else {
-        integrate_difference(
-            &subject,
-            (local, &ours_context.context),
-            (&upstream, &theirs_context.context),
-            durables.archive(),
-            store,
-        )
-        .await?
-    };
+    } = integrated;
+    if !both_sound {
+        // The head minted says it leaves nothing out, so it has seen what
+        // either side had, though the record of it is gone, and every claim
+        // a record of either covers, whose writer the side had seen.
+        context.merge(&theirs_context.context);
+        for (records, head) in [(&covering, &ours), (&named, &theirs)] {
+            for version in records.iter().flat_map(covered_by) {
+                // A head has seen nothing of an edition above its own.
+                if version.edition <= head.version().edition {
+                    context.record(*version);
+                }
+            }
+        }
+    }
+    if !covering.is_empty() {
+        // What our side retracted of a writer its context leaves out was
+        // new to it, and came back: our own records take it again.
+        persist(&subject, &mut delta, env).await?;
+        let records = stream::iter(covering.into_iter().map(Ok));
+        let screened = screen_history(records, merged.clone(), store);
+        let mending = merged
+            .edit()
+            .integrate_in_turn(screened, stream::empty(), &store);
+        delta = ArchiveDelta::zero();
+        merged = Box::pin(mending).await?.persist(delta.nodes())?;
+    }
     let tree = TreeReference::from(*merged.root().as_bytes());
     if tree == theirs.tree {
         return Ok((theirs, theirs_context));
@@ -2210,7 +2286,6 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let revision = ours
         .merge(&theirs, tree, lineage.clone(), authority.did())
         .map_err(DialogCorpusError::from)?;
-    let mut context = context;
     let carried = durables
         .caches
         .dropped
