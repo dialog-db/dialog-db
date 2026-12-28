@@ -575,18 +575,24 @@ where
         bound.add(name.clone());
     }
     // The types the rule gives the variables of the premise stand in its
-    // terms. Planned alone it would be typed by itself, and a relation that
-    // declares no type would choose among all of its values. The whole of a
-    // list or a record it takes apart is a variable of its own, of the shape
-    // that inference finds, and a rule that derives the relation reads by it.
+    // terms, and that of the whole of a list or a record it takes apart, with
+    // the types of what it holds. Planned alone it would be typed by itself,
+    // and a relation that declares no type would choose among all of its
+    // values. Lowered it says no type of a whole, and may name it anew, so
+    // each is taken by the slot it stands in.
+    let declared = premise.parameters();
     let premises = pattern::lower(vec![premise]);
     let Ok(mut types) = TypeEnv::infer(&premises) else {
         return Ok(None);
     };
-    for term in premises
-        .iter()
-        .flat_map(|premise| premise.parameters().leaves().cloned().collect::<Vec<_>>())
-    {
+    let read = premises.first().map(Premise::parameters);
+    for (slot, term) in read.iter().flat_map(Parameters::iter) {
+        let kind = declared.get(slot).and_then(Term::kind);
+        if let Some((name, kind)) = term.name().zip(kind) {
+            types.insert(name, kind);
+        }
+    }
+    for term in declared.leaves() {
         if let Some((name, kind)) = term.name().zip(term.kind()) {
             types.insert(name, kind);
         }

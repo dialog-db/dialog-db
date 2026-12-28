@@ -263,15 +263,20 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
 
 /// So does a read that takes a list or a record apart, over fifteen rows, each
 /// asked by itself, and over sixteen and more, asked at once, on a replica that
-/// holds every block and on one that holds none. A rule holds no such premise
+/// holds every block and on one that holds none, also where the newer value is
+/// a list or a record of the same shape. A rule holds no such premise
 /// under `unless`, so it is asked in a select, and live.
 #[dialog_common::test]
 async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Result<()> {
     let mut wrong = Vec::new();
-    for (value, pattern) in [
-        ("\"done\"", "?v"),
-        ("[1 \"done\"]", "[1 ?v]"),
-        ("{:v \"done\"}", "{:v ?v}"),
+    for (value, newest, pattern) in [
+        ("\"done\"", ":done", "?v"),
+        ("[1 \"done\"]", ":done", "[1 ?v]"),
+        ("{:v \"done\"}", ":done", "{:v ?v}"),
+        ("[1 \"done\"]", "[1 :done]", "[1 ?v]"),
+        ("[1 \"done\" 3]", "[1 4 3]", "[1 ?v _]"),
+        ("{:v \"done\"}", "{:v :done}", "{:v ?v}"),
+        ("{:v \"done\"}", "{:v [2]}", "{:v ?v}"),
     ] {
         for count in [15, 16, 40] {
             let origin = Origin::new().await?;
@@ -280,7 +285,16 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
             let mut asked = Vec::new();
             for relation in [":k/p", ":k/d"] {
                 let form = format!("(?x {relation} {pattern})");
-                for (form, whole) in [(form.clone(), count), (format!("(unless {form})"), 0)] {
+                // A list or a record written over another replaces it, so the
+                // stored relation holds the newer alone.
+                let holds = match relation == ":k/p" && newest != ":done" {
+                    true => 0,
+                    false => count,
+                };
+                for (form, whole) in [
+                    (form.clone(), holds),
+                    (format!("(unless {form})"), count - holds),
+                ] {
                     let ask = format!("(select (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})");
                     let query = author.select(&ask)?;
                     let standing = Live::new(author.branch.clone()).standing(&query)?;
@@ -293,7 +307,8 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
                 older += &format!(
                     "(assert (c:1 :c/x* x:{at})) (assert (x:{at} :k/w {value})) (assert (x:{at} :k/one {value}))"
                 );
-                newer += &format!("(assert (x:{at} :k/w :done)) (assert (x:{at} :k/two :done))");
+                newer +=
+                    &format!("(assert (x:{at} :k/w {newest})) (assert (x:{at} :k/two {newest}))");
             }
             author.submit(&older).await?;
             author.submit(&newer).await?;
@@ -308,7 +323,7 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
                 let read = reader.submit(&ask).await?.0.len();
                 if [live, all, none, read] != [whole; 4] {
                     wrong.push(format!(
-                        "{count} rows, {ask}: live {live}, holding all {all}, none {none}, \
+                        "{count} rows, newer {newest}, {ask}: live {live}, holding all {all}, none {none}, \
                          what it read {read}, of {whole}"
                     ));
                 }
