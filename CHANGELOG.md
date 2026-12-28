@@ -6376,6 +6376,24 @@ rested on what this session had seen gave one document two verdicts.
 Restoring the clauses from the branch instead would let a rule a peer
 wrote refuse a local read that has an answer.
 
+### What a page leaves out for a missing value does not depend on the order of its premises
+
+[#2123](https://github.com/dialog-db/dialog-db/pull/2123), for [#2083](https://github.com/dialog-db/dialog-db/issues/2083).
+
+The outermost element that shows a missing value is left out. With two such
+values, `[:main [:em [:u ?n] [:b ?m]]]`, that held for the one read first
+alone: with no `?m` the `em` was there or not by the order of the premises.
+
+What this changes for you:
+
+- **Results differ**: an element is left out where any value it shows is
+  missing. To have the parts apart, write each as an element of its own,
+  `[:main [:u ?n] [:b ?m]]`.
+- **Accepted, and refused before**: `[:main [:em [:b ?n ?m]]]`, two such values
+  in one element inside another, which was `ShapeError::Unread`.
+
+Why: what a page shows must not depend on how its premises are ordered.
+
 ### A row leaves out what shows a missing value, wherever its list stands
 
 Fixes [#1940](https://github.com/dialog-db/dialog-db/issues/1940). `[:div
