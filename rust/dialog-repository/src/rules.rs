@@ -85,7 +85,6 @@ use dialog_corpus::tree::selector_range;
 use dialog_corpus::{Entity, Fact, Key, Relation, Selector, Statement, Update, Value};
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
-use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
 use dialog_query::selection::Standing;
@@ -584,6 +583,10 @@ pub struct RuleCache {
     /// concluding the relation, whatever type each concludes it under.
     #[cfg(test)]
     pub(crate) untyped: AtomicBool,
+    /// The rules whose heads a test has a read fail to make, as no rule that
+    /// compiles is known to.
+    #[cfg(test)]
+    pub(crate) headless: Mutex<BTreeSet<Entity>>,
     /// The relations reads selected facts of, by name, so a test can tell
     /// which rules a read evaluated by what their bodies read.
     #[cfg(test)]
@@ -758,7 +761,7 @@ struct RuleCacheInner {
     /// primary and its durable layers share this cache and each line has
     /// a head of its own, so one slot would be taken by each line in
     /// turn and every dispatch would scan them all again.
-    footprints: VecDeque<(Revision, TriggerFootprint)>,
+    footprints: VecDeque<(Revision, Arc<TriggerFootprint>)>,
     /// A superset of the identifiers the committed
     /// `dialog.attribute/revoked` facts name, each set as of a head, the
     /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
@@ -1944,7 +1947,7 @@ impl RuleCache {
 
     /// The committed trigger footprint if scanned at `head`; `None` if
     /// absent or stale.
-    pub(crate) fn footprint(&self, head: &Revision) -> Option<TriggerFootprint> {
+    pub(crate) fn footprint(&self, head: &Revision) -> Option<Arc<TriggerFootprint>> {
         // The latest first, and by tree before the whole revision: a miss
         // (every commit's new head) is then a hash compare per slot.
         self.inner
@@ -1957,7 +1960,7 @@ impl RuleCache {
     }
 
     /// Record the committed trigger footprint at `head`.
-    pub(crate) fn record_footprint(&self, head: Revision, footprint: TriggerFootprint) {
+    pub(crate) fn record_footprint(&self, head: Revision, footprint: Arc<TriggerFootprint>) {
         let mut inner = self.inner.write();
         inner
             .footprints
@@ -2075,14 +2078,16 @@ pub(crate) fn assemble(
 /// The heads of `rule` deriving the relation indexed by `on`: each head
 /// concluding that relation's attribute concept, whatever type or
 /// cardinality the reader declares over it. A rule writing one relation
-/// about two entities has two.
+/// about two entities has two. A rule whose heads cannot be made is refused
+/// as it compiles, so none is expected here; the reader of one leaves the rule
+/// out, with why.
 pub(crate) fn head_onto(
     rule: &DeductiveRule,
     on: &Entity,
-) -> Result<Vec<DeductiveRule>, EvaluationError> {
-    let heads = rule
-        .heads()
-        .map_err(|error| EvaluationError::Store(format!("rule head: {error}")))?;
+) -> Result<Vec<DeductiveRule>, error::RuleError> {
+    let heads = rule.heads().map_err(|error| error::RuleError::IllTyped {
+        reason: format!("rule head: {error}"),
+    })?;
     Ok(heads
         .into_iter()
         .filter(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))

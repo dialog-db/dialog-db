@@ -133,8 +133,11 @@ use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
-use std::sync::LazyLock;
-use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
+use std::sync::{Arc, LazyLock};
+use trigger::{
+    Acted, Bound, Holding, Stimulus, Trigger, arrivals_undone, before, bound, fire_lifted,
+    fire_triggered, still_holds, triggered_matches,
+};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
 /// round's writes into layers (its tick), how many rounds ran, and what
@@ -530,7 +533,96 @@ where
     // this round is it without that round's transients. `None` in the
     // first round, which starts from the head without what arrived.
     let mut previous: Option<(QueryEnv<'_>, usize)> = None;
-    while !every.stimulus.is_empty() || !behind.is_empty() {
+    // The matches each effect acted on, in any round.
+    let mut acted: BTreeMap<Entity, Acted> = BTreeMap::new();
+    // Those a stored effect acts on without an end, each left out of what it
+    // fires on, and how many times the rounds ran again for them.
+    let mut left: BTreeMap<Entity, (u32, HashSet<Bound>)> = BTreeMap::new();
+    loop {
+        if every.stimulus.is_empty() && behind.is_empty() {
+            // The commit has settled: no match an effect acted on may still
+            // hold in the state it leaves, or the effect would act on it
+            // again for good.
+            let Some((view, landing)) = &previous else {
+                break;
+            };
+            if acted.is_empty() {
+                break;
+            }
+            let settled = before(view, *landing);
+            let holding = dispatch.holding(take(&mut acted), &settled, changes, &mut aside, env);
+            let holding = Box::pin(holding).await?;
+            if holding.is_empty() {
+                break;
+            }
+            // As where the rounds run out, below: what a rule the commit does
+            // not install acts on is left out before one it installs fails it.
+            // The match alone is, and the effect acts on every other: one that
+            // a peer's data keeps from ending stops nothing else. Leaving it
+            // out can keep another from ending, one start again after the
+            // other, so an effect that goes on so is set aside whole.
+            let installing = match reads.restates {
+                true => BTreeSet::new(),
+                false => installed_rules(changes),
+            };
+            let (own, stored): (Vec<_>, Vec<_>) = holding
+                .into_iter()
+                .partition(|holding| installing.contains(&holding.entity));
+            if stored.is_empty()
+                && let Some(Unended { rule, held, .. }) = own.into_iter().next()
+            {
+                return Err(CommitError::EffectHolds {
+                    effect: rule.this(),
+                    held,
+                });
+            }
+            for Unended {
+                entity,
+                rule,
+                matches,
+                held,
+            } in stored
+            {
+                let (again, leaves) = left.entry(entity.clone()).or_default();
+                leaves.extend(matches);
+                *again += 1;
+                if *again > MAX_ROUNDS {
+                    // What was said of its first match is no longer all of it.
+                    unsettled_reasons.retain(|(of, _)| *of != entity);
+                    let reason = format!(
+                        "rule {entity} was set aside: each time the matches it has no end for \
+                         were left out, another had none, {MAX_ROUNDS} times over"
+                    );
+                    unsettled_reasons.push((entity.clone(), reason));
+                    unsettled.insert(entity);
+                } else if *again == 1 {
+                    let error = CommitError::EffectHolds {
+                        effect: rule.this(),
+                        held,
+                    };
+                    let reason =
+                        format!("rule {entity} was set aside where it has no end: {error}");
+                    unsettled_reasons.push((entity, reason));
+                }
+            }
+            // Where no second round ran, none of them changed anything, and
+            // there is nothing to take back.
+            let Some(start) = &first else {
+                break;
+            };
+            changes.undo(take(&mut folded));
+            late.clear();
+            every = start.every.clone();
+            behind = start.behind.clone();
+            previous = None;
+            transient_overlay = start.transients.clone();
+            induced = Changes::new();
+            ticks = Vec::new();
+            aside = Vec::new();
+            asserted = Vec::new();
+            round = 0;
+            continue;
+        }
         round += 1;
         if round > MAX_ROUNDS {
             // What a rule derives never fails the commit that fires it
@@ -589,6 +681,7 @@ where
             ticks = Vec::new();
             aside = Vec::new();
             asserted = Vec::new();
+            acted = BTreeMap::new();
             round = 0;
             continue;
         }
@@ -968,9 +1061,13 @@ where
                     true => None,
                     false => Trigger::of(&rule),
                 };
-                if let Some(trigger) = &trigger
-                    && !trigger.wakes(&assert_rows, &expanded)
-                {
+                let lifted = trigger.as_ref().is_some_and(|trigger| {
+                    trigger.is_lifted(&retract_attrs, &assert_rows, &expanded)
+                });
+                let wakes = trigger
+                    .as_ref()
+                    .is_none_or(|trigger| trigger.wakes(&assert_rows, &expanded));
+                if !wakes && !lifted {
                     continue;
                 }
                 // A rule woken for nothing (`without_command`, below) has
@@ -983,14 +1080,15 @@ where
                 if dormancy.sleeps(&rule, &dispatch.view, env).await? {
                     continue;
                 }
-                woken.push((entity, rule, trigger));
+                woken.push((entity, rule, trigger, (wakes, lifted)));
             }
             // Which of their heads are transient is asked of all at once, so
             // none waits for another.
-            let heads = woken.iter().map(|(_, rule, _)| rule.conclusion().this());
+            let heads = woken.iter().map(|(_, rule, ..)| rule.conclusion().this());
             let heads: Vec<Entity> = heads.collect();
             let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
-            for ((entity, rule, trigger), transient_head) in woken.into_iter().zip(transient_heads)
+            for ((entity, rule, trigger, (wakes, lifted)), transient_head) in
+                woken.into_iter().zip(transient_heads)
             {
                 // A rule needing a relation derived that no rule here
                 // derives, a fold rule a peer removed, is set aside rather
@@ -1036,7 +1134,7 @@ where
                 // directly; no other premise decides it. In full, only the
                 // matches of a trigger row the round touched are written.
                 let full = match &trigger {
-                    Some(trigger) => trigger.in_full(&direct, &expanded),
+                    Some(trigger) => wakes && trigger.in_full(&direct, &expanded),
                     None => {
                         installed.contains(&entity)
                             || expanded.iter().any(|a| {
@@ -1081,6 +1179,8 @@ where
                     transients: &mut emitted,
                     judge,
                     aside: &mut reasons,
+                    leaves: left.get(&entity).map(|(_, leaves)| leaves),
+                    acted: Vec::new(),
                 };
                 match (full, &trigger) {
                     (true, None) if round == 1 && apart.contains(&entity) => {
@@ -1126,10 +1226,39 @@ where
                     (false, None) => {
                         fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await?
                     }
+                    // A guard alone woke it, and is seen to below.
+                    (false, Some(_)) if !wakes => {}
                     (false, Some(trigger)) => {
                         let rows = trigger.rows(stimulus);
                         fire_seeded(&rule, transient_head, &rows, &view, &mut emits).await?
                     }
+                }
+                if let Some(trigger) = trigger.as_ref().filter(|_| lifted) {
+                    let before = match &previous {
+                        Some((view, landing)) => before(view, *landing),
+                        None => arrivals_undone(&view, composite, stimulus.placed(arrived), dated),
+                    };
+                    Box::pin(fire_lifted(
+                        &rule,
+                        trigger,
+                        transient_head,
+                        stimulus,
+                        (&retract_attrs, &expanded),
+                        (&view, &before),
+                        &mut emits,
+                    ))
+                    .await?;
+                }
+                let met = take(&mut emits.acted);
+                if !met.is_empty()
+                    && let Some(trigger) = Trigger::of(&rule)
+                {
+                    let acted = acted.entry(entity.clone()).or_insert_with(|| Acted {
+                        rule: rule.clone(),
+                        trigger,
+                        matches: Vec::new(),
+                    });
+                    acted.matches.extend(met);
                 }
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                 if !derived.is_empty() || !emitted.is_empty() {
@@ -1343,7 +1472,7 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// in memory, as [`held`](Self::held).
 struct Dispatch<'a> {
     view: View<'a>,
-    footprint: TriggerFootprint,
+    footprint: Arc<TriggerFootprint>,
     /// Each durable layer's committed tree, by the layer's name,
     /// dispatched as the primary's is.
     layers: Vec<(Entity, Dispatch<'a>)>,
@@ -1373,8 +1502,8 @@ struct OverlayTriggers {
     transient: BTreeSet<Entity>,
     /// Concepts whose transient marker the primary's writes retract.
     unmarked: BTreeSet<Entity>,
-    /// Rule entities whose own `dialog.rule/source` is retracted, each
-    /// from its holder: excluded from dispatch there, even if the
+    /// Rule entities uninstalled or whose own `dialog.rule/source` is
+    /// retracted, each from its holder: excluded from dispatch there, even if the
     /// committed slice still lists them. Withdrawing another body from
     /// beside a rule's own leaves the rule, and so does saving it again
     /// after it is withdrawn.
@@ -1394,7 +1523,47 @@ impl OverlayTriggers {
                 slice.note(&holder, entity, attribute, change);
             }
         }
+        slice.uninstall(changes);
         slice
+    }
+
+    /// Take the rules `changes` uninstalls as removed: those it takes a fact
+    /// from that they are filed by, with nothing written of the body. Where a
+    /// body goes too, which rule goes is told by it ([`note`](Self::note)).
+    fn uninstall(&mut self, changes: &Changes) {
+        let mut taken: BTreeSet<(Holder, Entity)> = BTreeSet::new();
+        let mut note = |holder: Holder, entity: &Entity, the: &Relation, change: &Change| {
+            let files = *the == *ON || *the == *READS;
+            if files && matches!(change, Change::Retract(_)) {
+                taken.insert((holder, entity.clone()));
+            }
+        };
+        for (entity, the, change) in changes.iter() {
+            note(None, entity, the, change);
+        }
+        for (layer, entity, the, change) in changes.iter_in() {
+            if let Some(holder) = holder(layer) {
+                note(holder, entity, the, change);
+            }
+        }
+        if taken.is_empty() {
+            return;
+        }
+        let mut kept = |holder: Holder, entity: &Entity, the: &Relation, change: &Change| {
+            let files = *the == *ON || *the == *READS;
+            if *the == *SOURCE || (files && matches!(change, Change::Assert(..))) {
+                taken.remove(&(holder, entity.clone()));
+            }
+        };
+        for (entity, the, change) in changes.iter() {
+            kept(None, entity, the, change);
+        }
+        for (layer, entity, the, change) in changes.iter_in() {
+            if let Some(holder) = holder(layer) {
+                kept(holder, entity, the, change);
+            }
+        }
+        self.removed.extend(taken);
     }
 
     /// The rule facts the lines' session overlays and the session layers
@@ -1683,7 +1852,7 @@ impl<'a> Dispatch<'a> {
             // A line with no commits has no committed rules.
             return Ok(Dispatch {
                 view,
-                footprint: TriggerFootprint::default(),
+                footprint: Arc::default(),
                 layers: Vec::new(),
                 held: OverlayTriggers::default(),
             });
@@ -1704,6 +1873,7 @@ impl<'a> Dispatch<'a> {
                         footprint.reads.insert(key);
                     }
                 }
+                let footprint = Arc::new(footprint);
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
@@ -2016,6 +2186,77 @@ impl<'a> Dispatch<'a> {
         Ok(together(read).await?.into_iter().find_map(own))
     }
 
+    /// The effects of `acted` that a match they acted on holds for still in
+    /// `settled`, the state the commit leaves. Why one could not be read joins
+    /// `aside`.
+    async fn holding<Env: RuleEnv>(
+        &self,
+        acted: BTreeMap<Entity, Acted>,
+        settled: &QueryEnv<'_>,
+        changes: &Changes,
+        aside: &mut Vec<(Entity, String)>,
+        env: &Env,
+    ) -> Result<Vec<Unended>, CommitError> {
+        let overlay = OverlayTriggers::scan(changes);
+        let mut holding = Vec::new();
+        for (entity, acted) in acted {
+            if self.is_sent(&acted.rule, &overlay, env).await? {
+                continue;
+            }
+            match still_holds(&acted, settled).await? {
+                Holding::Nothing => {}
+                Holding::Matches(matches, held) => holding.push(Unended {
+                    entity,
+                    rule: acted.rule,
+                    matches,
+                    held,
+                }),
+                Holding::Unread(reason) => aside.push((entity, reason)),
+            }
+        }
+        Ok(holding)
+    }
+
+    /// Whether `rule` reads what is sent to it, a command or another row of
+    /// a channel, where it must hold: that is gone once the commit has
+    /// settled, and every match with it.
+    async fn is_sent<Env: RuleEnv>(
+        &self,
+        rule: &InductiveRule,
+        overlay: &OverlayTriggers,
+        env: &Env,
+    ) -> Result<bool, CommitError> {
+        let mut concepts = Vec::new();
+        for premise in &rule.analysis().premises {
+            let Premise::Assert(proposition) = premise else {
+                continue;
+            };
+            let channel = |layer: &Value| *layer == Value::Entity(channel_layer());
+            match proposition {
+                Proposition::Attribute(query) => {
+                    if query.layer().as_constant().is_some_and(channel) {
+                        return Ok(true);
+                    }
+                }
+                Proposition::Concept(query) => {
+                    let mut fields = query.predicate.with().iter();
+                    if fields.any(|(_, field)| {
+                        let layer = field.descriptor().layer();
+                        layer.and_then(Term::as_constant).is_some_and(channel)
+                    }) {
+                        return Ok(true);
+                    }
+                    concepts.push(query.predicate.this());
+                }
+                _ => {}
+            }
+        }
+        Ok(self
+            .transients(&concepts, overlay, env)
+            .await?
+            .contains(&true))
+    }
+
     /// Whether the concept at `concept` carries the
     /// `dialog.concept/transient` marker (see
     /// [`transients`](Self::transients)).
@@ -2247,9 +2488,10 @@ impl<'a> Dispatch<'a> {
 /// Whether induction drops facts under `the`: version-control records
 /// (which every commit writes) are excluded from the lag, so catching
 /// up over N commits stimulates rules with the *data* those commits
-/// changed, not their bookkeeping. The carved-out rule and marker
-/// prefixes pass through, so a rule arriving by pull or raw commit
-/// installs at this instant.
+/// changed, not their bookkeeping. What a rule is stored as and a command's
+/// marker pass through, so a rule arriving by pull or raw commit
+/// installs at this instant. A relation the notation declares
+/// (`dialog.concept/value`) is no marker, and wakes no rule.
 ///
 /// A commit whose every fact this drops is an inducing instant with an
 /// empty delta; [`Branch::commit`](crate::Branch::commit) carries the
@@ -2257,7 +2499,7 @@ impl<'a> Dispatch<'a> {
 pub(crate) fn induction_ignores(the: &str) -> bool {
     the.starts_with("dialog.")
         && !the.starts_with("dialog.rule/")
-        && !the.starts_with("dialog.concept/")
+        && the != "dialog.concept/transient"
 }
 
 /// What `reads` give, in their order, read together. One alone, as in most
@@ -2327,6 +2569,16 @@ async fn select<'a>(
         .map_err(|error| CommitError::probing("dispatch", error))
 }
 
+/// An effect, and the matches it acted on that hold once the commit has
+/// settled.
+struct Unended {
+    entity: Entity,
+    rule: InductiveRule,
+    matches: HashSet<Bound>,
+    /// The facts it fires on, of the first of them.
+    held: Vec<Fact>,
+}
+
 /// Where a firing writes what its matches derive, and how each match is
 /// judged: transient heads into `transients`, durable heads
 /// (novelty-checked against the view) into `novelty`, what they say of
@@ -2346,6 +2598,11 @@ struct Emits<'e> {
     judge: Judge<'e>,
     /// Why what was set aside was.
     aside: &'e mut Vec<String>,
+    /// The matches of an effect to write nothing for.
+    leaves: Option<&'e HashSet<Bound>>,
+    /// The matches an effect's heads were written for, whether or not they
+    /// changed anything.
+    acted: Vec<Match>,
 }
 
 /// How a firing's matches are judged: against the layers the commit
@@ -2447,6 +2704,8 @@ impl Scratch {
             transients: &mut self.transients,
             judge: Judge { held: None },
             aside: &mut self.aside,
+            leaves: None,
+            acted: Vec::new(),
         }
     }
 }
@@ -3143,11 +3402,17 @@ type WrittenHead = Vec<WrittenCell>;
 async fn emit_matches<'a>(
     rule: &InductiveRule,
     transient_head: bool,
-    matches: Vec<Match>,
+    mut matches: Vec<Match>,
     view: &QueryEnv<'a>,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
+    if let Some(leaves) = emits.leaves {
+        matches.retain(|matched| !leaves.contains(&bound(matched)));
+    }
     let heads = written_heads(rule, &matches);
+    if !rule.fires_on().is_empty() {
+        emits.acted.extend(matches.iter().cloned());
+    }
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the
@@ -3833,6 +4098,8 @@ mod oracle {
                 transients: &mut expected_transients,
                 judge: emits.judge,
                 aside: &mut aside,
+                leaves: emits.leaves,
+                acted: Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }
@@ -3865,6 +4132,9 @@ mod trigger;
 
 #[cfg(test)]
 mod seeded_number_tests;
+
+#[cfg(test)]
+mod footprint_tests;
 
 #[cfg(test)]
 mod subject_tests;
@@ -3984,6 +4254,21 @@ mod tests {
             ]
         }))
         .expect("increment rule compiles")
+    }
+
+    /// What a relation of the notation is declared by wakes no rule, and what
+    /// marks a command does: both are kept under `dialog.concept/`.
+    #[dialog_common::test]
+    fn it_wakes_no_rule_for_a_declaration() {
+        for (the, ignored) in [
+            ("dialog.concept/value", true),
+            ("dialog.meta/name", true),
+            ("dialog.concept/transient", false),
+            ("dialog.rule/deduce", false),
+            ("app.todo/title", false),
+        ] {
+            assert_eq!(super::induction_ignores(the), ignored, "{the}");
+        }
     }
 
     /// The trigger index covers every attribute the body names — the
@@ -6040,12 +6325,14 @@ mod tests {
         Ok(())
     }
 
-    /// A rules-free transaction commit carries the trigger footprint
-    /// forward to the head it publishes, so the steady-state no-rules
-    /// commit never re-pays the footprint range scans; a commit that
-    /// installs a rule must NOT carry it (the next dispatch rescans).
+    /// A transaction commit carries the trigger footprint forward to the
+    /// head it publishes, so the steady-state commit never re-pays the
+    /// footprint range scans, whether it installs a rule or not. One that
+    /// withdraws a rule must NOT carry it (the next dispatch rescans), as
+    /// another rule may be filed under the same keys. What is carried is
+    /// held against the tree in `footprint_tests`.
     #[dialog_common::test]
-    async fn it_carries_the_footprint_across_rule_free_commits() -> Result<()> {
+    async fn it_carries_the_footprint_across_commits_that_withdraw_no_rule() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -6086,36 +6373,44 @@ mod tests {
             "the carried footprint keeps riding rules-free commits"
         );
 
-        let stamp: InductiveRule = serde_json::from_value(json!({
-            "assert!": {
-                "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
-            },
-            "when": [{
-                "assert": {
-                    "with": { "target": { "the": "cmd.carry/target", "as": "entity:" } }
+        let stamping = |on: &str| -> InductiveRule {
+            serde_json::from_value(json!({
+                "assert!": {
+                    "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
                 },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "target": { "?": { "name": "target" } }
-                }
-            }]
-        }))
-        .expect("rule compiles");
-        branch
-            .transaction()
-            .assert(stamp)
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
+                "when": [{
+                    "assert": {
+                        "with": { "target": { "the": on, "as": "entity:" } }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "target": { "?": { "name": "target" } }
+                    }
+                }]
+            }))
+            .expect("rule compiles")
+        };
+        let stamp = stamping("cmd.carry/target");
+        let stays = stamping("cmd.stays/target");
+        let install = branch.transaction().assert(stamp.clone()).assert(stays);
+        install.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let head = branch.revision().expect("committed");
+        let carried = branch.rule_cache().footprint(&head);
+        let carried = carried.expect("a commit that installs a rule carries it too");
+        assert!(!carried.on.is_empty(), "with what the rule watches in it");
+
+        let withdraw = branch.transaction().retract(stamp);
+        withdraw.commit().publish().perform(&operator).await?;
         branch.refresh(&operator).await?;
         let head = branch.revision().expect("committed");
         assert!(
             branch.rule_cache().footprint(&head).is_none(),
-            "a rule install invalidates the footprint; the next dispatch rescans"
+            "a withdrawal drops the footprint; the next dispatch rescans"
         );
 
-        // Read ahead of a commit, it is kept for the commit of that head.
+        // Read ahead of a commit, it is kept for the commit of that head,
+        // with what the rule that stays watches.
         branch.transaction().read_ahead(&operator).await;
         let ahead = branch.rule_cache().footprint(&head);
         let ahead = ahead.expect("what was read ahead is kept");

@@ -12,7 +12,7 @@
 //!
 //! ```clj
 //! ; written
-//! (effect (_ :grocery/toggle! {:item ?item})
+//! (rule (_ :grocery/toggle! {:item ?item})
 //!   @name :grocery/flip
 //!   (?item :grocery/done ?done)
 //!   (?done boolean-not ?flipped)
@@ -59,8 +59,10 @@ pub(crate) mod blank;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
+pub(crate) mod negated;
 pub mod optional;
 pub(crate) mod subject;
+pub(crate) mod unranked;
 pub(crate) mod view;
 pub(crate) mod whole;
 
@@ -259,12 +261,14 @@ pub(crate) fn relation_name(name: &str) -> bool {
 
 /// Whether `name` names a formula the notation compiles, called in the
 /// older spelling as `(:boolean-not {:of ?d :is ?f})`: one of Dialog-DB's
-/// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
+/// ([`crate::compile::ENGINE_FORMULAS`]), a source of rows by its cells
+/// ([`crate::compile::cells`]), or one whose code is the
 /// notation's (`syntax-read`, `syntax-expand`, `syntax-analyze`).
 pub(crate) fn formula_name(name: &str) -> bool {
     crate::compile::ENGINE_FORMULAS
         .iter()
         .any(|(known, _)| *known == name)
+        || crate::compile::cells(name).is_some()
         || crate::supplied::NAMES.contains(&name)
 }
 

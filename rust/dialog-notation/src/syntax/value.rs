@@ -231,6 +231,15 @@ impl TryFrom<&Value> for Syntax {
     }
 }
 
+impl Syntax {
+    /// The form `value` is, one a branch keeps of what the notation made: it
+    /// may name a variable the notation makes, which no document may.
+    #[cfg(feature = "repository")]
+    pub(crate) fn of_value(value: &Value) -> Result<Syntax, Error> {
+        form(value)
+    }
+}
+
 /// The form `value` is.
 fn form(value: &Value) -> Result<Syntax, Error> {
     Ok(match value {
@@ -278,13 +287,19 @@ fn form(value: &Value) -> Result<Syntax, Error> {
                     if rest_of(&operator).is_some() && items.len() == 0 && said.is_empty() {
                         return Ok(operator);
                     }
-                    let call = called(Syntax::Application(
+                    let call = Syntax::Application(
                         Box::new(operator),
                         Parameters {
                             items: items.collect(),
                             terms: BTreeMap::new(),
                         },
-                    ));
+                    );
+                    // A row that is a record is the one part of its repeat,
+                    // where a call's is what the call says by name.
+                    let call = match crate::view::shape::spread::is_rows(&call) {
+                        true => call,
+                        false => called(call),
+                    };
                     match said.is_empty() {
                         true => call,
                         false => Syntax::Said(Box::new(call), said),

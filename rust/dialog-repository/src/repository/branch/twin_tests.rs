@@ -44,7 +44,7 @@ use dialog_varsig::Principal as _;
 use futures_util::{TryStreamExt as _, stream};
 use serde_json::json;
 
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::repository::archive::{erased, persist};
 use crate::{
     Branch, ConnectedBranch, Download, Index, PullError, PushError, RepositoryExt as _, Revision,
@@ -217,15 +217,26 @@ impl<S: PeerSpace> Replica<S> {
     }
 
     /// Commit an effect that copies each `cmd/done` into `log/seen`, and the
-    /// note `beside` it.
+    /// note `beside` it. It requires a kind, which doesn't fire it, so taking
+    /// away what it wrote doesn't either.
     async fn save_an_effect(&self, beside: &str) -> Result<()> {
         let text = |the: &str| json!({ "the": the, "as": "text:" });
         let var = |name: &str| json!({ "?": { "name": name } });
         let effect: InductiveRule = serde_json::from_value(json!({
             "assert!": { "with": { "seen": text("log/seen") } },
-            "when": [{
-                "assert": { "with": { "done": text("cmd/done") } },
-                "where": { "this": var("this"), "done": var("seen") }
+            "when": [
+                {
+                    "assert": { "with": { "done": text("cmd/done") } },
+                    "where": { "this": var("this"), "done": var("seen") }
+                },
+                {
+                    "assert": { "with": { "kind": text("doc/kind") } },
+                    "where": { "this": var("this"), "kind": var("kind") }
+                }
+            ],
+            "unless": [{
+                "assert": { "with": { "seen": text("log/seen") } },
+                "where": { "this": var("this"), "seen": var("seen") }
             }]
         }))?;
         let trigger = Some("cmd/done".into());
@@ -240,6 +251,8 @@ impl<S: PeerSpace> Replica<S> {
         let mut changes = noted(beside)?;
         let done = Value::String("done".into());
         changes.associate("cmd/done".parse()?, of.parse()?, done, Cardinality::Many);
+        let kind = Value::String("note".into());
+        changes.associate("doc/kind".parse()?, of.parse()?, kind, Cardinality::One);
         self.land(changes).await
     }
 
@@ -1328,14 +1341,16 @@ async fn it_refuses_to_merge_two_who_took_a_twin_each_on_a_filesystem_replica() 
 }
 
 /// The blocks a pull of `remote` fetches, and the round trips it takes.
-async fn cost(who: &Replica<VolatileSpace>, remote: usize) -> Result<(usize, u64)> {
-    let env = Counting::new(who.session.clone()).in_rounds();
-    who.branch
+async fn cost(who: &Replica<VolatileSpace>, remote: usize) -> Result<(usize, usize)> {
+    let env = Counting::new(who.session.clone());
+    let pull = who
+        .branch
         .pull(Download::MinimalRanges)
         .from(&who.remotes[remote])
-        .perform(&env)
-        .await?;
-    Ok((env.fetched().len(), env.round_trips()))
+        .perform(&env);
+    let (pulled, trips) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    Ok((env.fetched().len(), trips.len()))
 }
 
 /// `many` notes in one commit.
@@ -1358,7 +1373,7 @@ async fn write_many(who: &Replica<VolatileSpace>, name: &str, many: usize) -> Re
 async fn it_asks_no_round_trip_of_a_merge() -> Result<()> {
     let _entropy: entropy::Seeded = Seed::new(7).entropy();
     let mut excess = Vec::new();
-    let mut expect = |pull: &str, took: (usize, u64), trips: u64| {
+    let mut expect = |pull: &str, took: (usize, usize), trips: usize| {
         if took.1 > trips {
             excess.push(format!(
                 "{pull} took {took:?}, where {trips} trips are allowed"

@@ -278,7 +278,7 @@ pub fn spill_cache() -> SpillCache {
 /// A single `parse_key` walk yields the value payload as an already-classified
 /// [`ValuePayload`] (inline vs reference), so this reads the spill flag and the
 /// reference bytes from one parse rather than re-splitting the key per accessor.
-fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
+pub fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
     let Some(parts) = varkey::parse_key(key.as_ref()) else {
         // A stored key that does not parse is not an inline value:
         // classifying it as "no spill" would read a wrong value. It is an
@@ -1837,12 +1837,11 @@ pub const META_NAME: &str = "dialog.meta/name";
 
 /// The attribute a claim is stored as, on the entity its short name is,
 /// `todo/title:`, and on the one its relation is, `app.todo/title:`: the
-/// relation in full, whether it holds many values, and
-/// the type of a value, as one map. The claim itself is the entity the
-/// map's reference names (`claim:<reference>`), which nothing stores as a
+/// relation in full and the type of a value, as one map. The claim itself is the entity the
+/// map's reference names (`concept:<reference>`), which nothing stores as a
 /// reader works it out. Written as [`META`]'s are: no transaction or rule
 /// names one.
-pub const CLAIM_VALUE: &str = "dialog.claim/value";
+pub const CLAIM_VALUE: &str = "dialog.concept/value";
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
@@ -1910,6 +1909,20 @@ const DECLARED_DOMAIN: &str = "dialog.site.param/";
 /// `dialog.site.param/`.
 pub fn is_reserved(the: &str) -> bool {
     the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
+}
+
+/// The command asking whether a node is held, answered without fetching it:
+/// its value is the node.
+pub const NODE_PROBE: &str = "dialog.node.probe/node";
+
+/// The command asking for a node to be brought local: its value is the node.
+pub const NODE_FETCH: &str = "dialog.node.fetch/node";
+
+/// Whether `the` is a command the engine answers for whoever invokes it, though
+/// its name is one of the engine's own ([`is_reserved`]). It is written into
+/// a channel alone, which stores nothing; a store refuses it as any other.
+pub fn is_answered(the: &str) -> bool {
+    [NODE_PROBE, NODE_FETCH].contains(&the)
 }
 
 /// Which attribute namespaces an instruction stream may write.

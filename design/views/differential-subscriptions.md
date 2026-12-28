@@ -23,7 +23,7 @@ with holes and repeats:
 
 - a **scalar** hole (`?title`) is replaced whole;
 - a **record** literal (`{:title ?t :done ?d}`) changes field by field;
-- a **repeat**, a spread of rows (`... {?k X}` or `... #{X}`, §3.11), is
+- a **repeat**, a spread of rows (`... {?k X}` or `... (distinct X)`, §3.11), is
   a collection of rows. Its rows are added,
   removed or updated by identity, natural and never written, and moved
   when the key of the entry that orders them changes (§3.1). It nests
@@ -92,7 +92,7 @@ A change is a form over a key path. A path is a vector of steps:
 
 The slot step is what keeps a path unambiguous where a tuple holds two
 repeats, or static children around one. In
-`[:ul [:li "head"] ... #{A} ... #{B}]` a row of the first repeat is
+`[:ul [:li "head"] ... (distinct A) ... (distinct B)]` a row of the first repeat is
 `[2 (... a:1)]` and a row of the second is `[3 (... b:1)]`: a spread
 counts as one position of the tuple it is written in, whatever number of
 rows it splices there. A record field names its repeat already,
@@ -133,10 +133,10 @@ a keyed collection of its own, and beside them its tags.
 
 ```clojure
 (rule (?b :board/view {:name ?bn
-                       :lists [... #{{:name ?ln
-                                      :cards [... #{{:title ?ct
+                       :lists [... (distinct {:name ?ln
+                                      :cards [... (distinct {:title ?ct
                                                      :items [... {?k {:text ?it :done ?id}}]
-                                                     :tags  [... #{{:tag ?gt}}]}}]}}]})
+                                                     :tags  [... (distinct {:tag ?gt})]})]})]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -144,7 +144,7 @@ a keyed collection of its own, and beside them its tags.
   (?g :tag/card ?c)   (?g :tag/text ?gt))
 ```
 
-`[... #{V}]` and `[... {?k V}]` are repeats: `V` is the row. Its rows
+`[... (distinct V)]` and `[... {?k V}]` are repeats: `V` is the row. Its rows
 are told apart by their entity, `?l`, `?c`, `?i`, `?g`, which determines
 what each shows, and the items, a keyed spread, stand in the order of
 their key `?k` in the card's collection; the others, sets, in the order
@@ -155,30 +155,124 @@ record, `{?k {:text ?it :done ?id}}`, it keeps its fields in the order
 written.
 
 **How premises are given out among repeats (built, `view/shape.rs`
-`assign`).** First each variable is given a part, then each premise.
+`assign` and `view/shape/ways.rs`).** The premises are ways between
+variables: `(?p :p/has* ?m) (?m :m/by ?a)` is a way from `?p` to `?a`
+through `?m`. Each part, the root or a repeat, reads those that lead from
+the rows above it to what it shows (#1362, #1393). Neither the order of the
+premises nor how far one thing is from another plays a part. Four sentences
+say which rows there are:
 
-1. The subject's variables are the root's. What a part's row shows is
-   that part's; where a row shows what a row above it shows, the
-   variable is the one above's, and where two rows beside each other
-   show it, it is of both.
-2. Any other variable is of the part whose shown variables it is fewest
-   premises from, never going through a variable of another part. Where
-   two parts on one line are as near, it is the outer one's: the outer
-   row reads it once, and the inner rows take it fixed (so the chat page
-   keeps its channel `?c` at the root, though the lines read it too).
-   Where parts beside each other are as near, it is of each. One nothing
-   reaches is the root's.
-3. A premise is read by the innermost part of its variables, and so
-   stands in that part's level query and every level below it. Where its
-   variables are of several parts beside each other it is read by each,
-   unless two of its variables are each of one of those parts alone: then
-   it joins two repeats' rows, and is refused as `ShapeError::Crossed`.
-4. Each repeat reads a premise (`Unread` otherwise), and every variable a
+1. **What tells rows apart is what they show.** A set has one row for each
+   thing it shows, and a list inside the row holds everything that belongs to
+   that thing within the page and the rows around it. Over `(?p :p/has* ?s)
+   (?s :s/has* ?m) (?m :m/by ?w) (?w :w/name ?n)`, in `... (distinct [:li ?n ...
+   (distinct [:p ?m])])`, an author stands once, with their messages of every
+   section.
+   The subject's variables are the root's. What a row shows that a row above
+   it shows is the one above's. A text or a number stands for what holds it,
+   `?m` for the `?x` of `(?m :m/text ?x)`, and an entry's key for whose entry
+   it is; so two things of one name are two rows. What a formula or `=`
+   gives stands for what holds that which it is given. Where a list inside
+   the row shows the holder, the row is one of the text: `... (distinct [:p ?t ...
+   (distinct [:li ?a])])` over `(?a :a/tag ?t)` groups the things under each tag. A
+   keyed spread's rows are told apart by its key too, whether or not the row
+   writes it.
+2. **A list's rows follow from the premises, the page and the lists around
+   it, and what is written inside its own row.** A row reads every premise on
+   a way between two things it shows, or from one of them to the rows above,
+   and what hangs on such a way: a condition, `(?m :m/pin _)`. What only a
+   list inside the row shows, or needs for what it shows, is that list's: over
+   `(?p :p/has* ?c) (?c :c/name ?n) (?c :c/has* ?m) (?m :m/text ?x)`, in `...
+   (distinct [:p ?n ... (distinct [:li ?x])])`, a room stands with no message too, and with
+   no list inside it is one of the rooms that have a message. The row keeps
+   what holds it together and to the row it stands in: where two lists inside
+   it could each take one of the only two ways to it, it asks for both. A list
+   inside a list comes after it, and takes no row of the outer one away.
+3. **What stands beside it changes nothing.** The rooms of the last example
+   beside a list of the messages, `[:ul ... (distinct [:p ?n])] [:ul ... (distinct [:li
+   ?x])]`, are those that have a message.
+4. **What the page, or a row, determines is asked by that page or row, unless
+   a list inside it shows what it leads to.** *Determines* is told from
+   the name read (§3.1): `?c` of `(?p :p/one ?c)`, which reads the last
+   value, and never of `(?p :p/has* ?c)`, which reads every one, whatever is
+   stored. The entry at a key is determined by the key and whose entry it is,
+   where the read gives one at each, so a row that shows only the key asks
+   what is said of the entry.
+   *Shows* is a list inside at any depth, and a count or another fold as well
+   as the thing itself or a text it has one of, a name. One of many, a tag or
+   a message, is something the thing has and does not stand for it: a page
+   whose one author has no name, `(?p :p/by ?a) (?a :a/name _)`, is not there,
+   whether its list is of the author's tags or of their messages. So over
+   `(?p :p/one ?c) (?c :c/has* ?m) (?c :c/member* ?q)` a page with
+   `... (distinct [:li ?m])` is there where the channel has a member, as a
+   filter; with `... (distinct [:li ?q])` beside it the page stands with the
+   messages, and the members are empty. `(unless (?c :c/closed _))` is asked
+   by the page. It is the same for a row: of many rooms, `(?p :p/has* ?r)
+   (?r :r/by ?o)`, each determines its owner.
+   One more way to what a list goes through leads to what the list shows, so
+   it is the list's and no such filter: with `(?c :c/by ?p)`, a page that its
+   channel is not of stands with an empty list of messages, and so does each
+   of two lists. What a row determines counts as the row here, so `(?o :o/by
+   ?m) (?o :o/to* ?m)` are both the list's where the row shows a room, `?o` is
+   its owner and the list goes on from `?m`. What ties the row to another
+   thing stays the row's: over `(?p :p/has* ?m) (?m :m/by ?o) (?p :p/by ?o)`
+   the messages are those of the page's author, whatever list inside goes on
+   from `?o`.
+
+Which part asks which premise is one definition (#1362), and `ways.rs` has no
+other:
+
+- **A part's own ways.** It asks the premises that tie a thing it shows to
+  another that it shows or to the rows it stands in, and the nearest way to
+  what is determined on those. What the page or a row determines is one thing
+  with it, so a way between those two ties nothing. What a list inside shows
+  is on no way of the row around it, as long as the row holds together, and
+  to the row it stands in, without.
+- **Each other premise is asked once on a line**, the page, the lists around
+  a part, the part, and what is inside it. One that *hangs on one thing*, `(?a
+  :a/name _)` or an `unless`, is asked by the outermost part that has the
+  thing: a part has what it shows and what that determines, but what leads
+  there through a thing that a list inside shows, and what its own ways find.
+  One that is *one more way* between things had already is asked by the
+  innermost part that goes through one of them, or by the page or row where
+  no list does.
+
+So two things hold that no sentence says. *A condition that holds takes nothing
+away*: that the page asks one premise of `?c` moves no other. A condition needs
+its thing, so `(unless (?a :a/hidden _))` of the page's author leaves out a
+page with no author; and a list that nothing ties to the page is found by what
+is said of what it shows, so there a premise more, or a thing more that a row
+writes, can change which rows are found. And *writing one more thing takes no row away*:
+nothing above asks whether a determined thing is written. Over `(?p :p/one ?c)
+(?p :p/has* ?c) (?c :c/has* ?m)`, a page that has no `?c` stands with an empty
+list of the messages, whether it writes `?c` or not. Where two ways to a thing
+are equally near, both are asked.
+
+Whether a list shows an entity or a text it has one of makes no difference to any
+of the four (`tests/view.rs`,
+`it_draws_the_rows_that_the_four_sentences_say`; `tests/support/model.rs`
+works the rows out from the facts by the same four). What follows from them,
+and what is refused:
+
+5. *Everything else on a way is asked for and not kept*: there is one. An
+   author whom two messages lead to stands once in `... (distinct [:li ?a])`,
+   whether `:m/by` holds one value or many.
+6. A premise between what two lists beside each other show is asked by each,
+   of the things there are: over `(?p :p/has* ?a) (?p :p/to* ?b) (?a :a/block*
+   ?b)` one list holds what blocks some `?b`, the other what some `?a`
+   blocks. `unless` and a comparison bind nothing, so they are no way, and
+   are read the same.
+7. A page reads its subject itself. Where only its lists would, it reads the
+   nearest thing it determines that they go through, `?c` of `(?app
+   :app/channel ?c)`. A premise that no part reads would be refused as
+   `ShapeError::Crossed`, and not left out in silence.
+8. Each repeat reads a premise (`Unread` otherwise), and every variable a
    part shows is bound on its line (`Unbound` otherwise). A repeat tells
    its rows apart by its own variables that nothing above it determines
-   (§3.1), never a variable of a repeat inside it, and orders them by the
-   key of the entry that introduces them (`Ordered` where two would).
-5. The root reads its subject outside the repeats (`Unrooted`
+   (§3.1), and a keyed one orders them by the key of the entry that
+   introduces them (`Ordered` where two would). A set promises no order, so
+   any number of entries may lead to it.
+9. The root reads its subject outside the repeats (`Unrooted`
    otherwise). The value of a subject is there for each subject the
    root's premises find, with its rows or with none (§3.4): a repeat with
    no rows stands empty. Where only a repeat reads the subject, nothing
@@ -192,11 +286,10 @@ written.
    row's removal would be the root's, which the change notation and §3.4
    both say it is not (`tests/lists.rs`,
    `it_refuses_a_view_it_cannot_shape_and_writes_nothing`, by variant).
-6. A shaped rule reads another's value only by placing it, as a call
-   (§3.8). A read of a shaped rule's value that leaves a variable of it
-   unplaced, or that another premise reads, filters by it, and nothing of
-   a shaped rule is stored to read: it is refused as `Filtered`. A shaped
-   rule that reads its own value is refused as `Recursive`. Two rules of
+10. A shaped rule that places another's value calls it (§3.8). Any other
+   read of a shaped rule's value reads what it is stored as (§3.12), as a
+   read of any relation does. A shaped rule that reads its own value is
+   refused as `Recursive`. Two rules of
    one document that keep one relation as a shape are refused as
    `Redefined`. A rule of a later document supersedes the one kept, as a
    notebook defined again does, and is warned of; the same rule again is
@@ -209,32 +302,27 @@ which, so a caller and a test tell them apart by variant.
 
 Examples, each a test:
 
-- Example (i) is kept: `?l` is two premises from what the root shows
-  and one from `?ln`, so it is the lists'; `?c` is the cards';
-  `(?c :card/items {?k ?i})` is read by the items, the innermost of `?i`
-  and `?c`. The lists' rows are told apart by `?l` and the items' by
+- Example (i) is kept: `?ln` brings `?l`, which holds it, and `?ct` brings
+  `?c`; `(?c :card/items {?k ?i})` is on the way from a card to its items,
+  and is read by them. The lists' rows are told apart by `?l` and the items' by
   `?i`, and two items and two tags of one card are two rows each, never
   their product (`tests/conformance.rs`,
   `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it` and
   `it_keeps_a_structure_of_records_as_its_rule_means_it`).
 - A repeat joined on a variable the root reads and does not show is
-  kept: in `{:owner ?n :items [... #{{:text ?it}}]}` over `(?b
-  :board/owner ?o) (?o :user/name ?n) (?i :item/owner ?o)`, `?o` is one
-  premise from `?n` and two from `?it`, so it is the root's;
+  kept: in `{:owner ?n :items [... (distinct {:text ?it})]}` over `(?b
+  :board/owner ?o) (?o :user/name ?n) (?i :item/owner ?o)`, `?o` holds the
+  `?n` that the root shows, so it is the root's;
   `(?b :board/owner ?o)` stays at the root, and a board whose owner has
   no item has the value `{:owner "Ann" :items []}`
   (`it_keeps_a_repeat_joined_on_a_variable_the_root_reads`).
 - Two repeats beside each other over the same rows are kept, each
-  reading the premises: `[:div [:ul ... #{[:li ?title]}] [:ol
-  ... #{[:li ?title]}]]` (`tests/lists.rs`).
-- A premise that joins two repeats beside each other is refused:
-  `{:items [... #{?it}] :tags [... #{?gt}]}` over `(?i
-  :item/tag ?g)`, whose `?i` is the items' alone and `?g` the tags'
-  alone, is `Crossed`. Each repeat holds its own rows, so what joins them
-  is read inside one of them (`it_refuses_a_premise_that_joins_two_repeats_beside_each_other`).
-  The maintainer's sibling requirement, "many lists containing many items
-  containing many items", nests repeats and puts repeats beside each
-  other over their own rows; it needs no such join.
+  reading the premises: `[:div [:ul ... (distinct [:li ?title])] [:ol
+  ... (distinct [:li ?title])]]` (`tests/lists.rs`).
+- A premise between what two repeats beside each other show is read by
+  each: in `{:items [... (distinct ?it)] :tags [... (distinct ?gt)]}` over `(?i :item/tag
+  ?g)` the items are those that have a tag, and the tags those of an item
+  (`it_reads_a_premise_between_two_repeats_beside_each_other_in_each`).
 
 The select `(select (b:1 :board/view ?v))` returns the rows of each
 repeat as a vector, in order:
@@ -403,7 +491,7 @@ at check with a variant of its own. The inventory, from the code
 | `LowerError::Mismatched`, `LowerError::Held`, `MountError::Hanging` | `lower`, `leveled`, `Mount::new` | the crate's own bugs, never an author's input | stay errors; the check builds `Mount::new` so a bug shows at check |
 | `LowerError::Counted` | `Leveled::new` | a plan that shows a count | gone with `Plan` (stage 5): no view shows a count, and counts beside rows are not built (§3.6) |
 | `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check: markup that would let a row's values reach script (`[:script …]`, `{:href ?x}`, `{:style ?x}`) as `Error::Unsafe`, any other the renderer does not take as `ShapeError::Template` (`policy.rs`, `accepted.rs`). Accepting a view requires the renderer's policy: an analyzer given none refuses every view's markup, `Error::Unchecked`, so no document is accepted that the renderer would refuse |
-| `PlaceError::Unplaced` | `Places::shaped`, when a page was drawn, before the check laid a view's places out | a repeat whose rows stand where no element of the markup does: a spread of text placed in markup, `[:ul ... #{?t}]`, or the whole of a read put there, `[:ul ?all]` of a concept's `{:all [... #{?t}]}` | refused at check: a spread of text in markup as `ShapeError::Unelemented`, naming the remedy `[:ul ... #{[:li ?t]}]`; the whole of a read as `ShapeError::Unplaced`, naming the repeat. The check lays the page's places out as a page does (`Shaped::templated`), so a page drawing an accepted view never meets it (`accepted.rs`) |
+| `PlaceError::Unplaced` | `Places::shaped`, when a page was drawn, before the check laid a view's places out | a repeat whose rows stand where no element of the markup does: a spread of text placed in markup, `[:ul ... (distinct ?t)]`, or the whole of a read put there, `[:ul ?all]` of a concept's `{:all [... (distinct ?t)]}` | refused at check: a spread of text in markup as `ShapeError::Unelemented`, naming the remedy `[:ul ... (distinct [:li ?t])]`; the whole of a read as `ShapeError::Unplaced`, naming the repeat. The check lays the page's places out as a page does (`Shaped::templated`), so a page drawing an accepted view never meets it (`accepted.rs`) |
 | `PlaceError::Hanging` | `Places::shaped`, when a page is drawn | a repeat whose rows stand under no row of the repeat it is written in | unreachable from a document: the shape and the lay-out count repeats in the same order, and a nested repeat's place extends its parent's row by at least one index unless the row is the repeat itself, refused before (`ShapeError::Malformed`, `ShapeError::Unread`). It stays as the crate's guard, shown at check as `ShapeError::Unlowered`; `ShapeError::Hanging` is removed (2026-12-13) |
 | `PlaceError::Unshaped` | `Places::shaped` | a shape whose value is no record with `:html` | not laid out: only a value with `:html` markup is drawn by a page, and the check lays out exactly those |
 | `dialog-html` "the host cannot …" | `HtmlMount` | a host asked to make an element text or change a tag | a hole holds a scalar and an event's read is checked against the closed set `dialog-html` reads (`view/markup.rs`), so no author's input reaches these; they stay errors, the crate's own bugs |
@@ -427,13 +515,13 @@ their own order uses a keyed collection"). Built: a repeat written
 `(... ROW)`, with or without `key:` or `by:`, is refused as
 `ShapeError::Malformed`, and the no-key warning is gone with `key:`.
 
-The smallest example is `... #{[:li ?title]}` over `(?t :todo/title
+The smallest example is `... (distinct [:li ?title])` over `(?t :todo/title
 ?title)`. The row variables are `?t` and `?title`.
 
 **Identity is natural, never written.** A part's own variables are those
 `assign` gives it (never a variable of a part above it, which is fixed by
 the parent row, and never one of a repeat inside it, the G3 fix). Of
-these, a variable is **determined** when one premise of the part fixes
+these, a variable is **determined** when one premise of its line fixes
 it from variables already fixed, starting from the parent row's
 variables, and repeating until nothing more is fixed:
 
@@ -451,12 +539,22 @@ Toggling a grocery item is then a `set` of its row's `done`, since the
 grocery list declares `:grocery/item` one a subject.
 
 A row's **identity is its own variables that are not determined**, in
-the order its premises first name them. So over `(?t :todo/title
+the order the row shows them, entities first, then what only holds what it
+shows. So over `(?t :todo/title
 ?title)` the identity is `?t`, and a rename is a `set` in place; over
 `(?c :card/tag* ?tag)` it is `?c ?tag`, one row per value; over a join
 `(?m :membership/user ?u) (?m :membership/group ?g)` read from `?g`
 fixed, it is `?m` (the user is fixed by the membership). Nothing is
 annotated.
+
+**A set draws each item once** (#1362). A variable that only led to the item
+is no part of its identity: over `(?p :p/tag* ?t) (?i :i/tag* ?t) (?i
+:i/name ?x)`, a row that shows `?x` is one of `?i`, however many tags `?i`
+shares with `?p`. The entity decides, and not the text: two entities of one
+name are two rows. A value that is no entity has no identity of its own, and
+is told apart by what holds it: over `(?c :card/tag* ?tag)` the row that
+shows `?tag` stays `?c ?tag`. The count of a set, `(count ?i)`, is of those
+rows.
 
 The root is one per subject: its identity is the subject. A root hole
 that is not determined by the subject, a cardinality-many value shown
@@ -466,7 +564,8 @@ rule, "accepted is kept"). Data never makes a subscription fail: what
 the check let through is one value a subject by the engine's own
 election, and where data still offers two (a member at two keys of one
 collection, written by two replicas), the row stands once, at its least
-key, on every replica.
+key, on every replica. A set shows that key too, though its rows do not stand
+in the order of it.
 
 **Order comes from the collection the repeat ranges over.** The premise
 that introduces the row's identity, the read whose value or subject is
@@ -591,7 +690,7 @@ place the inner one left or goes to.
 
 **On hold (calls table of `design/notation-integration.md`, 2026-12-13,
 the row reopening implicit repetition).** The smallest example is `...
-#{[:li ?title [:span ?tag]]}` with two tags on one todo.
+(distinct [:li ?title [:span ?tag]])` with two tags on one todo.
 
 - **The rule.** `?tag` is a row variable, so the implicit key
   `{?t ?title ?tag}` gives two `li`s.
@@ -600,7 +699,7 @@ the row reopening implicit repetition).** The smallest example is `...
   with the plan in stage 5).
 
 **As built: the rule's meaning wins.** A nested repetition is written as
-a spread, `[:li ?title ... #{[:span ?tag]}]`, which is a level, and the
+a spread, `[:li ?title ... (distinct [:span ?tag])]`, which is a level, and the
 shape path repeats nothing by cardinality. Whether a many-valued hole
 may also repeat its element implicitly, as Tonk's templates do, is not
 decided: it is on hold with the maintainer.
@@ -643,7 +742,7 @@ answer.
 
 **Answer: the rule's meaning wins.** The page is absent: the root row is
 removed. A part that may be missing is written as a spread of zero or
-one row, `... #{?list}`, which is a level that stands empty.
+one row, `... (distinct ?list)`, which is a level that stands empty.
 
 The conformance test pins that a *repeat* with no rows agrees both ways:
 the rule derives the shell around no rows. The call case is pinned in
@@ -659,7 +758,7 @@ hole. Cost: one `set` per change, however large the value.
 
 ### 3.6 A count or fold beside rows
 
-The smallest example is `{:open (count ?t) :items [... #{{…}}]}`. The
+The smallest example is `{:open (count ?t) :items [... (distinct {…})]}`. The
 count is a level of its own whose single row is the aggregate, as the
 legacy plan's `counts` and `FoldedCount` did. They went with the plan in
 stage 5, and no shape shows a count yet: this case is not built. Adding an item edits two
@@ -673,7 +772,7 @@ The smallest example:
 ```clojure
 (view/html (?n :tree/node ?h)
   (?n :node/label ?l)
-  (?h = [:li ?l [:ul ... #{?ch}]]))
+  (?h = [:li ?l [:ul ... (distinct ?ch)]]))
 ```
 
 Here a child row is the same relation of the child, `(?c :node/parent ?n)
@@ -754,9 +853,10 @@ does this:
 
 ### 3.11 How a repetition is written: a spread of rows
 
-**Decided: the maintainer's leaning, 2026-12-13, to confirm** (calls
-table of `design/notation-integration.md`, §6). Built on
-`feat/m1-spread`. A value holds rows as a **spread**, aligned with the
+**Decided by the maintainer, 2026-12-16** (on #1066, R65): `... {?at
+ROW}` for rows in the order of `?at`, `... (distinct ROW)` for a set of
+them. `... #{ROW}`, his leaning of 2026-12-13, is not a spelling and is
+refused (#1505; `scripts/respell-spreads.py` rewrites it). A value holds rows as a **spread**, aligned with the
 spreads the notation already has: a map spreads its entries, `{...
 ?entries}`; a set its members, `#{... ?effect}`; a read the rest of a
 sequence, `?first ... ?more`. The explicit repeat `(... ROW)` is
@@ -766,9 +866,9 @@ rows.
 
 | Spelling | Rows | Order | A key or position change alone |
 |---|---|---|---|
-| `[:ul ... {?at [:li ?name]}]` | one per match of the row's part | the key `?at` of the entry of the keyed collection or positional relation that introduces the row, or where none does, a value one a subject the row's entity holds (§3.1), then identity | a `move` of the same row |
-| `[:ul ... #{[:li ?name]}]` | one per match, a set | the rows' identity: a set has no order its author gives | nothing: the key is no part of the row |
-| `{:items [... {?k {:text ?t}}]}`, `{:items [... #{{:text ?t}}]}` | a field whose value is a spread alone holds its rows as a vector | as above | as above |
+| `[:ul ... {?at [:li ?name]}]` | one per match of the row's part | the key `?at` of the entry of the keyed collection or positional relation that introduces the row, or a value the row reads (§3.1), then identity | a `move` of the same row |
+| `[:ul ... (distinct [:li ?name])]` | one per match, a set | the rows' identity: a set has no order its author gives | nothing: the key is no part of the row |
+| `{:items [... {?k {:text ?t}}]}`, `{:items [... (distinct {:text ?t})]}` | a field whose value is a spread alone holds its rows as a vector | as above | as above |
 
 The semantics every spelling holds:
 
@@ -780,17 +880,17 @@ The semantics every spelling holds:
   all stand, in the order of their identity; none overrides another. A
   member under two keys of one collection stands once, at its least key
   (§3.1, "data never makes a subscription fail").
-- **The key is the entry's, or a value of the row's entity.** `?at` must
-  be the key of the entry that introduces the row's identity; where no
-  entry introduces it, `?at` may be a value one a subject a read gives
-  of the row's own entity, `(?t :todo/position ?at)`, the order of a
-  reorderable set (the maintainer, 2026-12-13). A spread keyed by
-  anything else, the row's own entity, a value of a row above, or one
-  the entity holds several of, is refused at check,
-  `ShapeError::Unkeyed`; such an order is a derived keyed collection
-  (§3.1). Two entries that could each
-  order the rows are refused, `ShapeError::Ordered`, for a set as for a
-  keyed spread.
+- **The key is the entry's, or a value the row reads.** `?at` is the key
+  of the entry that introduces the row, or any value the row reads and
+  nothing above it determines. One that the row determines, `(?t
+  :todo/position ?at)`, orders it alone, as in a reorderable set (the
+  maintainer, 2026-12-13): a write of it is a `move`. One it does not,
+  `(?t :t/tag* ?at)`, tells rows apart too, so `... {?tag [:li ?tag]}` has
+  a row for each tag, in their order (the maintainer, 2026-12-16; it was
+  refused). An entity, a value of a row above, and the key of an entry that
+  introduces no row here are refused at check, `ShapeError::Unkeyed`. Two
+  entries that could each order the rows by the key named are refused,
+  `ShapeError::Ordered`.
 - **Paths.** A row's step in a change path is still `(... KEY)` after the
   repeat's slot (§1, "The change notation"): it names a row, and is no
   way to write a value.
@@ -804,10 +904,78 @@ revisit:
 |---|---|
 | `(... ROW)`, the explicit repeat (built until 2026-12-13) | a second meaning of `...`: everywhere else `...` spreads what follows it; here it would wrap it |
 | `... (list ROW :by ?k)`, a spread of a fold | `list` keeps one entry per distinct (position, value) (`reduce.rs`, `fold_positioned`), so two equal rows at one position would merge; rows need identity from the match, not the fold |
-| `... #{[?k ROW]}`, a set of pairs | set semantics merge equal pairs |
+| `... (distinct [?k ROW])`, a set of pairs | set semantics merge equal pairs |
 | `... ROW`, a spread of one row | collides with spreading a built collection, `... ?rows` |
 | Tonk's implicit repetition, `[:ul [:li ?name]]` | on hold (calls table, 2026-12-13): it needs the determination analysis to say what "many" is, and a field of plain data has no element to repeat |
 | `(at ?pos ROW)`, a positional shape in claim, read and value | a new form in three places; the keyed spread reads the same order from the entry the claim already declares |
+
+### 3.12 What a shaped rule is stored as
+
+The maintainer, 2026-12-27: "We definitely need all rules we can express
+storing and syncing. That includes views" (#2041). Built
+(`view/stored.rs`, `view/synced.rs`):
+
+- **Its value is stored as rules.** Each level under the root, a count, a
+  set or a spread of rows, is a fold of its own, concluded under a name
+  made from the rule itself (`dialog.n.f.<hash>/list`), and the author's
+  rule reads those and says its value. A replica that never read the form
+  answers it, a live query of it is updated by what changed, and any rule
+  may read it to filter by.
+- **The entity of a shaped rule is that of its author's rule**: `@name`,
+  `retract` and a second definition act on it as on any other. The names
+  of the levels are hashes of what they are, so the entity holds the
+  whole shape. The levels stay stored when it is retracted, as a premise's
+  fold does: two rules may read one.
+- **Its form is stored beside it**, `dialog.meta/shape`, since the rules do
+  not say which part of the value is a row of which spread. A program with
+  a page's policy that selects a view it did not define reads the form,
+  compiles it and keeps the shape: it is drawn, and changed, by the levels
+  of §1, as it is by the program that wrote it.
+- **Nothing a peer wrote is trusted for what it says of itself.** The form
+  counts only where it compiles to the very rule it is written beside, and
+  its markup is held to the policy of the page that asks. A form that fails
+  either is said so in a warning, and the value is answered whole.
+- **How a shape becomes rules is a stored format**, from 0.6 on: a change to
+  it leaves every view stored before undrawn, though answered. A release that
+  needs another way keeps this one beside it, and says which made a view by a
+  version written with its form. A form with none is of this way, and one of
+  a later version is answered whole with a warning that says so (#1346).
+- **Two views of one relation**, two programs' that did not know of each
+  other, are both stored. The program that defines one draws its own; any
+  other draws the one stored last that its page's policy takes, by the order
+  every read of one value elects by, and is told of both and which to retract.
+  A program replaces a view only where it holds the one before it: one that
+  replaced every other's would take a newer view back wherever an older copy
+  of an app starts.
+  This is short of §3.3 in one way. The engine elects a value for each
+  subject, the one whose newest fact is the latest, so a plain read may find
+  one subject's value from one view and another's from the other, and an edit
+  may turn either over. A drawn view is one view for every subject. Electing
+  as the engine does takes a subscription that keeps every candidate and
+  replaces the subject's markup whole when the election turns.
+- **An open page follows its view** (#2148, `view/followed.rs`). The levels,
+  the places and the mount of a view are fixed by its shape, so a page that is
+  to show another view starts over: `Live::follow` keeps the select, watches
+  the rules that conclude each relation it is drawn by, and where one arrives,
+  goes or is stored again checks the select and tells the page to draw anew.
+  The branch decides also where the page's own program defines the view, so an
+  open page and one opened now show the same. The look at the rules goes beside
+  the first read and waits for no trip of its own.
+  A form written or taken away beside a rule that is not written to with it is
+  not noticed until the page is opened again. Applying a view writes both.
+- **Only a select of markup looks for a form**: one of a relation claimed
+  `:as {:html any}`, or of any value read as `{:html ?html}`. The look comes
+  before the read, so it is waited for.
+
+Round trips a replica that holds nothing waits for, one subject of 40
+lists of 100 items each, with few rules and with 400:
+
+| Select | few rules | 400 rules |
+|---|---|---|
+| a rule of plain premises | 2 | 4 |
+| a rule with a count in its record | 3 | 5 |
+| a view of one heading, or of a list | 2 | 5 |
+| a view of a list of views | 3 | 7 |
 
 ## 4. Cost
 
@@ -911,8 +1079,8 @@ subscription's edits, after every change, every fixture) growing with it.
    `Watched::poll`'s `Maintainer`/`Patch` and the legacy query-view
    spelling are deleted, with their tests moved (§2). Built first: every
    view is kept as a shape, one that repeats nothing a shape of its root
-   alone, so a view stores no rule and its handlers are events the page
-   posts. The grocery row, the chat line and the chat's channel list
+   alone, and its handlers are events the page posts. It stored no rule
+   until §3.12. The grocery row, the chat line and the chat's channel list
    (now a repeat of the page, its hand folds gone) are drawn through
    their subscriptions. Built next: natural identity and the order of
    an entry (§3.1), `key:` and `by:` refused, the sidebar ordered by a

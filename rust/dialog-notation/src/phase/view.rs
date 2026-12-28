@@ -6,7 +6,7 @@
 //! ```clj
 //! (view/html (cfg:list :todo/list ?html)
 //!   (?todo :todo/title ?title)
-//!   (?html = [:ul ... #{[:li {:onclick (:todo/pick! {:item ?todo})} ?title]}]))
+//!   (?html = [:ul ... (distinct [:li {:onclick (:todo/pick! {:item ?todo})} ?title])]))
 //! ```
 //!
 //! Its head holds the markup itself, `[:ul …]`, or a variable a premise
@@ -16,9 +16,9 @@
 //! no markup, and a variable no premise binds to markup,
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
-//! `(assert (cfg:list :todo/list {:html ?html}) (?todo :todo/title
-//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! {:item ?todo})}
-//! ?title]}]))`, which the concept's `markup` rule puts in its head, and
+//! `(rule (deduce (cfg:list :todo/list {:html ?html})) (?todo :todo/title
+//! ?title) (?html = [:ul ... (distinct [:li {:on/click (todo/pick! {:item ?todo})}
+//! ?title])]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of
 //! cardinality one, and its value is kept as a shape
 //! ([`crate::view::shape`]) because it holds markup, not because a view
@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::syntax::{CONCEPT, Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
@@ -83,13 +83,8 @@ impl Macro for Html {
         // The markup stays where it is written: a rule puts a list an
         // `=` binds a field of its head to in the head (`syntax-bound`),
         // a rule written by hand as much as this.
-        let word = match operand.premised() {
-            true => "assert",
-            // An `assert` of a head alone is a write.
-            false => CONCEPT,
-        };
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference(word.into())),
+            Box::new(Syntax::Reference(WHILE.into())),
             operand,
         ))
     }
@@ -784,22 +779,28 @@ pub(crate) fn values_made(
     premises
         .iter()
         .enumerate()
-        .filter_map(|(at, premise)| {
-            let (name, bound) = match formula_parts(premise)? {
-                (Syntax::Variable(_), "=", Syntax::Variable(_)) => return None,
-                (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    (name, Bound::Written(value.clone()))
+        .flat_map(|(at, premise)| {
+            let made = match formula_parts(premise) {
+                Some((Syntax::Variable(_), "=", Syntax::Variable(_))) => Vec::new(),
+                Some(
+                    (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)),
+                ) => vec![(name.clone(), Bound::Written(value.clone()))],
+                Some((input, formula, Syntax::Variable(name))) => {
+                    formula_results(formula, input, &types, true)
+                        .map(|bound| vec![(name.clone(), bound)])
+                        .unwrap_or_default()
                 }
-                (input, formula, Syntax::Variable(name)) => {
-                    (name, formula_results(formula, input, &types, true)?)
-                }
-                _ => return None,
+                Some((_, source, Syntax::Map(output))) => source_types(source, output),
+                _ => Vec::new(),
             };
+            made.into_iter().map(move |(name, bound)| (at, name, bound))
+        })
+        .filter_map(|(at, name, bound)| {
             let word = match word(&bound)? {
                 word if super::claim::number(&word) => NUMBER.to_string(),
                 word => word,
             };
-            Some((at, name.clone(), word))
+            Some((at, name, word))
         })
         .collect()
 }
@@ -866,7 +867,9 @@ fn formula_result(
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" => Some(Bound::Typed(Type::Any)),
+        "collection-member" | "collection-concatenate" | "collection-firsts" => {
+            Some(Bound::Typed(Type::Any))
+        }
         _ => None,
     }
 }
@@ -2603,10 +2606,19 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 /// order, and more may come later, so no refusal rests on them. Each
 /// variable is typed by all that `=` ties it to ([`meet_ties`]).
 pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (mut types, _) = types_taken(premises, relations, Claim::written, rests);
+    let read = read_beside(premises, relations);
+    let (mut types, _) = types_taken(premises, relations, Claim::written, read);
     meet_ties(premises, &mut types);
     types
+}
+
+/// What the check of a write learns of `premises` beside what the claims
+/// they name say: what a pattern leaves of a record, and what a premise in
+/// the primitive form reads.
+fn read_beside(premises: &[Syntax], relations: &Relations) -> Vec<(String, Type)> {
+    let mut read = super::whole::rests(premises, relations);
+    read.extend(super::resolve::primitive_reads(premises, relations));
+    read
 }
 
 /// [`types_with`], with what an equality takes out of a record too,
@@ -2682,8 +2694,8 @@ pub(crate) fn types_checked(
     relations: &Relations,
     typed_by: fn(&Claim) -> &Type,
 ) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (nearest, taken) = types_taken(premises, relations, typed_by, rests);
+    let read = read_beside(premises, relations);
+    let (nearest, taken) = types_taken(premises, relations, typed_by, read);
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
@@ -2697,9 +2709,13 @@ pub(crate) fn types_checked(
     let floats_taken = taken
         .into_iter()
         .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
+    let floats_written = super::resolve::primitive_reads(premises, relations)
+        .into_iter()
+        .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
     for (name, kind) in super::resolve::float_reads(premises, relations, typed_by)
         .into_iter()
         .chain(floats_taken)
+        .chain(floats_written)
     {
         read(&name, Bound::Typed(kind));
     }
@@ -2762,8 +2778,28 @@ fn made(
                 .map(|bound| vec![(name.clone(), bound)])
                 .unwrap_or_default()
         }
+        Some((_, source, Syntax::Map(output))) => source_types(source, output),
         Some(_) => Vec::new(),
     }
+}
+
+/// The variables a read of one of the engine's sources of rows binds, `(?n
+/// tree-node {:kind ?kind})`, each with the type of its cell.
+fn source_types(name: &str, output: &[(Syntax, Syntax)]) -> Vec<(String, Bound)> {
+    let Some(cells) = crate::compile::cells(name) else {
+        return Vec::new();
+    };
+    output
+        .iter()
+        .filter_map(|(key, part)| match part {
+            Syntax::Variable(variable) => {
+                let word = cells.get(member(key)?)?;
+                let kind = Type::Word((*word).into());
+                Some((variable.clone(), Bound::Typed(kind)))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a fold in a premise is read through holds, its value or its
@@ -2923,6 +2959,7 @@ fn types_with(
                         learned.push((name.clone(), made));
                     }
                 }
+                (_, source, Syntax::Map(output)) => learned.extend(source_types(source, output)),
                 _ => {}
             }
         }
@@ -3296,8 +3333,8 @@ fn posted(
         }
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
-                ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
-                 channel by its `!` name, `(claim :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
+                ":on{} posts {}, which is no concept in the channel: a page posts a concept in the \
+                 channel by its `!` name, `(concept :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,
                 bare = command.trim_end_matches('!'),

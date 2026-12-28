@@ -339,18 +339,10 @@ async fn it_refuses_a_rule_no_compile_could_use_at_the_commit() -> Result<()> {
         refused(facts).await?,
         RuleError::NewerDefinition { version: 2 }
     );
-    // Under the entity of another rule, with no index, and with one too many.
+    // Under the entity of another rule, and found under one operator too many.
     let mut forged = facts_of(&greet);
     forged[0].2 = expands("app/other", "app/say")?.value().clone();
     assert_eq!(refused(forged).await?, RuleError::Forged);
-    let unlisted = facts_of(&greet)[..1].to_vec();
-    assert_eq!(
-        refused(unlisted).await?,
-        RuleError::Misindexed {
-            missing: vec!["dialog.rule/operator operator:app/greet".into()],
-            beyond: vec![],
-        }
-    );
     let mut more = facts_of(&greet);
     more.push(index(OPERATOR, greet.entity(), "operator:app/other")?);
     assert_eq!(

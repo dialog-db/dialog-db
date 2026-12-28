@@ -18,7 +18,11 @@ use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, ApplyError, answer, apply, check, check_on, compiler, stage};
+use dialog_notation::live::Live;
+use dialog_notation::view::followed::Shown;
+use dialog_notation::{
+    Analyzer, ApplyError, Step, answer, apply, check, check_on, compiler, stage,
+};
 use dialog_peer::Peer;
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
@@ -47,9 +51,9 @@ const SAY: &str = "(deduce {:when #{(?f :syntax-form `(app/say ?t ?x))}
                             :assert #{(?f :syntax-expansion* `(assert (?t :k7/v ?x)))}})";
 
 /// A document that uses four names.
-const RULE_AND_EFFECT: &str = "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
-     (claim :k400/loud :the app.k400/loud :as text)
-     (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
+const RULE_AND_EFFECT: &str = "(rule (deduce (?t :k400/loud ?x)) (?t :k7/v ?x))
+     (concept :k400/loud :the app.k400/loud :as text)
+     (induce {:on :k99/v :when #{(?t :k99/v ?x) (?t :k200/v ?y)} :assert #{(?t :k300/v ?x)}})
      (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))";
 
 /// Where a document's names come from.
@@ -87,7 +91,7 @@ struct Cost {
 }
 
 fn claim(at: usize) -> String {
-    format!("(claim :k{at}/v :the app.k{at}/v :as text)\n")
+    format!("(concept :k{at}/v :the app.k{at}/v :as text)\n")
 }
 
 fn uses(at: usize) -> String {
@@ -128,10 +132,10 @@ fn claiming() -> Vec<(&'static str, String, String)> {
         (
             "2 claims, 1 rule",
             claim(7)
-                + "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
-                   (claim :k400/loud :the app.k400/loud :as text)",
-            "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
-             (claim :k400/loud :the app.k400/loud :as text)"
+                + "(rule (deduce (?t :k400/loud ?x)) (?t :k7/v ?x))
+                   (concept :k400/loud :the app.k400/loud :as text)",
+            "(rule (deduce (?t :k400/loud ?x)) (?t :k7/v ?x))
+             (concept :k400/loud :the app.k400/loud :as text)"
                 .to_string(),
         ),
         (
@@ -170,8 +174,8 @@ fn documents() -> Vec<(&'static str, String)> {
         // The rule is stored where what it says puts it.
         (
             "a rule that reads a name",
-            "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
-             (claim :k400/loud :the app.k400/loud :as text)"
+            "(rule (deduce (?t :k400/loud ?x)) (?t :k7/v ?x))
+             (concept :k400/loud :the app.k400/loud :as text)"
                 .to_string(),
         ),
         ("rule and effect", RULE_AND_EFFECT.to_string()),
@@ -180,6 +184,32 @@ fn documents() -> Vec<(&'static str, String)> {
             "a stored word and a name",
             "(app/say new:7 \"new\") ".to_string() + &reads(99),
         ),
+    ]
+}
+
+/// The documents measured that write or read a relation in the primitive
+/// form, whose claims are looked up by the relation.
+fn primitives() -> Vec<(&'static str, String)> {
+    let write = |at: usize| {
+        format!("(assert (:memory claim-one {{:the :app.k{at}/v :of new:{at} :is \"new\"}}))\n")
+    };
+    let read = |at: usize| {
+        format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
+    };
+    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})}
+                         :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
+    vec![
+        ("one relation written", write(7)),
+        (
+            "16 relations written",
+            (0..16).map(|at| write(at * 23)).collect(),
+        ),
+        ("one relation read", read(7)),
+        ("one relation written and read", write(7) + &read(7)),
+        ("one relation written, one name read", write(7) + &reads(99)),
+        ("a primitive rule", rule.to_string()),
+        ("a primitive rule and a name", rule.to_string() + &uses(200)),
+        ("a relation that no claim is of", write(700)),
     ]
 }
 
@@ -198,11 +228,32 @@ struct Device {
     claims: String,
     /// Where the remote keeps its blocks.
     blocks: std::path::PathBuf,
+    /// What pulling the head cost.
+    pull: Cost,
+}
+
+/// How many of the claims of its [`HELD`] names a space stores.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Claims {
+    None,
+    All,
 }
 
 /// A [`Device`] that holds no block of the tree. `text` was evaluated in the
 /// space elsewhere where `before` says so.
 async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Result<Device> {
+    device_of(Claims::All, before, text, layers, ahead).await
+}
+
+/// [`device`], of a space that stores `stored` of its claims: the author who
+/// wrote its facts and rules knew all of them.
+async fn device_of(
+    stored: Claims,
+    before: Before,
+    text: &str,
+    layers: usize,
+    ahead: bool,
+) -> Result<Device> {
     simulation::configure(None);
     let seed = Seed::new(1484);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -245,17 +296,25 @@ async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Resul
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
     let claims: String = (0..HELD).map(claim).collect();
-    let mut held = claims.clone();
+    let mut held = match stored {
+        Claims::None => String::new(),
+        Claims::All => claims.clone(),
+    };
     held.push_str("(assert (id:0 :k0/v \"first\"))");
-    held.extend(RULES.map(|at| format!("(assert (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")));
+    held.extend(
+        RULES.map(|at| format!("(rule (deduce (?t :k{at}/card* {{:v ?x}})) (?t :k{at}/v ?x))\n")),
+    );
     held.push_str(SAY);
     // The author knows the claims of the concepts and does not store them, so
     // what is held stays what the numbers below were counted over.
-    let mut author = Analyzer::new()?;
-    let cards: String = RULES
-        .map(|at| format!("(claim :k{at}/card :the concept.k{at}/card :as {{:v text}})\n"))
+    let mut author = Analyzer::new()?.with_policies(dialog_html::policies());
+    let mut known: String = RULES
+        .map(|at| format!("(concept :k{at}/card :the concept.k{at}/card :as {{:v text}})\n"))
         .collect();
-    let told = dialog_notation::compiler::check(&author, &cards);
+    if stored == Claims::None {
+        known.push_str(&claims);
+    }
+    let told = dialog_notation::compiler::check(&author, &known);
     author.applied(&told);
     let checked = check(&author, &upstream, &held, &operator).await?;
     apply(&mut author, &upstream, &checked, &operator).await?;
@@ -343,16 +402,26 @@ async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Resul
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = remote.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
+    simulation::lockstep(true);
+    simulation::reset_tally();
+    let started = tokio::time::Instant::now();
+    let tally = simulation::tally();
     branch
         .pull(Download::MinimalRanges)
         .perform(&session)
         .await?
         .context("the replica adopts the head")?;
+    let pull = Cost {
+        trips: started.elapsed().as_millis(),
+        requests: simulation::tally().since(&tally).total().0,
+    };
+    simulation::lockstep(false);
     Ok(Device {
         session,
         branch,
         claims,
         blocks,
+        pull,
     })
 }
 
@@ -465,7 +534,7 @@ async fn cost_after(
 async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
     let _alone = simulation::counting().await;
     assert_eq!(
-        dearer(Before::Nothing).await?,
+        dearer(Before::Nothing, documents()).await?,
         [1, 3]
             .map(|layers| {
                 ["a rule that reads a name", "rule and effect"].map(|name| (layers, name, 1))
@@ -475,31 +544,110 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
     Ok(())
 }
 
+/// The first pull of a space takes one round trip and one request, with none
+/// of its names' claims stored and with all of them: a claim is read by the
+/// check that needs it, and not by the pull that brings it.
+#[tokio::test(start_paused = true)]
+async fn it_pulls_a_space_in_one_trip_however_many_claims_it_stores() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for (layers, ahead) in OVER {
+        for stored in [Claims::None, Claims::All] {
+            let device = device_of(stored, Before::Nothing, "", layers, ahead).await?;
+            // The claims are there, or are not, once the head is.
+            let text = "(select (id:7-1 :k7/v ?x))";
+            let analyzer = Analyzer::new()?;
+            let checked = check_on(&analyzer, &device.branch, text, &device.session).await?;
+            let refused = checked.refusals().next().is_some();
+            assert_eq!(refused, stored == Claims::None, "{layers} layers");
+            assert_eq!(
+                device.pull,
+                Cost {
+                    trips: 1,
+                    requests: 1
+                },
+                "{stored:?}, {layers} layers, ahead {ahead}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Only the first use of a name on a replica waits for it: where the block
 /// it is in is held, a document waits as long as one told the names.
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
     let _alone = simulation::counting().await;
-    assert_eq!(dearer(Before::Names).await?, []);
+    assert_eq!(dearer(Before::Names, documents()).await?, []);
+    Ok(())
+}
+
+/// The claims of a relation a document names in the primitive form are
+/// looked up beside what its evaluation reads first, so it waits no longer
+/// than it did when nothing was looked up for it (#1296): on a replica that
+/// holds nothing, and on one that read other claims.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for before in [Before::Nothing, Before::Names, Before::Again] {
+        assert_eq!(dearer(before, primitives()).await?, []);
+    }
+    Ok(())
+}
+
+/// What a replica that holds nothing pays to look up the claims of a relation
+/// it reads or writes in the primitive form, on demand and with reads ahead:
+/// the claims are asked for beside another read and never after one, so what
+/// is paid is requests and no round trip. Over one layer it is one request.
+/// Over three it is three, as what the document reads by the relation is then
+/// asked for in every layer at once.
+#[tokio::test(start_paused = true)]
+async fn it_pays_requests_and_no_round_trip_for_the_claims_of_a_relation() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let documents = primitives();
+    let mut paid = Vec::new();
+    for (layers, ahead) in OVER {
+        for of in ["one relation read", "one relation written"] {
+            let (_, text) = (documents.iter().find(|(name, _)| *name == of)).expect("a document");
+            let Cost { trips, requests } = cost(text, Names::Stored, layers, ahead).await?;
+            paid.push((layers, ahead, of, trips, requests));
+        }
+    }
+    // Told the claims, the first takes 3 round trips and 3 requests over one
+    // layer, 6 and 9 over three. The second takes 6 and 6, and 9 and 12: it
+    // waits less here, as what it reads is asked for with the claims.
+    assert_eq!(
+        paid,
+        [
+            (1, false, "one relation read", 3, 4),
+            (1, false, "one relation written", 4, 7),
+            (1, true, "one relation read", 3, 4),
+            (1, true, "one relation written", 4, 7),
+            (3, false, "one relation read", 6, 12),
+            (3, false, "one relation written", 7, 15),
+        ]
+    );
     Ok(())
 }
 
 /// The documents that wait longer with their names looked up than told, after
 /// what `before` says: over how many layers, which, and how much longer.
-async fn dearer(before: Before) -> Result<Vec<(usize, &'static str, u128)>> {
+async fn dearer(
+    before: Before,
+    documents: Vec<(&'static str, String)>,
+) -> Result<Vec<(usize, &'static str, u128)>> {
     let mut dearer = Vec::new();
     for (layers, ahead) in OVER {
-        for (name, text) in documents() {
-            let told = cost_after(before, &text, Names::Told, layers, ahead).await?;
-            let stored = cost_after(before, &text, Names::Stored, layers, ahead).await?;
+        for (name, text) in &documents {
+            let told = cost_after(before, text, Names::Told, layers, ahead).await?;
+            let stored = cost_after(before, text, Names::Stored, layers, ahead).await?;
             // Seen with `--nocapture`.
             println!(
                 "{before:?}, {layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}"
             );
             if stored.trips > told.trips
-                && !dearer.contains(&(layers, name, stored.trips - told.trips))
+                && !dearer.contains(&(layers, *name, stored.trips - told.trips))
             {
-                dearer.push((layers, name, stored.trips - told.trips));
+                dearer.push((layers, *name, stored.trips - told.trips));
             }
         }
     }
@@ -538,8 +686,8 @@ async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
 const SAYS: &str = "@description \"What it is.\"";
 
 /// A rule, and the claim of what it derives.
-const RULE: &str = "(claim :k400/loud :the app.k400/loud :as text)
-                    (assert (?t :k400/loud ?x) (?t :k500/v ?x))";
+const RULE: &str = "(concept :k400/loud :the app.k400/loud :as text)
+                    (rule (deduce (?t :k400/loud ?x)) (?t :k500/v ?x))";
 
 /// The documents that write claims, each with the round trips it waits for,
 /// and those it waited for before claims were stored (commit `5a2ca088f`,
@@ -549,8 +697,8 @@ const RULE: &str = "(claim :k400/loud :the app.k400/loud :as text)
 /// document was evaluated in, and one that evaluated it itself.
 type Waits = [[u128; 4]; 2];
 fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
-    let new = |said: &str| format!("(claim :k500/v :the app.k500/v :as text {said})\n");
-    let was = |said: &str| format!("(claim :k99/v :the app.k99/v :as text {said})\n");
+    let new = |said: &str| format!("(concept :k500/v :the app.k500/v :as text {said})\n");
+    let was = |said: &str| format!("(concept :k99/v :the app.k99/v :as text {said})\n");
     vec![
         (
             "a new claim",
@@ -561,7 +709,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "16 new claims",
             (500..516)
-                .map(|at| format!("(claim :k{at}/v :the app.k{at}/v :as text)\n"))
+                .map(|at| format!("(concept :k{at}/v :the app.k{at}/v :as text)\n"))
                 .collect(),
             [[3, 2, 2, 0], [6, 2, 5, 0]],
             [[1, 0, 1, 0], [4, 0, 4, 0]],
@@ -675,7 +823,7 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
 }
 
 /// A claim of a name the space does not hold.
-const FRESH: &str = "(claim :k500/v :the app.k500/v :as text)";
+const FRESH: &str = "(concept :k500/v :the app.k500/v :as text)";
 
 /// Have no request to the remote answered, or every one.
 fn offline(on: bool) {
@@ -760,7 +908,7 @@ async fn it_applies_plain_claims_offline_and_saves_them_with_the_next_write() ->
             .iter()
             .all(|form| form.answered.is_ok())
     );
-    let second = "(claim :k501/v :the app.k501/v :as text)";
+    let second = "(concept :k501/v :the app.k501/v :as text)";
     let checked = check_on(&analyzer, branch, second, session).await?;
     let applied = apply(&mut analyzer, branch, &checked, session).await?;
     assert!(applied.saved.is_err());
@@ -872,7 +1020,7 @@ async fn it_stores_no_unsaved_claim_of_a_closed_session_or_one_taken_back() -> R
     let anew = check_on(&Analyzer::new()?, branch, &reads(500), session).await?;
     let refused: Vec<_> = anew.refusals().map(|said| &*said.message).collect();
     assert!(
-        matches!(refused[..], [said] if said.contains("no claim declares")),
+        matches!(refused[..], [said] if said.contains("no concept declares")),
         "{refused:?}"
     );
 
@@ -884,7 +1032,7 @@ async fn it_stores_no_unsaved_claim_of_a_closed_session_or_one_taken_back() -> R
         })
         .next()
         .context("a claim")?;
-    let text = format!("(retract {claim}) (assert (new:7 :k7/v \"new\"))");
+    let text = format!("(uninstall {claim}) (assert (new:7 :k7/v \"new\"))");
     let back = check_on(&analyzer, branch, &text, session).await?;
     assert_eq!(back.refusals().next(), None);
     let applied = apply(&mut analyzer, branch, &back, session).await?;
@@ -909,7 +1057,10 @@ async fn it_applies_nothing_offline_that_writes_more_than_claims() -> Result<()>
     let head = branch.revision();
     for more in [
         "(assert (new:7 :k7/v \"new\"))",
-        "(assert (?t :k500/v ?x) (?t :k7/v ?x))",
+        "(rule (deduce (?t :k500/v ?x)) (?t :k7/v ?x))",
+        // Stored as rules, though its program keeps its shape as well.
+        "(concept :k502/v :the app.k502/v :as any)
+         (rule (deduce (?t :k502/v {:v ?v :many (count ?x)})) (?t :k7/v ?v) (?x :k8/v _))",
     ] {
         let text = format!("{FRESH} {more}");
         let checked = check_on(&analyzer, branch, &text, session).await?;
@@ -989,7 +1140,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
     let _alone = simulation::counting().await;
     let fact = "(assert (new:7 :k7/v \"new\"))";
     let says =
-        |said: &str| format!("(claim :k500/v :the app.k500/v :as text @description \"{said}\")");
+        |said: &str| format!("(concept :k500/v :the app.k500/v :as text @description \"{said}\")");
     let and = |said: &str| format!("{} {fact}", says(said));
     // What is given offline, and online after it.
     let cases: [(&[&str], Vec<String>, &str); 6] = [
@@ -1008,7 +1159,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
             } = &device;
             for (at, said) in given.iter().enumerate() {
                 let text = format!(
-                    "{} (claim :k500/v :the app.k500/v :as text @name :k50{at}/w)",
+                    "{} (concept :k500/v :the app.k500/v :as text @name :k50{at}/w)",
                     says(said)
                 );
                 let checked = check_on(&analyzer, branch, &text, session).await?;
@@ -1035,7 +1186,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
                 })
                 .context("a description")?;
             let read = format!(
-                "(claim :meta/description :the dialog.meta/description :as text)
+                "(concept :meta/description :the dialog.meta/description :as text)
                  (select ({this} :meta/description ?said))"
             );
             let checked = check_on(&Analyzer::new()?, branch, &read, session).await?;
@@ -1056,7 +1207,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
         }
     }
     let (device, analyzer) = cut_off(1).await?;
-    let tagged = "(claim :k500/v :the app.k500/v :as text @k7/v \"a\")";
+    let tagged = "(concept :k500/v :the app.k500/v :as text @k7/v \"a\")";
     let checked = check_on(&analyzer, &device.branch, tagged, &device.session).await?;
     assert_eq!(checked.refusals().next(), None);
     assert!(!checked.only_claims());
@@ -1121,5 +1272,100 @@ async fn it_saves_unsaved_claims_in_no_trip_more() -> Result<()> {
     }
     assert!(trips[0] > 0, "{trips:?}");
     assert_eq!(trips[0], trips[1]);
+    Ok(())
+}
+
+/// A rule stored for its shape, a count or rows in its value, is stored
+/// already where an app starts again: applying it waits no longer than
+/// applying a rule of plain facts does, as what the commit reads is asked for
+/// beside the rest.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let text = |value: &str| {
+        format!(
+            "(concept :k400/loud :the app.k400/loud :as any)
+             (rule (deduce (?t :k400/loud {value})) (?t :k7/v ?v) (?t :k8/v ?x))"
+        )
+    };
+    let mut waited = Vec::new();
+    for value in [
+        "{:v ?v :x ?x}",
+        "{:v ?v :many (count ?x)}",
+        "{:v ?v :rows [... (distinct ?x)]}",
+    ] {
+        let text = text(value);
+        waited.push(
+            cost_after(Before::Evaluated, &text, Names::Told, 1, true)
+                .await?
+                .trips,
+        );
+    }
+    assert_eq!(waited[1..], [waited[0]; 2], "{waited:?}");
+    Ok(())
+}
+
+/// A page that follows its view waits, on a replica that holds nothing, for
+/// the trips a page that keeps the view it was checked with does, where the
+/// program knows the view and where it reads it of the branch; and for none
+/// once it is drawn, whatever fact changes.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claim = "(concept :k400/view :the app.k400/view :as {:html any})\n";
+    let view = "(view/html (?t :k400/view [:p ?v ?x]) (?t :k7/v ?v) (?t :k8/v ?x))";
+    let text = format!("{claim}{view}");
+    let shown = "(select (id:7-3 :k400/view {:html ?html}))";
+    for known in [true, false] {
+        let mut waited = Vec::new();
+        for follow in [false, true] {
+            let Device {
+                session,
+                branch,
+                claims,
+                ..
+            } = device(Before::Evaluated, &text, 1, true).await?;
+            let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            for told in [claims.as_str(), if known { &text } else { claim }] {
+                let told = compiler::check(&analyzer, told);
+                assert_eq!(told.refusals().next(), None);
+                analyzer.applied(&told);
+            }
+            let live = Live::from(&branch);
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let mut costs = Vec::new();
+            let write = "(assert (id:7-3 :k8/v \"new\"))";
+            if follow {
+                let mut followed = live.follow(&analyzer, shown, &session).await?;
+                let first = followed.poll(&session).await?;
+                assert!(matches!(first, Shown::Drawn { .. }), "{first:?}");
+                costs.push(started.elapsed().as_millis());
+                let checked = check(&analyzer, &branch, write, &session).await?;
+                apply(&mut analyzer, &branch, &checked, &session).await?;
+                let started = tokio::time::Instant::now();
+                let changed = followed.poll(&session).await?;
+                assert!(matches!(changed, Shown::Changed(_)), "{changed:?}");
+                costs.push(started.elapsed().as_millis());
+            } else {
+                let checked = check(&analyzer, &branch, shown, &session).await?;
+                let [Step::Subscribed(select)] = checked.steps() else {
+                    anyhow::bail!("no view: {:?}", checked.diagnostics());
+                };
+                let mut leveled = live.watch(select)?;
+                leveled.poll(&session).await?;
+                costs.push(started.elapsed().as_millis());
+                let checked = check(&analyzer, &branch, write, &session).await?;
+                apply(&mut analyzer, &branch, &checked, &session).await?;
+                let started = tokio::time::Instant::now();
+                assert!(!leveled.poll(&session).await?.is_empty());
+                costs.push(started.elapsed().as_millis());
+            }
+            simulation::lockstep(false);
+            waited.push(costs);
+        }
+        assert!(waited[0][0] > 0, "{waited:?}");
+        assert_eq!(waited[0], waited[1], "known: {known}");
+    }
     Ok(())
 }

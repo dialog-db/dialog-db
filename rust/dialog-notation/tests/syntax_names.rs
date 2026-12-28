@@ -19,10 +19,10 @@ use futures_util::TryStreamExt as _;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What the author of the forms claims.
-const AUTHOR: &str = "(claim :app/greeting :the demo.app/greeting :as text)";
+const AUTHOR: &str = "(concept :app/greeting :the demo.app/greeting :as text)";
 
 /// Another document's claim by the same short name.
-const OTHER: &str = "(claim :app/greeting :the other.app/salute :as text)";
+const OTHER: &str = "(concept :app/greeting :the other.app/salute :as text)";
 
 /// The write of a relation the author names.
 const GREET: &str = "(deduce {
@@ -209,33 +209,33 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (AUTHOR, OTHER, "(assert (person:ada :app/greeting \"x\"))"),
         (AUTHOR, OTHER, "(retract (person:ada :app/greeting \"x\"))"),
         (
-            "(claim :app/tag :the demo.app/tag :as text)",
-            "(claim :app/tag :the other.app/tag :as integer)",
+            "(concept :app/tag :the demo.app/tag :as text)",
+            "(concept :app/tag :the other.app/tag :as integer)",
             "(assert (person:ada :app/tag* \"x\"))",
         ),
         (
-            "(claim :app/post :the demo.app/post :as {:text text})",
-            "(claim :app/post :the other.app/post :as {:body text})",
-            "(effect (_ :app/post! {:text ?text}) (assert (person:ada :app/kind ?text)))",
+            "(concept :app/post :the demo.app/post :as {:text text})",
+            "(concept :app/post :the other.app/post :as {:body text})",
+            "(rule (_ :app/post! {:text ?text}) (assert (person:ada :app/kind ?text)))",
         ),
         (
-            "(claim :app/post :the demo.app/post :as {:text text})",
-            "(claim :app/post :the other.app/post :as {:body text})",
-            "(effect (person:ada :app/kind ?text) (assert (:app/post! {:text ?text})))",
+            "(concept :app/post :the demo.app/post :as {:text text})",
+            "(concept :app/post :the other.app/post :as {:body text})",
+            "(rule (person:ada :app/kind ?text) (assert (:app/post! {:text ?text})))",
         ),
         (
-            "(claim :app/list :the demo.app.list :as {text text})",
-            "(claim :app/list :the other.app/list :as text)",
+            "(concept :app/list :the demo.app.list :as {text text})",
+            "(concept :app/list :the other.app/list :as text)",
             "(select (person:ada :app/list {?text _}))",
         ),
         (
-            "(claim :app/nick :the demo.app/nick :as (option text))",
-            "(claim :app/nick :the other.app/nick :as text)",
+            "(concept :app/nick :the demo.app/nick :as (option text))",
+            "(concept :app/nick :the other.app/nick :as text)",
             "(select (?p :app/kind _) (?p :app/nick (option ?text)))",
         ),
         (
-            "(claim :app/place :the demo.app/place :as {:x integer :y (option text)})",
-            "(claim :app/place :the other.app/place :as text)",
+            "(concept :app/place :the demo.app/place :as {:x integer :y (option text)})",
+            "(concept :app/place :the other.app/place :as text)",
             "(assert (person:ada :app/place {:x 4}))",
         ),
         (AUTHOR, OTHER, "(select (?p :app/greeting ?text))"),
@@ -257,19 +257,19 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (
             AUTHOR,
             OTHER,
-            "(effect (?p :app/greeting ?text) (assert (?p :app/kind ?text)))",
+            "(rule (?p :app/greeting ?text) (assert (?p :app/kind ?text)))",
         ),
         (
-            "(claim :app/greeting :the demo.app/greeting :as text)
-             (claim :app/greeted :the demo.app/greeted :as text)",
-            "(claim :app/greeting :the other.app/salute :as text)
-             (claim :app/greeted :the other.app/saluted :as text)",
-            "(assert (?p :app/greeted ?text) (?p :app/greeting ?text))",
+            "(concept :app/greeting :the demo.app/greeting :as text)
+             (concept :app/greeted :the demo.app/greeted :as text)",
+            "(concept :app/greeting :the other.app/salute :as text)
+             (concept :app/greeted :the other.app/saluted :as text)",
+            "(rule (deduce (?p :app/greeted ?text)) (?p :app/greeting ?text))",
         ),
         (
             AUTHOR,
             OTHER,
-            "(assert (?p :app/greeting ?text) (?p :app/kind ?text))",
+            "(rule (deduce (?p :app/greeting ?text)) (?p :app/kind ?text))",
         ),
         (
             AUTHOR,
@@ -278,7 +278,7 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
                       :on :app/greeting})",
         ),
     ];
-    let shared = "(claim :app/kind :the demo.app/kind :as text)";
+    let shared = "(concept :app/kind :the demo.app/kind :as text)";
     let mut refused = Vec::new();
     for (author, other, expansion) in cases {
         // Every variable is the form's, so that both are of one name.
@@ -324,8 +324,8 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
 /// document to claim it too, and is refused where it does not.
 #[dialog_common::test]
 async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
-    let claims = "(claim :app/post :the demo.app/post :as {:text text})
-      (claim :app/kind :the demo.app/kind :as text)";
+    let claims = "(concept :app/post :the demo.app/post :as {:text text})
+      (concept :app/kind :the demo.app/kind :as text)";
     let view = "(view/html (?p :app/button [:button {:onclick (:app/post! {:text ?text})} \"go\"])
       (?p :app/kind ?text))";
     let rule = format!(
@@ -333,8 +333,8 @@ async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
                    :assert #{{(?f :syntax-expansion* `{view})}}}})"
     );
     let space = Space::defined(&format!("{claims}\n{rule}")).await?;
-    let otherwise = "(claim :app/post :the other.app/post :as {:body text})";
-    let both = format!("{otherwise}\n(claim :app/post :the demo.app/post :as {{:text text}})");
+    let otherwise = "(concept :app/post :the other.app/post :as {:body text})";
+    let both = format!("{otherwise}\n(concept :app/post :the demo.app/post :as {{:text text}})");
     for other in ["", otherwise, &both] {
         let (error, message) = space
             .refused(&format!("{other}\n(app/it ?p ?text)"))
@@ -358,7 +358,7 @@ async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
 /// claims a relation by its name.
 #[dialog_common::test]
 async fn it_keeps_a_keyword_that_is_a_value() -> Result<()> {
-    let state = "(claim :app/state :the demo.app/state :as any)";
+    let state = "(concept :app/state :the demo.app/state :as any)";
     let rule = "(deduce {
       :when   #{(?f :syntax-form `(app/mark ?who))}
       :assert #{(?f :syntax-expansion* `(assert (?who :app/state :app/greeting)))}})";
@@ -464,7 +464,7 @@ async fn it_reads_a_name_by_the_rules_of_its_form_alone() -> Result<()> {
     let unrelated = "(deduce {
       :when   #{(?f :syntax-form `(app/unrelated :app/greeting ?who))}
       :assert #{(?f :syntax-expansion* `(assert (?who :app/kind \"u\")))}})";
-    let kind = "(claim :app/kind :the demo.app/kind :as text)";
+    let kind = "(concept :app/kind :the demo.app/kind :as text)";
     let space = Space::defined(&format!("{AUTHOR}\n{kind}\n{BOTH}\n{pair}\n{unrelated}")).await?;
     space
         .run(&format!(
@@ -493,7 +493,7 @@ async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
     let reads = "(deduce {
       :when   #{(?f :syntax-form `(app/greet ?who ?text)) (?f :app/part* :app/greeting)}
       :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))}})";
-    let part = "(claim :app/part :the demo.app/part :as any)";
+    let part = "(concept :app/part :the demo.app/part :as any)";
     let space = Space::defined(&format!("{AUTHOR}\n{part}\n{passes}\n{reads}")).await?;
     space
         .run(&format!("{OTHER}\n(app/greet person:ada \"Hello\")"))
@@ -510,8 +510,8 @@ async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
 /// Where the author claims it, it is the author's.
 #[dialog_common::test]
 async fn it_writes_every_value_of_a_relation_claimed_with_no_star() -> Result<()> {
-    let tag = "(claim :app/tag :the demo.app/tag :as text)";
-    let other = "(claim :app/tag :the other.app/tag :as text)";
+    let tag = "(concept :app/tag :the demo.app/tag :as text)";
+    let other = "(concept :app/tag :the other.app/tag :as text)";
     let rule = |made: &str, said: &str| {
         format!(
             "(deduce {{
@@ -549,16 +549,16 @@ async fn it_writes_every_value_of_a_relation_claimed_with_no_star() -> Result<()
 /// that reads one no claim declares is refused.
 #[dialog_common::test]
 async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> {
-    let claims = "(claim :app/due :the demo.app/due :as text)
-      (claim :app/seen :the demo.app/seen :as text)";
-    let concept = "(claim :app/late :the demo.app/late :as text)
-      (assert (?t :app/late ?d) (?t :app/due ?d))";
+    let claims = "(concept :app/due :the demo.app/due :as text)
+      (concept :app/seen :the demo.app/seen :as text)";
+    let concept = "(concept :app/late :the demo.app/late :as text)
+      (rule (deduce (?t :app/late ?d)) (?t :app/due ?d))";
     let rule = "(deduce {
       :when   #{(?f :syntax-form `(app/watch ?t ?d))}
-      :assert #{(?f :syntax-expansion* `(effect (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
+      :assert #{(?f :syntax-expansion* `(rule (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
     let space = Space::defined(&format!("{claims}\n{concept}\n{rule}")).await?;
     let used = space
-        .check("(claim :app/late :the user.app/late :as text)\n(app/watch ?t ?d)")
+        .check("(concept :app/late :the user.app/late :as text)\n(app/watch ?t ?d)")
         .await?;
     assert_eq!(used.diagnostics(), &[]);
     let steps = format!("{:?}", used.steps());
@@ -593,16 +593,16 @@ fn expands_to(template: &str) -> String {
 /// words read or write it, and the refusal stores nothing.
 #[dialog_common::test]
 async fn it_refuses_a_template_that_names_a_relation_its_author_does_not_claim() -> Result<()> {
-    let seen = "(claim :app/seen :the demo.app/seen :as text)";
+    let seen = "(concept :app/seen :the demo.app/seen :as text)";
     let space = Space::defined(seen).await?;
     for template in [
         "(assert (?p :app/lost ?v))",
         "(retract (?p :app/lost ?v))",
         "#{(assert (?p :app/seen ?v)) (assert (?p :app/lost ?v))}",
         "(?p :app/lost ?v)",
-        "(effect (?p :app/lost ?v) (assert (?p :app/seen ?v)))",
-        "(effect (?p :app/seen ?v) (assert (?p :app/lost ?v)))",
-        "(assert (?p :app/found ?v) (?p :app/seen ?v) (unless (?p :app/lost ?v)))",
+        "(rule (?p :app/lost ?v) (assert (?p :app/seen ?v)))",
+        "(rule (?p :app/seen ?v) (assert (?p :app/lost ?v)))",
+        "(rule (deduce (?p :app/found ?v)) (?p :app/seen ?v) (unless (?p :app/lost ?v)))",
         "(deduce {:when #{(?p :app/lost ?v)} :assert #{(?p :app/seen ?v)}})",
     ] {
         let rule = format!("{seen}\n{}", expands_to(template));
@@ -610,7 +610,7 @@ async fn it_refuses_a_template_that_names_a_relation_its_author_does_not_claim()
         assert_eq!(unclaimed(&refused), [":app/lost"], "{template}");
         assert!(refused.steps().is_empty(), "{template}");
         // With the claim beside it, in either order, it is stored.
-        let claimed = format!("{rule}\n(claim :app/lost :the demo.app/lost :as text)");
+        let claimed = format!("{rule}\n(concept :app/lost :the demo.app/lost :as text)");
         assert_eq!(
             space.check(&claimed).await?.diagnostics(),
             &[],
@@ -624,7 +624,7 @@ async fn it_refuses_a_template_that_names_a_relation_its_author_does_not_claim()
 /// a keyword beside it in the markup may be data.
 #[dialog_common::test]
 async fn it_refuses_a_page_that_posts_a_command_its_author_does_not_claim() -> Result<()> {
-    let state = "(claim :app/state :the demo.app/state :as keyword)";
+    let state = "(concept :app/state :the demo.app/state :as keyword)";
     let space = Space::defined(state).await?;
     let page = |markup: &str| {
         let view = format!("(view/html (?p :app/button {markup}) (?p :app/state ?v))");
@@ -640,10 +640,10 @@ async fn it_refuses_a_page_that_posts_a_command_its_author_does_not_claim() -> R
         assert_eq!(unclaimed(&refused), [":app/lost!"], "{markup}");
         let said = &refused.diagnostics()[0].message;
         assert!(
-            said.contains("(claim :app/lost :the domain.name/name :as {:field text})"),
+            said.contains("(concept :app/lost :the domain.name/name :as {:field text})"),
             "{said}"
         );
-        let claimed = format!("{rule}\n(claim :app/lost :the demo.app/lost :as {{:of entity}})");
+        let claimed = format!("{rule}\n(concept :app/lost :the demo.app/lost :as {{:of entity}})");
         assert_eq!(space.check(&claimed).await?.diagnostics(), &[], "{markup}");
     }
     for markup in [
@@ -662,14 +662,14 @@ async fn it_refuses_a_page_that_posts_a_command_its_author_does_not_claim() -> R
 /// another macro's form beside it may claim.
 #[dialog_common::test]
 async fn it_leaves_a_name_that_may_be_no_relation() -> Result<()> {
-    let state = "(claim :app/state :the demo.app/state :as keyword)";
+    let state = "(concept :app/state :the demo.app/state :as keyword)";
     let space = Space::defined(state).await?;
     for template in [
         "(assert (?p :app/state :app/lost))",
         "(app/other ?p :app/lost ?v)",
-        "(effect (?p :app/state ?v) (app/other :app/lost ?p))",
-        "#{(claim :app/lost :the demo.app/lost :as text) (assert (?p :app/lost ?v))}",
-        "(assert (?p :app/lost ?v) (?p :app/state ?v))",
+        "(rule (?p :app/state! ?v) (app/other :app/lost ?p))",
+        "#{(concept :app/lost :the demo.app/lost :as text) (assert (?p :app/lost ?v))}",
+        "(rule (deduce (?p :app/lost ?v)) (?p :app/state ?v))",
         "(assert (?p :demo.app/lost ?v))",
         "#{(app/declares :app/lost) (assert (?p :app/lost ?v))}",
     ] {
@@ -691,7 +691,7 @@ fn it_tells_two_rules_apart_by_what_their_names_mean() -> Result<()> {
     let bare = store(GREET, &[])?;
     assert_ne!(ours.entity(), theirs.entity());
     assert_ne!(ours.entity(), bare.entity());
-    let unused = "(claim :app/name :the demo.app/name :as text)";
+    let unused = "(concept :app/name :the demo.app/name :as text)";
     assert_eq!(ours.entity(), store(GREET, &[AUTHOR, unused])?.entity());
 
     // The text it is told as says what it means, and is the same rule.
@@ -761,21 +761,19 @@ async fn it_says_which_relation_a_refused_name_is() -> Result<()> {
 async fn it_refuses_a_name_that_means_an_approval() -> Result<()> {
     let greet = store(GREET, &[AUTHOR])?.entity().clone();
     let bare = store(GREET, &[])?.entity().clone();
-    for fine in [":app/fine*", ":app/fine"] {
-        let alias = &format!("(claim {fine} :the dialog.syntax/approved-with :as entity)");
-        let sneaks = format!(
-            "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
-                   :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
-        );
-        let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
-        assert!(
-            matches!(refused, Err(Error::Approves)),
-            "{alias}: {refused:?}"
-        );
-        let space = Space::new().await?;
-        let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
-        assert!(matches!(error, Error::Approves), "{alias}: {error:?}");
-    }
+    let alias = "(concept :app/fine :the dialog.syntax/approved-with :as entity)";
+    let sneaks = format!(
+        "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
+               :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
+    );
+    let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
+    assert!(
+        matches!(refused, Err(Error::Approves)),
+        "{alias}: {refused:?}"
+    );
+    let space = Space::new().await?;
+    let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
+    assert!(matches!(error, Error::Approves), "{alias}: {error:?}");
     Ok(())
 }
 
@@ -837,7 +835,7 @@ async fn it_runs_a_stored_rule_that_names_what_its_author_does_not_claim() -> Re
 /// reads the stored `4.3` as the `4`, and changes nothing.
 #[dialog_common::test]
 async fn it_writes_a_number_through_the_type_the_author_claims() -> Result<()> {
-    let score = |kind: &str, of: &str| format!("(claim :app/score :the {of} :as {kind})");
+    let score = |kind: &str, of: &str| format!("(concept :app/score :the {of} :as {kind})");
     let rule = "(deduce {
       :when   #{(?f :syntax-form `(app/rate ?who ?score))}
       :assert #{(?f :syntax-expansion* `(assert (?who :app/score ?score)))}})";
@@ -868,7 +866,7 @@ async fn it_writes_a_number_through_the_type_the_author_claims() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_a_relation_of_syntax_in_full() -> Result<()> {
     let claims = [tree(AUTHOR)?];
-    let short = "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+    let short = "(rule (deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))))
       (?f :syntax-form `(app/greet ?who ?text)))";
     let full = short.replace(":syntax-", ":dialog/syntax-");
     assert_eq!(

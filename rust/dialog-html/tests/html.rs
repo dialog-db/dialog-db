@@ -23,26 +23,26 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// them: a byline, an author's `span` repeated after the title, and one
 /// with two repeats of the authors under one `li` before a static `hr`.
 const AUTHORED: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author :the xyz.todo/author :as text)
-    (claim :todo/byline :the xyz.todo/byline :as {:html any})
-    (claim :todo/apart :the xyz.todo/apart :as {:html any})
+    (concept :todo/title :the xyz.todo/title :as text)
+    (concept :todo/author :the xyz.todo/author :as text)
+    (concept :todo/byline :the xyz.todo/byline :as {:html any})
+    (concept :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li ?title ... #{[:span ?name]}]))
+      (?line = [:li ?title ... (distinct [:span ?name])]))
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]} [:hr]]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name]) [:hr]]))"#;
 
 /// Notebooks, each a section of its cards.
 const NOTEBOOKS: &str = r#"
-    (claim :notebook/name :the xyz.notebook/name :as text)
-    (claim :card/notebook :the xyz.card/notebook :as entity)
-    (claim :card/title :the xyz.card/title :as text)
-    (claim :card/item :the xyz.card/item :as {:html any})
-    (claim :notebook/cards :the xyz.notebook/cards :as {:html any})
+    (concept :notebook/name :the xyz.notebook/name :as text)
+    (concept :card/notebook :the xyz.card/notebook :as entity)
+    (concept :card/title :the xyz.card/title :as text)
+    (concept :card/item :the xyz.card/item :as {:html any})
+    (concept :notebook/cards :the xyz.notebook/cards :as {:html any})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:li ?title]))
@@ -50,7 +50,7 @@ const NOTEBOOKS: &str = r#"
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
-      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+      (?view = [:section [:h2 ?name] [:ul ... (distinct ?item)]]))"#;
 
 /// A host that keeps a tree as a page does: each node's children in
 /// order, a node placed again moved, not copied.
@@ -330,8 +330,8 @@ fn links(text: bool) -> String {
     let text = if text { " ?path" } else { "" };
     format!(
         r#"
-        (claim :link/path :the xyz.link/path :as text)
-        (claim :link/item :the xyz.link/item :as {{:html any}})
+        (concept :link/path :the xyz.link/path :as text)
+        (concept :link/item :the xyz.link/item :as {{:html any}})
         (view/html (?l :link/item ?item)
           (?l :link/path ?path)
           (?item = [:a {{:href ["/" ?path] :title ?path}}{text}]))"#
@@ -397,6 +397,96 @@ async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
     Ok(())
 }
 
+/// A thing of a kind, drawn by one element that takes the kind from the
+/// row and one keyword from the template: as an attribute, as a part of
+/// one, as a part of a URL and as text.
+const KINDS: &str = r#"
+    (concept :thing/kind :the xyz.thing/kind :as keyword)
+    (concept :thing/size :the xyz.thing/size :as float)
+    (concept :thing/item :the xyz.thing/item :as {:html any})
+    (view/html (?t :thing/item ?item)
+      (?t :thing/kind ?kind)
+      (?t :thing/size ?size)
+      (?item = [:p {:data-a :xyz.tonk/x :data-b ?kind
+                    :title ["is " :xyz.tonk/x " or " ?kind]}
+                 [:a {:href ["/k/" :xyz.tonk/x "/" ?kind]} :xyz.tonk/x " " ?kind]
+                 [:i 1.0 " " ?size]]))"#;
+
+/// A constant of the template is drawn as the text the same value draws
+/// from a row, a keyword without its colon, in each place a template
+/// takes one: first drawn, after an update, and drawn once as text.
+#[dialog_common::test]
+async fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<()> {
+    let page = |kind: &str, encoded: &str, size: &str| {
+        format!(
+            "<p data-a=\"xyz.tonk/x\" data-b=\"{kind}\" title=\"is xyz.tonk/x or {kind}\">\
+             <a href=\"/k/xyz.tonk%2Fx/{encoded}\">xyz.tonk/x {kind}</a>\
+             <i>1 {size}</i></p>"
+        )
+    };
+    let select = "(select (?t :thing/item {:html ?item}))";
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, KINDS).await?;
+    write(
+        &mut notebook,
+        "(assert (thing:1 :thing/kind :xyz.tonk/x :thing/size 1.0))",
+    )
+    .await?;
+    let mut drawing = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut drawing).await?;
+    let same = page("xyz.tonk/x", "xyz.tonk%2Fx", "1");
+    assert_eq!(drawing.html.host().render(), same);
+    assert_eq!(once(&notebook, KINDS, select).await?, same);
+
+    write(
+        &mut notebook,
+        "(assert (thing:1 :thing/kind :open :thing/size 2.5))",
+    )
+    .await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        page("open", "open", "2.5"),
+        "the element drawn again keeps the constant's text"
+    );
+    Ok(())
+}
+
+/// `true` and `false` written in the template are what a row's are in the
+/// same attribute: the text in one that reads a boolean as text,
+/// `aria-pressed`, where an empty one says nothing and one not there says
+/// something else than `false`; and in any other the attribute there with no
+/// value, or not there.
+#[dialog_common::test]
+async fn it_draws_a_boolean_as_a_rows_in_the_same_attribute() -> Result<()> {
+    const PRESSED: &str = r#"
+        (concept :thing/on :the xyz.thing/on :as boolean)
+        (concept :thing/item :the xyz.thing/item :as {:html any})
+        (view/html (?t :thing/item ?item)
+          (?t :thing/on ?on)
+          (?item = [:p [:b {:aria-pressed true :data-lit true :hidden true}]
+                       [:b {:aria-pressed false :data-lit false :hidden false}]
+                       [:b {:aria-pressed ?on :data-lit ?on :hidden ?on}]]))"#;
+    let select = "(select (?t :thing/item {:html ?item}))";
+    let on = r#"<b aria-pressed="true" data-lit="true" hidden=""></b>"#;
+    let off = r#"<b aria-pressed="false" data-lit="false"></b>"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, PRESSED).await?;
+    write(&mut notebook, "(assert (thing:1 :thing/on true))").await?;
+    let mut drawing = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut drawing).await?;
+    let page = format!("<p>{on}{off}{on}</p>");
+    assert_eq!(drawing.html.host().render(), page);
+    assert_eq!(once(&notebook, PRESSED, select).await?, page);
+    write(&mut notebook, "(assert (thing:1 :thing/on false))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        format!("<p>{on}{off}{off}</p>")
+    );
+    Ok(())
+}
+
 /// The elements a page parses with no end tag, `br`, `img` and `input`,
 /// are written with none: `</br>` is read as a second `<br>`, and an end
 /// tag of the others is a parse error. A browser's parse of the text is
@@ -404,8 +494,8 @@ async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
     const VOID: &str = r#"
-        (claim :note/text :the xyz.note/text :as text)
-        (claim :note/item :the xyz.note/item :as {:html any})
+        (concept :note/text :the xyz.note/text :as text)
+        (concept :note/item :the xyz.note/item :as {:html any})
         (view/html (?n :note/item ?item)
           (?n :note/text ?text)
           (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
@@ -426,9 +516,9 @@ async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
     const DONE: &str = r#"
-        (claim :todo/title :the xyz.todo/title :as text)
-        (claim :todo/done :the xyz.todo/done :as boolean)
-        (claim :todo/item :the xyz.todo/item :as {:html any})
+        (concept :todo/title :the xyz.todo/title :as text)
+        (concept :todo/done :the xyz.todo/done :as boolean)
+        (concept :todo/item :the xyz.todo/item :as {:html any})
         (view/html (?t :todo/item ?item)
           (?t :todo/title ?title :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done :title ?title}]))"#;
@@ -457,9 +547,9 @@ async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
 #[dialog_common::test]
 async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<()> {
     const PRESSED: &str = r#"
-        (claim :toggle/title :the xyz.toggle/title :as text)
-        (claim :toggle/on :the xyz.toggle/on :as boolean)
-        (claim :toggle/item :the xyz.toggle/item :as {:html any})
+        (concept :toggle/title :the xyz.toggle/title :as text)
+        (concept :toggle/on :the xyz.toggle/on :as boolean)
+        (concept :toggle/item :the xyz.toggle/item :as {:html any})
         (view/html (?t :toggle/item ?item)
           (?t :toggle/title ?title :toggle/on ?on)
           (?item = [:button {:aria-pressed ?on :data-active ?on :hidden ?on} ?title]))"#;
@@ -491,13 +581,13 @@ async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<
 /// once where it has one and not at all where it has none, as the
 /// element of a `:many` field is.
 const ACCOUNTS: &str = r#"
-    (claim :account/name :the xyz.account/name :as text)
-    (claim :account/retired-at :the xyz.account/retired-at :as text)
-    (claim :account/row :the xyz.account/row :as {:html any})
+    (concept :account/name :the xyz.account/name :as text)
+    (concept :account/retired-at :the xyz.account/retired-at :as text)
+    (concept :account/row :the xyz.account/row :as {:html any})
     (view/html (?a :account/row ?row)
       (?a :account/name ?n)
       (?a :account/retired-at ?r)
-      (?row = [:li ?n ... #{[:span {:title ?r} ?r]}]))"#;
+      (?row = [:li ?n ... (distinct [:span {:title ?r} ?r])]))"#;
 
 /// A field an account may not have, with no value, draws as nothing:
 /// the element that mentions it, in its text or an attribute, repeated

@@ -26,9 +26,9 @@ mod filesystem;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim :todo/title :the app.todo/title :as text)
-     (claim :todo/loud :the app.todo/loud :as any)";
-const LOUD: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x))";
+const CLAIMS: &str = "(concept :todo/title :the app.todo/title :as text)
+     (concept :todo/loud :the app.todo/loud :as any)";
+const LOUD: &str = "(rule (deduce (?t :todo/loud ?x)) (?t :todo/title ?x))";
 const MILK: &str = "(assert (todo:1 :todo/title \"milk\"))";
 const TITLES: &str = "(select (?t :todo/title ?x))";
 
@@ -177,10 +177,13 @@ async fn resolves_a_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(
         taken,
         [
-            ("todo/loud", "(claim :todo/loud :the app.todo/loud :as any)"),
+            (
+                "todo/loud",
+                "(concept :todo/loud :the app.todo/loud :as any)"
+            ),
             (
                 "todo/title",
-                "(claim :todo/title :the app.todo/title :as text)"
+                "(concept :todo/title :the app.todo/title :as text)"
             ),
         ]
     );
@@ -212,7 +215,7 @@ on_both!(
 /// A concept is found by its name in a later document, by the claim its
 /// definition needs beside it: without one the definition is refused.
 async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let card = "(assert (?t :todo/card* {:title ?x}) (?t :todo/title ?x))";
+    let card = "(rule (deduce (?t :todo/card* {:title ?x})) (?t :todo/title ?x))";
     let cards = "(select (?t :todo/card* ?r))";
     desk.submit(&format!("{CLAIMS} {MILK}")).await?;
     assert!(matches!(
@@ -223,7 +226,7 @@ async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         desk.refused(cards).await?,
         Error::Undeclared(name) if name == ":todo/card*"
     ));
-    let claimed = format!("(claim :todo/card :the app.todo/card :as {{:title text}}) {card}");
+    let claimed = format!("(concept :todo/card :the app.todo/card :as {{:title text}}) {card}");
     desk.submit(&claimed).await?;
     let milk = ["(todo:1 :todo/card* {:title \"milk\"})"];
     assert_eq!(desk.submit(cards).await?, milk);
@@ -244,8 +247,8 @@ on_both!(
 /// used is ambiguous we can fail to compile stating ambiguity so author can
 /// tell which one they meant" (the maintainer).
 async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let own = "(claim :todo/title :the app.todo/title :as text)";
-    let other = "(claim :todo/title :the peer.todo/title :as text)";
+    let own = "(concept :todo/title :the app.todo/title :as text)";
+    let other = "(concept :todo/title :the peer.todo/title :as text)";
     let mut session = Analyzer::new()?;
     desk.submit_with(&mut session, &format!("{CLAIMS} {LOUD} {MILK}"))
         .await?;
@@ -281,8 +284,7 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         TITLES,
         MILK,
         LOUD,
-        "(assert (?t :todo/title ?x) (?t :todo/loud ?x))",
-        "(retract (effect :todo/title @name _))",
+        "(rule (deduce (?t :todo/title ?x)) (?t :todo/loud ?x))",
         "(select (?t :todo/title (text ?x)))",
     ] {
         assert_eq!(desk.refused(text).await?, open, "{text}");
@@ -331,9 +333,9 @@ on_both!(
 /// `:badge/tag*`, with whichever it was written, and a peer's written with the
 /// other is the same claim.
 async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    desk.submit("(claim :n/size :the xyz.n/label :as text) (assert (n:1 :n/size \"big\"))")
+    desk.submit("(concept :n/size :the xyz.n/label :as text) (assert (n:1 :n/size \"big\"))")
         .await?;
-    desk.submit("(claim :n/size :the xyz.n/count :as natural) (assert (n:1 :n/size 3))")
+    desk.submit("(concept :n/size :the xyz.n/count :as natural) (assert (n:1 :n/size 3))")
         .await?;
     assert_eq!(
         desk.submit("(select (?n :n/size (text ?x)))").await?,
@@ -348,11 +350,11 @@ async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         Error::Several(..)
     ));
 
-    desk.submit("(claim :badge/tag :the xyz.badge/tag :as keyword)")
+    desk.submit("(concept :badge/tag :the xyz.badge/tag :as keyword)")
         .await?;
     desk.submit("(assert (b:1 :badge/tag* :old))").await?;
     desk.submit("(assert (b:1 :badge/tag* :new))").await?;
-    let one = stored("(claim :badge/tag :the xyz.badge/tag :as keyword)")?;
+    let one = stored("(concept :badge/tag :the xyz.badge/tag :as keyword)")?;
     desk.arrive(|changes| one.assert(changes)).await?;
     for (name, held) in [("badge/tag", 1), ("badge/tag*", 2)] {
         let read = format!("(select (?b :{name} ?t))");
@@ -361,7 +363,7 @@ async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         let taken: Vec<_> = checked.taken().iter().map(|taken| &taken.claim).collect();
         assert_eq!(
             taken,
-            ["(claim :badge/tag :the xyz.badge/tag :as keyword)"],
+            ["(concept :badge/tag :the xyz.badge/tag :as keyword)"],
             "{name}"
         );
         assert_eq!(desk.submit(&read).await?.len(), held, "{name}");
@@ -392,9 +394,10 @@ on_both!(
 /// host's document, evaluated again, installs no second effect and writes
 /// nothing under the peer's relation, and the effect it installed goes on.
 async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let ours = "(claim :m/in :the app.m/in :as any) (claim :m/note :the app.m/note :as any)
-        (claim :m/size :the app.m/size :as integer)";
-    let effect = "(effect (?t :m/in (text ?x)) (assert (?t :m/note (text ?x))))";
+    let ours = "(concept :m/in :the app.m/in :as any) (concept :m/note :the app.m/note :as any)
+        (concept :m/size :the app.m/size :as integer)";
+    let effect = "(rule (?t :m/in (text ?x)) \
+        (assert (?t :m/note (text ?x))) (retract (?t :m/in (text ?x))))";
     desk.submit(&format!("{ours} {effect}")).await?;
     desk.submit("(assert (m:1 :m/in \"a\")) (assert (m:1 :m/size 3))")
         .await?;
@@ -402,8 +405,8 @@ async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.submit(notes).await?, ["(m:1 :m/note \"a\")"]);
 
     let theirs = [
-        stored("(claim :m/note :the peer.m/note :as text)")?,
-        stored("(claim :m/size :the peer.m/size :as natural)")?,
+        stored("(concept :m/note :the peer.m/note :as text)")?,
+        stored("(concept :m/size :the peer.m/size :as natural)")?,
     ];
     desk.arrive(|changes| {
         for claim in theirs.clone() {
@@ -412,8 +415,8 @@ async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     })
     .await?;
     let lines = [
-        "(claim :m/note :the app.m/note :as any)".to_string(),
-        "(claim :m/note :the peer.m/note :as text)".to_string(),
+        "(concept :m/note :the app.m/note :as any)".to_string(),
+        "(concept :m/note :the peer.m/note :as text)".to_string(),
     ];
     let open = Error::Contested(":m/note".into(), lines.to_vec());
     let before = desk.branch.revision();
@@ -423,8 +426,8 @@ async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?t :m/note ?x))",
         "(assert (m:2 :m/note \"b\"))",
         "(retract (m:1 :m/note \"a\"))",
-        "(assert (?t :m/note ?x) (?t :m/in (text ?x)))",
-        "(assert (?t :m/note ?x) (?t :m/in (text ?x)))",
+        "(rule (deduce (?t :m/note ?x)) (?t :m/in (text ?x)))",
+        "(rule (deduce (?t :m/note ?x)) (?t :m/in (text ?x)))",
     ] {
         assert_eq!(desk.refused(text).await?, open, "{text}");
     }
@@ -465,7 +468,7 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         desk.submit(&text).await?;
         assert_eq!(desk.branch.revision(), first);
     }
-    let renamed = "(claim :task/label :the app.todo/title :as text)";
+    let renamed = "(concept :task/label :the app.todo/title :as text)";
     desk.submit(renamed).await?;
     let second = desk.branch.revision();
     assert_ne!(second, first);
@@ -473,8 +476,8 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.branch.revision(), second);
     // Neither is another name of it, or what a comment says of it.
     let said = format!(
-        "; What is to be done.\n(claim :my/tag :the app.my/tag :as text)
-         (claim :todo/title :the app.todo/title :as text @name :todo/what @my/tag \"a\") {TITLES}"
+        "; What is to be done.\n(concept :my/tag :the app.my/tag :as text)
+         (concept :todo/title :the app.todo/title :as text @name :todo/what @my/tag \"a\") {TITLES}"
     );
     desk.submit(&said).await?;
     let third = desk.branch.revision();
@@ -483,10 +486,10 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.branch.revision(), third);
     let this = stored(renamed)?.this;
     // Retracted and claimed again in one document, all of it stands.
-    desk.submit(&format!("(retract {this}) {said}")).await?;
+    desk.submit(&format!("(uninstall {this}) {said}")).await?;
     let what = "(select (?t :todo/what ?x))";
     no_refusal(&desk.check(what).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     assert!(matches!(desk.refused(what).await?, Error::Undeclared(_)));
     desk.submit(renamed).await?;
     assert_eq!(desk.submit("(select (?t :task/label ?x))").await?.len(), 0);
@@ -500,13 +503,13 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
 async fn says_again_what_was_changed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let says = |said: &str| {
         format!(
-            "(claim :my/tag :the app.my/tag :as text) (claim :my/tags :the app.my/tags :as text)
-             (claim :todo/title :the app.todo/title :as text {said})"
+            "(concept :my/tag :the app.my/tag :as text) (concept :my/tags :the app.my/tags :as text)
+             (concept :todo/title :the app.todo/title :as text {said})"
         )
     };
-    let this = stored("(claim :todo/title :the app.todo/title :as text)")?.this;
+    let this = stored("(concept :todo/title :the app.todo/title :as text)")?.this;
     desk.submit(
-        "(claim :meta/description :the dialog.meta/description :as text) (claim :my/tag :the app.my/tag :as text)",
+        "(concept :meta/description :the dialog.meta/description :as text) (concept :my/tag :the app.my/tag :as text)",
     )
     .await?;
     for (key, relation) in [("description", "meta/description"), ("my/tag", "my/tag")] {
@@ -543,7 +546,7 @@ async fn says_again_what_was_changed<E: Writer>(desk: Desk<'_, E>) -> Result<()>
         }
     }
     let two = format!(
-        "{} (claim :todo/name :the app.todo/title :as text @description \"D.\")",
+        "{} (concept :todo/name :the app.todo/title :as text @description \"D.\")",
         says("@description \"B.\"")
     );
     desk.submit(&two).await?;
@@ -552,7 +555,7 @@ async fn says_again_what_was_changed<E: Writer>(desk: Desk<'_, E>) -> Result<()>
     assert_eq!(desk.branch.revision(), revision);
     // A name has every claim stored of it, so one changed and changed back is
     // among them still: there is nothing to write, and it reads as before.
-    let claims = |kind: &str| format!("(claim :todo/size :the app.todo/size :as {kind})");
+    let claims = |kind: &str| format!("(concept :todo/size :the app.todo/size :as {kind})");
     for kind in ["text", "natural"] {
         desk.submit(&claims(kind)).await?;
     }
@@ -599,10 +602,10 @@ async fn a_retraction<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     .into_iter()
     .enumerate()
     {
-        let ours = format!("(claim :r{at}/v :the app.r{at}/v :as {ours})");
-        let theirs = format!("(claim :r{at}/v :the peer.r{at}/v :as {theirs})");
+        let ours = format!("(concept :r{at}/v :the app.r{at}/v :as {ours})");
+        let theirs = format!("(concept :r{at}/v :the peer.r{at}/v :as {theirs})");
         desk.submit(&format!(
-            "(claim :w{at}/ours :the app.r{at}/v :as any) (claim :w{at}/theirs :the peer.r{at}/v :as any)
+            "(concept :w{at}/ours :the app.r{at}/v :as any) (concept :w{at}/theirs :the peer.r{at}/v :as any)
              (assert (r:{at} :w{at}/ours {value} :w{at}/theirs {value})) {ours}"
         ))
         .await?;
@@ -636,8 +639,8 @@ on_both!(
 /// A claim only a session layer holds goes with the session, so a document
 /// that claims it writes it.
 async fn a_claim_in_session<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let title = "(claim :todo/title :the app.todo/title :as text)";
-    let loud = "(claim :todo/loud :the app.todo/loud :as any)";
+    let title = "(concept :todo/title :the app.todo/title :as text)";
+    let loud = "(concept :todo/loud :the app.todo/loud :as any)";
     let held = |claim: &str| -> Result<Changes> {
         let mut changes = Changes::new();
         stored(claim)?.assert(&mut changes);
@@ -677,8 +680,8 @@ async fn a_claim_in_session<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
 /// Read through a stack, whose session layer is `:session`, the overlay of the
 /// primary's branch is a part of the primary, for a claim as for every fact.
 async fn only_the_primary<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let ours = "(claim :todo/title :the app.todo/title :as text)";
-    let other = "(claim :todo/title :the other.todo/title :as text)";
+    let ours = "(concept :todo/title :the app.todo/title :as text)";
+    let other = "(concept :todo/title :the other.todo/title :as text)";
     let holding = |claim: &str| -> Result<Changes> {
         let mut changes = Changes::new();
         stored(claim)?.assert(&mut changes);
@@ -762,12 +765,12 @@ on_both!(
 /// is none, what is said of them is a few lines and a number.
 async fn says_a_few<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let many: Vec<StoredClaim> = (0..200)
-        .map(|at| stored(&format!("(claim :m/note :the peer.m/note{at} :as text)")))
+        .map(|at| stored(&format!("(concept :m/note :the peer.m/note{at} :as text)")))
         .collect::<Result<_>>()?;
     let nothing: Vec<Meta> = (0..200)
         .map(|at| -> Result<Meta> {
             Ok(Meta {
-                the: "dialog.claim/value".parse()?,
+                the: "dialog.concept/value".parse()?,
                 of: "m/other:".parse()?,
                 is: Value::String(format!("no claim {at}")),
             })
@@ -802,13 +805,13 @@ on_both!(
 /// and a document using both reads one relation.
 async fn two_names<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(&format!(
-        "(claim :todo/title :the app.todo/title :as text @name :task/label) {MILK}"
+        "(concept :todo/title :the app.todo/title :as text @name :task/label) {MILK}"
     ))
     .await?;
     let both = "(select (?t :todo/title ?x) (?t :task/label ?x))";
     let checked = desk.check(both).await?;
     no_refusal(&checked);
-    let this = stored("(claim :todo/title :the app.todo/title :as text)")?.this;
+    let this = stored("(concept :todo/title :the app.todo/title :as text)")?.this;
     assert_eq!(checked.taken().len(), 2);
     assert!(checked.taken().iter().all(|taken| taken.this == this));
     assert_eq!(desk.submit(both).await?, ["(todo:1 :todo/title \"milk\")"]);
@@ -832,7 +835,7 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let title: Entity = "todo/title:".parse()?;
     let under = |is: &Value| -> Result<Meta> {
         Ok(Meta {
-            the: "dialog.claim/value".parse()?,
+            the: "dialog.concept/value".parse()?,
             of: title.clone(),
             is: is.clone(),
         })
@@ -840,11 +843,11 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let this = |value: &Value| -> Result<Entity> {
         use base58::ToBase58;
         let reference = value.reference().as_bytes().to_base58();
-        Ok(format!("claim:{reference}").parse()?)
+        Ok(format!("concept:{reference}").parse()?)
     };
     // What is no claim, and a claim whose line would not be read as the claim
     // it is.
-    let junk = Value::String("no claim".into());
+    let junk = Value::String("no concept".into());
     let unwritable = {
         use dialog_corpus::Composite;
         let text = |text: &str| Value::String(text.into());
@@ -855,7 +858,7 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             (text("type"), map(vec![(text("record"), record)])?),
         ])?
     };
-    let theirs = stored("(claim :todo/title :the peer.todo/title :as text)")?;
+    let theirs = stored("(concept :todo/title :the peer.todo/title :as text)")?;
     let named = |of: &Entity| -> Result<Meta> {
         Ok(Meta {
             the: "dialog.meta/name".parse()?,
@@ -919,10 +922,45 @@ on_both!(
     it_sets_aside_a_claim_a_peer_wrote_that_is_none_on_a_filesystem_branch
 );
 
+/// A claim stored under a name in full, as an older check took with a star,
+/// `(concept :app.do/part* :the app.do.form/part :as any)`, names nothing: a use
+/// of the name in full is told to claim the relation it spells, as where
+/// nothing is stored, and the claim it is told to write is taken.
+async fn names_nothing_in_full<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let text = "(concept :k/part :the app.do/part :as text) (assert (f:1 :k/part \"door\"))";
+    desk.submit(text).await?;
+    let older = stored("(concept :do/part :the app.do.form/part :as any)")?;
+    let under = Meta {
+        the: "dialog.concept/value".parse()?,
+        of: "app.do/part:".parse()?,
+        is: older.value.clone(),
+    };
+    desk.arrive(|changes| under.assert(changes)).await?;
+    let claim = "(concept :do/part :the app.do/part :as text)";
+    for relation in [":app.do/part*", ":app.do/part"] {
+        let select = format!("(select (f:1 {relation} ?part))");
+        let refused = desk.refused(&select).await?;
+        assert_eq!(refused, Error::Undeclared(relation.to_string()));
+        assert!(refused.to_string().contains(claim), "{refused}");
+    }
+    assert_eq!(
+        desk.submit(&format!("{claim} (select (f:1 :do/part ?part))"))
+            .await?,
+        ["(f:1 :do/part \"door\")"]
+    );
+    Ok(())
+}
+
+on_both!(
+    names_nothing_in_full,
+    it_names_nothing_by_a_claim_stored_under_a_name_in_full_on_a_volatile_branch,
+    it_names_nothing_by_a_claim_stored_under_a_name_in_full_on_a_filesystem_branch
+);
+
 /// The entities the claim `stored` is stored on.
 async fn places<E: Writer>(desk: &Desk<'_, E>, stored: &StoredClaim) -> Result<Vec<String>> {
     let all = AttributeQueryAll::new(
-        Term::from("dialog.claim/value".parse::<Relation>()?),
+        Term::from("dialog.concept/value".parse::<Relation>()?),
         Term::var("of"),
         Term::Constant(stored.value.clone()),
         Term::var("cause"),
@@ -944,12 +982,12 @@ async fn places<E: Writer>(desk: &Desk<'_, E>, stored: &StoredClaim) -> Result<V
 /// a name means is what is under the name. A document that makes the claim
 /// stores the one that is missing, and its retraction takes both.
 async fn stores_under_its_relation<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let own = "(claim :todo/title :the app.todo/title :as text)";
+    let own = "(concept :todo/title :the app.todo/title :as text)";
     let claim = stored(own)?;
     let (name, relation) = ("todo/title:", "app.todo/title:");
     let at = |of: &str| -> Result<Meta> {
         Ok(Meta {
-            the: "dialog.claim/value".parse()?,
+            the: "dialog.concept/value".parse()?,
             of: of.parse()?,
             is: claim.value.clone(),
         })
@@ -984,14 +1022,14 @@ async fn stores_under_its_relation<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     // Another name of it is one fact more, and all go together, as does one
     // that is under its relation alone.
     desk.submit(&format!(
-        "{own} (claim :task/label :the app.todo/title :as text)"
+        "{own} (concept :task/label :the app.todo/title :as text)"
     ))
     .await?;
     assert_eq!(
         places(&desk, &claim).await?,
         [relation, "task/label:", name]
     );
-    let retract = format!("(retract {})", claim.this);
+    let retract = format!("(uninstall {})", claim.this);
     desk.submit(&retract).await?;
     assert_eq!(places(&desk, &claim).await?, Vec::<String>::new());
     let alone = at(relation)?;
@@ -1000,7 +1038,7 @@ async fn stores_under_its_relation<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(places(&desk, &claim).await?, Vec::<String>::new());
 
     // A collection is stored under its domain.
-    let list = "(claim :todo/list :the app.todo.list :as {text natural})";
+    let list = "(concept :todo/list :the app.todo.list :as {text natural})";
     desk.submit(list).await?;
     assert_eq!(
         places(&desk, &stored(list)?).await?,
@@ -1015,17 +1053,174 @@ on_both!(
     it_stores_a_claim_under_its_relation_too_on_a_filesystem_branch
 );
 
+/// A fact in the primitive form is held to what the database claims of its
+/// relation, whatever the document says beside it and whatever the session
+/// read before (#1296): each document has one verdict in a session that has
+/// just opened and in one told every claim.
+async fn holds_a_primitive_write<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const TEXT: &str = "(concept :c/t :the xyz.c/t :as text)";
+    const ANY: &str = "(concept :c/raw :the xyz.c/t :as any)";
+    const OTHER: &str = "(concept :c/s :the xyz.c/s :as text)
+         (concept :c/a :the xyz.c/a :as any)
+         (concept :c/k :the xyz.c.k :as {text natural})";
+    let write = |the: &str, is: &str| {
+        format!("(assert (:memory claim-one {{:the {the} :of c:1 :is {is}}}))")
+    };
+    let copy = |the: &str| {
+        format!(
+            "(induce {{:when #{{(:memory claim-one {{:the {the} :of ?e :is ?x}})}}
+                       :assert #{{(?e :c/t ?x)}}}})"
+        )
+    };
+    let seven = write(":xyz.c/t", "7");
+    let read = "(select (?e :c/t ?x))";
+    let entry = r#"{:domain :xyz.c.k :name "a"}"#;
+    let mut told = Analyzer::new()?;
+    let verdicts = async |told: &Analyzer, text: &str| -> Result<bool> {
+        let new = desk.check(text).await?;
+        let told = check_on(told, desk.branch, text, desk.operator).await?;
+        let of = |checked: &Checked| -> Vec<String> {
+            let refusals = checked.refusals().filter_map(|said| said.refusal.as_ref());
+            refusals
+                .map(|refusal| format!("{:?}", std::mem::discriminant(refusal)))
+                .collect()
+        };
+        assert_eq!(of(&new), of(&told), "{text}");
+        assert_eq!(rules(&new), rules(&told), "{text}");
+        Ok(new.refusals().next().is_none())
+    };
+
+    desk.submit_with(&mut told, &format!("{TEXT} {OTHER}"))
+        .await?;
+    let stands = desk.branch.revision();
+    for (text, taken) in [
+        (seven.clone(), false),
+        (format!("{seven} {read}"), false),
+        (write(":xyz.c/t", r#""seven""#), true),
+        (write(":xyz.c.k/a", r#""x""#), false),
+        (write(entry, r#""x""#), false),
+        (write(":xyz.c.k/a", "7"), true),
+        (write(entry, "7"), true),
+        // A text is read as one, and any value is not.
+        (copy(":xyz.c/s"), true),
+        (copy(":xyz.c/a"), false),
+        // No claim is of it.
+        (write(":xyz.c/none", "7"), true),
+        // What is stored against its claim is taken back.
+        (seven.replace("assert", "retract"), true),
+    ] {
+        assert_eq!(verdicts(&told, &text).await?, taken, "{text}");
+    }
+    let refused = desk.refused(&seven).await?;
+    assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+    let checked = desk.check(&seven).await?;
+    assert!(
+        apply(&mut Analyzer::new()?, desk.branch, &checked, desk.operator)
+            .await
+            .is_err()
+    );
+    assert_eq!(desk.branch.revision(), stands);
+    // It gives the document no name.
+    let checked = desk.check(&write(":xyz.c/t", r#""seven""#)).await?;
+    assert_eq!(checked.taken(), []);
+
+    // One of its claims takes it, which the document does not say.
+    desk.submit_with(&mut told, ANY).await?;
+    assert!(verdicts(&told, &format!("{seven} {read}")).await?);
+    assert!(verdicts(&told, &seven).await?);
+    desk.submit(&seven).await?;
+    assert_eq!(
+        desk.submit("(select (?e :c/raw ?x))").await?,
+        ["(c:1 :c/raw 7)"]
+    );
+    desk.submit_with(&mut told, &format!("(uninstall {})", stored(ANY)?.this))
+        .await?;
+    assert!(!verdicts(&told, &seven).await?);
+    Ok(())
+}
+
+on_both!(
+    holds_a_primitive_write,
+    it_holds_a_primitive_write_to_the_claims_of_its_relation_on_a_volatile_branch,
+    it_holds_a_primitive_write_to_the_claims_of_its_relation_on_a_filesystem_branch
+);
+
+/// What a peer stored under a relation is a claim of it whether or not a name
+/// has it too, and holds a primitive write. What is no claim, or claims
+/// another relation, is set aside and said, and holds nothing.
+async fn holds_to_what_a_peer_claims<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let at = |of: &str, is: &Value| -> Result<Meta> {
+        Ok(Meta {
+            the: "dialog.concept/value".parse()?,
+            of: of.parse()?,
+            is: is.clone(),
+        })
+    };
+    let write =
+        |is: &str| format!("(assert (:memory claim-one {{:the :xyz.c/t :of c:1 :is {is}}}))");
+    let named = "(select (?e :c/t ?x))";
+    let claim = stored("(concept :c/t :the xyz.c/t :as text)")?;
+    let elsewhere = stored("(concept :c/n :the xyz.c/n :as natural)")?;
+    let junk = Value::String("no claim".into());
+    let (junk, misplaced) = (at("xyz.c/t:", &junk)?, at("xyz.c/t:", &elsewhere.value)?);
+    desk.arrive(|changes| {
+        junk.assert(changes);
+        misplaced.assert(changes);
+    })
+    .await?;
+    let checked = desk.check(&write("7")).await?;
+    no_refusal(&checked);
+    let mut aside: Vec<_> = checked
+        .set_aside()
+        .iter()
+        .map(|aside| (aside.name.as_str(), aside.why.to_string()))
+        .collect();
+    aside.sort();
+    let mut expected = [Aside::Unread, Aside::Elsewhere].map(|why| ("xyz.c/t", why.to_string()));
+    expected.sort();
+    assert_eq!(aside, expected);
+    let warned = checked.diagnostics().iter();
+    let warned = warned.filter(|said| said.message.contains("set aside"));
+    assert_eq!(warned.filter(|said| said.span.is_some()).count(), 2);
+
+    // Under its relation alone, it is a claim no name means.
+    let under = at("xyz.c/t:", &claim.value)?;
+    desk.arrive(|changes| under.assert(changes)).await?;
+    let refused = desk.refused(&write("7")).await?;
+    assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+    no_refusal(&desk.check(&write(r#""seven""#)).await?);
+    assert!(matches!(desk.refused(named).await?, Error::Undeclared(_)));
+
+    // Under a name alone, it is what the name means where it is used.
+    let (gone, name) = (at("xyz.c/t:", &claim.value)?, at("c/t:", &claim.value)?);
+    desk.arrive(|changes| {
+        gone.retract(changes);
+        name.assert(changes);
+    })
+    .await?;
+    no_refusal(&desk.check(&write("7")).await?);
+    let refused = desk.refused(&format!("{} {named}", write("7"))).await?;
+    assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+    Ok(())
+}
+
+on_both!(
+    holds_to_what_a_peer_claims,
+    it_holds_a_primitive_write_to_what_a_peer_claims_on_a_volatile_branch,
+    it_holds_a_primitive_write_to_what_a_peer_claims_on_a_filesystem_branch
+);
+
 /// A claim is taken back by its entity, with its names. One retracted and
 /// claimed again in one document stands.
 async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let mut session = Analyzer::new()?;
     desk.submit_with(&mut session, &format!("{CLAIMS} {MILK}"))
         .await?;
-    let own = "(claim :todo/title :the app.todo/title :as text)";
+    let own = "(concept :todo/title :the app.todo/title :as text)";
     let this = stored(own)?.this;
-    desk.submit(&format!("(retract {this}) {own}")).await?;
+    desk.submit(&format!("(uninstall {this}) {own}")).await?;
     assert_eq!(desk.submit(TITLES).await?.len(), 1);
-    desk.submit_with(&mut session, &format!("(retract {this})"))
+    desk.submit_with(&mut session, &format!("(uninstall {this})"))
         .await?;
     assert!(matches!(desk.refused(TITLES).await?, Error::Undeclared(_)));
     let told = check_on(&session, desk.branch, TITLES, desk.operator).await?;
@@ -1034,8 +1229,8 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         Some(Error::Undeclared(_))
     ));
     // Under every name, whoever gave it one, and no other claim of them.
-    let other = "(claim :todo/title :the app.todo/count :as natural)";
-    desk.submit("(claim :todo/title :the app.todo/title :as text @name :task/label)")
+    let other = "(concept :todo/title :the app.todo/count :as natural)";
+    desk.submit("(concept :todo/title :the app.todo/title :as text @name :task/label)")
         .await?;
     let theirs = StoredClaim {
         name: "peer/label".into(),
@@ -1050,7 +1245,7 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     .await?;
     let label = "(select (?t :peer/label ?x) (?t :task/label ?x))";
     no_refusal(&desk.check(label).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     for name in ["peer/label", "task/label"] {
         let refused = desk.refused(&format!("(select (?t :{name} ?x))")).await?;
         assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
@@ -1070,7 +1265,8 @@ on_both!(
 /// No document writes what a claim is stored as, whatever it calls the
 /// relation, and nothing of the document that tries is written.
 async fn keeps_its_own<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let text = "(claim :c/v :the dialog.claim/value :as any) (claim :c/w :the app.c/w :as text)
+    let text =
+        "(concept :c/v :the dialog.concept/value :as any) (concept :c/w :the app.c/w :as text)
          (assert (x:1 :c/w \"a\")) (assert (claim:x :c/v* 1))";
     let mut analyzer = Analyzer::new()?;
     let checked = check_on(&analyzer, desk.branch, text, desk.operator).await?;
@@ -1117,7 +1313,7 @@ async fn it_resolves_a_name_a_rule_about_syntax_writes() -> Result<()> {
     desk.submit(&format!("{titled} (app/titled todo:1 \"milk\")"))
         .await?;
     assert_eq!(desk.submit(TITLES).await?.len(), 1);
-    desk.submit("(claim :todo/title :the other.todo/title :as text)")
+    desk.submit("(concept :todo/title :the other.todo/title :as text)")
         .await?;
     assert!(matches!(desk.refused(TITLES).await?, Error::Contested(..)));
     let used = desk.check("(app/titled todo:2 \"eggs\")").await?;
@@ -1126,7 +1322,7 @@ async fn it_resolves_a_name_a_rule_about_syntax_writes() -> Result<()> {
     desk.submit("(app/titled todo:2 \"eggs\")").await?;
     assert_eq!(
         desk.submit(
-            "(claim :todo/title :the app.todo/title :as text) (select (?t :todo/title ?x))"
+            "(concept :todo/title :the app.todo/title :as text) (select (?t :todo/title ?x))"
         )
         .await?
         .len(),
@@ -1169,9 +1365,48 @@ async fn it_resolves_a_name_that_only_an_expansion_says() -> Result<()> {
         ["(todo:1 :todo/title \"milk\")"]
     );
     // Two claims of it leave it open there as they do in the text.
-    desk.submit("(claim :todo/title :the other.todo/title :as text)")
+    desk.submit("(concept :todo/title :the other.todo/title :as text)")
         .await?;
     assert!(matches!(desk.refused(late).await?, Error::Contested(..)));
+    Ok(())
+}
+
+/// What a rule about syntax writes in the primitive form is held to the claims
+/// the document knows of its relation. Where it knows none the relation is
+/// said by name, whatever the database holds: it is not looked up, which would
+/// wait once more.
+#[dialog_common::test]
+async fn it_says_which_relation_an_expansion_writes_unchecked() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    let claim = "(concept :c/t :the xyz.c/t :as text)";
+    let put = "(assert (:memory claim-one {:the :xyz.c/t :of ?t :is ?x}))";
+    desk.submit(&word("app/put", "?t ?x", put)).await?;
+    desk.submit(claim).await?;
+    let unchecked = |checked: &Checked| {
+        let said = checked.diagnostics().iter();
+        said.filter(|said| {
+            said.message
+                .contains("`:xyz.c/t` here in the primitive form")
+        })
+        .count()
+    };
+    let used = desk.check("(app/put c:1 7)").await?;
+    no_refusal(&used);
+    assert_eq!(unchecked(&used), 1, "{:?}", used.diagnostics());
+    let named = "(select (:memory claim-one {:the :xyz.c/t :of c:2 :is ?x}))";
+    for known in [claim, named] {
+        let refused = desk.refused(&format!("{known} (app/put c:1 7)")).await?;
+        assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+        let used = desk
+            .check(&format!("{known} (app/put c:1 \"seven\")"))
+            .await?;
+        no_refusal(&used);
+        assert_eq!(unchecked(&used), 0);
+    }
     Ok(())
 }
 
@@ -1185,14 +1420,14 @@ async fn it_resolves_a_name_said_of_a_rule_about_syntax() -> Result<()> {
         operator: &operator,
     };
     desk.submit(CLAIMS).await?;
-    let tagged = "(assert (?f :syntax-expansion* `(?t :todo/title ?x)) @my/tag \"a\"
+    let tagged = "(rule (deduce (?f :syntax-expansion* `(?t :todo/title ?x))) @my/tag \"a\"
                     (?f :syntax-form `(app/titled ?t ?x)))";
     let refused = desk.refused(tagged).await?;
     assert!(
         matches!(&refused, Error::Undeclared(name) if name == ":my/tag"),
         "{refused:?}"
     );
-    desk.submit("(claim :my/tag :the app.my/tag :as text)")
+    desk.submit("(concept :my/tag :the app.my/tag :as text)")
         .await?;
     desk.submit(tagged).await?;
     let tags = desk.submit("(select (?f :my/tag ?tag))").await?;
@@ -1207,22 +1442,22 @@ async fn it_resolves_a_name_said_of_a_rule_about_syntax() -> Result<()> {
 async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
     let same =
         |one: &str, other: &str| -> Result<bool> { Ok(stored(one)?.this == stored(other)?.this) };
-    let record = "(claim :chat/say :the xyz.chat/say :as {:text text :at natural})";
+    let record = "(concept :chat/say :the xyz.chat/say :as {:text text :at natural})";
     for other in [
-        "(claim :chat/say :the xyz.chat/say :as {:at natural :text text})",
-        "(claim :talk/say :the xyz.chat/say :as {:text text :at natural})",
-        "(claim :chat/say :the xyz.chat/say :as {:text text :at natural})",
+        "(concept :chat/say :the xyz.chat/say :as {:at natural :text text})",
+        "(concept :talk/say :the xyz.chat/say :as {:text text :at natural})",
+        "(concept :chat/say :the xyz.chat/say :as {:text text :at natural})",
     ] {
         assert!(same(record, other)?, "{other}");
     }
     assert!(same(
-        "(claim :t/state :the xyz.t/state :as [:todo :done])",
-        "(claim :t/state :the xyz.t/state :as [:done :todo])"
+        "(concept :t/state :the xyz.t/state :as [:todo :done])",
+        "(concept :t/state :the xyz.t/state :as [:done :todo])"
     )?);
     for other in [
-        "(claim :chat/say :the xyz.chat/say :as {:text natural :at natural})",
-        "(claim :chat/say :the xyz.chat/say :as {:text text :at (option natural)})",
-        "(claim :chat/say :the abc.chat/say :as {:text text :at natural})",
+        "(concept :chat/say :the xyz.chat/say :as {:text natural :at natural})",
+        "(concept :chat/say :the xyz.chat/say :as {:text text :at (option natural)})",
+        "(concept :chat/say :the abc.chat/say :as {:text text :at natural})",
     ] {
         assert!(!same(record, other)?, "{other}");
     }
@@ -1246,7 +1481,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
     .enumerate()
     {
         let slash = if domain.is_empty() { "/" } else { domain };
-        let claim = format!("(claim :t/k{at}{star} :the xyz.t{slash}k{at} :as {kind})");
+        let claim = format!("(concept :t/k{at} :the xyz.t{slash}k{at} :as {kind})");
         desk.submit(&claim).await?;
         let checked = desk
             .check(&format!("(select (?t :t/k{at}{star} ?v))"))
@@ -1280,40 +1515,40 @@ fn it_names_a_claim_by_these_entities() -> Result<()> {
 
 const ENTITIES: [(&str, &str); 9] = [
     (
-        "(claim :t/k :the xyz.t/k :as text)",
-        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
+        "(concept :t/k :the xyz.t/k :as text)",
+        "concept:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
-        "(claim :t/k :the xyz.t/k :as text)",
-        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
+        "(concept :t/k :the xyz.t/k :as text)",
+        "concept:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
-        "(claim :t/k :the xyz.t/k :as any)",
-        "claim:3WyH6U84zgtQn6BCEmbekAQMPL8fkoRNmDvL2zbK5ED7",
+        "(concept :t/k :the xyz.t/k :as any)",
+        "concept:3WyH6U84zgtQn6BCEmbekAQMPL8fkoRNmDvL2zbK5ED7",
     ),
     (
-        "(claim :t/k :the xyz.t/k :as keyword)",
-        "claim:Bw9YcCeK7Mj7afXBnjKvQ8gMCBNisoKDnNVtjDQFT4tB",
+        "(concept :t/k :the xyz.t/k :as keyword)",
+        "concept:Bw9YcCeK7Mj7afXBnjKvQ8gMCBNisoKDnNVtjDQFT4tB",
     ),
     (
-        "(claim :t/k :the xyz.t/k :as integer)",
-        "claim:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
+        "(concept :t/k :the xyz.t/k :as integer)",
+        "concept:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
     ),
     (
-        "(claim :t/k :the xyz.t/k :as [:todo :done])",
-        "claim:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
+        "(concept :t/k :the xyz.t/k :as [:todo :done])",
+        "concept:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
     ),
     (
-        "(claim :t/k :the xyz.t/k :as {:b (option integer) :c [:x :y] :text text})",
-        "claim:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
+        "(concept :t/k :the xyz.t/k :as {:b (option integer) :c [:x :y] :text text})",
+        "concept:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
     ),
     (
-        "(claim :t/k :the xyz.t.k :as {text entity})",
-        "claim:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
+        "(concept :t/k :the xyz.t.k :as {text entity})",
+        "concept:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
     ),
     (
-        "(claim :t/k :the xyz.t.k :as {position [:a :b]})",
-        "claim:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
+        "(concept :t/k :the xyz.t.k :as {position [:a :b]})",
+        "concept:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
     ),
 ];
 
@@ -1321,7 +1556,7 @@ const ENTITIES: [(&str, &str); 9] = [
 #[dialog_common::test]
 fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
     for name in [":task/label*", ":task/label!", ":app.task/label"] {
-        let text = format!("(claim :todo/title :the app.todo/title :as text @name {name})");
+        let text = format!("(concept :todo/title :the app.todo/title :as text @name {name})");
         let checked = compiler::check(&Analyzer::new()?, &text);
         assert!(
             matches!(

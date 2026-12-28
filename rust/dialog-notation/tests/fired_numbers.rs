@@ -24,8 +24,8 @@ const BODIES: [(&str, &str, &str); 8] = [
 ];
 
 /// What each document of `commits` leaves to be read of `body`: by a rule,
-/// and written by an effect, an effect with the head's read again behind
-/// an `induce`. An effect does not take back what it wrote, so the rows of the
+/// and written by an `induce` that fires on the head alone and by one that
+/// fires on all it reads. An effect does not take back what it wrote, so the rows of the
 /// rule after every commit are the ones to compare.
 async fn written(
     claim: &str,
@@ -33,18 +33,23 @@ async fn written(
     commits: &[String],
 ) -> Result<[Vec<String>; 3]> {
     let (head, rest, value) = body;
+    let on = head.split_whitespace().nth(1).unwrap_or_default();
     let mut notebook = Notebook::open().await?;
     for line in [
         format!(
-            "(claim :a/n :the eg.a/n :as {claim}) (claim :a/raw :the eg.a/n :as any)
-             (claim :a/one :the eg.a/one :as {claim}) (claim :a/rawone :the eg.a/one :as any)
-             (claim :b/n :the eg.b/n :as {claim}) (claim :b/any :the eg.b/n :as any)
-             (claim :b/one :the eg.b/one :as {claim}) (claim :b/rawone :the eg.b/one :as any)
-             (claim :o/rule :the eg.o/rule :as any) (claim :o/effect :the eg.o/effect :as any)
-             (claim :o/induce :the eg.o/induce :as any)"
+            "(concept :a/n :the eg.a/n :as {claim}) (concept :a/raw :the eg.a/n :as any)
+             (concept :a/one :the eg.a/one :as {claim}) (concept :a/rawone :the eg.a/one :as any)
+             (concept :b/n :the eg.b/n :as {claim}) (concept :b/any :the eg.b/n :as any)
+             (concept :b/one :the eg.b/one :as {claim}) (concept :b/rawone :the eg.b/one :as any)
+             (concept :o/rule :the eg.o/rule :as any) (concept :o/effect :the eg.o/effect :as any)
+             (concept :o/induce :the eg.o/induce :as any)"
         ),
-        format!("(assert (?x :o/rule* {value}) {head} {rest})"),
-        format!("(effect {head} @name :ef.x/e {rest} (assert (?x :o/effect* {value})))"),
+        format!("(rule (deduce (?x :o/rule* {value})) {head} {rest})"),
+        format!(
+            "(induce {{:on {on} :when #{{{head} {rest} (?written = {value}) (unless (?x :o/effect* ?written))}}
+                :assert #{{(?x :o/effect* {value})}}}}
+               @name :ef.x/e)"
+        ),
         format!("(induce {{:when #{{{head} {rest}}} :assert #{{(?x :o/induce* {value})}}}})"),
     ] {
         notebook.submit(&line).await?;
