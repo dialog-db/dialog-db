@@ -1893,7 +1893,7 @@ async fn malform_layer<S: PeerSpace>(
     let mut edited = tree.edit().insert(key, entry, &store).await?;
     if let Some(hidden) = hidden {
         let manifest = tree.format_manifest(&store, &ArchiveDelta::zero()).await?;
-        let history = TreeHistory::new(tree.clone(), store.clone());
+        let history = TreeHistory::new(tree.clone(), store);
         let own = history.revision_record(&stood.version()).await?;
         let mut next = own.expect("the revision has its record").parents;
         while let Some(version) = next.pop() {
