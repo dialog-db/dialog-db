@@ -20,7 +20,7 @@
 //! versions; nothing staged is ever rewritten.
 
 use super::induce::{
-    Firing, Reads, RuleEnv, arrivals, awaits_migration, induce, read_triggers, unmigrated,
+    Firing, Later, Reads, RuleEnv, arrivals, awaits_migration, induce, read_triggers, unmigrated,
 };
 use super::retractions::{Asked, Retractions};
 use super::succession;
@@ -97,7 +97,7 @@ use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::future::try_join3;
 use futures_util::{StreamExt as _, TryFutureExt as _, stream};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
@@ -238,6 +238,8 @@ pub(crate) struct Migrating {
     pub(crate) needed: bool,
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
+    /// What was done after which of those, by the links too.
+    pub(crate) later: BTreeMap<Entity, Later>,
     /// The cells the links wrote.
     pub(crate) touched: BTreeSet<(CorpusRelation, Entity)>,
     /// What a concept or an attribute was called, and is now, as the
@@ -289,6 +291,10 @@ impl TransactionBatch {
         // A head a migration landed is one the rules ran up to, though the
         // process ends before the mark says so.
         owing.woke = true;
+        let mut later = BTreeMap::new();
+        let primary = arrived.later.into_iter();
+        let primary = primary.filter(|(layer, _)| *layer == memory_layer());
+        Later::merge(&mut later, primary.collect());
         let entries = branch.caches().limits.entry_capacity();
         let caches = Caches {
             causality: CausalityCache::deferred(entries),
@@ -336,6 +342,7 @@ impl TransactionBatch {
                     .filter(|(layer, _)| *layer == memory_layer())
                     .flat_map(|(_, rows)| rows)
                     .collect(),
+                later,
                 ..Migrating::default()
             }),
         }))
@@ -1620,10 +1627,19 @@ impl TransactionCommit<TransactionBatch> {
             for (the, of, _) in self.changes.log() {
                 migrating.touched.insert((the.clone(), of.clone()));
             }
-            migrating.runs.take()
+            if !migrating.later.is_empty() {
+                let primary = memory_layer();
+                let wrote = self.changes.export().into_instructions();
+                Later::own(
+                    &mut migrating.later,
+                    wrote.iter().map(|row| (&primary, row)),
+                );
+            }
+            let rows = migrating.runs.take()?;
+            Some((rows, take(&mut migrating.later)))
         });
         let firing = match (&rows, &batch.migrating) {
-            (Some(rows), _) => Firing::Over(rows),
+            (Some((rows, later)), _) => Firing::Over(rows, later),
             (None, Some(_)) => Firing::Held,
             (None, None) => Firing::Lag,
         };

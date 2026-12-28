@@ -1,5 +1,5 @@
-//! Replicating a branch: pulling from its upstreams as they move, and
-//! pushing to them as it does.
+//! Replicating a branch, or a stack on one: pulling from its upstreams as
+//! they move, and pushing to them as it does.
 
 use async_stream::stream;
 use dialog_capability::{Fork, Provider};
@@ -16,19 +16,22 @@ use futures_util::stream::BoxStream;
 use futures_util::stream::LocalBoxStream;
 use futures_util::stream::{self, Pending, SelectAll};
 use futures_util::{Stream, StreamExt as _};
-use std::mem;
+use std::collections::VecDeque;
+use std::mem::replace;
 
 use super::resolve::resolve;
+use crate::stack::sync::{LayersMerged, Pass, push, record};
 use crate::{
-    Branch, ConnectedBranch, Download, Observation, PullError, PushError, RemoteSite,
-    ReplicateError, ResolveEnv, Revision, Target, Upstream, WatchRemoteBranchError,
+    Branch, ConnectedBranch, Download, Observation, PullError, RemoteSite, ReplicateError,
+    ResolveEnv, Revision, Stack, SyncEnv, SyncError, Target, Upstream, WatchRemoteBranchError,
 };
 
-/// What replicating a branch did.
+/// What replicating a branch or a stack did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replicated {
     /// The branch took what its upstreams brought, and is now at this
-    /// head.
+    /// head: for a stack, its primary, with every durable layer two replicas
+    /// wrote merged.
     Pulled(Revision),
     /// The branch's head reached its upstreams.
     Pushed(Revision),
@@ -39,8 +42,9 @@ pub enum Replicated {
     Unwatched(Target),
 }
 
-/// Command that keeps a branch in step with its upstreams for as long as
-/// its stream is read.
+/// Command that keeps a branch, or a stack and the durable layers its
+/// primary points at, in step with its upstreams for as long as its stream
+/// is read. Built by [`Branch::replicate`] and [`Stack::replicate`].
 ///
 /// An upstream that can be watched is followed as it moves: each head it
 /// delivers is recorded (see [`ConnectedBranch::watch`]) and pulled, with
@@ -65,15 +69,17 @@ pub enum Replicated {
 /// A branch that has yet to be migrated from an earlier release is pulled into
 /// and not pushed: the stream says so once,
 /// [`PushError::NeedsMigration`](crate::PushError::NeedsMigration), and pushes
-/// at the first tick or pull after the migration.
+/// at the first tick or pull after the migration. So does the stream of a stack
+/// over it, or [`CommitError::NeedsMigration`](crate::CommitError::NeedsMigration)
+/// where it has a layer to merge or to record.
 ///
 /// The stream does the work only while it is read, and holds nothing of
 /// the environment but the borrow: a host that stops reading it pauses
 /// replication, and the next head it reads is the newest. Nothing it
 /// answers ends it but the ticks ending with nothing left to watch, and
 /// then a pull that failed is not tried again.
-pub struct Replicate<'a, Ticks = Pending<()>> {
-    branch: &'a Branch,
+pub struct Replicate<'a, Ticks = Pending<()>, Of = Branch> {
+    of: &'a Of,
     pull: bool,
     push: bool,
     download: Download,
@@ -94,9 +100,40 @@ impl Branch {
     /// an upstream that cannot be watched at all (or a local one) is pulled
     /// from only as the replication begins. The stream answers
     /// [`Replicated::Unwatched`] when a watch ends, so a host can tell.
+    ///
+    /// A branch knows nothing of the durable layers a stack on it holds:
+    /// one that two replicas wrote is read on its newer side alone after a
+    /// pull, until something merges it. A host that holds a stack replicates
+    /// that ([`Stack::replicate`]).
     pub fn replicate(&self, download: Download) -> Replicate<'_> {
+        Replicate::of(self, download)
+    }
+}
+
+impl Stack {
+    /// Keep this stack in step with the upstreams of its primary: what
+    /// [`Branch::replicate`] does for a branch, with the durable layers
+    /// carried along as [`Stack::sync`] carries them. Every pull brings the
+    /// trees the primary points them at, every layer the pull left with two
+    /// sides is merged right after it, and every push uploads their trees.
+    ///
+    /// The merge is a commit of the primary, so its rows are read, and its
+    /// effects fire, without anything more being called. It can wait for
+    /// what the pull did not bring of the two sides. One that fails is
+    /// answered as [`ReplicateError::Commit`], and tried again on what comes
+    /// next, a tick with nothing to pull included, or after a wait where
+    /// nothing comes: a second, doubling each time in a row up to a minute.
+    ///
+    /// Chaining [`Replicate::push`] alone merges nothing.
+    pub fn replicate(&self, download: Download) -> Replicate<'_, Pending<()>, Stack> {
+        Replicate::of(self, download)
+    }
+}
+
+impl<'a, Of> Replicate<'a, Pending<()>, Of> {
+    fn of(of: &'a Of, download: Download) -> Self {
         Replicate {
-            branch: self,
+            of,
             pull: false,
             push: false,
             download,
@@ -105,7 +142,7 @@ impl Branch {
     }
 }
 
-impl<'a, Ticks> Replicate<'a, Ticks> {
+impl<'a, Ticks, Of> Replicate<'a, Ticks, Of> {
     /// Pull from the upstreams as they move.
     pub fn pull(mut self) -> Self {
         self.pull = true;
@@ -124,12 +161,12 @@ impl<'a, Ticks> Replicate<'a, Ticks> {
     ///
     /// How often is the host's to decide, from what it knows that this
     /// does not: whether anyone is looking, what else is waiting.
-    pub fn every<Next>(self, ticks: Next) -> Replicate<'a, Next>
+    pub fn every<Next>(self, ticks: Next) -> Replicate<'a, Next, Of>
     where
         Next: Stream<Item = ()>,
     {
         Replicate {
-            branch: self.branch,
+            of: self.of,
             pull: self.pull,
             push: self.push,
             download: self.download,
@@ -165,16 +202,29 @@ enum Event {
     Rewatch,
     /// The time to try again a pull that failed came.
     Retry,
+    /// The time to try again a merge that failed came.
+    Merge,
     /// The host's tick.
     Tick,
 }
 
+impl From<SyncError> for ReplicateError {
+    fn from(error: SyncError) -> Self {
+        match error {
+            SyncError::Upstreams(error) => Self::Pull(error.into()),
+            SyncError::Pull(error) => Self::Pull(error),
+            SyncError::Commit(error) => Self::Commit(error),
+            SyncError::Push(error) => Self::Push(error),
+        }
+    }
+}
+
 /// How long to wait before beginning again the first watch of an upstream
-/// that ended or could not be begun.
+/// that ended or could not be begun, or trying again a merge that failed.
 const FIRST_REWATCH: Duration = Duration::from_secs(1);
 
 /// The longest wait before beginning a watch again, however many times in
-/// a row it ended or could not be begun.
+/// a row it ended or could not be begun, or trying a merge again.
 const LAST_REWATCH: Duration = Duration::from_secs(60);
 
 /// When the watch of each upstream that is not watched may be begun again:
@@ -284,17 +334,20 @@ impl Owed {
         }
     }
 
-    /// Take note, `now`, of how the pull of a [`sync`] from each of
-    /// `targets` ended.
+    /// Take note, `now`, of how the pull of a step from each of `targets`
+    /// ended: one that ended well asked it where it stands where `confirm`,
+    /// and the next try of one that failed asks where `unsure`.
     fn settle(
         &mut self,
         targets: &[Target],
         done: &[Result<Replicated, ReplicateError>],
         confirm: bool,
+        unsure: bool,
         now: Instant,
     ) {
         for target in targets {
-            self.note(target, !failed(target, done), confirm, now);
+            let well = !failed(target, done);
+            self.note(target, well, if well { confirm } else { unsure }, now);
         }
     }
 
@@ -325,7 +378,7 @@ impl Owed {
     }
 }
 
-/// Whether the pull from `target` failed, in a [`sync`] that answered `done`.
+/// Whether the pull from `target` failed, in a step that answered `done`.
 fn failed(target: &Target, done: &[Result<Replicated, ReplicateError>]) -> bool {
     done.iter().any(|item| match item {
         Err(ReplicateError::Pull(PullError::Partial { unreached, .. })) => {
@@ -354,6 +407,51 @@ fn source<'a>(events: impl Stream<Item = Event> + ConditionalSend + 'a) -> Sourc
     return events.boxed_local();
 }
 
+/// What a replication is to do next.
+enum Next {
+    /// Tell the host.
+    Tell(Result<Replicated, ReplicateError>),
+    /// Take a step.
+    Step(Step),
+}
+
+/// One step of a replication: pull, then push what the branch has that its
+/// upstreams do not.
+#[derive(Debug, Clone)]
+struct Step {
+    pull: Take,
+    push: bool,
+    /// Ask a remote upstream where it stands. Otherwise the head last
+    /// recorded for it, which a watch keeps current, is merged and pushed
+    /// onto.
+    confirm: bool,
+    /// Where the pull fails, ask the upstream where it stands as it is tried
+    /// again.
+    unsure: bool,
+    /// This makes again what failed, so it pushes only where that took
+    /// something: the branch's own commits were pushed, or refused, beside it.
+    again: bool,
+}
+
+/// What a step pulls from.
+#[derive(Debug, Clone)]
+enum Take {
+    Nothing,
+    Upstreams,
+    /// The one whose last pull failed.
+    Upstream(Upstream),
+}
+
+impl<Ticks, Of> Replicate<'_, Ticks, Of> {
+    /// Whether to pull and whether to push: both where neither was chosen.
+    fn ways(&self) -> (bool, bool) {
+        match (self.pull, self.push) {
+            (false, false) => (true, true),
+            chosen => chosen,
+        }
+    }
+}
+
 impl<'a, Ticks> Replicate<'a, Ticks>
 where
     Ticks: Stream<Item = ()> + ConditionalSend + 'a,
@@ -374,161 +472,17 @@ where
             + Provider<Fork<RemoteSite, BlobRead>>
             + Provider<Fork<RemoteSite, memory::Watch>>,
     {
-        let branch = self.branch;
-        let (pull, push) = match (self.pull, self.push) {
-            (false, false) => (true, true),
-            chosen => chosen,
-        };
-        let ticks = self.ticks;
-        let download = self.download;
+        let ways = self.ways();
+        let (branch, download) = (self.of, self.download);
+        let mut follow = Follow::new(branch, ways, self.ticks, env);
         stream! {
-            let mut sources: SelectAll<Source<'a>> = SelectAll::new();
-            sources.push(source(ticks.map(|()| Event::Tick)));
-
-            // Upstreams to watch, by target, and those a watch of is not
-            // running: never begun, refused, or ended.
-            let mut unwatched: Vec<Target> = Vec::new();
-            let mut unsupported: Vec<Target> = Vec::new();
-            let mut rewatch = Rewatch::default();
-            let mut owed = Owed::default();
-            let mut local = false;
-            let mut waits = false;
-            if pull {
-                if let Err(error) = resolve(branch, env).await {
-                    yield Err(ReplicateError::from(crate::PullError::from(error)));
-                }
-                for upstream in branch.pulls().iter() {
-                    match upstream {
-                        Upstream::Remote { .. } => {
-                            unwatched.push(upstream.target());
-                        }
-                        _ => local = true,
-                    }
-                }
-                for item in begin(branch, env, &mut unwatched, &mut unsupported, &mut rewatch, &mut sources).await {
-                    yield item;
-                }
-            }
-
-            // Catch up once, as the stream begins. Where an upstream stands
-            // is asked again by its watch, or by the host's ticks, so a try
-            // after this one does not ask.
-            let done = sync(branch, env, pull, push, true, &download, &mut waits).await;
-            if pull {
-                owed.settle(&pulled(branch), &done, false, Instant::now());
-            }
-            for item in done {
-                yield item;
-            }
-
-            loop {
-                // A try that is owed does not keep the stream open: it ends
-                // with its sources.
-                let next = match owed.next() {
-                    None => sources.next().await,
-                    Some(at) => {
-                        let wait = at.saturating_duration_since(Instant::now());
-                        match select(sources.next(), Box::pin(time::sleep(wait))).await {
-                            Either::Left((next, _)) => next,
-                            Either::Right(_) => Some(Event::Retry),
-                        }
-                    }
-                };
-                let Some(event) = next else {
-                    break;
-                };
-                match event {
-                    // A stale head is one already recorded, not one this
-                    // branch already took: another handle of the upstream
-                    // (another branch's push or pull, say) may have
-                    // recorded it. Merging the recorded head asks nothing
-                    // of the remote, and takes nothing when the branch has
-                    // it.
-                    Event::Observed(target, Ok(Observation::Advanced(_) | Observation::Stale)) => {
-                        rewatch.delivered(&target);
-                        owed.told(&target);
-                        let done = sync(branch, env, pull, push, false, &download, &mut waits).await;
-                        owed.settle(&pulled(branch), &done, false, Instant::now());
-                        for item in done {
-                            yield item;
-                        }
-                    }
-                    Event::Observed(target, Ok(Observation::Diverged)) => {
-                        rewatch.delivered(&target);
-                        let done = sync(branch, env, pull, push, true, &download, &mut waits).await;
-                        owed.settle(&pulled(branch), &done, true, Instant::now());
-                        for item in done {
-                            yield item;
-                        }
-                    }
-                    // A head that could not be recorded may still be the
-                    // remote's newest, and the upstream counts as watched,
-                    // so no tick asks where it stands: ask now.
-                    Event::Observed(_, Err(error)) => {
-                        yield Err(error.into());
-                        let done = sync(branch, env, pull, push, true, &download, &mut waits).await;
-                        owed.settle(&pulled(branch), &done, true, Instant::now());
-                        for item in done {
-                            yield item;
-                        }
-                    }
-                    // The watch is begun again after a while, whether or
-                    // not the host ticks: a socket that dropped is not the
-                    // end of following the upstream. Its first state is
-                    // where the upstream stands, so what it took meanwhile
-                    // is pulled then.
-                    Event::Ended(target) => {
-                        if !unwatched.contains(&target) {
-                            unwatched.push(target.clone());
-                        }
-                        sources.push(rewatch.schedule(target.clone()));
-                        yield Ok(Replicated::Unwatched(target));
-                    }
-                    Event::Rewatch => {
-                        for item in begin(branch, env, &mut unwatched, &mut unsupported, &mut rewatch, &mut sources).await {
-                            yield item;
-                        }
-                    }
-                    // The head a failed pull was for may never be delivered
-                    // again, and a tick asks nothing of an upstream that is
-                    // watched.
-                    Event::Retry => {
-                        let Some((target, confirm)) = owed.due(Instant::now()) else {
-                            continue;
-                        };
-                        let upstream = branch
-                            .pulls()
-                            .iter()
-                            .find(|upstream| upstream.target() == target)
-                            .cloned();
-                        let Some(upstream) = upstream else {
-                            owed.forget(&target);
-                            continue;
-                        };
-                        let done = again(branch, env, upstream, push, confirm, &download, &mut waits).await;
-                        owed.note(&target, !failed(&target, &done), confirm, Instant::now());
-                        for item in done {
-                            yield item;
-                        }
-                    }
-                    Event::Tick => {
-                        if pull {
-                            for item in begin(branch, env, &mut unwatched, &mut unsupported, &mut rewatch, &mut sources).await {
-                                yield item;
-                            }
-                        }
-                        let confirm = pull && (local || !unwatched.is_empty());
-                        let done = sync(branch, env, confirm, push, confirm, &download, &mut waits).await;
-                        // The next tick asks again, as often as the host
-                        // says: a try before it only merges what this one
-                        // learned.
-                        if confirm {
-                            let now = Instant::now();
-                            for target in pulled(branch) {
-                                let well = !failed(&target, &done);
-                                owed.note(&target, well, well, now);
-                            }
-                        }
+            while let Some(next) = follow.next(None).await {
+                match next {
+                    Next::Tell(told) => yield told,
+                    Next::Step(step) => {
+                        let mut done = sync(branch, env, &step, &download).await;
+                        follow.taken(&step, &done);
+                        follow.news(&mut done);
                         for item in done {
                             yield item;
                         }
@@ -536,6 +490,309 @@ where
                 }
             }
         }
+    }
+}
+
+impl<'a, Ticks> Replicate<'a, Ticks, Stack>
+where
+    Ticks: Stream<Item = ()> + ConditionalSend + 'a,
+{
+    /// Replicate, answering what each step did, and what went wrong, for
+    /// as long as the stream is read.
+    pub fn perform<Env>(
+        self,
+        env: &'a Env,
+    ) -> impl Stream<Item = Result<Replicated, ReplicateError>> + 'a
+    where
+        Env: SyncEnv + Provider<Fork<RemoteSite, memory::Watch>>,
+    {
+        let ways = self.ways();
+        let (stack, download) = (self.of, self.download);
+        let mut follow = Follow::new(stack.primary(), ways, self.ticks, env);
+        stream! {
+            let mut merged = Merged::default();
+            while let Some(next) = follow.next(merged.again()).await {
+                match next {
+                    Next::Tell(told) => yield told,
+                    Next::Step(step) => {
+                        // A tick of a replication that pulls has nothing to
+                        // pull where every upstream is watched. A layer an
+                        // earlier step failed to merge still waits.
+                        let merges = match step.pull {
+                            Take::Nothing => ways.0 && merged.waits(stack),
+                            _ => true,
+                        };
+                        let mut done = pass(stack, env, &step, merges, &mut merged, &download).await;
+                        match merged.unbegun {
+                            true => follow.unmade(&step),
+                            false => follow.taken(&step, &done),
+                        }
+                        follow.news(&mut done);
+                        for item in done {
+                            yield item;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The steps a replication of `branch` takes, and what it tells between
+/// them, as its upstreams move and its ticks come. Each step is taken, and
+/// how it ended is [told](Self::taken), before the next is asked for.
+struct Follow<'a, Env> {
+    branch: &'a Branch,
+    env: &'a Env,
+    pull: bool,
+    push: bool,
+    sources: SelectAll<Source<'a>>,
+    /// Upstreams to watch, by target, and those a watch of is not running:
+    /// never begun, refused, or ended.
+    unwatched: Vec<Target>,
+    unsupported: Vec<Target>,
+    rewatch: Rewatch,
+    owed: Owed,
+    /// Whether an upstream is a local branch, which no watch follows.
+    local: bool,
+    /// Whether it was told that the branch waits to be migrated.
+    waits: bool,
+    begun: bool,
+    /// What is to be done before the next event is waited for.
+    ready: VecDeque<Next>,
+}
+
+impl<'a, Env> Follow<'a, Env>
+where
+    Env: ResolveEnv + Provider<Fork<RemoteSite, memory::Watch>>,
+{
+    fn new(
+        branch: &'a Branch,
+        (pull, push): (bool, bool),
+        ticks: impl Stream<Item = ()> + ConditionalSend + 'a,
+        env: &'a Env,
+    ) -> Self {
+        let mut sources: SelectAll<Source<'a>> = SelectAll::new();
+        sources.push(source(ticks.map(|()| Event::Tick)));
+        Self {
+            branch,
+            env,
+            pull,
+            push,
+            sources,
+            unwatched: Vec::new(),
+            unsupported: Vec::new(),
+            rewatch: Rewatch::default(),
+            owed: Owed::default(),
+            local: false,
+            waits: false,
+            begun: false,
+            ready: VecDeque::new(),
+        }
+    }
+
+    /// What to do next, `None` once nothing is left to follow. A merge that
+    /// failed is to be tried again at `merge`, where nothing comes before.
+    async fn next(&mut self, merge: Option<Instant>) -> Option<Next> {
+        loop {
+            if let Some(next) = self.ready.pop_front() {
+                return Some(next);
+            }
+            if !self.begun {
+                self.begun = true;
+                self.begin().await;
+                continue;
+            }
+            // A try that is owed does not keep the replication going: it ends
+            // with its sources.
+            let event = match self.owed.next().into_iter().chain(merge).min() {
+                None => self.sources.next().await?,
+                Some(at) => {
+                    let wait = at.saturating_duration_since(Instant::now());
+                    match select(self.sources.next(), Box::pin(time::sleep(wait))).await {
+                        Either::Left((next, _)) => next?,
+                        Either::Right(_) if self.owed.next() == Some(at) => Event::Retry,
+                        Either::Right(_) => Event::Merge,
+                    }
+                }
+            };
+            self.react(event).await;
+        }
+    }
+
+    /// Resolve the upstreams, watch them, and catch up once.
+    async fn begin(&mut self) {
+        if self.pull {
+            if let Err(error) = resolve(self.branch, self.env).await {
+                self.tell(Err(PullError::from(error).into()));
+            }
+            for upstream in self.branch.pulls().iter() {
+                match upstream {
+                    Upstream::Remote { .. } => self.unwatched.push(upstream.target()),
+                    _ => self.local = true,
+                }
+            }
+            self.watch().await;
+        }
+        // Where an upstream stands is asked again by its watch, or by the
+        // host's ticks, so a try after this one does not ask.
+        self.step(true, false);
+    }
+
+    /// Get ready what `event` asks for.
+    async fn react(&mut self, event: Event) {
+        match event {
+            // A stale head is one already recorded, not one this branch
+            // already took: another handle of the upstream (another branch's
+            // push or pull, say) may have recorded it. Merging the recorded
+            // head asks nothing of the remote, and takes nothing when the
+            // branch has it.
+            Event::Observed(target, Ok(Observation::Advanced(_) | Observation::Stale)) => {
+                self.rewatch.delivered(&target);
+                self.owed.told(&target);
+                self.step(false, false);
+            }
+            Event::Observed(target, Ok(Observation::Diverged)) => {
+                self.rewatch.delivered(&target);
+                self.step(true, true);
+            }
+            // A head that could not be recorded may still be the remote's
+            // newest, and the upstream counts as watched, so no tick asks
+            // where it stands: ask now.
+            Event::Observed(_, Err(error)) => {
+                self.tell(Err(error.into()));
+                self.step(true, true);
+            }
+            // The watch is begun again after a while, whether or not the host
+            // ticks: a socket that dropped is not the end of following the
+            // upstream. Its first state is where the upstream stands, so what
+            // it took meanwhile is pulled then.
+            Event::Ended(target) => {
+                if !self.unwatched.contains(&target) {
+                    self.unwatched.push(target.clone());
+                }
+                self.sources.push(self.rewatch.schedule(target.clone()));
+                self.tell(Ok(Replicated::Unwatched(target)));
+            }
+            Event::Rewatch => self.watch().await,
+            // The head a failed pull was for may never be delivered again,
+            // and a tick asks nothing of an upstream that is watched.
+            Event::Retry => {
+                let Some((target, confirm)) = self.owed.due(Instant::now()) else {
+                    return;
+                };
+                let pulls = self.branch.pulls();
+                match pulls.iter().find(|upstream| upstream.target() == target) {
+                    Some(upstream) => self.ready.push_back(Next::Step(Step {
+                        pull: Take::Upstream(upstream.clone()),
+                        push: self.push,
+                        confirm,
+                        unsure: confirm,
+                        again: true,
+                    })),
+                    None => self.owed.forget(&target),
+                }
+            }
+            Event::Merge => self.ready.push_back(Next::Step(Step {
+                pull: Take::Nothing,
+                push: self.push,
+                confirm: false,
+                unsure: false,
+                again: true,
+            })),
+            Event::Tick => {
+                if self.pull {
+                    self.watch().await;
+                }
+                // The next tick asks again, as often as the host says: a try
+                // before it only merges what this one learned.
+                let asks = self.pull && (self.local || !self.unwatched.is_empty());
+                self.ready.push_back(Next::Step(Step {
+                    pull: if asks { Take::Upstreams } else { Take::Nothing },
+                    push: self.push,
+                    confirm: asks,
+                    unsure: false,
+                    again: false,
+                }));
+            }
+        }
+    }
+
+    fn tell(&mut self, told: Result<Replicated, ReplicateError>) {
+        self.ready.push_back(Next::Tell(told));
+    }
+
+    /// Pull from every upstream, where this replication pulls, and push.
+    fn step(&mut self, confirm: bool, unsure: bool) {
+        let pull = if self.pull {
+            Take::Upstreams
+        } else {
+            Take::Nothing
+        };
+        self.ready.push_back(Next::Step(Step {
+            pull,
+            push: self.push,
+            confirm,
+            unsure,
+            again: false,
+        }));
+    }
+
+    /// Take note that `step` answered `done`: a pull that failed is to be
+    /// tried again.
+    fn taken(&mut self, step: &Step, done: &[Result<Replicated, ReplicateError>]) {
+        let targets = self.targets(step);
+        self.owed
+            .settle(&targets, done, step.confirm, step.unsure, Instant::now());
+    }
+
+    /// Leaves out of `done` that the branch waits to be migrated where that
+    /// was told: a push and a commit fail so, asking no upstream, until the
+    /// application migrates the branch.
+    fn news(&mut self, done: &mut Vec<Result<Replicated, ReplicateError>>) {
+        let moved = |item: &_| match item {
+            Ok(Replicated::Pushed(_)) => true,
+            Err(error @ ReplicateError::Push(_)) => !error.awaits_migration(),
+            _ => false,
+        };
+        self.waits &= !done.iter().any(moved);
+        done.retain(|item| {
+            let awaits = matches!(item, Err(error) if error.awaits_migration());
+            !(awaits && replace(&mut self.waits, true))
+        });
+    }
+
+    /// Take note that `step` failed before its pull: each upstream it was to
+    /// pull from is still to be pulled from, and asked where it stands if the
+    /// step was to ask it.
+    fn unmade(&mut self, step: &Step) {
+        for target in self.targets(step) {
+            let confirm = step.confirm || step.unsure;
+            self.owed.note(&target, false, confirm, Instant::now());
+        }
+    }
+
+    /// The upstreams `step` pulls from.
+    fn targets(&self, step: &Step) -> Vec<Target> {
+        match &step.pull {
+            Take::Nothing => Vec::new(),
+            Take::Upstreams => pulled(self.branch),
+            Take::Upstream(upstream) => vec![upstream.target()],
+        }
+    }
+
+    /// Watch the upstreams that no watch follows.
+    async fn watch(&mut self) {
+        let failures = begin(
+            self.branch,
+            self.env,
+            &mut self.unwatched,
+            &mut self.unsupported,
+            &mut self.rewatch,
+            &mut self.sources,
+        )
+        .await;
+        failures.into_iter().for_each(|failure| self.tell(failure));
     }
 }
 
@@ -613,24 +870,12 @@ where
     ))
 }
 
-/// Pull, when replicating pulls, then push what the branch has that its
-/// upstreams do not, when replicating pushes.
-///
-/// Unless `confirm`, a remote upstream is not asked where it stands: the
-/// head last recorded for it, which a watch keeps current, is merged and
-/// pushed onto.
-///
-/// A push refused until the branch is migrated is told where `waits` does not
-/// say it was: it fails without asking any upstream, and goes on failing until
-/// the application migrates the branch.
+/// Take `step` for a branch.
 async fn sync<Env>(
     branch: &Branch,
     env: &Env,
-    pull: bool,
-    push: bool,
-    confirm: bool,
+    step: &Step,
     download: &Download,
-    waits: &mut bool,
 ) -> Vec<Result<Replicated, ReplicateError>>
 where
     Env: ResolveEnv
@@ -642,88 +887,163 @@ where
         + Provider<Fork<RemoteSite, BlobRead>>,
 {
     let mut done = Vec::new();
-    if pull {
-        let pulled = if confirm {
-            branch.pull(download.clone()).perform(env).await
-        } else {
-            branch
-                .pull(download.clone())
-                .assuming_upstream()
-                .perform(env)
-                .await
-        };
-        match pulled {
-            Ok(Some(revision)) => done.push(Ok(Replicated::Pulled(revision))),
+    let mut took = false;
+    let pull = match &step.pull {
+        Take::Nothing => None,
+        Take::Upstreams => Some(branch.pull(download.clone())),
+        Take::Upstream(upstream) => {
+            Some(branch.pull(download.clone()).taking_from(upstream.clone()))
+        }
+    };
+    let pulls = pull.is_some();
+    if let Some(mut pull) = pull {
+        if !step.confirm {
+            pull = pull.assuming_upstream();
+        }
+        match pull.perform(env).await {
+            Ok(Some(revision)) => {
+                took = true;
+                done.push(Ok(Replicated::Pulled(revision)));
+            }
             Ok(None) => {}
             Err(error) => done.push(Err(error.into())),
         }
     }
-    if push && ahead(branch) {
+    if step.push && (took || !step.again) && ahead(branch) {
         // A pull just now, or a watch, knows where the upstreams stand.
-        let pushed = if pull {
-            branch.push().assuming_upstream().perform(env).await
-        } else {
-            branch.push().perform(env).await
-        };
-        done.extend(told(pushed, waits));
+        let mut push = branch.push();
+        if pulls {
+            push = push.assuming_upstream();
+        }
+        match push.perform(env).await {
+            Ok(Some(revision)) => done.push(Ok(Replicated::Pushed(revision))),
+            Ok(None) => {}
+            Err(error) => done.push(Err(error.into())),
+        }
     }
     done
 }
 
-/// What is said of a push: one refused until the branch is migrated once only,
-/// which `waits` keeps.
-fn told(
-    pushed: Result<Option<Revision>, PushError>,
-    waits: &mut bool,
-) -> Option<Result<Replicated, ReplicateError>> {
-    let awaits = matches!(&pushed, Err(error) if error.awaits_migration());
-    let said = mem::replace(waits, awaits);
-    match pushed {
-        Ok(revision) => revision.map(|revision| Ok(Replicated::Pushed(revision))),
-        Err(_) if said && awaits => None,
-        Err(error) => Some(Err(error.into())),
+/// The head at which a replication last merged the layers of its stack, or
+/// found nothing to merge.
+#[derive(Default)]
+struct Merged {
+    head: Option<Revision>,
+    /// How long the last wait to try again was, and when it ends, where the
+    /// last merge failed.
+    failed: Option<(Duration, Instant)>,
+    /// Whether the last step failed before its pull, as it could not read
+    /// where the layers stand.
+    unbegun: bool,
+}
+
+impl Merged {
+    /// The merge failed: it is tried again after a wait, longer each time in a
+    /// row. One made for another reason, while that is waited for, does not
+    /// put it off.
+    fn fail(&mut self) {
+        let now = Instant::now();
+        let delay = match self.failed {
+            Some((_, until)) if until > now => return,
+            Some((delay, _)) => (delay * 2).min(LAST_REWATCH),
+            None => FIRST_REWATCH,
+        };
+        self.failed = Some((delay, now + spread(delay, nanoseconds())));
+    }
+
+    /// When a merge that failed is to be tried again.
+    fn again(&self) -> Option<Instant> {
+        self.failed.map(|(_, until)| until)
+    }
+
+    /// Whether a layer may wait to be merged at a head no merge went through
+    /// at. One that a merge left with two sides, as it could not read one of
+    /// them, is not asked for again until the head moves or a pull is made.
+    fn waits(&self, stack: &Stack) -> bool {
+        let head = stack.primary().revision();
+        let durables = stack.durables();
+        head != self.head
+            && (durables.stale(head.as_ref()) || !durables.pinned().waiting.is_empty())
     }
 }
 
-/// Pull from `upstream` alone, whose last pull failed, asking it where it
-/// stands only if `confirm`, and then push, when replicating pushes, only
-/// where that took something: what failed was a pull, and the branch's own
-/// commits were pushed, or refused, beside it.
-async fn again<Env>(
-    branch: &Branch,
+/// Take `step` for a stack, merging the layers its primary points at two
+/// revisions of when it `merges`.
+///
+/// A part that fails does not keep the next from being tried: a layer waits
+/// for its merge whether or not there was something to pull, and what this
+/// replica wrote is pushed also where nothing could be pulled.
+async fn pass<Env: SyncEnv>(
+    stack: &Stack,
     env: &Env,
-    upstream: Upstream,
-    push: bool,
-    confirm: bool,
+    step: &Step,
+    merges: bool,
+    merged: &mut Merged,
     download: &Download,
-    waits: &mut bool,
-) -> Vec<Result<Replicated, ReplicateError>>
-where
-    Env: ResolveEnv
-        + Provider<BlobRead>
-        + Provider<Fork<RemoteSite, Get>>
-        + Provider<Fork<RemoteSite, Put>>
-        + Provider<Fork<RemoteSite, Publish>>
-        + Provider<Fork<RemoteSite, BlobImport>>
-        + Provider<Fork<RemoteSite, BlobRead>>,
-{
-    let pull = branch.pull(download.clone()).taking_from(upstream);
-    let pull = if confirm {
-        pull
-    } else {
-        pull.assuming_upstream()
-    };
+) -> Vec<Result<Replicated, ReplicateError>> {
     let mut done = Vec::new();
-    match pull.perform(env).await {
-        Ok(Some(revision)) => {
-            done.push(Ok(Replicated::Pulled(revision)));
-            if push && ahead(branch) {
-                let pushed = branch.push().assuming_upstream().perform(env).await;
-                done.extend(told(pushed, waits));
+    let pulls = !matches!(step.pull, Take::Nothing);
+    merged.unbegun = false;
+    let begun = match merges {
+        true => match Pass::begin(stack, env).await {
+            Ok(begun) => Some(begun),
+            Err(error) => {
+                merged.fail();
+                merged.unbegun = true;
+                done.push(Err(error.into()));
+                None
             }
+        },
+        false => {
+            // Merged since, or not to be: nothing waits to be tried again.
+            merged.failed = None;
+            None
         }
-        Ok(None) => {}
-        Err(error) => done.push(Err(error.into())),
+    };
+    let served = match begun {
+        Some(mut pass) => {
+            let mut left = None;
+            let from = match &step.pull {
+                Take::Upstream(upstream) => Some(upstream.clone()),
+                Take::Nothing | Take::Upstreams => None,
+            };
+            if pulls {
+                match pass.pull(download.clone(), from, step.confirm, env).await {
+                    Ok(pulled) => left = pulled,
+                    Err(error) => done.push(Err(error.into())),
+                }
+            }
+            let outcome = pass.merge(env).await;
+            match outcome {
+                Ok(LayersMerged { head, pointed }) => {
+                    if pointed {
+                        left = head.clone();
+                    }
+                    merged.head = head;
+                    merged.failed = None;
+                    done.extend(left.map(|head| Ok(Replicated::Pulled(head))));
+                }
+                Err(error) => {
+                    merged.fail();
+                    done.extend(left.map(|head| Ok(Replicated::Pulled(head))));
+                    done.push(Err(error.into()));
+                }
+            }
+            pass.served()
+        }
+        None => None,
+    };
+    let took = done.iter().any(Result::is_ok);
+    if step.push && (took || !step.again) && ahead(stack.primary()) {
+        // A pull just now, or a watch, knows where the upstreams stand.
+        match push(stack, served.as_ref(), !pulls, env).await {
+            Ok(Some(revision)) => done.push(Ok(Replicated::Pushed(revision))),
+            Ok(None) => {}
+            Err(error) => done.push(Err(error.into())),
+        }
+    }
+    if let Err(error) = record(stack, env).await {
+        done.push(Err(error.into()));
     }
     done
 }
@@ -739,6 +1059,9 @@ fn ahead(branch: &Branch) -> bool {
         .iter()
         .any(|upstream| upstream.tree() != Some(&head.tree))
 }
+
+#[cfg(test)]
+mod stack_tests;
 
 #[cfg(test)]
 mod spread_tests {
@@ -855,7 +1178,7 @@ mod spread_tests {
             let begun = Instant::now();
             let mut now = begun;
             let mut owed = Owed::default();
-            owed.settle(&targets, &refused(&[broken]), false, now);
+            owed.settle(&targets, &refused(&[broken]), false, false, now);
             while now < begun + Duration::from_secs(seconds) {
                 now = owed.next().expect("the broken one is owed");
                 assert_eq!(owed.due(now), Some((broken.clone(), false)));
@@ -864,7 +1187,7 @@ mod spread_tests {
             let next = owed.next().expect("the broken one is owed");
             assert!(next > now + FIRST_RETRY * 2, "it waits long by now");
 
-            owed.settle(&targets, &refused(&[broken, main]), false, now);
+            owed.settle(&targets, &refused(&[broken, main]), false, false, now);
             assert_waits(&owed, now, FIRST_RETRY);
             now = owed.next().expect("the healthy one is owed");
             assert_eq!(owed.due(now), Some((main.clone(), false)));
@@ -877,9 +1200,9 @@ mod spread_tests {
         let now = Instant::now();
         let branch = "main".to_string();
         let done = [Err(PullError::BranchHasNoUpstream { branch }.into())];
-        owed.settle(&targets, &done, false, now);
+        owed.settle(&targets, &done, false, false, now);
         assert_eq!(owed.0.len(), 3);
-        owed.settle(&targets, &[], false, now);
+        owed.settle(&targets, &[], false, false, now);
         assert_eq!(owed.next(), None);
     }
 
@@ -917,9 +1240,10 @@ mod tests {
 
     use super::Replicated;
     use crate::helpers::connect;
+    use crate::stack::sync_race_tests::{all as notes_said, held, note, notes};
     use crate::{
-        Branch, PublishError, PullError, ReplicateError, RepositoryExt as _, ResolveEnv, Revision,
-        SiteAddress,
+        Branch, LayerDeclaration, LayerType, PublishError, PullError, ReplicateError,
+        RepositoryExt as _, ResolveEnv, Revision, SiteAddress,
     };
     use anyhow::{Result, bail};
     use dialog_common::time::{self, Duration};
@@ -1447,6 +1771,52 @@ mod tests {
             .perform(&operator)
             .await?;
         theirs.push().perform(&operator).await?;
+        Ok(())
+    }
+
+    /// A stack replicating from a watched upstream merges a durable layer
+    /// that it and a peer both wrote, as it begins and at each head the watch
+    /// delivers, with no ticks at all.
+    #[dialog_common::test]
+    async fn it_merges_a_layer_a_watched_upstream_delivers(
+        service: UcanServiceAddress,
+    ) -> Result<()> {
+        let site =
+            SiteAddress::Ucan(UcanAddress::new(&service.endpoint).with_socket(&service.socket));
+        rig!(operator, profile, site, writer, mirror);
+        writer
+            .transaction()
+            .assert(LayerDeclaration::new(notes(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        writer.push().perform(&operator).await?;
+        let download = || crate::Download::MinimalRanges;
+        mirror.pull(download()).perform(&operator).await?;
+        let theirs = writer.stack().perform(&operator).await?;
+        let ours = mirror.stack().perform(&operator).await?;
+        theirs.assert(note("theirs")).perform(&operator).await?;
+        theirs.sync(download()).perform(&operator).await?;
+        ours.assert(note("ours")).perform(&operator).await?;
+
+        let events = ours.replicate(download()).pull().perform(&operator);
+        pin_mut!(events);
+        let Replicated::Pulled(_) = next(&mut events).await? else {
+            bail!("expected the stack to catch up first");
+        };
+        assert_eq!(
+            held(&ours, &operator).await?,
+            [notes_said()[1], notes_said()[2]]
+        );
+
+        theirs.assert(note("between")).perform(&operator).await?;
+        theirs.sync(download()).perform(&operator).await?;
+        let Replicated::Pulled(head) = next(&mut events).await? else {
+            bail!("expected the delivered head pulled");
+        };
+        assert_eq!(held(&ours, &operator).await?, notes_said());
+        assert_eq!(ours.primary().revision(), Some(head));
         Ok(())
     }
 }

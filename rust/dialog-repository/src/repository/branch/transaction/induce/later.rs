@@ -1,0 +1,517 @@
+//! What was done after a fact that arrived, which an effect the fact runs
+//! does not undo.
+//!
+//! An effect on a stored fact runs on every replica the fact reaches, and
+//! where it ran first somebody may have changed what it wrote since. What it
+//! does here is as old as the fact it fires on, so in the fact's layer it:
+//!
+//! - does not write a value that was replaced or taken back in its cell by a
+//!   later revision than the one that wrote the fact;
+//! - does not take back a value written by a later one.
+//!
+//! The commit it runs in is later than all that arrived. So what the commit
+//! writes itself stands as if the effect had run before it: a value it
+//! asserts plainly is not replaced, one it takes back is not written again,
+//! and one it asserts is not taken back.
+//!
+//! What the revision that wrote the fact did itself does not count: there an
+//! effect runs after the commit's own writes, and here it does too.
+//!
+//! Any other value it writes as it would for a fact written here: a count
+//! over what both replicas hold is a value nobody has written, and a value
+//! replaced before the fact is one the fact calls for again.
+//!
+//! The history of what arrived says what was replaced ([`records`]), so it
+//! goes no further back: an edit made here before the pull is not in it. It is
+//! read beside the facts that arrived, where any effect is stored at all, and
+//! of a small pull it still waits in the root of the tree, which that read
+//! loads anyway. Revisions of two layers have no order, so what happened
+//! in one layer says nothing of a fact of another.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem::take;
+use std::ops::Range;
+use std::sync::OnceLock;
+
+use dialog_capability::Subject;
+use dialog_common::Blake3Hash as NodeHash;
+use dialog_corpus::history::Version;
+use dialog_corpus::merge::history_scope;
+use dialog_corpus::{
+    Changes, Datum, Entity, Fact, Instruction, Key, Relation, State, Value, record_claim,
+};
+use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_query::Match;
+use dialog_query::selection::Standing;
+use dialog_search_tree::{Change as TreeChange, Prefetch};
+use futures_util::TryStreamExt as _;
+
+use super::trigger::{Rows, Stimulus, Trigger};
+use crate::placement::{channel_layer, memory_layer};
+use crate::repository::branch::session::QueryEnv;
+use crate::stack::durable::standing;
+use crate::{CommitError, Index, TreeEnv, TreeReference};
+
+type Cell = (Entity, Relation);
+
+/// The hash of a value.
+type Hash = [u8; 32];
+
+/// What was done to the cells of one layer, and when.
+#[derive(Clone, Default)]
+pub(crate) struct Later {
+    /// When each fact that arrived was last written.
+    written: BTreeMap<Cell, Vec<(Value, Standing)>>,
+    /// The facts that left, by the versions they were written at.
+    left: BTreeMap<Version, Vec<(Cell, Hash)>>,
+    /// When a value of each cell was last replaced or taken back.
+    replaced: BTreeMap<Cell, BTreeMap<Hash, Standing>>,
+    /// What the commit itself does to each cell.
+    own: BTreeMap<Cell, Vec<(Hash, Own)>>,
+}
+
+/// What a commit does with a value of a cell.
+#[derive(Clone, Copy, PartialEq)]
+enum Own {
+    /// It takes the place of the value there.
+    Set,
+    /// It is added beside the others.
+    Added,
+    TakenBack,
+}
+
+impl Later {
+    /// Note what the commit itself writes, `rows` with the layer of each,
+    /// where something arrived in that layer.
+    pub(crate) fn own<'s>(
+        later: &mut BTreeMap<Entity, Later>,
+        rows: impl Iterator<Item = (&'s Entity, &'s Instruction)>,
+    ) {
+        if later.is_empty() {
+            return;
+        }
+        for (layer, row) in rows {
+            let Some(later) = later.get_mut(layer) else {
+                continue;
+            };
+            let did = match row {
+                Instruction::Assert(_, policy) if !policy.elects() => Own::Added,
+                Instruction::Assert(..) | Instruction::AssertThrough(..) => Own::Set,
+                Instruction::Retract(_) => Own::TakenBack,
+            };
+            let fact = row.fact();
+            let cell = (fact.of.clone(), fact.the.clone());
+            let held = later.own.entry(cell).or_default();
+            held.push((fact.is.to_reference(), did));
+        }
+    }
+
+    /// What the commit itself does to the cell.
+    fn done(&self, of: &Entity, the: &Relation) -> &[(Hash, Own)] {
+        let done = self.own.get(&(of.clone(), the.clone()));
+        done.map_or(&[], Vec::as_slice)
+    }
+
+    /// Note that `fact`, held as `datum`, entered or left.
+    pub(super) fn fact(&mut self, fact: &Fact, datum: &Datum, arriving: bool) {
+        let cell = (fact.of.clone(), fact.the.clone());
+        if arriving {
+            let versions: Vec<_> = datum.versions().copied().collect();
+            let at = Standing::new(standing(&versions));
+            let held = self.written.entry(cell).or_default();
+            held.push((fact.is.clone(), at));
+            return;
+        }
+        let value = fact.is.to_reference();
+        for version in datum.versions() {
+            let left = self.left.entry(*version).or_default();
+            left.push((cell.clone(), value));
+        }
+    }
+
+    /// Add what `other` says of the same layer.
+    pub(super) fn absorb(&mut self, other: Later) {
+        for (cell, values) in other.replaced {
+            for (value, at) in values {
+                self.note(&cell, value, &at);
+            }
+        }
+        for (cell, values) in other.written {
+            self.written.entry(cell).or_default().extend(values);
+        }
+        for (cell, did) in other.own {
+            self.own.entry(cell).or_default().extend(did);
+        }
+    }
+
+    /// Add what `said` says of each layer something arrived in.
+    pub(crate) fn merge(later: &mut BTreeMap<Entity, Later>, said: Vec<(Entity, Later)>) {
+        for (layer, said) in said {
+            if !said.written.is_empty() {
+                later.entry(layer).or_default().absorb(said);
+            }
+        }
+    }
+
+    /// When the fact `is` of the cell that arrived was last written.
+    fn at(&self, of: &Entity, the: &Relation, is: &Value) -> Option<&Standing> {
+        let values = self.written.get(&(of.clone(), the.clone()))?.iter();
+        let same = values.filter(|(value, _)| value.reads_as(is));
+        same.map(|(_, at)| at).max()
+    }
+
+    /// Whether the value `is` of the cell was replaced or taken back by a
+    /// later revision than the one that wrote `cause`, or is by the commit.
+    fn replaced(&self, cause: &Cause, of: &Entity, the: &Relation, is: &Value) -> bool {
+        let value = is.to_reference();
+        let here = |(held, did): &(Hash, Own)| match did {
+            Own::Set => *held != value,
+            Own::Added => false,
+            Own::TakenBack => *held == value,
+        };
+        if self.done(of, the).iter().any(here) {
+            return true;
+        }
+        let cell = self.replaced.get(&(of.clone(), the.clone()));
+        let at = cell.and_then(|cell| cell.get(&value));
+        at.is_some_and(|at| *at > cause.at)
+    }
+
+    /// Whether the value `is` of the cell was written by a later revision
+    /// than the one that wrote `cause`, or is by the commit.
+    fn rewritten(&self, cause: &Cause, of: &Entity, the: &Relation, is: &Value) -> bool {
+        let value = is.to_reference();
+        let here = |(held, did): &(Hash, Own)| *did != Own::TakenBack && *held == value;
+        self.done(of, the).iter().any(here) || self.at(of, the, is).is_some_and(|at| *at > cause.at)
+    }
+
+    /// Note that `value` of `cell` was replaced or taken back `at`.
+    fn note(&mut self, cell: &Cell, value: Hash, at: &Standing) {
+        let held = self.replaced.entry(cell.clone()).or_default();
+        let held = held.entry(value).or_insert_with(|| at.clone());
+        if *held < *at {
+            *held = at.clone();
+        }
+    }
+
+    /// Note what `records`, of the same two trees, say was replaced or
+    /// taken back, once every fact is noted.
+    ///
+    /// A record that replaces a value names the claims it does that to by
+    /// their versions alone. What each held is in its own record, or in the
+    /// fact that left, where the claim was here before. A record whose key
+    /// does not parse says nothing.
+    pub(super) fn replacing(&mut self, records: Records) {
+        let left = take(&mut self.left);
+        let replacing = records.covering.iter().filter(|(.., taken)| !taken);
+        let covered: BTreeSet<_> = replacing.flat_map(|(_, covered, _)| covered).collect();
+        let mut written: BTreeMap<Version, Vec<(Cell, Hash)>> = BTreeMap::new();
+        if !covered.is_empty() {
+            for (version, of, the, value) in records.asserted.iter().filter_map(record_claim) {
+                if covered.contains(&version) {
+                    let written = written.entry(version).or_default();
+                    written.push(((of, the), value));
+                }
+            }
+        }
+        for (key, covered, taken) in &records.covering {
+            let Some((version, of, the, value)) = record_claim(key) else {
+                continue;
+            };
+            let cell = (of, the);
+            let at = Standing::new(standing(&[version]));
+            if *taken {
+                self.note(&cell, value, &at);
+                continue;
+            }
+            let claims = covered
+                .iter()
+                .flat_map(|version| [written.get(version), left.get(version)])
+                .flatten()
+                .flatten();
+            // A value written again over itself stands.
+            for (_, was) in claims.filter(|(of, was)| *of == cell && *was != value) {
+                self.note(&cell, *was, &at);
+            }
+        }
+    }
+}
+
+/// The records one tree holds and another does not.
+#[derive(Default)]
+pub(super) struct Records {
+    /// Those of what was written.
+    asserted: Vec<Key>,
+    /// Those of what replaced or took back a value, with the versions each
+    /// did that to and whether it only took it back.
+    covering: Vec<(Key, Vec<Version>, bool)>,
+}
+
+impl Records {
+    fn take(&mut self, key: Key, state: State<Datum>) {
+        let State::Added(datum) = state else {
+            return;
+        };
+        let (taken, covered) = (datum.retraction, datum.supersedes);
+        if !covered.is_empty() {
+            self.covering.push((key.clone(), covered, taken));
+        }
+        if !taken {
+            self.asserted.push(key);
+        }
+    }
+}
+
+/// The records `now` holds and `then`, or no tree, does not, the nodes of
+/// `then` read through `earlier`.
+pub(super) async fn records(
+    archive: &ArchiveScope,
+    then: Option<&TreeReference>,
+    now: &TreeReference,
+    earlier: &dyn TreeEnv,
+    store: &dyn TreeEnv,
+) -> Result<Records, CommitError> {
+    let subject = Subject::from(archive.subject().clone());
+    let previous = then.map_or([0; 32], |tree| *tree.hash());
+    let previous = Index::at(subject.clone(), NodeHash::from(previous));
+    let next = Index::at(subject, NodeHash::from(*now.hash()));
+    let [scope, _] = history_scope();
+    let scope = [scope];
+    let mut records = Records::default();
+    let [range] = &scope;
+    if let Some(asserted) = next
+        .asserted_since(&previous, range, &earlier, &store)
+        .await?
+    {
+        for (key, state) in asserted {
+            records.take(Key::from(key), state);
+        }
+        return Ok(records);
+    }
+    let diff = previous.differentiate_within_with(&next, &scope, &earlier, &store, Prefetch::Eager);
+    let mut diff = Box::pin(diff);
+    while let Some(change) = diff.try_next().await? {
+        if let TreeChange::Add(entry) = change {
+            records.take(entry.key, entry.value);
+        }
+    }
+    Ok(records)
+}
+
+/// The fact an effect does something for.
+#[derive(Clone)]
+pub(super) struct Cause {
+    layer: Entity,
+    /// Since when it stands.
+    at: Standing,
+}
+
+impl Cause {
+    /// Whether a write naming `layer`, or none for the primary, lands beside
+    /// the fact.
+    pub(super) fn is_of(&self, layer: Option<&Entity>) -> bool {
+        match layer {
+            Some(layer) => *layer == self.layer,
+            None => self.layer == memory_layer(),
+        }
+    }
+}
+
+/// The cause of what both `one` and `other` call for: the newer, and none
+/// where one is of this commit or the two have no order.
+fn both(one: Option<Cause>, other: Option<Cause>) -> Option<Cause> {
+    let (one, other) = (one?, other?);
+    (one.layer == other.layer).then(|| match one.at < other.at {
+        true => other,
+        false => one,
+    })
+}
+
+/// A value stored, and the fact it was for.
+type Stored = (Value, Option<Cause>);
+
+/// The facts a round's effects wrote for, by what they wrote: `None` for
+/// what one wrote for the commit's own writes too.
+#[derive(Default)]
+pub(super) struct Carried {
+    /// Whether anything arrived, so that a write can be for it.
+    kept: bool,
+    /// By the entity of a command sent.
+    commands: BTreeMap<Entity, Option<Cause>>,
+    /// By the layer and the cell of a fact stored.
+    facts: BTreeMap<(Entity, Cell), Vec<Stored>>,
+}
+
+impl Carried {
+    /// Nothing yet, of a run that something arrived in as `later` says.
+    pub(super) fn beside(later: &BTreeMap<Entity, Later>) -> Self {
+        Carried {
+            kept: !later.is_empty(),
+            ..Carried::default()
+        }
+    }
+
+    /// Note that `commands` were sent for `cause`.
+    pub(super) fn sent(&mut self, commands: &Changes, cause: Option<&Cause>) {
+        if !self.kept {
+            return;
+        }
+        let own = commands.iter().map(|(of, ..)| of);
+        let layered = commands.iter_in().map(|(_, of, ..)| of);
+        for of in own.chain(layered) {
+            match self.commands.get_mut(of) {
+                Some(held) => *held = both(held.take(), cause.cloned()),
+                None => {
+                    self.commands.insert(of.clone(), cause.cloned());
+                }
+            }
+        }
+    }
+
+    /// Note that `is` was written into `layer`, or none for the primary, for
+    /// `cause`.
+    pub(super) fn stored(
+        &mut self,
+        layer: Option<&Entity>,
+        (of, the, is): (&Entity, &Relation, &Value),
+        cause: Option<&Cause>,
+    ) {
+        if !self.kept {
+            return;
+        }
+        let layer = layer.cloned().unwrap_or_else(memory_layer);
+        let cell = (of.clone(), the.clone());
+        let held = self.facts.entry((layer, cell)).or_default();
+        match held.iter_mut().find(|(value, _)| value == is) {
+            Some((_, held)) => *held = both(held.take(), cause.cloned()),
+            None => held.push((is.clone(), cause.cloned())),
+        }
+    }
+
+    /// What `fact`, which the last round wrote into `layer`, was for.
+    fn of(&self, layer: &Entity, fact: &Fact) -> Option<Cause> {
+        if *layer == channel_layer() {
+            return self.commands.get(&fact.of)?.clone();
+        }
+        let cell = (fact.of.clone(), fact.the.clone());
+        let mut held = self.facts.get(&(layer.clone(), cell))?.iter();
+        held.find(|(value, _)| *value == fact.is)?.1.clone()
+    }
+}
+
+/// Which rows of a derived trigger the commit's own writes did not bring:
+/// those an effect fires on for what arrived.
+pub(super) enum Brought<'o> {
+    /// None, or it is not known: the commit installs the effect itself, or
+    /// what it runs for is what the last round wrote.
+    Unknown,
+    /// Every one: the commit's own writes do not reach the trigger.
+    All,
+    /// Those the state without the commit's own writes holds, which are read
+    /// where a firing asks.
+    Of(Box<QueryEnv<'o>>, OnceLock<Rows>),
+}
+
+/// What an effect is held to: what was done after the facts it fires on.
+pub(super) struct Order<'o> {
+    /// What was done in each layer something arrived in.
+    pub(super) later: &'o BTreeMap<Entity, Later>,
+    /// What the writes of the last round were for.
+    pub(super) carried: &'o Carried,
+    pub(super) trigger: &'o Trigger,
+    pub(super) stimulus: &'o Stimulus,
+    /// The rows of `stimulus` that arrived.
+    pub(super) arrived: Range<usize>,
+    pub(super) brought: Brought<'o>,
+    /// The layer of each revision something arrived by, where the branch has
+    /// more than one: see [`layers`].
+    pub(super) layers: Option<&'o OnceLock<Layers>>,
+}
+
+/// The layer of each revision something arrived by; `None` for one that is
+/// of several.
+pub(super) type Layers = BTreeMap<Standing, Option<Entity>>;
+
+/// The [`Layers`] of what `later` says arrived.
+fn layers(later: &BTreeMap<Entity, Later>) -> Layers {
+    let mut layers = Layers::new();
+    for (layer, later) in later {
+        for (_, at) in later.written.values().flatten() {
+            let held = layers.entry(at.clone());
+            let held = held.or_insert_with(|| Some(layer.clone()));
+            if held.as_ref() != Some(layer) {
+                *held = None;
+            }
+        }
+    }
+    layers
+}
+
+impl Order<'_> {
+    /// Whether a row of `stimulus` is one `matched` fires on.
+    pub(super) fn is_told(&self, matched: &Match) -> bool {
+        self.trigger
+            .read_by(matched, self.stimulus)
+            .next()
+            .is_some()
+    }
+
+    /// The fact `matched` fires for; `None` where the commit wrote one it
+    /// can fire for, or where it is not known.
+    pub(super) fn cause(&self, matched: &Match) -> Option<Cause> {
+        let rows = self.trigger.read_by(matched, self.stimulus);
+        let causes = rows.map(|(at, layer, fact)| {
+            if self.arrived.contains(&at) {
+                let at = self.later.get(layer)?.at(&fact.of, &fact.the, &fact.is)?;
+                let (layer, at) = (layer.clone(), at.clone());
+                return Some(Cause { layer, at });
+            }
+            self.carried.of(layer, fact)
+        });
+        if let Some(cause) = causes.reduce(both) {
+            return cause;
+        }
+        let brought = match &self.brought {
+            Brought::Unknown => false,
+            Brought::All => true,
+            Brought::Of(_, rows) => rows
+                .get()
+                .is_some_and(|rows| self.trigger.is_among(matched, rows)),
+        };
+        // It is as old as the newest fact it is concluded from.
+        let at = self.trigger.stands(matched).filter(|_| brought)?;
+        if !at.is_versioned() {
+            return None;
+        }
+        let layer = match self.layers {
+            Some(held) => held.get_or_init(|| layers(self.later)).get(&at)?.clone()?,
+            None => memory_layer(),
+        };
+        Some(Cause { layer, at })
+    }
+
+    /// Whether the value `is` of the cell was replaced or taken back after
+    /// `cause`.
+    pub(super) fn replaced_after(
+        &self,
+        cause: &Cause,
+        of: &Entity,
+        the: &Relation,
+        is: &Value,
+    ) -> bool {
+        let later = self.later.get(&cause.layer);
+        later.is_some_and(|later| later.replaced(cause, of, the, is))
+    }
+
+    /// Whether the value `is` of the cell was written after `cause`.
+    pub(super) fn written_after(
+        &self,
+        cause: &Cause,
+        of: &Entity,
+        the: &Relation,
+        is: &Value,
+    ) -> bool {
+        let later = self.later.get(&cause.layer);
+        later.is_some_and(|later| later.rewritten(cause, of, the, is))
+    }
+}

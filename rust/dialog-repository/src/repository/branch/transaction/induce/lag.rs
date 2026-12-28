@@ -34,6 +34,7 @@ use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
 use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
 
+use super::later::{Later, Records, records};
 use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores};
 use crate::placement::{
     Declared, branch_tree_attr, declared, is_layer, layer_type_attr, memory_layer,
@@ -65,6 +66,8 @@ pub(crate) struct Arrivals<'a> {
     /// When each rule whose index row left a layer, or was dated anew
     /// there, was installed before.
     pub(crate) dated: Vec<Install>,
+    /// What was done in each layer after which of the facts that entered it.
+    pub(crate) later: Vec<(Entity, Later)>,
     /// What each layer that was behind the others and reads again is to
     /// run its rules over, the one least behind first.
     pub(crate) turns: Vec<Turn>,
@@ -96,6 +99,8 @@ pub(crate) struct Turn {
     pub(super) own: Asleep,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
+    /// As [`Arrivals::later`].
+    pub(super) later: Vec<(Entity, Later)>,
 }
 
 /// What entered or left the durable layers.
@@ -105,6 +110,7 @@ struct Entered<'a> {
     beside: Vec<(Entity, Source)>,
     rules: Option<Dispatch<'a>>,
     dated: Vec<Install>,
+    later: Vec<(Entity, Later)>,
     owing: Vec<Owing>,
     /// The layers that stand at a tree whose difference does not read.
     passed: Vec<Entity>,
@@ -117,8 +123,9 @@ fn within(layer: &Entity, dated: Vec<Dated>) -> impl Iterator<Item = Install> {
 }
 
 /// What entered or left one durable layer, the lines at the other trees it
-/// is pointed at, and the installs that left it.
-type Received = (Vec<Instruction>, Vec<Source>, Vec<Dated>);
+/// is pointed at, the installs that left it, and what was done in it after
+/// what.
+type Received = (Vec<Instruction>, Vec<Source>, Vec<Dated>, Later);
 
 /// A rule, the `on:` entity it is indexed at, and when it was installed
 /// there.
@@ -135,6 +142,8 @@ struct Difference {
     entered: Vec<(Entity, Entity)>,
     /// The entities whose pointer to a tree differs.
     repointed: BTreeSet<Entity>,
+    /// What was done after which of the facts that entered.
+    later: Later,
 }
 
 /// A durable layer the primary points at a tree the rules have not run over.
@@ -245,11 +254,26 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         if still {
             return Ok(Difference::default());
         }
-        difference(&archive, Some(&watermark.tree), &head.tree, &store, store)
-            .await
-            .map_err(|error| {
-                CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
-            })
+        // Where no rule runs, nothing asks what was done after what. Those of
+        // a migration are yet to come.
+        let history = async {
+            if !migrating {
+                let rules = Dispatch::over(view.clone(), reads.composite, env).await?;
+                if !rules.watches() && OverlayTriggers::scan(changes).on.is_empty() {
+                    return Ok(Records::default());
+                }
+            }
+            records(&archive, Some(&watermark.tree), &head.tree, &store, store).await
+        };
+        let facts = facts(&archive, Some(&watermark.tree), &head.tree, &store, store);
+        let (mut difference, records) =
+            try_join(facts, history)
+                .await
+                .map_err(|error: CommitError| {
+                    CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
+                })?;
+        difference.later.replacing(records);
+        Ok(difference)
     };
     if !reads.stacked {
         let left = |behind| Lagging {
@@ -268,6 +292,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         ));
         return Ok(Arrivals {
             rows: vec![(memory_layer(), primary.rows)],
+            later: vec![(memory_layer(), primary.later)],
             dated: within(&memory_layer(), dated).collect(),
             owing: Outstanding {
                 layers: owing.await?,
@@ -287,11 +312,13 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let dated = installs(from_ref(&primary));
     entered.dated.extend(within(&memory_layer(), dated));
     entered.rows.insert(0, (memory_layer(), primary.rows));
+    entered.later.push((memory_layer(), primary.later));
     let mut arrivals = Arrivals {
         rows: entered.rows,
         beside: entered.beside,
         rules: entered.rules,
         dated: entered.dated,
+        later: entered.later,
         turns: Vec::new(),
         owing: Outstanding {
             layers: entered.owing,
@@ -630,6 +657,8 @@ async fn turn<Env: RuleEnv>(
     dated.extend(within(&memory_layer(), installs(from_ref(&primary))));
     let mut rows = vec![(memory_layer(), primary.rows)];
     rows.extend(entered.rows);
+    let mut later = entered.later;
+    later.push((memory_layer(), primary.later));
     let mut beside: Vec<(Entity, Vec<Source>)> = Vec::new();
     for (layer, source) in entered.beside {
         match beside.iter_mut().find(|(held, _)| *held == layer) {
@@ -642,7 +671,12 @@ async fn turn<Env: RuleEnv>(
         rules: Some(rules.clone()),
     };
     Ok(Turned::Runs {
-        turn: Turn { own, rows, dated },
+        turn: Turn {
+            own,
+            rows,
+            dated,
+            later,
+        },
         owing: entered.owing,
         beside,
     })
@@ -818,8 +852,9 @@ async fn layers<'a, Env: RuleEnv>(
         if !caught_up {
             arrivals.passed.push(moved.durable.layer.clone());
         }
-        if let Some((rows, beside, dated)) = received {
+        if let Some((rows, beside, dated, later)) = received {
             let layer = &moved.durable.layer;
+            arrivals.later.push((layer.clone(), later));
             arrivals.dated.extend(within(layer, dated));
             arrivals.rows.push((layer.clone(), rows));
             let named = beside.into_iter().map(|source| (layer.clone(), source));
@@ -1050,6 +1085,7 @@ async fn received(
     let mut entered = Vec::new();
     let mut left: Option<Vec<Fact>> = None;
     let mut dated: Vec<Dated> = Vec::new();
+    let mut later = Later::default();
     for now in &after {
         // A layer pointed nowhere before held nothing.
         let trees: Vec<Option<&TreeReference>> = match before.is_empty() {
@@ -1065,7 +1101,11 @@ async fn received(
         for install in installs(&differences) {
             oldest(&mut dated, install);
         }
-        for Difference { rows, .. } in differences {
+        for Difference {
+            rows, later: said, ..
+        } in differences
+        {
+            later.absorb(said);
             let (added, removed) = parted(rows);
             any.extend(removed);
             every = Some(match every {
@@ -1136,7 +1176,7 @@ async fn received(
                 .map(|fact| Instruction::Assert(fact, Cardinality::Many)),
         )
         .collect();
-    Ok((rows, beside, dated))
+    Ok((rows, beside, dated, later))
 }
 
 /// The installs that left the trees `differences` compare one tree with, the
@@ -1212,8 +1252,25 @@ fn parted(rows: Vec<Instruction>) -> (Vec<Fact>, Vec<Fact>) {
 }
 
 /// What differs between the trees `then`, or none, and `now`, the nodes of
-/// `then` read through `earlier`.
+/// `then` read through `earlier`, and what the history of `now` says was done
+/// after what. The two are read together.
 async fn difference(
+    archive: &ArchiveScope,
+    then: Option<&TreeReference>,
+    now: &TreeReference,
+    earlier: &dyn TreeEnv,
+    store: &dyn TreeEnv,
+) -> Result<Difference, CommitError> {
+    let facts = facts(archive, then, now, earlier, store);
+    let history = records(archive, then, now, earlier, store);
+    let (mut difference, records) = try_join(facts, history).await?;
+    difference.later.replacing(records);
+    Ok(difference)
+}
+
+/// The facts that differ between the trees `then`, or none, and `now`, the
+/// nodes of `then` read through `earlier`.
+async fn facts(
     archive: &ArchiveScope,
     then: Option<&TreeReference>,
     now: &TreeReference,
@@ -1249,6 +1306,7 @@ async fn difference(
     let mut stands = BTreeSet::new();
     let mut repointed = BTreeSet::new();
     let mut seen = BTreeSet::new();
+    let mut later = Later::default();
     while let Some(change) = diff.try_next().await? {
         let (entry, arriving) = match &change {
             TreeChange::Add(entry) => (entry, true),
@@ -1289,6 +1347,7 @@ async fn difference(
         if !seen.insert((arriving, identity(&fact))) {
             continue;
         }
+        later.fact(&fact, datum, arriving);
         if fact.the == derives
             && let Value::Entity(key) = &fact.is
         {
@@ -1327,5 +1386,6 @@ async fn difference(
         left,
         entered,
         repointed,
+        later,
     })
 }

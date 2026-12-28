@@ -743,8 +743,7 @@ async fn it_reads_one_value_or_every_one_as_the_rule_did() -> Result<()> {
 }
 
 /// A push is refused until the migration, as a commit is, so a head of this
-/// release that reaches a peer holds no rule that waits. Replication goes on
-/// pulling, says it once, and pushes after the migration.
+/// release that reaches a peer holds no rule that waits.
 #[dialog_common::test]
 async fn it_refuses_a_push_until_the_migration() -> Result<()> {
     let store = Store::open(DEVICES).await?;
@@ -758,6 +757,22 @@ async fn it_refuses_a_push_until_the_migration() -> Result<()> {
     shared.refresh(&store.session).await?;
     assert_eq!(shared.revision(), None, "nothing is pushed");
 
+    Ok(())
+}
+
+/// Replication of a branch, or of a stack over it, goes on pulling until the
+/// migration, says once that a push waits for it, and pushes after it.
+#[dialog_common::test]
+async fn it_replicates_once_migrated_and_says_so_once() -> Result<()> {
+    for stacked in [false, true] {
+        replicates_once_migrated(stacked).await?;
+    }
+    Ok(())
+}
+
+async fn replicates_once_migrated(stacked: bool) -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
     // It holds nothing `main` has not pulled, so there is only a push to do.
     let shared = store.branch("third").await?;
     let held = shared.revision();
@@ -766,8 +781,17 @@ async fn it_refuses_a_push_until_the_migration() -> Result<()> {
     let ticks = stream::unfold(ticks, |mut ticks| async move {
         ticks.recv().await.map(|tick| (tick, ticks))
     });
-    let every = main.replicate(Download::MinimalRanges).every(ticks);
-    let mut done = Box::pin(every.perform(&store.session));
+    let stack = main.stack().perform(&store.session).await?;
+    let mut done = match stacked {
+        false => {
+            let every = main.replicate(Download::MinimalRanges).every(ticks);
+            every.perform(&store.session).boxed_local()
+        }
+        true => {
+            let every = stack.replicate(Download::MinimalRanges).every(ticks);
+            every.perform(&store.session).boxed_local()
+        }
+    };
     for _ in 0..3 {
         tick.send(())?;
     }
@@ -1152,4 +1176,55 @@ async fn it_migrates_what_was_added_by_the_release_before_to_a_migrated_store() 
     store.holds(&joined, &cells, "synced").await?;
     assert!(!joined.needs_migration(&store.session).await?);
     Ok(())
+}
+
+/// A rule fires in the migration for a name 0.5.0 had pulled and run no rule
+/// over. It undoes nothing that was done after that name: neither an edit that
+/// came from a device which migrated first, nor what the application writes in
+/// the migration itself.
+#[dialog_common::test]
+async fn it_undoes_nothing_done_after_what_it_fires_for() -> Result<()> {
+    let edited: [(&str, &str, &[&str]); 2] = [
+        ("app.out/label", "user:bob", &["Changed"]),
+        ("app.out/later", "user:bob", &["Bob"]),
+    ];
+    for replaces in [false, true] {
+        let when = format!("replaces: {replaces}");
+        let store = Store::open(DEVICES).await?;
+        let (main, other) = (store.branch("main").await?, store.branch("other").await?);
+        store.pull(&other, &main).await?;
+        store.replace(&other, library()?).await?;
+        store
+            .writes(&other, "app.out/label", "user:bob", "Changed")
+            .await?;
+        store.pull(&main, &other).await?;
+        match replaces {
+            true => store.replace(&main, library()?).await?,
+            false => store.migrate(&main).await?,
+        };
+        store.holds(&main, &edited, &when).await?;
+        store.pull(&other, &main).await?;
+        store.holds(&other, &edited, &when).await?;
+    }
+
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    let begun = main.migration().perform(&store.session).await?;
+    let Migration { batch, rules, .. } = begun.expect("the branch has a head");
+    let mut wrote = Changes::new();
+    let (the, of) = ("app.out/label".parse()?, "user:bob".parse()?);
+    wrote.associate(the, of, text("Changed"), Cardinality::One);
+    let written = batch.transaction().assert(wrote).commit();
+    let batch = written.perform(&store.session).await?;
+    let mut transaction = batch.transaction();
+    for rule in rules {
+        transaction = transaction.retract(rule);
+    }
+    for rule in library()? {
+        transaction = transaction.assert(rule);
+    }
+    let batch = transaction.commit().perform(&store.session).await?;
+    batch.migrate().perform(&store.session).await?;
+    main.refresh(&store.session).await?;
+    store.holds(&main, &edited, "written in it").await
 }
