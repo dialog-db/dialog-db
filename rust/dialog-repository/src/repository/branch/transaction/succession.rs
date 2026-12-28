@@ -228,7 +228,10 @@ impl ReadSettlement {
             // The cell holds the value as the newest it stores, which a
             // rule concluding the collection's entries may stand over.
             if settled.is_empty() && derives.collection {
-                let above = collected_candidates(&view(), the, of).await?;
+                // Boxed: few writes come here, and the future of every write
+                // would have the room for it.
+                let above =
+                    Box::pin(async { collected_candidates(&view(), the, of).await }).await?;
                 settled = cell.stage_beneath(change, derived, above, self.edition)?;
             }
             for written in settled {
@@ -503,7 +506,9 @@ async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<Deriv
         Some(on) => view.rules_derive(on).await,
         None => Ok(false),
     };
-    let (relation, collection) = try_join(ask(&probes.relation), ask(&probes.collection))
+    // Boxed: asked once for a relation, and the future of every write would
+    // have the room for both.
+    let (relation, collection) = Box::pin(try_join(ask(&probes.relation), ask(&probes.collection)))
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))?;
     Ok(Deriving {
@@ -536,7 +541,7 @@ async fn collected_candidates(
         The::key_operand(ConceptDescriptor::VALUE),
         Term::<Any>::constant(key),
     );
-    match read_candidates(view, collection, terms).await {
+    match read_candidates(view, relation_predicate(collection), terms).await {
         Ok(candidates) => Ok(candidates),
         Err(error @ EvaluationError::Store(_)) => Err(CommitError::Succession(error.to_string())),
         Err(_) => Ok(Vec::new()),
@@ -553,8 +558,7 @@ async fn derived_candidates(
     of: &Entity,
 ) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let the = The::Relation(Relation::from(the.clone()));
-    let predicate = relation_predicate(the.clone());
+    let predicate = relation_predicate(The::Relation(Relation::from(the.clone())));
     let rules = Provider::<SelectRules>::execute(view, predicate.clone())
         .await
         .map_err(|error| failed(&error))?;
@@ -567,18 +571,17 @@ async fn derived_candidates(
         ConceptDescriptor::VALUE.to_string(),
         Term::<Any>::var(ConceptDescriptor::VALUE),
     );
-    read_candidates(view, the, terms)
+    read_candidates(view, predicate, terms)
         .await
         .map_err(|error| failed(&error))
 }
 
-/// The candidates a read of `the` with `terms` sees through `view`.
+/// The candidates a read of `predicate` with `terms` sees through `view`.
 async fn read_candidates(
     view: &QueryEnv<'_>,
-    the: The,
+    predicate: ConceptDescriptor,
     terms: Parameters,
 ) -> Result<Vec<Candidate>, EvaluationError> {
-    let predicate = relation_predicate(the);
     let rows: Vec<Match> = Box::pin(
         ConceptQuery { terms, predicate }
             .evaluate(Match::new().seed(), view)
