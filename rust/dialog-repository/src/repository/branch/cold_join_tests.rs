@@ -10,11 +10,12 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context as _, Result};
+use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Value};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_peer::helpers::{test_session_with_peer, unique_name};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::DeductiveRule;
 use dialog_query::attribute::Relation;
@@ -138,18 +139,21 @@ fn reads() -> Result<Vec<(&'static str, [usize; 2], PremiseQuery)>> {
 /// by another with nothing. A join of relations in order fetches them together,
 /// so it takes the trips of one of them alone, and on demand those to find
 /// where the others begin. It took one more where it asked whether a rule
-/// derives a relation before it fetched any. All read one tree, as the height
-/// of a tree is not the same in every run.
+/// derives a relation before it fetched any. All read one tree, written by
+/// fixed keys: where a tree is cut follows them, and with it the trips.
 async fn assert_asks_beside_what_it_fetches<S, Make, Made>(peers: Make) -> Result<()>
 where
     S: PeerSpace,
     Make: Fn() -> Made,
     Made: Future<Output = Result<(Peer<S, Session>, Peer<S>)>>,
 {
-    let (operator, profile) = peers().await?;
+    let seed = Seed::new(1432);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
     let repository = profile
-        .space(unique_name("cold-join"))
+        .space(seed.name("cold-join"))
         .create()
+        .with_credential(seed.signer("space").await?)
         .perform(&operator)
         .await?;
     let location = Location::new(Directory::Temp, unique_name("cold-join"));

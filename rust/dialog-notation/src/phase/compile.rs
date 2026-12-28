@@ -20,19 +20,21 @@
 
 use std::collections::BTreeMap;
 
-use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
+use dialog_corpus::{Entity, Value};
 use dialog_query::rule::canonical::Label;
+use dialog_query::rule::{DeductiveRule, InductiveRule};
 
 use crate::Error;
 use crate::compile::Written;
 use crate::compile::{ENGINE_FORMULAS, Step};
 use crate::primitive::{self, Keyed};
 use crate::syntax::{self, Parameters, Syntax};
+use crate::view::shape::{self, ShapeError};
 
 use super::core::Kind;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
-use super::{keyword, member, option, typed};
+use super::{claim, keyword, member, option, typed};
 
 /// What a primitive form compiles to.
 #[derive(Debug, Clone)]
@@ -96,11 +98,36 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
     dialog_owned(definition)?;
     let label = label(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    for step in &steps {
+        match step {
+            Step::Deduce(rule) => {
+                let read = DeductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
+            Step::Induce(rule) => {
+                let read = InductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
+            _ => {}
+        }
+    }
     Ok(Compiled {
         steps,
         name,
         description,
     })
+}
+
+/// Refuse the rule `entity` where `read`, what the body a branch would store
+/// of it reads back as, is another rule or none ([`Error::Unkept`]): a commit
+/// refuses it, and a branch that holds it sets it aside.
+fn kept(entity: &Entity, read: Result<Entity, String>) -> Result<(), Error> {
+    let found = match read {
+        Ok(read) if read == *entity => return Ok(()),
+        Ok(read) => read.to_string(),
+        Err(reason) => format!("no rule ({reason})"),
+    };
+    Err(Error::Unkept(entity.to_string(), found))
 }
 
 /// Refuse a write, asserted or retracted by an `induce` or at the top
@@ -149,8 +176,9 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
 /// its premises do not determine from the subject and its layer is
-/// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
-/// for a view, which is such a rule. Its candidates would be several
+/// [`ShapeError::Undetermined`], as it is for a view, which is such a rule;
+/// an entry of a keyed collection has its key beside them, and is
+/// [`ShapeError::UndeterminedEntry`]. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
 /// an aggregate in the head says which. An `induce`'s head is not asked
 /// this: it writes, once a match, and two writes of one cell in one
@@ -172,9 +200,20 @@ fn singular(definition: &Definition) -> Result<(), Error> {
         if fact.selector != Selector::One {
             continue;
         }
-        let hole = crate::view::shape::undetermined(&fact.of, &fact.layer, &fact.is, &premises);
-        if let Some(hole) = hole {
-            return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
+        // An entry of a keyed collection is one value a key.
+        let mut given = vec![&fact.of, &fact.layer];
+        let entry = match &fact.the {
+            The::Entry { key, .. } => {
+                given.push(key);
+                true
+            }
+            _ => false,
+        };
+        let hole = shape::undetermined(&given, &fact.is, &premises);
+        match hole {
+            Some(hole) if entry => return Err(ShapeError::UndeterminedEntry(hole).into()),
+            Some(hole) => return Err(ShapeError::Undetermined(hole).into()),
+            None => {}
         }
     }
     Ok(())
@@ -980,6 +1019,16 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"
             ))),
         },
+        Premise::Resolver {
+            input,
+            name,
+            output,
+        } => source_read(&tree, input, name, output),
+        Premise::Formula {
+            input,
+            name,
+            output,
+        } if crate::compile::cells(name).is_some() => source_read(&tree, input, name, output),
         Premise::Formula {
             input,
             name,
@@ -1042,17 +1091,148 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 _ => Err(Error::Unsupported(format!("{tree}: no such formula"))),
             }
         }
-        Premise::Resolver { name, .. } => Err(Error::Unsupported(format!(
-            "{tree}: the resolver `{name}` is read in a query, and a rule of the notation \
-             reads none yet"
-        ))),
     }
+}
+
+/// `value` as a cell of the type `kind`, the word of a cell's type
+/// ([`crate::compile::cells`]), holds it: a number written in any form that is
+/// a natural is that natural. `None` where no cell of the type holds it.
+fn held_as(value: &Value, kind: &str) -> Option<Value> {
+    match (kind, value) {
+        ("text", Value::String(_))
+        | ("entity", Value::Entity(_))
+        | ("bytes", Value::Bytes(_))
+        | ("boolean", Value::Boolean(_)) => Some(value.clone()),
+        ("natural", _) => claim::as_number(kind, value),
+        _ => None,
+    }
+}
+
+/// The engine's read of one of its sources of rows, a node of a search
+/// tree or the parts of a key ([`crate::compile::cells`]): `(?node
+/// tree-node {:kind ?kind})`, or `({:of ?node} tree-node {:kind ?kind})`.
+/// What it reads is one value, and what it gives a record of its cells,
+/// any of them. A node is read only where it is named, so a `_` there is
+/// refused, as a variable no premise binds is where the premises are
+/// planned.
+fn source_read(
+    tree: &Syntax,
+    input: &Syntax,
+    name: &str,
+    output: &Syntax,
+) -> Result<Syntax, Error> {
+    let of = match input {
+        Syntax::Map(entries) => match entries.as_slice() {
+            [(key, of)] if member(key) == Some("of") => of,
+            _ => {
+                return Err(Error::Refused(format!(
+                    "{tree}: `{name}` reads one value, `:of`, `({{:of ?of}} {name} {output})`"
+                )));
+            }
+        },
+        of => of,
+    };
+    if *of == Syntax::Blank {
+        return Err(Error::BlankInput(tree.to_string(), "what it reads".into()));
+    }
+    let known = crate::compile::cells(name).ok_or_else(|| {
+        Error::Unsupported(format!("{tree}: `{name}` is no source of rows known here"))
+    })?;
+    // The engine holds a cell to the value given it and says nothing of one it
+    // never is.
+    let held = |cell: &str, kind: &str, part: &Syntax| match part {
+        Syntax::Constant(value) => held_as(value, kind).map(Syntax::Constant).ok_or_else(|| {
+            Error::Refused(format!(
+                "{tree}: `:{cell}` is a value of the type `{kind}`, and {part} is none"
+            ))
+        }),
+        _ => Ok(part.clone()),
+    };
+    let gives = || {
+        let given = known.keys().filter(|cell| *cell != "of");
+        given
+            .map(|cell| format!("`:{cell}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let Syntax::Map(entries) = output else {
+        return Err(Error::Refused(format!(
+            "{tree}: `{name}` gives a record of its cells, `(?of {name} {{:cell ?value}})`: {}",
+            gives()
+        )));
+    };
+    let mut terms = BTreeMap::new();
+    for (key, part) in entries {
+        let cell = member(key).filter(|cell| *cell != "of");
+        let Some((cell, kind)) = cell.and_then(|cell| known.get_key_value(cell)) else {
+            let said = member(key).map_or_else(|| key.to_string(), |cell| format!(":{cell}"));
+            return Err(Error::Refused(format!(
+                "{tree}: `{said}` is no cell `{name}` gives: it gives {}",
+                gives()
+            )));
+        };
+        if !matches!(
+            part,
+            Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_)
+        ) {
+            return Err(Error::Unsupported(format!(
+                "{tree}: :{cell} {part}: a cell is a variable, `_` or a value"
+            )));
+        }
+        if terms
+            .insert(cell.clone(), held(cell, kind, part)?)
+            .is_some()
+        {
+            return Err(Error::Refused(format!(
+                "{tree} gives `:{cell}` twice: name it once, and tie another variable to it \
+                 by `=`"
+            )));
+        }
+    }
+    let label = syntax::entity(&format!("{name}:")).map(Syntax::Constant)?;
+    let kind = known.get("of").copied().unwrap_or("entity");
+    let items = vec![held("of", kind, of)?];
+    Ok(Syntax::Application(
+        Box::new(label),
+        Parameters { items, terms },
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parse::parse;
+    use dialog_query::rule::DeductiveRuleDescriptor;
+
+    /// The check refuses a rule whose stored body is another rule's, or no
+    /// rule's, and takes one whose body is its own.
+    #[dialog_common::test]
+    fn it_refuses_a_rule_whose_body_is_not_its_own() -> Result<(), String> {
+        let rule = |read: &str| -> Result<DeductiveRule, String> {
+            let field = |the: &str| serde_json::json!({ "with": { "is": { "the": the } } });
+            let variable = |name: &str| serde_json::json!({ "?": { "name": name } });
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": field("xyz.s/e"),
+                "when": [{
+                    "assert": field(read),
+                    "where": { "this": variable("this"), "is": variable("is") }
+                }]
+            }))
+            .map_err(|error| error.to_string())?;
+            descriptor.compile().map_err(|error| error.to_string())
+        };
+        let (one, other) = (rule("xyz.s/a")?, rule("xyz.s/b")?);
+        let read = |body: &[u8]| DeductiveRule::decode(body).map(|rule| rule.this());
+        assert!(kept(&one.this(), read(&one.encode())).is_ok());
+        let refused = kept(&one.this(), read(&other.encode()));
+        assert!(
+            matches!(&refused, Err(Error::Unkept(_, read)) if *read == other.this().to_string()),
+            "{refused:?}"
+        );
+        let refused = kept(&one.this(), read(b"no body"));
+        assert!(matches!(refused, Err(Error::Unkept(..))), "{refused:?}");
+        Ok(())
+    }
 
     /// The notation and the engine derive one entity from one record: a
     /// send's invocation worked out here and the engine's `entity-from`

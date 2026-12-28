@@ -39,7 +39,7 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 /// block, and one with none.
 const NOTEBOOKS: &str = r#"
     (claim :nb/title :the xyz.nb/title :as text)
-    (claim :nb/blocks* :the xyz.nb :as {position entity})
+    (claim :nb/blocks :the xyz.nb :as {position entity})
     (assert (nb:1 :nb/title "Field notes"))
     (assert (nb:1 :nb/blocks* {"N1" block:a}))
     (assert (nb:1 :nb/blocks* {"N2" block:b}))
@@ -51,7 +51,7 @@ const NOTEBOOKS: &str = r#"
 
 /// The same outline as a concept answering each entry, gathered.
 const ANSWERED: &str = r#"
-    (claim :nb/entry* :the xyz.nb/entry :as {:block entity :key text})
+    (claim :nb/entry :the xyz.nb/entry :as {:block entity :key text})
     (assert (?n :nb/entry* {:key ?k :block ?b})
       (?n :nb/blocks* {?k ?b}))
     (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
@@ -227,8 +227,8 @@ async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let defined = r#"
         (claim :c/x :the app.c/x :as text)
-        (claim :c/y* :the app.c/y :as text)
-        (claim :c/req* :the app.c/req :as {:x text :y text})
+        (claim :c/y :the app.c/y :as text)
+        (claim :c/req :the app.c/req :as {:x text :y text})
         (claim :c/r :the app.c/r :as {:x text :all natural})
         (assert (?t :c/req* {:x ?x :y ?y}) (?t :c/x ?x) (?t :c/y* ?y))
         (assert (?t :c/r {:x ?x :all (count ?y)}) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))

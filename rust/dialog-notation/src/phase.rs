@@ -259,12 +259,14 @@ pub(crate) fn relation_name(name: &str) -> bool {
 
 /// Whether `name` names a formula the notation compiles, called in the
 /// older spelling as `(:boolean-not {:of ?d :is ?f})`: one of Dialog-DB's
-/// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
+/// ([`crate::compile::ENGINE_FORMULAS`]), a source of rows by its cells
+/// ([`crate::compile::cells`]), or one whose code is the
 /// notation's (`syntax-read`, `syntax-expand`, `syntax-analyze`).
 pub(crate) fn formula_name(name: &str) -> bool {
     crate::compile::ENGINE_FORMULAS
         .iter()
         .any(|(known, _)| *known == name)
+        || crate::compile::cells(name).is_some()
         || crate::supplied::NAMES.contains(&name)
 }
 
@@ -356,6 +358,27 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
         }
         Syntax::Tuple(_) if name == "=" => Some((&**input, name, output)),
         _ => None,
+    }
+}
+
+/// `head`, a fact, with the value a fold of it picks one of in place of the
+/// fold, `(max {:at ?at :item ?i} :by ?at)`: what the fact holds, whichever
+/// of them the fold picks.
+pub(crate) fn concluded(head: &Syntax) -> Syntax {
+    if let Some(of) = crate::primitive::picked(head) {
+        return of.clone();
+    }
+    match head {
+        Syntax::Application(operator, operand) if head.applies().is_none() => {
+            let mut operand = operand.clone();
+            operand
+                .items
+                .iter_mut()
+                .chain(operand.terms.values_mut())
+                .for_each(|part| *part = concluded(part));
+            Syntax::Application(operator.clone(), operand)
+        }
+        _ => head.clone(),
     }
 }
 

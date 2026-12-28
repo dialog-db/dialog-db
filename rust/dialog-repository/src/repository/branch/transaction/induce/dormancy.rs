@@ -76,18 +76,20 @@ impl<'d> Dormancy<'d> {
         }
     }
 
-    /// Whether `rule` is dormant: an effect whose trigger is revoked over
-    /// `view`, the primary the commit builds on, and what the commit
-    /// writes. A rule with no trigger never is, and costs nothing here.
+    /// Whether `rule` is dormant: an effect with a trigger that is revoked
+    /// over `view`, the primary the commit builds on, and what the commit
+    /// writes. One that needs two commands is, where either is revoked
+    /// ([`InductiveRule::triggers`]). A rule with no trigger never is, and
+    /// costs nothing here.
     pub(super) async fn sleeps<Env: RuleEnv>(
         &mut self,
         rule: &InductiveRule,
         view: &View<'_>,
         env: &Env,
     ) -> Result<bool, CommitError> {
-        let Some(trigger) = &rule.label().trigger else {
+        if rule.label().trigger.is_none() {
             return Ok(false);
-        };
+        }
         let held = match &self.held {
             Some(held) => held.clone(),
             None => {
@@ -100,20 +102,36 @@ impl<'d> Dormancy<'d> {
         if self.quiet {
             return Ok(false);
         }
+        for trigger in rule.triggers() {
+            if self.revokes(trigger, &held, view, env).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `trigger` is revoked, read once an induction.
+    async fn revokes<Env: RuleEnv>(
+        &mut self,
+        trigger: &str,
+        held: &BTreeSet<String>,
+        view: &View<'_>,
+        env: &Env,
+    ) -> Result<bool, CommitError> {
         // An identifier `trigger_identifier` reads is spelled as the
         // trigger is, so a trigger neither held nor revoked by this commit
         // as written is not revoked, and costs no reading.
-        if !held.contains(trigger.as_str()) && !self.pending.revoked().any(|at| at == trigger) {
+        if !held.contains(trigger) && !self.pending.revoked().any(|at| at == trigger) {
             return Ok(false);
         }
         if let Some(verdict) = self.verdicts.get(trigger) {
             return Ok(*verdict);
         }
         let verdict = match trigger_identifier(trigger) {
-            Some(identifier) => revoked(view, self.pending, &held, &identifier, env).await?,
+            Some(identifier) => revoked(view, self.pending, held, &identifier, env).await?,
             None => false,
         };
-        self.verdicts.insert(trigger.clone(), verdict);
+        self.verdicts.insert(trigger.to_string(), verdict);
         Ok(verdict)
     }
 }

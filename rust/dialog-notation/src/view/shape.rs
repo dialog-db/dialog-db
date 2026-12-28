@@ -172,6 +172,23 @@ pub enum ShapeError {
          across every layer"
     )]
     Undetermined(String),
+    /// An entry of a keyed collection holding one value a key whose value,
+    /// the variable, the premises do not determine from its subject and its
+    /// key together. An entry takes no `(max ?x)`, `(count ?x)` or
+    /// `(distinct ?x)`, in the head or where it is read, so the message
+    /// names them only where a plain relation does.
+    #[error(
+        "the collection holds one value a key, and ?{0} can take several for one entry of one \
+         subject: read ?{0} of a relation named with no `*`, for its last value, or of a \
+         collection named with no `*`, at the key the head writes; elect the greatest or the \
+         least, `(max ?{0})` or `(min ?{0})`, where ?{0} is read of a relation, no collection, \
+         named with a `*`; or gather them in a rule of their own, how many there are, \
+         `(count ?{0})`, or their set, `(distinct ?{0})`, which concludes a relation, and read \
+         that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
+         one value a layer: bind the layer by another premise to read that layer's, or read it \
+         `:in _` for one value elected across every layer"
+    )]
+    UndeterminedEntry(String),
     /// A spread in a view's markup whose row is no element, the spread
     /// as written: text a row reads, `[:p ... (distinct ?title)]`, or a constant.
     /// A page places each row at an element, so a row that is none would
@@ -258,6 +275,36 @@ pub enum ShapeError {
     Called {
         /// The read.
         premise: String,
+    },
+    /// A premise that binds a variable to the whole record of a rule kept
+    /// as a shape, `(?t :todo/card ?card)`, where markup places the
+    /// variable: a page draws a record's markup, and no record.
+    #[error(
+        "{premise} binds ?{variable} to the whole record of a rule, and markup places \
+         ?{variable}: a page draws no record, so read the member to place, `{member}`, in its \
+         place"
+    )]
+    WholeInMarkup {
+        /// The read.
+        premise: String,
+        /// The variable the markup places.
+        variable: String,
+        /// The record that reads the member to place, `{:html ?card}`.
+        member: String,
+    },
+    /// A premise that binds a variable to a record or the markup of a rule
+    /// kept as a shape, `(?t :todo/card ?card)`, where a handler sends the
+    /// variable, `:onclick (:todo/pick! {:card ?card})`: a handler cannot
+    /// send what a view puts together.
+    #[error("{premise} binds ?{variable} to {}", sent(variable, member))]
+    WholeSent {
+        /// The read.
+        premise: String,
+        /// The variable the handler sends.
+        variable: String,
+        /// The record that reads a member to send, `{:title ?card}`, where
+        /// the variable is bound to a record that holds a value.
+        member: Option<String>,
     },
     /// A premise that reads the value of a rule kept as a shape without
     /// placing it in the value, to filter by.
@@ -346,6 +393,21 @@ pub enum ShapeError {
     },
 }
 
+/// What a handler that sends `variable` is told where it is no single
+/// value: the `member` to read in its place, or that there is none.
+fn sent(variable: &str, member: &Option<String>) -> String {
+    match member {
+        Some(member) => format!(
+            "the whole record of a rule, and a handler sends ?{variable}: a handler cannot send \
+             what a view puts together, so read the member to send, `{member}`, in its place"
+        ),
+        None => format!(
+            "what its rule puts together, markup or a list, and a handler sends ?{variable}: a \
+             handler cannot send what a view puts together, so send what that rule reads"
+        ),
+    }
+}
+
 impl ShapeError {
     /// The same refusal with every form it quotes passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
@@ -371,6 +433,24 @@ impl ShapeError {
             ShapeError::Called { premise } => ShapeError::Called {
                 premise: say(&premise),
             },
+            ShapeError::WholeInMarkup {
+                premise,
+                variable,
+                member,
+            } => ShapeError::WholeInMarkup {
+                premise: say(&premise),
+                variable,
+                member,
+            },
+            ShapeError::WholeSent {
+                premise,
+                variable,
+                member,
+            } => ShapeError::WholeSent {
+                premise: say(&premise),
+                variable,
+                member,
+            },
             ShapeError::Filtered { premise, relation } => ShapeError::Filtered {
                 premise: say(&premise),
                 relation,
@@ -387,6 +467,7 @@ impl ShapeError {
             | ShapeError::Unlowered(_)
             | ShapeError::Template(_)
             | ShapeError::Undetermined(_)
+            | ShapeError::UndeterminedEntry(_)
             | ShapeError::Unrooted(_)
             | ShapeError::Stored { .. }
             | ShapeError::Redefined { .. }
@@ -1760,6 +1841,45 @@ fn everywhere(layer: &Syntax) -> bool {
     *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
+/// `premise` as an author writes it, `(?t :todo/card ?card)`, and not as
+/// the engine reads it: its relation by its attribute, `:app.todo/card`,
+/// which the checker says by the name the document calls it. One that
+/// reads no relation is said as it is, and one under `unless` by the read
+/// it negates.
+fn spoken(premise: &Syntax) -> String {
+    if let (Some("unless"), Some(negated)) = (premise.applies(), premise.operand()) {
+        let negated: Vec<String> = negated.items.iter().map(spoken).collect();
+        return format!("(unless {})", negated.join(" "));
+    }
+    let Some((relation, subject, term, layer)) = read_of(premise) else {
+        return premise.to_string();
+    };
+    let whole = premise
+        .operand()
+        .and_then(|read| read.terms.values().next());
+    let term = match whole.is_some_and(|whole| within(whole, term, crate::primitive::OPTIONAL)) {
+        true => format!("(option {})", closed(term)),
+        false => closed(term).to_string(),
+    };
+    match layer.filter(|layer| layer.as_label() != Some(crate::primitive::MEMORY)) {
+        Some(layer) => format!("({subject} :{relation} {term} :in {layer})"),
+        None => format!("({subject} :{relation} {term})"),
+    }
+}
+
+/// Whether `term` stands in `tree` under the wrapper `word`, `(optional:
+/// …)`, one in the other.
+fn within(tree: &Syntax, term: &Syntax, word: &str) -> bool {
+    match tree {
+        Syntax::Application(wrapper, inner) if tree != term => {
+            matches!(&**wrapper, Syntax::Constant(Value::Entity(label))
+                if label.as_str().strip_suffix(':') == Some(word))
+                || inner.items.iter().any(|item| within(item, term, word))
+        }
+        _ => false,
+    }
+}
+
 impl Shaped {
     /// What to write to join on what this value gathers, `(count ?x)`: a
     /// concept of the values, gathered where a premise reads it. The premise
@@ -1843,7 +1963,7 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
         .find(|premise| relation_in(premise, &own).is_some())
     {
         Some(premise) => Err(ShapeError::Recursive {
-            premise: premise.to_string(),
+            premise: spoken(premise),
             relation: relation.to_string(),
         }),
         None => Ok(()),
@@ -2229,7 +2349,7 @@ pub(crate) fn called(
         }
         calls += 1;
         let refused = || ShapeError::Called {
-            premise: premise.to_string(),
+            premise: spoken(premise),
         };
         // The callee's variables renamed apart, each tagged with the call,
         // `?title[call1]`, which no author can write, its subject the
@@ -2267,6 +2387,37 @@ pub(crate) fn called(
         let mut bound = BTreeMap::new();
         if !bind(term, &given, &mut bound) {
             return Err(refused());
+        }
+        for (name, held) in &bound {
+            if let Syntax::Map(members) = held
+                && !crate::select::is_set(held)
+                && marks(&value, name)
+            {
+                let first = || {
+                    members
+                        .first()
+                        .and_then(|(key, _)| crate::phase::member(key))
+                };
+                let member = match is_view(held) {
+                    true => "html",
+                    false => first().unwrap_or("member"),
+                };
+                return Err(ShapeError::WholeInMarkup {
+                    premise: spoken(premise),
+                    variable: name.clone(),
+                    member: format!("{{:{member} ?{name}}}"),
+                });
+            }
+            if matches!(held, Syntax::Map(_) | Syntax::Tuple(_))
+                && !crate::select::is_set(held)
+                && sends(&value, name)
+            {
+                return Err(ShapeError::WholeSent {
+                    premise: spoken(premise),
+                    variable: name.clone(),
+                    member: sendable(held).map(|member| format!("{{:{member} ?{name}}}")),
+                });
+            }
         }
         // A variable another premise reads stands there for what the
         // callee binds it to, which must be one value of its row: a
@@ -2317,12 +2468,34 @@ pub(crate) fn called(
     for premise in &kept {
         if let Some(relation) = reads(premise, shapes) {
             return Err(ShapeError::Filtered {
-                premise: premise.to_string(),
+                premise: spoken(premise),
                 relation: relation.to_string(),
             });
         }
     }
     Ok(Some((value, kept)))
+}
+
+/// The first member of `held`, a record, that is one value, which a
+/// handler can send.
+fn sendable(held: &Syntax) -> Option<&str> {
+    let Syntax::Map(members) = held else {
+        return None;
+    };
+    members.iter().find_map(|(key, held)| {
+        let held = crate::phase::typed(held).map_or(held, |(_, term)| term);
+        matches!(held, Syntax::Variable(_) | Syntax::Constant(_))
+            .then(|| crate::phase::member(key))
+            .flatten()
+    })
+}
+
+/// Whether the markup of `value`, a view's record `{:html [:p ?title]}`,
+/// shows `variable`. What a handler sends is not shown.
+fn marks(value: &Syntax, variable: &str) -> bool {
+    matches!(value, Syntax::Map(entries) if entries.iter().any(|(key, markup)| {
+        crate::phase::member(key) == Some("html") && mentions(markup, variable)
+    }))
 }
 
 /// Whether part `ancestor` stands above part `part`, or is it.
@@ -2489,6 +2662,10 @@ fn one(term: &Syntax, fixed: &BTreeSet<String>) -> bool {
 ///   fixes an input;
 /// - `collection-partition` fixes what it gives, `match:` and `rest:`,
 ///   once the collection it is given is fixed;
+/// - a read of a source of rows ([`crate::compile::cells`]) fixes all it
+///   names once one row of it is told: a node, its block or a spilled value
+///   by what it is read of; a span, an entry or a part by its own entity,
+///   which is of one node or key and one position, or by those two;
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
 /// - nothing else fixes anything.
@@ -2533,6 +2710,25 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
                 .filter_map(|part| operand.terms.get(*part))
                 .flat_map(names)
                 .collect(),
+            false => Vec::new(),
+        };
+    }
+    if let Syntax::Application(operator, operand) = premise
+        && let Some(source) = operator.as_label()
+        && crate::compile::cells(source).is_some()
+    {
+        let told = |cell: &str| {
+            let cell = operand.terms.get(cell);
+            cell.is_some_and(|cell| *cell != Syntax::Blank && all_fixed(cell))
+        };
+        let of = operand.items.iter().all(all_fixed);
+        let one = match crate::compile::row_entity(source) {
+            Some(row) => told(row) || of && told("at"),
+            None => of,
+        };
+        let cells = operand.items.iter().chain(operand.terms.values());
+        return match one {
+            true => cells.flat_map(names).collect(),
             false => Vec::new(),
         };
     }
@@ -2599,22 +2795,22 @@ fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String>
 }
 
 /// The first variable of `value`, the head value of a rule of a relation
-/// holding one value a subject `subject` in each layer, that `premises` do
-/// not determine from the subject and the `layer` the head concludes in: one
-/// definition would give one subject several candidates for it there. A head that elects, `(max ?rank)` or
-/// `(min ?rank)`, picks one whole candidate itself, and has none; an
-/// aggregate gathers what it holds into one value.
+/// holding one value a subject in each layer, that `premises` do not
+/// determine from what is `given` of a fact the head concludes: its subject,
+/// its layer and, of an entry of a keyed collection, its key. One definition
+/// would give one subject, or one entry of it, several candidates there. A
+/// head that elects, `(max ?rank)` or `(min ?rank)`, picks one whole
+/// candidate itself, and has none; an aggregate gathers what it holds into
+/// one value.
 pub(crate) fn undetermined(
-    subject: &Syntax,
-    layer: &Syntax,
+    given: &[&Syntax],
     value: &Syntax,
     premises: &[Syntax],
 ) -> Option<String> {
     if elects(value) {
         return None;
     }
-    let given = [subject, layer];
-    let fixed: BTreeSet<String> = given.into_iter().flat_map(names).collect();
+    let fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).collect();
     let fixed = determined(&fixed, premises);
     let mut shown = Vec::new();
     bare(value, &mut shown);
@@ -2807,7 +3003,7 @@ fn assign(
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
         return Err(ShapeError::Crossed {
-            premise: premises[crossed].to_string(),
+            premise: spoken(&premises[crossed]),
         });
     }
     let given_premises: Vec<Vec<Syntax>> = given

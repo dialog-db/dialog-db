@@ -1,7 +1,9 @@
 mod transient;
 pub use transient::*;
 
-use std::{marker::PhantomData, ops::RangeBounds};
+use std::collections::{BTreeMap, BTreeSet};
+use std::marker::PhantomData;
+use std::ops::{RangeBounds, RangeInclusive};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
@@ -18,9 +20,9 @@ use rkyv::{
 
 use crate::nodes::{Preload, Read};
 use crate::{
-    DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest, NodeBody,
-    NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions, SearchResult,
-    TreeDifference, TreeWalker, Value, into_owned,
+    Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
+    NodeBody, NoveltyEntry, NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions,
+    SearchResult, TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -614,6 +616,88 @@ where
         Ok(Some(buffered))
     }
 
+    /// What was asserted in `range` since `earlier`, a tree this one grew
+    /// from, where all of it still waits in the buffers of the root: the key
+    /// and the value of each, in key order.
+    ///
+    /// Only the two roots are read, that of `earlier` through `then`. The answer is `None` where they do not
+    /// tell: a root is a leaf, or a flush moved a part of the range down, so
+    /// the subtrees that hold it are not the same in both.
+    ///
+    /// For a range that only ever takes new keys, whose writes these are. A
+    /// key `earlier` holds beneath its root and this tree asserts again is
+    /// answered as a new one, and a retraction is not answered.
+    pub async fn asserted_since<Then, Env>(
+        &self,
+        earlier: &Self,
+        range: &RangeInclusive<Key>,
+        then: &Then,
+        env: &Env,
+    ) -> Result<Option<Vec<(Vec<u8>, Value)>>, DialogSearchTreeError>
+    where
+        Then: Provider<Read<PersistentNode<Key, Value>>> + ConditionalSync,
+        Env: Provider<Read<PersistentNode<Key, Value>>> + ConditionalSync,
+    {
+        let (Some(root), Some(before)) = (self.stored_root(), earlier.stored_root()) else {
+            return Ok(None);
+        };
+        if root == before {
+            return Ok(Some(Vec::new()));
+        }
+        let node = self.reading.read::<PersistentNode<Key, Value>>(root);
+        let before = earlier.reading.read::<PersistentNode<Key, Value>>(before);
+        let (node, before) = try_join(node.perform(env), before.perform(then)).await?;
+        let (Some(node), Some(before)) = (node, before) else {
+            return Ok(None);
+        };
+        let (NodeBody::Index(index), NodeBody::Index(before)) = (node.body(), before.body()) else {
+            return Ok(None);
+        };
+        if index.is_empty() || before.is_empty() {
+            return Ok(None);
+        }
+        let (start, end) = (range.start().as_ref(), range.end().as_ref());
+        let (at, last) = (index.route(start)?, index.route(end)?);
+        let (first, until) = (before.route(start)?, before.route(end)?);
+        if last - at != until - first {
+            return Ok(None);
+        }
+        for step in 0..=last - at {
+            let same = index.hash_at(at + step)? == before.hash_at(first + step)?
+                && (step == 0 || index.separator(at + step)? == before.separator(first + step)?);
+            if !same {
+                return Ok(None);
+            }
+        }
+        let within = |entry: &NoveltyEntry<Value>| {
+            let key = entry.key.as_slice();
+            start <= key && key <= end
+        };
+        let held = before.all_novelty::<Key>()?;
+        let held: BTreeSet<_> = held
+            .iter()
+            .filter(|entry| within(entry))
+            .map(|entry| &entry.key)
+            .collect();
+        let mut asserted = BTreeMap::new();
+        for entry in index
+            .all_novelty::<Key>()?
+            .into_iter()
+            .filter(|entry| within(entry))
+        {
+            // The newest op of a key comes last.
+            match entry.op {
+                NoveltyOp::Assert(value) if !held.contains(&entry.key) => {
+                    asserted.insert(entry.key, value);
+                }
+                _ => {
+                    asserted.remove(&entry.key);
+                }
+            }
+        }
+        Ok(Some(asserted.into_iter().collect()))
+    }
+
     /// Returns an async stream over entries with keys within the provided
     /// range.
     ///
@@ -792,18 +876,53 @@ where
         Value: PartialEq + ConditionalSync,
         D: ConditionalSync,
     {
+        self.compare_within(
+            other,
+            scope,
+            self_storage,
+            other_storage,
+            prefetch,
+            Wanted::Difference,
+        )
+    }
+
+    /// The changes [`differentiate_within_with`](Self::differentiate_within_with)
+    /// streams, or, of `wanted` [`Additions`](Wanted::Additions), those that
+    /// add what `other` holds to this tree. One function, so a caller that
+    /// is asked for either has one stream of them.
+    pub fn compare_within<'a, Env>(
+        &'a self,
+        other: &'a Self,
+        scope: &'a [core::ops::RangeInclusive<Key>],
+        self_storage: &'a Env,
+        other_storage: &'a Env,
+        prefetch: Prefetch,
+        wanted: Wanted,
+    ) -> impl Differential<Key, Value> + ConditionalSend + 'a
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Key: ConditionalSync,
+        Value: PartialEq + ConditionalSync,
+        D: ConditionalSync,
+    {
         async_stream::try_stream! {
-            let difference = TreeDifference::compute_within_with(
+            let difference = TreeDifference::compute_wanted(
                 self,
                 other,
-                self_storage,
-                other_storage,
+                (self_storage, other_storage),
                 scope,
                 prefetch,
+                wanted,
             )
             .await?;
             for await change in difference.changes_within(scope) {
-                yield change?;
+                // Looked at where it lies: to take it out first would move
+                // every change of a pull once more.
+                if wanted == Wanted::Difference || !matches!(change, Ok(Change::Remove(_))) {
+                    yield change?;
+                }
             }
         }
     }

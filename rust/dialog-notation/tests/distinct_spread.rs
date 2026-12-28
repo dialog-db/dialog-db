@@ -21,8 +21,8 @@ use session::Notebook;
 
 const CLAIMED: &str = "
     (claim :t/a :the app.t/a :as text)
-    (claim :t/tag* :the app.t/tag :as text)
-    (claim :t/rank* :the app.t/rank :as integer)
+    (claim :t/tag :the app.t/tag :as text)
+    (claim :t/rank :the app.t/rank :as integer)
     (claim :t/log :the app.t.log :as {text entity})
     (claim :t/n :the app.t/n :as integer)
     (claim :t/view :the app.t/view :as {:html any})";

@@ -263,6 +263,7 @@ fn compile_writes_as<T: Compile>(
     spelling: Spelling,
 ) -> Result<T, TypeError> {
     writes.check(T::KIND)?;
+    let writes = canonical::written_once(writes)?;
     if writes.folds() {
         return compile_folding::<T>(writes, premises, spelling);
     }
@@ -334,6 +335,7 @@ fn compile_folding<T: Compile>(
     premises: Vec<Premise>,
     spelling: Spelling,
 ) -> Result<T, TypeError> {
+    let (writes, premises) = writes.varied(premises);
     let first = || {
         writes
             .iter()

@@ -54,8 +54,8 @@ use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
-    Branch, CommitError, Retraction, Retractions, Revision, SESSION, StackTransaction, Transaction,
-    Transient,
+    Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
+    StackTransaction, Transaction, Transient,
 };
 
 use crate::claimed::Owed;
@@ -265,18 +265,24 @@ impl DocumentReport {
                     }
                     Did::Retracted(facts) => {
                         let this = facts.this;
-                        let (stored, absent): (Vec<_>, Vec<_>) =
-                            facts.with.into_iter().partition(|fact| {
-                                let layer = layer(fact);
-                                let cell = (layer.clone(), fact.the.clone(), this.clone());
-                                let at = (cell, fact.is.clone());
-                                let told = found.get(&at);
-                                let made = made.entry(at).or_default();
-                                let said = told.and_then(|told| *told.each.get(*made)?);
-                                *made += 1;
-                                let left = written.retract(&layer, &this, fact, said);
-                                left.or_else(|| told.map(|told| told.held)).unwrap_or(true)
-                            });
+                        let (mut stored, mut absent, mut passed) = (vec![], vec![], vec![]);
+                        for fact in facts.with {
+                            let layer = layer(&fact);
+                            let cell = (layer.clone(), fact.the.clone(), this.clone());
+                            let at = (cell, fact.is.clone());
+                            let told = found.get(&at);
+                            let made = made.entry(at).or_default();
+                            let said = told.and_then(|told| *told.each.get(*made)?);
+                            *made += 1;
+                            let took = said.map(|said| said == RetractionOutcome::Taken);
+                            let left = written.retract(&layer, &this, &fact, took);
+                            let took = left.or_else(|| told.map(|told| told.held));
+                            match (took.unwrap_or(true), said) {
+                                (true, _) => stored.push(fact),
+                                (false, Some(RetractionOutcome::NotLast)) => passed.push(fact),
+                                (false, _) => absent.push(fact),
+                            }
+                        }
                         let facts = |with| ConceptStatement {
                             this: this.clone(),
                             with,
@@ -286,6 +292,9 @@ impl DocumentReport {
                         }
                         if !absent.is_empty() {
                             did.push(Did::NotStored(facts(absent)));
+                        }
+                        if !passed.is_empty() {
+                            did.push(Did::NotLast(facts(passed)));
                         }
                     }
                     other => did.push(other),
@@ -407,13 +416,18 @@ pub enum Did {
     Retracted(ConceptStatement),
     /// Facts retracted that were not stored in the layer the retraction
     /// names, nor, where that is a session layer, read in the primary or a
-    /// durable layer, each with it, and of a relation of one value the facts
-    /// that were not its last: nothing was taken for them, which is no
+    /// durable layer, each with it: nothing was taken for them, which is no
     /// error. A fact a rule derives is one, and still reads: retract what it
     /// is derived from, or the rule. A session layer keeps the retraction of
     /// one no rule derives, and today goes on hiding the fact when it is
     /// written beneath later.
     NotStored(ConceptStatement),
+    /// Facts a plain retraction names that are stored where it retracts
+    /// them, and are not the last of their relation: another value is, the
+    /// one a plain read returns. Nothing was taken for them, which is no
+    /// error. A retraction with `*` on the relation, `(retract (?p :post/tag*
+    /// "draft"))`, takes a value whether it is the last or not.
+    NotLast(ConceptStatement),
     /// A command issued.
     Issued(ConceptStatement),
     /// What was installed, and the entity it is stored under. Always
@@ -422,8 +436,8 @@ pub enum Did {
     /// on it does not change.
     Installed(Installation, Option<Entity>),
     /// A write's premises read. Each match follows as the
-    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted) or
-    /// [`NotStored`](Did::NotStored) it made, so nothing follows when nothing matched.
+    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted),
+    /// [`NotStored`](Did::NotStored) or [`NotLast`](Did::NotLast) it made, so nothing follows when nothing matched.
     Read,
     /// What the write's read left out: the write was applied with the
     /// rows the read gave, which may be fewer than the store holds.
@@ -804,10 +818,16 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
 const RULE_FACTS: &str = "dialog.rule/";
 
 /// Whether a fact of `the` about a rule or a claim goes when it is
-/// retracted: what a rule is stored as, and what its form said of it under
-/// `dialog.meta/`, which no document can retract on its own.
+/// retracted: what a rule is stored as, what the engine reported of it, and
+/// what its form said of it under `dialog.meta/`, which no document can retract on its own.
+///
+/// A fact under a `dialog.rule/` name this release does not write is a
+/// peer's, of a later release say. It stays: a commit writes no such name,
+/// so taking it would refuse the retraction of the rule, and what it means
+/// is not known here.
 fn goes_with_rule(the: &str) -> bool {
-    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+    (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
+        || the.starts_with(dialog_corpus::tree::META)
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
@@ -842,9 +862,9 @@ struct Taken {
 /// under it, as stored, and what was said of it.
 ///
 /// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`; what each fires on is told by its body, decoded, never
-/// by the index, which a peer may have written beside a rule whose body
-/// says otherwise. What it is called is told by the `dialog.meta/name`
+/// under `trigger`, which holds one that needs two commands under each;
+/// what each fires on is told by its body, decoded, never by the index,
+/// which a peer may have written beside a rule whose body says otherwise. What it is called is told by the `dialog.meta/name`
 /// facts beside it, whoever wrote them, any one of several; and by the
 /// `dialog.rule/name` an effect was stored with while its name was part of
 /// its body, until an upgrade moves it. A body that does not decode here is a rule
@@ -899,15 +919,13 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             })
             .collect();
         let own = bodies.iter().find(|body| body.stored_as(&rule));
-        let label = own.or(bodies.first()).map(|body| body.label().clone());
-        let Some(label) = label else {
+        let Some(body) = own.or(bodies.first()) else {
             taken.strayed.push((rule, Stray::Undecodable));
             continue;
         };
-        if label.trigger.as_deref() != Some(trigger) {
-            taken
-                .strayed
-                .push((rule, Stray::Trigger(label.trigger.clone())));
+        if !body.triggers().any(|fires| fires == trigger) {
+            let fires = body.label().trigger.clone();
+            taken.strayed.push((rule, Stray::Trigger(fires)));
             continue;
         }
         // What a peer wrote as a name that is none keeps no effect: no

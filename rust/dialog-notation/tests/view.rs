@@ -649,7 +649,7 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
 /// Tasks with a title, and tags of many values, and the claims a view reads them by.
 const TASKS: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)"#;
+    (claim :task/tag :the xyz.task/tag :as text)"#;
 
 /// The row takes all its tags, a chip each, in a repeat: none is no
 /// chip, and the row stays.
@@ -813,7 +813,7 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
 const BOARD: &str = r#"
     (claim :task/list :the xyz.task/list :as entity)
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)
+    (claim :task/tag :the xyz.task/tag :as text)
     (claim :shelf/name :the xyz.shelf/name :as text)"#;
 
 const BOARD_VIEWS: &str = r#"
@@ -1383,11 +1383,9 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
             },
         ),
         (
-            "(view/html (?l :list/x ?x) (?l :list/name ?name) (?x = [:h2 {:hidden false} ?name]))",
-            |error| {
-                matches!(error, Error::Refused(why)
-                    if why.contains("an attribute that is not there is left out"))
-            },
+            "(view/html (?l :list/x ?x) (?l :list/name ?name)
+               (?x = [:h2 {:title [\"is \" false]} ?name]))",
+            |error| matches!(error, Error::Refused(why) if why.contains("false")),
         ),
     ];
     for (text, refused) in cases {
@@ -1532,7 +1530,7 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
 /// To-dos with a title and authors of many values, and the claims a view reads them by.
 const AUTHORS: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)"#;
+    (claim :todo/author :the xyz.todo/author :as text)"#;
 
 /// Each view holding the author in its own markup, in a repeat.
 const AUTHORED: &str = r#"
@@ -1717,9 +1715,9 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
 /// values and the title's of one.
 const PEOPLE: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/by* :the xyz.todo/by :as entity)
+    (claim :todo/by :the xyz.todo/by :as entity)
     (claim :person/name :the xyz.person/name :as text)
-    (claim :todo/label* :the xyz.todo/label :as text)"#;
+    (claim :todo/label :the xyz.todo/label :as text)"#;
 
 const PEOPLE_VIEWS: &str = r#"
     ; The author is another entity, and the span shows its name.
@@ -1964,10 +1962,10 @@ const CHANNELS: &str = r#"
     (claim :page/room :the xyz.page.room :as {text entity})
     (claim :room/name :the xyz.room/name :as text)
     (claim :room/log :the xyz.room.log :as {text entity})
-    (claim :room/message* :the xyz.room/message :as entity)
+    (claim :room/message :the xyz.room/message :as entity)
     (claim :message/text :the xyz.message/text :as text)
     (claim :message/by :the xyz.message/by :as entity)
-    (claim :message/tag* :the xyz.message/tag :as text)
+    (claim :message/tag :the xyz.message/tag :as text)
     (claim :page/view :the xyz.page/view :as {:html any})"#;
 
 /// A branch with two rooms on a page, the second empty, and the first
@@ -5859,9 +5857,9 @@ async fn it_draws_the_rows_the_facts_give_of_many_views() -> Result<()> {
 async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
     let document = r#"
         (claim :s/title :the xyz.s/title :as text)
-        (claim :s/has* :the xyz.s/has :as entity)
-        (claim :s/to* :the xyz.s/to :as entity)
-        (claim :s/block* :the xyz.s/block :as entity)
+        (claim :s/has :the xyz.s/has :as entity)
+        (claim :s/to :the xyz.s/to :as entity)
+        (claim :s/block :the xyz.s/block :as entity)
         (claim :s/log :the xyz.s.log :as {text entity})
         (claim :s/view :the xyz.s/view :as {:html any})"#;
     let cases = [

@@ -117,13 +117,13 @@ impl<E: Writer> Replica<E> {
     }
 }
 
-const CLAIMS: &str = "(claim :n/u* :the app.n/u :as natural)
-(claim :n/w* :the app.n/w :as natural)
+const CLAIMS: &str = "(claim :n/u :the app.n/u :as natural)
+(claim :n/w :the app.n/w :as natural)
 (claim :n/one :the app.n/one :as natural)
 (claim :n/key :the app.n.key :as {text natural})
-(claim :h/i* :the demo.h/i :as natural)
-(claim :h/j* :the demo.h/j :as natural)
-(claim :h/k* :the demo.h/k :as natural)
+(claim :h/i :the demo.h/i :as natural)
+(claim :h/j :the demo.h/j :as natural)
+(claim :h/k :the demo.h/k :as natural)
 (claim :h/one :the demo.h/one :as natural)
 (claim :h/key :the demo.h.key :as {text natural})";
 
@@ -447,13 +447,13 @@ async fn it_answers_as_the_facts_say_on_the_filesystem() -> Result<()> {
 async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
     const DEPTH: usize = 12;
     let mut text = String::from(
-        "(claim :n/u* :the app.n/u :as natural)\n(claim :d/c0* :the app.d/c0 :as {:x natural :y natural})
+        "(claim :n/u :the app.n/u :as natural)\n(claim :d/c0 :the app.d/c0 :as {:x natural :y natural})
          (assert (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
     );
     for at in 1..=DEPTH {
         let below = at - 1;
         text += &format!(
-            "(claim :d/c{at}* :the app.d/c{at} :as {{:x any :y any}})
+            "(claim :d/c{at} :the app.d/c{at} :as {{:x any :y any}})
              (assert (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
         );
     }
@@ -558,8 +558,8 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
                 };
             }
             text += &format!(
-                "(claim :k/card* :the app.k/card :as {{{types}}})\n\
-                 (concept (?t :k/card* {{{fields}}}){body})\n(claim :n/seen* :the app.n/seen :as natural)\n\
+                "(claim :k/card :the app.k/card :as {{{types}}})\n\
+                 (concept (?t :k/card* {{{fields}}}){body})\n(claim :n/seen :the app.n/seen :as natural)\n\
                  (effect (?t :k/card* {{:f0 ?x}}) @name :app/seen (assert (?t :n/seen* ?x)))"
             );
             let select = "(select (?t :k/card* {:f0 ?x}))";
@@ -595,11 +595,11 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
 /// blank in `within`, beside one value that it answers.
 fn blanks(members: usize, within: &str) -> String {
     let mut text = String::from(
-        "(claim :n/x :the app.n/x :as natural)\n(claim :k/full* :the app.k/full :as natural)\n",
+        "(claim :n/x :the app.n/x :as natural)\n(claim :k/full :the app.k/full :as natural)\n",
     );
     let mut body = String::new();
     for at in 0..members {
-        text += &format!("(claim :n/b{at}* :the app.n/b{at} :as natural)\n");
+        text += &format!("(claim :n/b{at} :the app.n/b{at} :as natural)\n");
         body += &format!(" (?t :n/b{at}* _{within})");
     }
     format!("{text}(assert (?t :k/full* ?x) (?t :n/x ?x{within}){body})")
@@ -670,11 +670,11 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
     for (declared, member) in [
         ("", "(?t :n/b{at}* (option _))"),
         (
-            "(claim :d/r{at}* :the app.d/r{at} :as natural) (assert (?t :d/r{at}* ?v) (?t :n/b{at}* ?v))",
+            "(claim :d/r{at} :the app.d/r{at} :as natural) (assert (?t :d/r{at}* ?v) (?t :n/b{at}* ?v))",
             "(?t :d/r{at}* _)",
         ),
         (
-            "(claim :c/k{at}* :the app.c/k{at} :as {:v natural})
+            "(claim :c/k{at} :the app.c/k{at} :as {:v natural})
              (assert (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(?t :c/k{at}* _)",
         ),
@@ -686,18 +686,18 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
             "(_ :n/o{at} _)",
         ),
         (
-            "(claim :c/k{at}* :the app.c/k{at} :as {:v natural})
+            "(claim :c/k{at} :the app.c/k{at} :as {:v natural})
              (assert (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(_ :c/k{at}* _)",
         ),
     ] {
         let mut text = String::from(
-            "(claim :n/x :the app.n/x :as natural)\n(claim :k/full* :the app.k/full :as natural)\n",
+            "(claim :n/x :the app.n/x :as natural)\n(claim :k/full :the app.k/full :as natural)\n",
         );
         let mut body = String::new();
         for at in 0..members {
             let at = at.to_string();
-            text += &format!("(claim :n/b{at}* :the app.n/b{at} :as natural)\n");
+            text += &format!("(claim :n/b{at} :the app.n/b{at} :as natural)\n");
             text += &declared.replace("{at}", &at);
             body += &member.replace("{at}", &at);
         }
@@ -736,7 +736,7 @@ async fn it_builds_rows_by_member_for_blanks_in_a_commit_with_an_effect() -> Res
     let members = 32;
     let mut replica = Replica::open(&format!(
         "{}
-(claim :n/seen* :the app.n/seen :as natural)
+(claim :n/seen :the app.n/seen :as natural)
 (effect (?t :k/full* ?x) @name :app/seen (assert (?t :n/seen* ?x)))",
         blanks(members, "")
     ))
