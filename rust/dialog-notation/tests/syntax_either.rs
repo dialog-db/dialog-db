@@ -300,7 +300,7 @@ async fn the_rules_premises_multiply_into_are_bounded() -> Result<()> {
         let premises: String = (0..premises)
             .map(|at| format!(" (app/over ?t{at})"))
             .collect();
-        format!("(assert (?t0 :todo/found* true){premises})")
+        format!("(rule (deduce (?t0 :todo/found* true)){premises})")
     };
     let most = checked(&format!("{RULES}{}", rule(5))).await?;
     assert!(most.refusals().next().is_none(), "{:?}", most.diagnostics());
@@ -322,7 +322,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
     let branch = repo.branch("main").open().perform(&operator).await?;
     let claims: String = RULES
         .lines()
-        .filter(|line| line.starts_with("(claim"))
+        .filter(|line| line.starts_with("(concept"))
         .map(|line| format!("{line}\n"))
         .collect();
     let mut analyzer = Analyzer::new()?;

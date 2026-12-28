@@ -174,7 +174,7 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
         let shown = form.to_string();
         assert_eq!(phase::read(&shown)?, std::slice::from_ref(&form), "{shown}");
         // A claim and a command declare, and are no definitions.
-        if matches!(form.applies(), Some("claim" | "command")) {
+        if matches!(form.applies(), Some("concept" | "command")) {
             continue;
         }
         // What is said of a form is no part of what it expands to.

@@ -2365,7 +2365,7 @@ mod tests {
         // None of either, and a run given back.
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1))",
+                "(rule (deduce (?i :a 1)))",
                 pattern,
                 "(out ?head ... {?key ?value} ... ?premise)"
             )
