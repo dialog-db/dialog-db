@@ -22,7 +22,7 @@ const CLAIMS: &str = r#"
     (claim :c/t :the xyz.c/t :as text)
     (claim :c/tag :the xyz.c/tag :as entity)
     (claim :c/any :the xyz.c/any :as any)
-    (claim :c/score* :the xyz.c/score :as integer)
+    (claim :c/score :the xyz.c/score :as integer)
     (claim :out/n :the xyz.out/n :as integer)
     (claim :out/t :the xyz.out/t :as text)
     (claim :c/nick :the xyz.c/nick :as (option text))

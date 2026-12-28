@@ -21,8 +21,8 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :k/r :the mx.k/r :as integer)
-    (claim :k/s* :the mx.k/s :as integer)
-    (claim :o/m* :the mx.o/m :as integer)
+    (claim :k/s :the mx.k/s :as integer)
+    (claim :o/m :the mx.o/m :as integer)
     (claim :o/page :the mx.o/page :as {:html any})
     (claim :k/one :the mx.k/one :as {:v integer})
     (assert (?x :k/one {:v ?v}) (?x :k/s* (max ?v)))";
@@ -130,8 +130,8 @@ async fn pulled(ours: &mut Notebook, theirs: &Notebook) -> Result<()> {
 fn stored_before() -> Result<DeductiveRule> {
     let checked = check(
         &Analyzer::new()?,
-        "(claim :k/r* :the mx.k/r :as integer)
-         (claim :o/m* :the mx.o/m :as integer)
+        "(claim :k/r :the mx.k/r :as integer)
+         (claim :o/m :the mx.o/m :as integer)
          (assert (?x :o/m* ?v) (?x :k/r* (max ?v)))",
     );
     checked
@@ -224,7 +224,7 @@ fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result
         "{errors:?}"
     );
     let (errors, kept) = checked(&format!(
-        "{pick} (claim :k/most* :the mx.k/most :as integer)
+        "{pick} (claim :k/most :the mx.k/most :as integer)
          (assert (?x :k/most* ?v) (?x :k/top {{:v ?v}}))
          (assert (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
     ))?;

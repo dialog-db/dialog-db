@@ -420,7 +420,13 @@ fn together(
         .iter()
         .map(|member| member.form.clone())
         .collect();
-    // Each at the member it is of.
+    // Each at the member it is of, one asked as `(unless …)` below too.
+    let negates = |form: &Syntax, member: &Member| {
+        form.applies() == Some("unless")
+            && form
+                .operand()
+                .is_some_and(|it| it.items == [member.form.clone()])
+    };
     let at_members = |found: Vec<(Syntax, Error)>| -> Result<(), Vec<Refusal>> {
         let refused: Vec<Refusal> = found
             .into_iter()
@@ -429,7 +435,7 @@ fn together(
                     .when
                     .iter()
                     .chain(&core.unless)
-                    .find(|member| member.form == form)
+                    .find(|member| member.form == form || negates(&form, member))
                     .map(|member| member.written(&[]))
                     .unwrap_or_default();
                 (at, error)
@@ -461,6 +467,7 @@ fn together(
     at_members(tied_across_number_types(&asked, relations))?;
     at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
     at_members(tied_to_what_no_unless_holds(&asked, relations))?;
+    at_members(super::view::made_of_no_such_value(&asked, relations))?;
     at_members(read_as_disjoint_types(&premises, relations))
 }
 

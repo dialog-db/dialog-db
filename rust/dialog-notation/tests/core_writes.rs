@@ -22,11 +22,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const CLAIMS: &str = "
 (claim :n/a :the xyz.n/a :as text)
 (claim :n/b :the xyz.n/b :as text)
-(claim :n/tag* :the xyz.n/tag :as text)
+(claim :n/tag :the xyz.n/tag :as text)
 (claim :n/note :the xyz.n/note :as {:x text})
 (claim :n/copy :the xyz.n/copy :as {:x text})
 (claim :n/go :the xyz.n/go :as {:x text})
-(claim :n/went* :the xyz.n/went :as {:to entity})
+(claim :n/went :the xyz.n/went :as {:to entity})
 (effect (?task :n/go! {:x _}) @name :n/hear (assert (n:log :n/went* {:to ?task})))";
 
 /// What the check refuses `text` with, after [`CLAIMS`].
@@ -322,7 +322,7 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
     const HEAR: &str =
-        "(claim :n/say :the xyz.n/say :as text) (claim :n/heard* :the xyz.n/heard :as text)
+        "(claim :n/say :the xyz.n/say :as text) (claim :n/heard :the xyz.n/heard :as text)
         (effect (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
     type Spelled = fn(&str) -> String;
     let spellings: [Spelled; 3] = [
