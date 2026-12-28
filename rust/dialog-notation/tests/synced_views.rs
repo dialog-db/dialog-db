@@ -375,7 +375,7 @@ async fn it_draws_a_list_of_records_that_lack_a_member_after_a_sync() -> Result<
 "#;
     let views = [
         (
-            "[:ul ... #{[:li ?t [:b ?n]]}]",
+            "[:ul ... (distinct [:li ?t [:b ?n]])]",
             r#"[:ul [:li "Eggs"] [:li "Milk"] [:li "Milk" [:b "fat"]]]"#,
         ),
         (

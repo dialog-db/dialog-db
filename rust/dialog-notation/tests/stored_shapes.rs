@@ -99,10 +99,10 @@ fn shapes() -> Vec<String> {
             "(?l :list/name _) (?m :list/name ?a)",
         ),
         "(assert (all:lists :list/shape {:many (count ?l)}) (?l :list/name _))".into(),
-        "(assert (all:lists :list/shape {:names [... #{?n}]}) (?l :list/name ?n))".into(),
+        "(assert (all:lists :list/shape {:names [... (distinct ?n)]}) (?l :list/name ?n))".into(),
         // A count and rows of every item, beside rows of those with a note.
         of(
-            "{:many (count ?i) :all [... #{?t}] :noted [... #{[?i ?o]}]}",
+            "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct [?i ?o])]}",
             &format!("{ITEMS} (?i :item/note (option ?o))"),
         ),
     ]
@@ -398,9 +398,13 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
     .into_iter()
     .enumerate()
     {
-        for (nth, rows) in ["[... #{[?o]}]", "[... #{[?i ?o]}]", "[... #{[?t ?o]}]"]
-            .into_iter()
-            .enumerate()
+        for (nth, rows) in [
+            "[... (distinct [?o])]",
+            "[... (distinct [?i ?o])]",
+            "[... (distinct [?t ?o])]",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let branch = repo.branch(format!("noted{at}-{nth}")).open();
             let branch = branch.perform(&env).await?;

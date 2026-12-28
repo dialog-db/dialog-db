@@ -641,7 +641,7 @@ fn it_puts_a_document_only_warned_of_in_force() -> Result<()> {
 }
 
 /// A task's view, kept as a shape.
-const VIEW: &str = "(assert (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
+const VIEW: &str = "(assert (?t :task/view {:name ?n :subs [... (distinct {:name ?l})]})
   (?t :task/name ?n) (?s :sub/task ?t) (?s :sub/name ?l))";
 
 /// A rule that reads the view as stored.
