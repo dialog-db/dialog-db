@@ -71,9 +71,15 @@ fn sum(of: Json, with: Json, is: Json) -> Json {
 }
 
 /// The blocks each round of requests brings to a replica that holds none of
-/// the tree and fetches nothing before a read asks for it, for each of `rules`,
-/// and how many rows it finds.
-async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<usize>, usize)>> {
+/// the tree, for each of `rules`, and how many rows it finds. The things hold
+/// numbers below `below`. Unless `ahead`, the replica fetches nothing before a
+/// read asks for it.
+async fn rounds(
+    things: usize,
+    below: usize,
+    ahead: bool,
+    rules: &[DeduceDescriptor],
+) -> Result<Vec<(Vec<usize>, usize)>> {
     let seed = Seed::new(2048);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -107,7 +113,7 @@ async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<us
                 AttributeStatement {
                     the: the.parse()?,
                     of: entity(of).parse()?,
-                    is: Value::UnsignedInt(((of * 7 + nth * 11) % 40) as u128),
+                    is: Value::UnsignedInt(((of * 7 + nth * 11) % below) as u128),
                     cardinality: Some(Cardinality::One),
                 }
                 .assert(&mut all);
@@ -137,9 +143,11 @@ async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<us
     for at in 0..rules.len() {
         let keys = Seed::new(1510);
         let (session, peer) = keys.session_with_peer().await;
-        Provider::<Speculation>::execute(&session, ())
-            .await
-            .set_budget(FetchBudget::ZERO);
+        if !ahead {
+            Provider::<Speculation>::execute(&session, ())
+                .await
+                .set_budget(FetchBudget::ZERO);
+        }
         peer.access()
             .save(
                 repository
@@ -167,7 +175,10 @@ async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<us
             .perform(&env)
             .await?
             .context("the replica adopts the head")?;
-        let env = env.on_demand();
+        let env = match ahead {
+            true => env,
+            false => env.on_demand(),
+        };
         let predicate: ConceptDescriptor = serde_json::from_value(json!({
             "with": { "x": { "the": format!("r{at}/v"), "cardinality": "many" } }
         }))?;
@@ -200,7 +211,7 @@ async fn it_looks_up_as_far_ahead_beside_a_computation() -> Result<()> {
         rule(4, &["c", "d", "b", "a"], &[more], &[])?,
     ];
     for things in [600, 2_000] {
-        let found = rounds(things, &rules).await?;
+        let found = rounds(things, 40, false, &rules).await?;
         for (reads, computes) in [(0, 1), (0, 2), (3, 4)] {
             let ((alone, rows), (beside, _)) = (&found[reads], &found[computes]);
             assert!(*rows > 0, "{things} things, rule {reads}");
@@ -208,6 +219,43 @@ async fn it_looks_up_as_far_ahead_beside_a_computation() -> Result<()> {
                 beside.len() <= alone.len(),
                 "{things} things, rule {computes}: {beside:?}, the reads alone {alone:?}"
             );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn zz_compare() -> Result<()> {
+    let below = |of: &str, with: usize| json!({ "assert": "<", "where": { "of": var(of), "with": { "natural:": with } } });
+    let sizes = std::env::var("ZZ_SIZES").unwrap_or("50,500,2000,5000".into());
+    for things in sizes.split(',') {
+        let things: usize = things.parse()?;
+        let mut rules = vec![rule(0, &["b", "d"], &[], &[])?];
+        for (at, with) in [4000, 1000, 250, 50, 5].into_iter().enumerate() {
+            rules.push(rule(at + 1, &["b", "d"], &[below("b", with)], &[])?);
+        }
+        rules.push(rule(6, &["b", "d"], &[below("d", 4000)], &[])?);
+        rules.push(rule(7, &["b", "d", "a"], &[], &[])?);
+        rules.push(rule(8, &["b", "d", "a"], &[below("b", 4000)], &[])?);
+        let typed = |at: usize, computes: &[Json]| -> Result<DeduceDescriptor> {
+            let read = |the: &str| json!({
+                "assert": { "with": { "x": { "the": format!("t/{the}"), "as": "UnsignedInteger", "cardinality": "one" } } },
+                "where": { "this": var("this"), "x": var(the) }
+            });
+            let mut rule = serde_json::to_value(rule(at, &["b", "d"], &[], &[])?)?;
+            let mut when = vec![read("b"), read("d")];
+            when.extend(computes.iter().cloned());
+            rule["when"] = json!(when);
+            Ok(serde_json::from_value(rule)?)
+        };
+        rules.push(typed(9, &[])?);
+        rules.push(typed(10, &[below("b", 4000)])?);
+        rules.push(typed(11, &[sum(var("b"), var("d"), var("s"))])?);
+        rules.push(typed(12, &[below("b", 5)])?);
+        for ahead in [false, true] {
+            for (at, (r, n)) in rounds(things, 5000, ahead, &rules).await?.into_iter().enumerate() {
+                println!("ZC {things} {ahead} {at} {}/{} rows {n} {r:?}", r.len(), r.iter().sum::<usize>());
+            }
         }
     }
     Ok(())

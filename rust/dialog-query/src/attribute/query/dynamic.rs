@@ -193,10 +193,18 @@ impl DynamicAttributeQuery {
     }
 
     /// See [`AttributeQueryAll::ranged`].
-    pub(crate) fn ranged(self) -> Self {
+    pub(crate) fn ranged(self, stated: bool) -> Self {
         match self {
-            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.ranged()),
-            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.ranged()),
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.ranged(stated)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.ranged(stated)),
+        }
+    }
+
+    /// See [`AttributeQueryAll::unranged`].
+    pub(crate) fn unranged(&self) -> Option<Self> {
+        match self {
+            DynamicAttributeQuery::All(q) => q.unranged().map(DynamicAttributeQuery::All),
+            DynamicAttributeQuery::Only(q) => q.unranged().map(DynamicAttributeQuery::Only),
         }
     }
 

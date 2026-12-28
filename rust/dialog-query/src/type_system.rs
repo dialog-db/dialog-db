@@ -1443,6 +1443,12 @@ impl Type {
         }
     }
 
+    /// Whether this type holds a comparison interval.
+    pub(crate) fn has_interval(&self) -> bool {
+        self.refinement()
+            .is_some_and(|refinement| refinement.interval.is_some())
+    }
+
     /// This type without any comparison interval: range pushdown for an
     /// interval is decided separately by `ConceptQuery::bounds` (which
     /// checks `pushes_interval`), whereas every other part of the type

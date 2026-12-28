@@ -390,7 +390,8 @@ impl Planner {
                         .is_some_and(|proved| takes_proved_range(&query, proved)) =>
                 {
                     premises.push(Premise::Assert(Proposition::Attribute(Box::new(
-                        query.ranged(),
+                        // One that states an interval is not `proved`.
+                        query.ranged(false),
                     ))));
                 }
                 Premise::Assert(Proposition::Formula(formula)) => {
@@ -870,7 +871,7 @@ fn members(premise: &Premise) -> Option<(Option<String>, Vec<String>)> {
 /// The variables that a comparison with a constant filters, among `premises`,
 /// or `None` when no comparison does. A comparison under `unless` filters
 /// nothing of the sort, so it does not count.
-fn proved_ranges(premises: &[Premise]) -> Option<Environment> {
+pub(crate) fn proved_ranges(premises: &[Premise]) -> Option<Environment> {
     let mut proved: Option<Environment> = None;
     for premise in premises {
         let Premise::Assert(Proposition::Constraint(constraint)) = premise else {

@@ -207,7 +207,7 @@ async fn merged(premises: Vec<Premise>, rules: RuleRegistry, seed: Match) -> Res
     let source = TestEnv::new(&branch, &operator, rules);
     let plan = Planner::from(premises).plan(&seed.environment())?;
     assert_eq!(plan.merge_variable().as_deref(), Some("this"));
-    assert!(plan.scans_balanced_for(&seed, &source).await);
+    assert!(plan.scans_balanced_for(None, &seed, &source).await);
     Ok(Selection::try_vec(plan.evaluate(seed.seed(), &source)).await?)
 }
 

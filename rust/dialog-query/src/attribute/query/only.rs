@@ -612,11 +612,19 @@ impl AttributeQueryOnly {
     }
 
     /// See [`AttributeQueryAll::ranged`].
-    pub(crate) fn ranged(self) -> Self {
+    pub(crate) fn ranged(self, stated: bool) -> Self {
         Self {
-            query: self.query.ranged(),
+            query: self.query.ranged(stated),
             ranking: self.ranking,
         }
+    }
+
+    /// See [`AttributeQueryAll::unranged`].
+    pub(crate) fn unranged(&self) -> Option<Self> {
+        Some(Self {
+            query: self.query.unranged()?,
+            ranking: self.ranking.clone(),
+        })
     }
 
     /// See [`AttributeQueryAll::is_ranged`].

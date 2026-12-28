@@ -106,12 +106,25 @@ pub struct AttributeQueryAll {
     /// interval of `is` is free to narrow how this scan reads. Only a planner
     /// that saw the comparison sets it, with [`ranged`](Self::ranged). An
     /// interval without it keeps the meaning it has with no comparison.
-    ranged: bool,
+    ranged: Ranged,
     /// Whether a number is bound as it is stored rather than as the type of
     /// `is` reads it, set with [`holding_stored`](Self::holding_stored). The type
     /// decides which rows are read, and which one an election picks, either
     /// way.
     stored: bool,
+}
+
+/// Whether a comparison filters each row of a scan, and what the interval of
+/// its value is then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Ranged {
+    /// None does.
+    No,
+    /// The interval is all the comparison's: without it the scan reads more
+    /// rows, and the comparison leaves the same ones.
+    Compared,
+    /// The scan states an interval of its own, met with the comparison's.
+    Stated,
 }
 
 /// A scan as it is read and written: its terms, `in` always, `deduced`
@@ -171,7 +184,7 @@ impl<'de> Deserialize<'de> for AttributeQueryAll {
             extent,
             deduced,
             source: read.source,
-            ranged: false,
+            ranged: Ranged::No,
             stored: false,
         })
     }
@@ -237,7 +250,7 @@ impl AttributeQueryAll {
             extent: None,
             deduced: boxed_layer::Deduced::Blank,
             source,
-            ranged: false,
+            ranged: Ranged::No,
             stored: false,
         }
     }
@@ -402,17 +415,35 @@ impl AttributeQueryAll {
 
     /// This scan, marked as one whose interval a comparison of the same rule
     /// proved, which filters each row. See the field of the same name.
-    pub(crate) fn ranged(self) -> Self {
+    /// `stated` says whether the scan states an interval of its own too.
+    pub(crate) fn ranged(self, stated: bool) -> Self {
         Self {
-            ranged: true,
+            ranged: match stated {
+                true => Ranged::Stated,
+                false => Ranged::Compared,
+            },
             ..self
         }
+    }
+
+    /// This scan without the interval a comparison proved, which filters each
+    /// row still: it reads the relation whole, in the order of its entities.
+    /// `None` where it has no such interval, or states one of its own.
+    pub(crate) fn unranged(&self) -> Option<Self> {
+        if self.ranged != Ranged::Compared {
+            return None;
+        }
+        let kind = self.is.kind()?.without_interval();
+        Some(Self {
+            ranged: Ranged::No,
+            ..self.clone().with_type(kind)
+        })
     }
 
     /// Whether this scan reads a range its rows are checked against: one it
     /// is marked [`ranged`](Self::ranged) for.
     pub(crate) fn is_ranged(&self) -> bool {
-        self.ranged
+        self.ranged != Ranged::No
     }
 
     /// Return a copy with the `the`/`of` variable terms carrying
@@ -1485,7 +1516,7 @@ impl AttributeQueryAll {
                     }
                     if across || float {
                         selector = selector.map(Selector::across_numbers);
-                    } else if from.ranged {
+                    } else if from.is_ranged() {
                         selector = selector.map(Selector::narrowing_numbers);
                     }
                 }
