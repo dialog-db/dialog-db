@@ -163,7 +163,8 @@ const ANEW: usize = 4;
 ///
 /// A form in the primitive form names no claim, and is held to those of its
 /// relation. Its author may have known none of them, so where the branch does not
-/// hold what it comes to by all, it is read by none and by each alone too.
+/// hold what it comes to by all, it is read by none and by each alone too, and
+/// what it comes to so is asked for beside the rest.
 ///
 /// A name is looked for among the claims of `texts` and of `analyzer`. Those the
 /// branch holds are not looked up, as [`check_on`](crate::check_on) does: tell
@@ -2125,7 +2126,7 @@ impl<'a> Readings<'a> {
     }
 
     /// The rules that the forms which write a name with several claims in
-    /// `settled` may have come to, and those that read what such a form
+    /// `settled`, or of a relation with any in the primitive form, may have come to, and those that read what such a form
     /// defines: what they come to by each claim of the name, before anything
     /// is asked of the branch. Its facts are asked for beside the index that
     /// tells which there are, and where it holds one no round is waited for.
@@ -2139,6 +2140,24 @@ impl<'a> Readings<'a> {
             }
             if claims.len() > GUESSED {
                 crowded.insert(bare(name).to_string());
+            }
+        }
+        // Of a relation written of in the primitive form one claim is enough to
+        // doubt, as its author may have known none.
+        let trees = self.texts.iter().flat_map(|text| &text.trees);
+        let primitive: BTreeSet<String> = trees.flat_map(relations).collect();
+        let mut of: BTreeMap<&String, usize> = BTreeMap::new();
+        for (_, claims) in settled.analyzer.relations().in_force() {
+            for claim in claims {
+                if let Some(relation) = primitive.get(&claim.the) {
+                    *of.entry(relation).or_default() += 1;
+                }
+            }
+        }
+        for (relation, claims) in of {
+            several.insert(relation.clone());
+            if claims > GUESSED {
+                crowded.insert(relation.clone());
             }
         }
         if several.is_empty() {
