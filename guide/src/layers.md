@@ -100,7 +100,7 @@ A view is a rule, so a view reads the session the same way:
 ; The shop this device is in, and what to get there.
 (view/html (app:grocery :grocery/aisle [:aside
                                         [:h2 "You are at " ?where]
-                                        [:ul ... #{?row}]])
+                                        [:ul ... (distinct ?row)]])
   (app:grocery :grocery/here ?shop :in :session)
   (?shop :shop/name ?where)
   (?item :grocery/nearby true)
