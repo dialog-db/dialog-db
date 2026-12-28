@@ -479,7 +479,7 @@ async fn retracted_as_a_peer<E: Writer>(
 }
 
 /// A definition reading a fold never answers from a missing fold rule
-/// (C31 item 3). The author's `(retract rule:…)` of the rule the
+/// (C31 item 3). The author's `(uninstall rule:…)` of the rule the
 /// notation stored for the fold is refused when it is applied,
 /// `ApplyError::Generated`, and nothing is retracted. A peer can take the
 /// rule away (its facts retracted as data, not through the check): the
@@ -504,7 +504,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     here.write(SCORES).await?;
     let rule = fold_rule(&here.analyzer, tally)?;
     here.write(tally).await?;
-    let retract = format!("(retract {rule})");
+    let retract = format!("(uninstall {rule})");
     let checked = check(&here.analyzer, &retract);
     let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
     assert!(
@@ -1764,7 +1764,7 @@ fn concludes(rule: &dialog_query::DeductiveRule) -> String {
 /// nothing. A peer's arrives already written: the replica that pulls it
 /// answers every count as before, a select's, a stored concept's and a
 /// standing select's, and `dialog.rule/error` says it is set aside. It is
-/// no rule of the notation's, so `(retract rule:…)` takes it away, while
+/// no rule of the notation's, so `(uninstall rule:…)` takes it away, while
 /// the fold's own is refused still.
 async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     operator: E,
@@ -1883,14 +1883,14 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
         );
     }
 
-    let checked = check(&here.analyzer, &format!("(retract {own})"));
+    let checked = check(&here.analyzer, &format!("(uninstall {own})"));
     let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
     assert!(
         matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == own),
         "{refused:?}"
     );
     for rule in &forged {
-        here.write(&format!("(retract {rule})")).await?;
+        here.write(&format!("(uninstall {rule})")).await?;
     }
     let errors = here.rows(ERRORS).await?;
     assert!(errors.is_empty(), "nothing is set aside: {errors:?}");
@@ -2054,7 +2054,7 @@ async fn it_sets_aside_a_fold_under_another_name_until_it_is_stored_again() -> R
     assert_eq!(here.rows(select).await?, Vec::<String>::new());
     here.write(text).await?;
     assert_eq!(here.rows(select).await?, TALLIES);
-    here.write(&format!("(retract {fold})")).await?;
+    here.write(&format!("(uninstall {fold})")).await?;
     let errors = here.rows(ERRORS).await?;
     assert!(
         !errors.iter().any(|row| row.contains(&fold.to_string())),
