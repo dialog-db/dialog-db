@@ -680,6 +680,46 @@ async fn refuses_apart<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) 
     Ok(())
 }
 
+/// What an effect writes once the layer it waited for is back is as old as the
+/// fact that woke it: an edit of the cell made after the fact, while it waited,
+/// stays, and one made before the fact is written over. The save after next
+/// finds nothing more to do.
+async fn edited<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let mut edit = Changes::new();
+    let mine = Value::String("Mine".into());
+    edit.associate(
+        "log/seen".parse()?,
+        "doc:1".parse()?,
+        mine,
+        Cardinality::One,
+    );
+    let woken = done(&["doc:1"])?;
+    for (case, saves, reads) in [
+        ("after", [woken.clone(), edit.clone()], "Mine"),
+        ("before", [edit, woken], "a"),
+    ] {
+        let held = vec![effect(None, None)?];
+        let branch = holding(&repo, &operator, case, held, &minted).await?;
+        let away = [(root(&minted), Fault::Absent)];
+        for changes in saves {
+            commit_without(&repo, &operator, case, &away, changes).await?;
+        }
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        for at in 1..=2 {
+            stacked!(branch, &operator, note(&format!("doc:6{at}"))?);
+            let stack = branch.stack().perform(&operator).await?;
+            let read = seen(&stack, &operator, None).await?;
+            assert_eq!(read, [row("doc:1", reads)], "{case}: save {at}");
+        }
+        let waits = waiting(&repo, &operator, case, &[]).await?;
+        assert_eq!(waits, [], "{case}: nothing waits any more");
+    }
+    Ok(())
+}
+
 /// An effect a peer saved, new here or again, arrives while a layer it reads is
 /// away. It stops no save here, not even its own retraction, and waits as one
 /// held before does: it fires once on what stands when the layer is back.
@@ -1086,6 +1126,9 @@ on_both_providers! {
     moves_again:
         it_fires_a_waiting_effect_moved_again_once_on_a_volatile_replica,
         it_fires_a_waiting_effect_moved_again_once_on_a_filesystem_replica;
+    edited:
+        it_leaves_an_edit_made_while_an_effect_waited_on_a_volatile_replica,
+        it_leaves_an_edit_made_while_an_effect_waited_on_a_filesystem_replica;
     refuses_apart:
         it_refuses_to_retract_or_install_beside_a_layer_that_is_away_on_a_volatile_replica,
         it_refuses_to_retract_or_install_beside_a_layer_that_is_away_on_a_filesystem_replica;
