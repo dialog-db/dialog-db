@@ -438,7 +438,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(FACTS).await?;
     let said = format!("{:#}", notebook.submit(form).await.expect_err(form));
-    assert!(said.contains("column 43"), "{said}");
+    assert!(said.contains("column 50"), "{said}");
     Ok(())
 }
 
