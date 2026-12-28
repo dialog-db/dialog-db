@@ -818,10 +818,16 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
 const RULE_FACTS: &str = "dialog.rule/";
 
 /// Whether a fact of `the` about a rule or a claim goes when it is
-/// retracted: what a rule is stored as, and what its form said of it under
-/// `dialog.meta/`, which no document can retract on its own.
+/// retracted: what a rule is stored as, what the engine reported of it, and
+/// what its form said of it under `dialog.meta/`, which no document can retract on its own.
+///
+/// A fact under a `dialog.rule/` name this release does not write is a
+/// peer's, of a later release say. It stays: a commit writes no such name,
+/// so taking it would refuse the retraction of the rule, and what it means
+/// is not known here.
 fn goes_with_rule(the: &str) -> bool {
-    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+    (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
+        || the.starts_with(dialog_corpus::tree::META)
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
