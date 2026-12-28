@@ -711,6 +711,103 @@ async fn it_answers_a_row_that_is_a_form_alike_in_every_program() -> Result<()> 
     Ok(())
 }
 
+/// What a rule keeps as a shape is held to the type it is read by, that of
+/// the concept it is read through or one written on the read: by the
+/// program that wrote the rule, which has the shape, as by one that reads
+/// the rule from the branch, in a select and where another rule or view
+/// reads it.
+#[dialog_common::test]
+async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let mut wrong = Vec::new();
+    let mut at = 0;
+    for (kind, holds) in [
+        ("any", true),
+        ("{:r any}", true),
+        ("{:r any :more (option text)}", true),
+        ("{:title text}", false),
+        ("{:r text}", false),
+        ("{:r any :title text}", false),
+    ] {
+        let concepts = format!(
+            "(concept :list/shape :the app.list/shape :as {{:r any}})
+             (concept :list/free :the app.list/shape :as any)
+             (concept :list/again :the app.list/again :as any)
+             (concept :list/read :the app.list/shape :as {kind})"
+        );
+        let typed = format!("(?l :list/free ({kind} ?v))");
+        for read in ["(?l :list/read ?v)", "(?l :list/read* ?v)", &typed] {
+            for (rule, asked) in [
+                (None, format!("(select {read})")),
+                (None, format!("(select {})", read.replace("?l", "l:1"))),
+                (
+                    Some(format!(
+                        "(rule (deduce (?l :list/again {{:got ?v}})) {read})"
+                    )),
+                    "(select (?l :list/again ?v))".to_string(),
+                ),
+                (
+                    Some(format!(
+                        "(rule (deduce (?l :list/again {{:got [... (distinct ?v)]}})) {read})"
+                    )),
+                    "(select (?l :list/again ?v))".to_string(),
+                ),
+                (
+                    Some(format!(
+                        "(view/html (?l :list/view [:p ?n]) (?l :list/name ?n) {read})"
+                    )),
+                    "(select (?l :list/view ?v))".to_string(),
+                ),
+            ] {
+                let mut answers = Vec::new();
+                for own in [true, false] {
+                    at += 1;
+                    let branch = (repo.branch(format!("read{at}")).open())
+                        .perform(&env)
+                        .await?;
+                    let mut author = Program::open(&branch, &env).await?;
+                    author.write(&concepts).await?;
+                    author.write(FACTS).await?;
+                    author
+                        .write(
+                            "(rule (deduce (?l :list/shape {:r [... (distinct ?t)]}))
+                               (?i :item/list ?l) (?i :item/title ?t))",
+                        )
+                        .await?;
+                    let mut other = Program::open(&branch, &env).await?;
+                    other.write(&concepts).await?;
+                    let asks = match own {
+                        true => &mut author,
+                        false => &mut other,
+                    };
+                    let answered = async {
+                        if let Some(rule) = &rule {
+                            asks.write(rule).await?;
+                        }
+                        asks.whole(&asked).await
+                    };
+                    answers.push(answered.await.map_err(|error| format!("{error:#}")));
+                }
+                let found = answers[0].as_ref().map(Vec::len);
+                if answers[0] != answers[1] || found != Ok(usize::from(holds)) {
+                    wrong.push(format!(
+                        "{kind}: {rule:?} {asked}: its own {:?}, another {:?}",
+                        answers[0], answers[1]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
 /// A program that defines a view reading one it found on the branch puts
 /// that one in its place, as the program that wrote both does.
 #[dialog_common::test]
