@@ -11,7 +11,7 @@ use std::{
 };
 
 use async_stream::try_stream;
-use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
+use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use nonempty::NonEmpty;
@@ -1088,7 +1088,7 @@ where
                 // What is read here is at hand for the rest of the way down
                 // and for the walk. Boxed, as most scans never come here.
                 let sought = passing.as_deref().map(|it| it.sought.clone());
-                let below = (node.clone(), path.clone(), true);
+                let below = (node.clone(), path.clone());
                 Box::pin(read_whole(below, start, end, env, reading, sought)).await?;
                 whole = false;
                 parted = true;
@@ -1654,18 +1654,38 @@ where
 /// and one put out before the walk comes to it is read twice.
 const READ_WHOLE: usize = 1024;
 
+/// Which way to the range's entries a node [`read_whole`] reads is on.
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    /// To the first leaf, which the walk waits for before all others.
+    First,
+    /// To the second leaf of a range that may hold two alone, which the walk
+    /// reads beside the first ([`second_way`]).
+    Second,
+    /// To any other leaf.
+    Rest,
+}
+
 /// Reads every node below `node` of the range from `start` to `end`. `above` is
-/// the path to `node`, and `first` says that the range begins below it. Each
+/// the path to `node`, below which the range begins. Each
 /// node is asked for as soon as the one that names it is there, so it takes a
 /// round trip for each level, and none is kept here: the walk that follows
 /// reads them where the environment keeps them. Children that hold nothing
 /// `sought` are not read. Past [`READ_WHOLE`] nodes the range is left to the
 /// read-ahead of the walk.
 ///
+/// A site carries so many reads at once, and what this asks for sooner than
+/// the walk would must not take the place of what another reader waits for. So
+/// until the first leaf is there, only what the walk would have asked for by
+/// then is asked for as `reading` ranks it, and the rest as [`Priority::Likely`],
+/// which fills the places left over. Then all that is still out is asked for
+/// once more as `reading` ranks it: the reads that wait move up. Only nodes
+/// this replica lacks are, so one it holds is read once.
+///
 /// A read that fails is left out: the walk reads that node again when it comes
 /// to it, and fails there.
 async fn read_whole<Key, Value, Env, Sought>(
-    below: (PersistentNode<Key, Value>, IndexedPath<Key, Value>, bool),
+    below: (PersistentNode<Key, Value>, IndexedPath<Key, Value>),
     start: &Key,
     end: Bound<&[u8]>,
     env: &Env,
@@ -1684,45 +1704,117 @@ where
         + ConditionalSync,
     Sought: Relevance,
 {
-    let mut reads = FuturesUnordered::new();
-    let mut next = Some(below);
+    let held = reading.clone().locally();
+    let ahead = reading
+        .clone()
+        .ranked(reading.priority.min(Priority::Likely));
+    let ask = async |reading: &Reading, name: Blake3Hash| {
+        let node = reading.read(&name).perform(env).await;
+        (name, node)
+    };
+    // Reads of what is here, and of what this replica lacks.
+    let mut here = FuturesUnordered::new();
+    let mut away = FuturesUnordered::new();
+    // The nodes asked for and not come yet, each with the path to it, which
+    // is only asked for by what is sought.
+    let mut out: HashMap<Blake3Hash, (Lane, IndexedPath<Key, Value>)> = HashMap::new();
+    let mut lacking: HashSet<Blake3Hash> = HashSet::new();
+
+    let (node, above) = below;
+    let mut next = Some((node, above, Lane::First));
     let mut left = READ_WHOLE;
+    // Whether the range may still hold two leaves alone.
+    let mut narrow = true;
+    let mut parted = false;
+    let mut entered = false;
     loop {
-        if let Some((node, above, first)) = next.take()
-            && let NodeBody::Index(index) = node.body()
-        {
-            let from = match first && !index.is_empty() {
-                true => index.route(start.as_ref())?,
-                false => 0,
-            };
-            for at in from..index.children_within(end)? {
-                if let Some(sought) = &sought
-                    && !may_hold(&**sought, &above, index, at)?
-                {
-                    continue;
+        if let Some((node, above, lane)) = next.take() {
+            let mut goes_on = false;
+            if let NodeBody::Index(index) = node.body() {
+                let from = match lane == Lane::First && !index.is_empty() {
+                    true => index.route(start.as_ref())?,
+                    false => 0,
+                };
+                let within = index.children_within(end)?;
+                if lane == Lane::First {
+                    narrow &= match parted {
+                        true => from + 1 == index.len(),
+                        false => within <= from + 2,
+                    };
                 }
-                if left == 0 {
-                    break;
+                for at in from..within {
+                    if let Some(sought) = &sought
+                        && !may_hold(&**sought, &above, index, at)?
+                    {
+                        continue;
+                    }
+                    if left == 0 {
+                        break;
+                    }
+                    left -= 1;
+                    let below = match lane {
+                        Lane::First if at == from => Lane::First,
+                        Lane::First if narrow && !parted => Lane::Second,
+                        Lane::Second if narrow && within <= 1 => Lane::Second,
+                        _ => Lane::Rest,
+                    };
+                    goes_on |= below == Lane::First;
+                    let mut way = Vec::new();
+                    if sought.is_some() {
+                        way.extend(above.iter().cloned());
+                        way.push((node.clone(), Some(at)));
+                    }
+                    let name = index.hash_at(at)?.clone();
+                    out.insert(name.clone(), (below, way));
+                    here.push(ask(&held, name));
                 }
-                left -= 1;
-                let name = index.hash_at(at)?.clone();
-                // The way is only asked for by what is sought.
-                let mut way = Vec::new();
-                if sought.is_some() {
-                    way.extend(above.iter().cloned());
-                    way.push((node.clone(), Some(at)));
-                }
-                reads.push(async move {
-                    let node: Result<PersistentNode<Key, Value>, _> =
-                        reading.node(env, &name).await;
-                    (node, way, first && at == from)
-                });
+                parted |= within > from + 1;
+            }
+            // The first leaf is there, or the way to it is at its end.
+            if lane == Lane::First && !goes_on && !entered {
+                entered = true;
+                away.extend(lacking.drain().map(|name| ask(reading, name)));
             }
         }
-        match reads.next().await {
-            Some((Ok(node), way, first)) => next = Some((node, way, first)),
-            Some((Err(_), ..)) => {}
-            None => return Ok(()),
+        if out.is_empty() {
+            return Ok(());
+        }
+        let came = std::future::poll_fn(|context| {
+            if let Poll::Ready(Some(came)) = here.poll_next_unpin(context) {
+                return Poll::Ready(Some((came, true)));
+            }
+            match away.poll_next_unpin(context) {
+                Poll::Ready(Some(came)) => Poll::Ready(Some((came, false))),
+                Poll::Ready(None) if here.is_empty() => Poll::Ready(None),
+                _ => Poll::Pending,
+            }
+        })
+        .await;
+        let Some(((name, node), is_here)) = came else {
+            return Ok(());
+        };
+        if let (true, Ok(None)) = (is_here, &node) {
+            let lane = out.get(&name).map(|(lane, _)| *lane);
+            if entered || lane != Some(Lane::Rest) {
+                away.push(ask(reading, name));
+            } else {
+                lacking.insert(name.clone());
+                away.push(ask(&ahead, name));
+            }
+            continue;
+        }
+        // One asked for twice comes twice.
+        let Some((lane, way)) = out.remove(&name) else {
+            continue;
+        };
+        lacking.remove(&name);
+        match node {
+            Ok(Some(node)) => next = Some((node, way, lane)),
+            _ if lane == Lane::First && !entered => {
+                entered = true;
+                away.extend(lacking.drain().map(|name| ask(reading, name)));
+            }
+            _ => {}
         }
     }
 }
