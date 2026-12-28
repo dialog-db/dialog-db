@@ -1,6 +1,7 @@
 //! The key ranges a scoped difference is confined to, sorted and disjoint.
 
 use std::borrow::Cow;
+use std::iter;
 use std::mem;
 use std::ops::RangeInclusive;
 use std::slice;
@@ -365,6 +366,26 @@ impl<K: Key> KeyRanges<K> {
         })
     }
 
+    /// Whether a range held contains every key from `start` to `end`.
+    pub fn contains_span(&self, start: &K, end: &K) -> bool {
+        self.before(start.as_ref())
+            .is_some_and(|held| held.end().as_ref() >= end.as_ref())
+    }
+
+    /// The span of each run of ranges that start in one `region`, from the
+    /// start of the first to the end of the last. Regions follow the order of
+    /// the keys, so a set of any size costs a search for each region it
+    /// meets.
+    pub fn spans(&self, region: impl Fn(&K) -> u8) -> impl Iterator<Item = (&K, &K)> {
+        let mut next = (0, 0);
+        iter::from_fn(move || {
+            let first = self.runs().get(next.0)?.get(next.1)?;
+            let at = region(first.start());
+            next = self.place(|held| region(held.start()) <= at);
+            Some((first.start(), self.preceding(next)?.end()))
+        })
+    }
+
     /// The ranges, in order.
     pub fn iter(&self) -> impl Iterator<Item = (&K, &K)> {
         let ranges = self.runs().iter().flatten();
@@ -455,6 +476,25 @@ mod tests {
 
     fn key(n: u32) -> [u8; 4] {
         n.to_be_bytes()
+    }
+
+    /// Each region's span reaches from the first key a range holds there to the
+    /// last, and a set contains the spans of its ranges alone.
+    #[dialog_common::test]
+    fn it_spans_the_ranges_of_each_region() {
+        let mut set = KeyRanges::new();
+        assert_eq!(set.spans(|_| 0).count(), 0);
+        for (start, end) in [(12, 14), (17, 18), (31, 33), (55, 72), (74, 75)] {
+            set.insert(key(start)..=key(end));
+        }
+        let ten = |key: &[u8; 4]| key[3] / 10;
+        let spans = [(12, 18), (31, 33), (55, 72), (74, 75)];
+        let spans = spans.map(|(start, end)| (key(start), key(end)));
+        let found = set.spans(ten).map(|(start, end)| (*start, *end));
+        assert_eq!(found.collect::<Vec<_>>(), spans);
+        assert!(set.contains_span(&key(56), &key(72)));
+        assert!(!set.contains_span(&key(12), &key(18)));
+        assert!(!set.contains_span(&key(1), &key(2)));
     }
 
     /// A scope answers as the plain list of its ranges does, whatever order

@@ -75,6 +75,7 @@ use dialog_varsig::Did;
 
 use super::branch::dropped::Dropped;
 use super::branch::induction::Clear;
+use super::branch::moves::MovesSlot;
 use super::branch::{LayerMetadataMemo, Writer, Writers};
 use super::source::Caches;
 use crate::BranchReference;
@@ -227,6 +228,7 @@ type Lane = (
     LayerMetadataMemo,
     Clear,
     Dropped,
+    MovesSlot,
 );
 
 /// What the branches of one repository share, and what each keeps to
@@ -559,12 +561,12 @@ impl HeldCaches {
             .entry(branch.of().to_string())
             .or_insert_with(|| Arc::new(Repository::new(&self.limits)))
             .clone();
-        let (rules, spine, metadata, owed, dropped) = {
+        let (rules, spine, metadata, owed, dropped, moves) = {
             let mut branches = repository
                 .branches
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let (rules, weak, metadata, owed, dropped) = branches
+            let (rules, weak, metadata, owed, dropped, moves) = branches
                 .entry(branch.name().to_string())
                 .or_insert_with(|| {
                     (
@@ -573,6 +575,7 @@ impl HeldCaches {
                         LayerMetadataMemo::default(),
                         Clear::default(),
                         Dropped::default(),
+                        MovesSlot::default(),
                     )
                 });
             // The spine of the handles already open, or a fresh slot for
@@ -588,6 +591,7 @@ impl HeldCaches {
                 metadata.clone(),
                 owed.clone(),
                 dropped.clone(),
+                moves.clone(),
             )
         };
         Caches {
@@ -603,6 +607,7 @@ impl HeldCaches {
             metadata,
             owed,
             dropped,
+            moves,
             limits: self.limits,
         }
     }
@@ -635,6 +640,7 @@ impl HeldCaches {
             metadata: LayerMetadataMemo::default(),
             owed: Clear::default(),
             dropped: Dropped::default(),
+            moves: MovesSlot::default(),
             limits: self.limits,
         }
     }

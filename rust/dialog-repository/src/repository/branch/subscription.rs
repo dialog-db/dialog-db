@@ -123,6 +123,7 @@ use serde::Serialize;
 
 use super::Erased;
 use super::missing::Missing;
+use super::moves::Moves;
 use super::session::nearby::Nearby;
 use super::session::{
     Capabilities, Composite, QueryEnv, QueryLayer, layer_unread, refuse_laid, refused_laid,
@@ -637,6 +638,9 @@ pub use dialog_query::query::Delta;
 pub struct Subscription<Q: Application> {
     branch: Arc<Branch>,
     query: Q,
+    /// What changed between the last heads, shared with every live query of
+    /// the branch.
+    moves: Arc<Moves>,
     /// The revision the retained results were evaluated at. `None`
     /// until the first poll.
     revision: Option<Revision>,
@@ -769,8 +773,10 @@ impl<Q: Application> Subscription<Q> {
     /// is one.
     fn over(branch: impl Into<Arc<Branch>>, stack: Option<Stack>, query: Q) -> Self {
         let meter = Arc::new(Meter::new(Arc::default()));
+        let branch = branch.into();
         Subscription {
-            branch: branch.into(),
+            moves: branch.moves(),
+            branch,
             query,
             revision: None,
             overlay_sequence: 0,
@@ -1687,6 +1693,7 @@ where
                                 (Some(stand), true) => self.noted = stand.noted,
                                 (stand, _) => self.stand(stand),
                             }
+                            self.moves.read(&self.demand.snapshot().0);
                             self.revision = current;
                             self.overlay_sequence = sequence;
                             self.memory_sequences = sequences;
@@ -1712,6 +1719,7 @@ where
         let noted = self.noted(env, current.as_ref()).await?;
         let delta = self.recompute(env, &reading, None).await?;
         self.noted = noted;
+        self.moves.read(&self.demand.snapshot().0);
         self.revision = current;
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
@@ -2387,6 +2395,18 @@ where
         };
         let previous = index_at(pinned);
         let next = index_at(target);
+
+        // What another live query already found of these heads may say that
+        // nothing in the cover changed. What was read before isn't among what
+        // they share, so a query that keeps it walks for itself.
+        if passed.is_empty() {
+            let heads = (pinned, target);
+            let (from, to) = (previous.clone(), next.clone());
+            let moved = self.moves.between(heads, &all, from, to, store).await;
+            if moved.is_some_and(|keys| !keys.iter().any(|key| all.contains(key.as_ref()))) {
+                return Ok(Touched::Nothing);
+            }
+        }
 
         let changes = previous.differentiate_covered(&next, cover, &storage, &storage);
         let mut changes = Box::pin(changes);
