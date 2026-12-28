@@ -1,5 +1,5 @@
 use crate::attribute::Relation;
-use crate::attribute::query::DynamicAttributeQuery;
+use crate::attribute::query::{DynamicAttributeQuery, Further};
 use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
@@ -165,17 +165,18 @@ impl OptionalAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate_within(env, selection, Descent::default())
+        self.evaluate_further(env, selection, Descent::default(), None)
     }
 
     /// [`evaluate`](Self::evaluate), the reads of a relation some rule
     /// derives polled on `descent`: that of the read this is a premise
     /// of (see [`nesting`](crate::concept::query::nesting)).
-    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+    pub(crate) fn evaluate_further<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
         descent: Descent<'a>,
+        further: Option<Further>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -244,7 +245,7 @@ impl OptionalAttributeQuery {
                     let inner: Pin<Box<dyn Selection + 'a>> = selector
                         .query
                         .clone()
-                        .evaluate_within(env, base.clone().seed(), descent.clone());
+                        .evaluate_further(env, base.clone().seed(), descent.clone(), further.clone());
                     for await extension in inner {
                         let extension = extension?;
                         produced = true;

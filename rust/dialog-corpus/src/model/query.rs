@@ -97,7 +97,7 @@ impl<'a> Command for SelectIn<'a> {
 /// The distinction is scheduling, not semantics: `Likely` work (a range
 /// the evaluation has committed to, a spine) is served before `Maybe`
 /// work (leaf frontiers, ranges a decision point may abandon).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Likelihood {
     /// A lookup of a row the evaluation already holds, which it makes
     /// itself once its reader asks for that row: no guess, so it is asked
@@ -131,10 +131,14 @@ impl From<Likelihood> for dialog_common::Priority {
 }
 
 /// A hint that a selector's blocks should replicate ahead of demand.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PreloadRequest {
     /// The selector whose backing blocks are wanted.
     pub selector: Selector<Constrained>,
+    /// More selectors of the same request, whose blocks are fetched with
+    /// those of `selector` by one walk: the other fields of one entity,
+    /// which lie beside each other and mostly in one block.
+    pub beside: Vec<Selector<Constrained>>,
     /// How the request ranks against other speculative work.
     pub likelihood: Likelihood,
 }
@@ -186,6 +190,10 @@ pub struct Outlook {
     /// How many rows the evaluation's premises hold ahead between them, the
     /// asking one's included.
     pub held: usize,
+    /// Whether anything the evaluation read had to be fetched from a remote
+    /// so far. Until it had, what a row is read by later is most likely at
+    /// hand, and a hint of it is work for nothing.
+    pub fetched: bool,
 }
 
 /// Command acquiring the env's ambient speculative-fetch state: the
@@ -250,12 +258,12 @@ struct QueueState {
     maybe: Rank,
 }
 
-/// One rank's pending hints, in arrival order, with one entry per
-/// selector: a hint for a range already pending is not a second job.
+/// One rank's pending hints, in arrival order, each once: a hint for what
+/// is already pending is not a second job.
 #[derive(Debug, Default)]
 struct Rank {
-    order: VecDeque<Selector<Constrained>>,
-    pending: HashSet<Selector<Constrained>>,
+    order: VecDeque<PreloadRequest>,
+    pending: HashSet<PreloadRequest>,
 }
 
 impl Rank {
@@ -263,17 +271,17 @@ impl Rank {
         self.order.len()
     }
 
-    /// Enqueue unless the selector is already pending.
-    fn push(&mut self, selector: Selector<Constrained>) {
-        if self.pending.insert(selector.clone()) {
-            self.order.push_back(selector);
+    /// Enqueue unless the same is already pending.
+    fn push(&mut self, request: PreloadRequest) {
+        if self.pending.insert(request.clone()) {
+            self.order.push_back(request);
         }
     }
 
-    fn pop(&mut self) -> Option<Selector<Constrained>> {
-        let selector = self.order.pop_front()?;
-        self.pending.remove(&selector);
-        Some(selector)
+    fn pop(&mut self) -> Option<PreloadRequest> {
+        let request = self.order.pop_front()?;
+        self.pending.remove(&request);
+        Some(request)
     }
 }
 
@@ -359,7 +367,7 @@ impl PreloadQueue {
         if rank.len() >= PENDING_LIMIT {
             rank.pop();
         }
-        rank.push(request.selector);
+        rank.push(request);
         true
     }
 
@@ -371,17 +379,13 @@ impl PreloadQueue {
 
     /// Dequeue the next hint whose rank has spare capacity: `Likely`
     /// drains before `Maybe`.
-    pub fn next(
-        &self,
-        likely_spare: bool,
-        maybe_spare: bool,
-    ) -> Option<(Selector<Constrained>, Likelihood)> {
+    pub fn next(&self, likely_spare: bool, maybe_spare: bool) -> Option<PreloadRequest> {
         let mut state = self.state.lock();
-        if likely_spare && let Some(selector) = state.likely.pop() {
-            return Some((selector, Likelihood::Likely));
+        if likely_spare && let Some(request) = state.likely.pop() {
+            return Some(request);
         }
-        if maybe_spare && let Some(selector) = state.maybe.pop() {
-            return Some((selector, Likelihood::Maybe));
+        if maybe_spare && let Some(request) = state.maybe.pop() {
+            return Some(request);
         }
         None
     }
@@ -401,6 +405,7 @@ mod tests {
     fn hint(attribute: &str, likelihood: Likelihood) -> PreloadRequest {
         PreloadRequest {
             selector: selector(attribute),
+            beside: Vec::new(),
             likelihood,
         }
     }
@@ -413,14 +418,18 @@ mod tests {
         assert!(queue.preload(hint("a/b", Likelihood::Maybe)));
         assert!(queue.preload(hint("c/d", Likelihood::Likely)));
 
-        let (_, rank) = queue.next(true, true).expect("two hints pending");
-        assert_eq!(rank, Likelihood::Likely, "likely rank drains first");
+        let next = queue.next(true, true).expect("two hints pending");
+        assert_eq!(
+            next.likelihood,
+            Likelihood::Likely,
+            "likely rank drains first"
+        );
         assert!(
             queue.next(false, false).is_none(),
             "no capacity, no dequeue"
         );
-        let (_, rank) = queue.next(true, true).expect("one hint pending");
-        assert_eq!(rank, Likelihood::Maybe);
+        let next = queue.next(true, true).expect("one hint pending");
+        assert_eq!(next.likelihood, Likelihood::Maybe);
         assert!(queue.next(true, true).is_none());
     }
 
@@ -453,8 +462,8 @@ mod tests {
         assert!(queue.preload(hint("a/b", Likelihood::Maybe)));
         assert_eq!(queue.pending(), 2, "one per selector per rank");
 
-        let (first, _) = queue.next(true, false).expect("the likely hint");
-        assert_eq!(first, selector("a/b"));
+        let first = queue.next(true, false).expect("the likely hint");
+        assert_eq!(first.selector, selector("a/b"));
         assert!(
             queue.next(true, false).is_none(),
             "the duplicates never became jobs"
@@ -485,7 +494,7 @@ mod tests {
             assert!(queue.preload(hint(&format!("later/attr{index}"), Likelihood::Likely)));
         }
         assert_eq!(queue.pending(), PENDING_LIMIT, "the rank stays bounded");
-        let (front, _) = queue.next(true, true).expect("hints pending");
+        let front = queue.next(true, true).expect("hints pending").selector;
         assert_eq!(
             front,
             selector("later/attr0"),

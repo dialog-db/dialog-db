@@ -1,6 +1,7 @@
 use super::Plan;
 use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
+use super::plan::look_further;
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
@@ -169,6 +170,7 @@ impl Conjunction {
                 **query = (**query).clone().with_type(kind).ranged();
             }
         }
+        look_further(&mut bounded.steps);
         bounded
     }
 
@@ -863,6 +865,7 @@ impl Conjunction {
                                 env,
                                 PreloadRequest {
                                     selector,
+                                    beside: Vec::new(),
                                     likelihood: Likelihood::Likely,
                                 },
                             )

@@ -24,6 +24,7 @@ use std::ops::Not;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use super::Further;
 use super::all::AttributeQueryAll;
 use super::beside::{Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
@@ -389,7 +390,7 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.read(env, selection, false, Descent::default())
+        self.read(env, selection, false, Descent::default(), None)
     }
 
     /// [`evaluate`](Self::evaluate), the read of a relation some rule
@@ -404,7 +405,31 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.read(env, selection, false, descent)
+        self.read(env, selection, false, descent, None)
+    }
+
+    /// [`evaluate_within`](Self::evaluate_within), where the steps after this
+    /// one look up `further` fields of a row's entity.
+    pub(crate) fn evaluate_further<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        descent: Descent<'a>,
+        further: Option<Further>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.read(env, selection, false, descent, further)
+    }
+
+    /// The lookup this read's scan makes of `row`, whose entity the row says
+    /// or this read names.
+    pub(crate) fn looked_up(&self, row: &Match) -> Option<Selector<Constrained>> {
+        match self {
+            DynamicAttributeQuery::All(query) => query.probed(row),
+            DynamicAttributeQuery::Only(query) => query.probed(row),
+        }
     }
 
     /// [`evaluate`](Self::evaluate), naming the entity and the value
@@ -418,6 +443,7 @@ impl DynamicAttributeQuery {
         selection: M,
         name_blanks: bool,
         descent: Descent<'a>,
+        further: Option<Further>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -425,10 +451,10 @@ impl DynamicAttributeQuery {
         // A read of written facts alone, a concept's scan of its stored
         // claims among them, is the scan, and builds nothing more.
         if self.written_only() {
-            return self.scan(env, selection);
+            return self.scan(env, selection, further);
         }
         let Some(reach) = self.reach() else {
-            return self.scan(env, selection);
+            return self.scan(env, selection, further);
         };
         Box::pin(try_stream! {
             // The stored facts are read whatever the answer, so the scan
@@ -436,10 +462,12 @@ impl DynamicAttributeQuery {
             // is on its way.
             let question = Provider::<DerivesRelation>::execute(env, reach);
             let answered =
-                beside(question, selection, |rows| self.clone().scan(env, rows)).await?;
+                beside(question, selection, |rows| {
+                    self.clone().scan(env, rows, further.clone())
+                }).await?;
             let rows = match answered {
                 Answered::Read(rows) => rows,
-                Answered::Known(false, selection) => self.scan(env, selection),
+                Answered::Known(false, selection) => self.scan(env, selection, further),
                 Answered::Known(true, selection) => {
                     let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
                     self.deduced_too(env, selection, name_blanks, descent).await?
@@ -654,7 +682,7 @@ impl DynamicAttributeQuery {
                 });
             }
         }
-        Ok(self.scan(env, selection))
+        Ok(self.scan(env, selection, None))
     }
 
     /// The scan of the facts written under the relation, dispatching to
@@ -663,13 +691,14 @@ impl DynamicAttributeQuery {
         self,
         env: &'a Env,
         selection: M,
+        further: Option<Further>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         match self {
-            DynamicAttributeQuery::All(query) => query.evaluate(env, selection),
-            DynamicAttributeQuery::Only(query) => query.evaluate(env, selection),
+            DynamicAttributeQuery::All(query) => query.evaluate_further(env, selection, further),
+            DynamicAttributeQuery::Only(query) => query.evaluate_further(env, selection, further),
         }
     }
 
@@ -1100,7 +1129,7 @@ impl Application for DynamicAttributeQuery {
         Self: Sized,
     {
         realized(self, env, |query, env| {
-            query.read(env, Match::new().seed(), true, Descent::default())
+            query.read(env, Match::new().seed(), true, Descent::default(), None)
         })
     }
 

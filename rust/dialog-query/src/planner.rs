@@ -285,6 +285,7 @@ impl Planner {
                     env: step_env,
                     ranges: shared.clone(),
                     narrowing,
+                    further: None,
                 },
             ));
         }
@@ -292,6 +293,9 @@ impl Planner {
         for conclusion in &conclusions {
             bound.add(conclusion.field());
         }
+
+        plan::look_further(&mut steps);
+
         let mut binds = Environment::new();
         for var_name in bound.iter() {
             if !env.contains(var_name) {

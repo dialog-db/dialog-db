@@ -1,6 +1,6 @@
 use super::fit::Check;
 use crate::attribute::Cardinality;
-use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
+use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery, Further};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::constraint::{Constraint, Equality};
@@ -58,6 +58,10 @@ pub struct Header {
     /// once when the plan step is built; `None` in the common case so
     /// evaluation pays only a pointer check.
     pub narrowing: Option<Arc<ConceptNarrowing>>,
+    /// Of the step of a loop that first looks an entity up, the lookups the
+    /// steps after it make of the same entity ([`Further`]). `None` for every
+    /// other step.
+    pub(crate) further: Option<Further>,
 }
 
 /// The ranges a rule's comparisons give the reads among its premises. One
@@ -295,7 +299,9 @@ impl Plan {
     {
         match self {
             Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
-            Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
+            Plan::OptionalScan(header, query) => {
+                query.evaluate_further(env, selection, descent, header.further)
+            }
             Plan::Concept(header, query) => {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
             }
@@ -387,8 +393,8 @@ impl Plan {
             // A scan boxes its own stream; boxing it again would only add
             // an allocation.
             Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
-            Plan::OptionalScan(_, query) => {
-                Box::pin(query.evaluate_within(env, selection, descent))
+            Plan::OptionalScan(header, query) => {
+                Box::pin(query.evaluate_further(env, selection, descent, header.further))
             }
             Plan::Concept(header, query) => Box::pin(query.evaluate_proved(
                 selection,
@@ -403,6 +409,91 @@ impl Plan {
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
             Plan::Recall(_, recall) => Box::pin(recall.evaluate_within(selection, env, descent)),
         }
+    }
+}
+
+/// Tell the step of `steps` that first looks an entity up what the steps after
+/// it look up of the same one ([`Header::further`]), so that all of it is
+/// asked for together.
+///
+/// The steps are those that follow it at once and let every row of the entity
+/// through that has the field, up to the first that compares the field with a
+/// value the row holds, that one included: many rows can end there, and what
+/// comes after it is looked up of the others alone.
+pub(crate) fn look_further(steps: &mut [Plan]) {
+    let mut at = 0;
+    while at < steps.len() {
+        let end = match field(&steps[at]) {
+            Some(field) if field.leads() => {
+                let after = steps[at + 1..].iter();
+                let same = after.take_while(|step| {
+                    self::field(step).is_some_and(|other| other.looks_up_beside(&field))
+                });
+                let mut end = at + 1;
+                for step in same {
+                    end += 1;
+                    if self::field(step).is_some_and(|field| field.compares()) {
+                        break;
+                    }
+                }
+                end
+            }
+            _ => at + 1,
+        };
+        let fields = steps[at + 1..end].iter().filter_map(field);
+        let further = Further::of(fields.map(|field| field.query.clone()).collect());
+        if let Plan::Scan(header, _) | Plan::OptionalScan(header, _) = &mut steps[at] {
+            header.further = further;
+        }
+        at = end;
+    }
+}
+
+/// A step that reads an attribute, with what is bound before it.
+struct Field<'a> {
+    query: &'a DynamicAttributeQuery,
+    env: &'a Environment,
+}
+
+/// `step` as the read of an attribute it is, if it is one.
+fn field(step: &Plan) -> Option<Field<'_>> {
+    let (header, query) = match step {
+        Plan::Scan(header, query) => (header, &**query),
+        Plan::OptionalScan(header, query) => (header, query.query()),
+        _ => return None,
+    };
+    let env = &header.env;
+    Some(Field { query, env })
+}
+
+impl Field<'_> {
+    /// Whether the read compares the value with one the row holds.
+    fn compares(&self) -> bool {
+        self.query.is().is_bound(self.env)
+    }
+
+    /// Whether the read is the first to look up an entity that steps after it
+    /// may look up too, and most of its rows go on to them: a field of an
+    /// entity bound before it, or the entities that hold a value, of which
+    /// each is looked up to see that it holds it still.
+    fn leads(&self) -> bool {
+        match self.query.of().is_bound(self.env) {
+            true => !self.compares(),
+            false => {
+                matches!(self.query, DynamicAttributeQuery::Only(_))
+                    && self.query.the().is_constant()
+                    && self.compares()
+            }
+        }
+    }
+
+    /// Whether the read looks up one attribute of the entity `other` reads.
+    fn looks_up_beside(&self, other: &Field<'_>) -> bool {
+        self.query.the().is_constant()
+            && match (self.query.of(), other.query.of()) {
+                (Term::Constant(one), Term::Constant(another)) => one == another,
+                (one, another) => one.name().is_some() && one.name() == another.name(),
+            }
     }
 }
 
@@ -426,7 +517,7 @@ where
         Some(relative) if query.takes_relative_bound(&header.env, relative) => {
             query.evaluate_each_row(env, selection, relative.clone(), descent)
         }
-        _ => query.evaluate_within(env, selection, descent),
+        _ => query.evaluate_further(env, selection, descent, header.further),
     }
 }
 

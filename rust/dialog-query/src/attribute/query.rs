@@ -16,6 +16,7 @@ pub use typed::StaticAttributeQuery;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use dialog_capability::Provider;
@@ -94,6 +95,35 @@ impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
     }
 }
 
+/// The fields of one entity that the steps after a scan look up, each of a
+/// row the scan let through ([`Header::further`]).
+///
+/// An entity's facts lie beside each other, and where they lie in several
+/// blocks each step would ask for its own only once the step before it has
+/// handed the row on: a round trip for each block. So the first of the steps
+/// that looks the entity up asks for all of them at once.
+///
+/// [`Header::further`]: crate::planner::Header::further
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Further(Arc<[DynamicAttributeQuery]>);
+
+impl Further {
+    /// The lookups `fields` make, `None` where there are none.
+    pub(crate) fn of(fields: Vec<DynamicAttributeQuery>) -> Option<Self> {
+        (!fields.is_empty()).then(|| Self(fields.into()))
+    }
+
+    /// What the steps will look up of `row`, none where it does not say yet
+    /// which entity.
+    fn lookups(&self, row: &Match) -> Vec<Selector<Constrained>> {
+        let fields = self.0.iter();
+        fields
+            .filter(|field| field.of().resolve(row).is_constant())
+            .filter_map(|field| field.looked_up(row))
+            .collect()
+    }
+}
+
 /// A premise's upstream selection with probe pipelining: rows are
 /// buffered ahead of the one being probed, and each newly buffered row's
 /// would-be probe (as `probe` describes it) is offered to the env as a
@@ -120,10 +150,19 @@ impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
 /// hinting. The row to be probed next is never hinted: its hint could
 /// overlap with nothing and would only duplicate the demand read (a
 /// single-row upstream, a query's seed, hints nothing at all).
+///
+/// The lookups the steps after this premise make of the same entity
+/// ([`Further`]) are offered with a row's own, and of the row being probed
+/// alone, once the evaluation had to fetch anything: until then they are most
+/// likely at hand.
 pub(crate) struct Pipelined<'a, Env: Provider<Lookahead>, M, P> {
     selection: Pin<Box<M>>,
     env: &'a Env,
     probe: P,
+    /// The lookups the steps after this one make of a row's entity.
+    further: Option<Further>,
+    /// Whether those are offered: the evaluation had to fetch something.
+    fetches: bool,
     window: VecDeque<Match>,
     /// What the env takes probes as, once it takes them.
     offered: Option<Likelihood>,
@@ -144,11 +183,13 @@ where
     Env: Provider<Preload> + Provider<Lookahead> + ConditionalSync,
     P: Fn(&Match) -> Option<Selector<Constrained>> + ConditionalSend + 'a,
 {
-    pub(crate) fn new(selection: M, env: &'a Env, probe: P) -> Self {
+    pub(crate) fn new(selection: M, env: &'a Env, probe: P, further: Option<Further>) -> Self {
         Self {
             selection: Box::pin(selection),
             env,
             probe,
+            further,
+            fetches: false,
             window: VecDeque::new(),
             offered: None,
             refused: false,
@@ -161,7 +202,9 @@ where
 
     /// The next row, with the rows at hand after it buffered.
     pub(crate) async fn next(&mut self) -> Result<Option<Match>, EvaluationError> {
-        let base = match (self.window.pop_front(), &self.ended) {
+        let held = self.window.pop_front();
+        let buffered = held.is_some();
+        let base = match (held, &self.ended) {
             (Some(base), _) => Some(base),
             (None, Some(_)) => None,
             (None, None) => self.selection.next().await.transpose()?,
@@ -169,6 +212,9 @@ where
         let Some(base) = base else {
             return self.end().await;
         };
+        if self.fetches && !buffered {
+            self.offer_further(&base).await;
+        }
         if self.offered.is_none() && !self.refused {
             self.offered = self.held.outlook().await.likelihood;
         }
@@ -204,20 +250,75 @@ where
         Ok(Some(base))
     }
 
-    /// `probing`, a wait of the row in hand, while rows that arrive in the
-    /// meantime are buffered. It holds nothing but `probing`, so a wait that
+    /// `probing`, a wait of `row`, the one in hand, while rows that arrive in
+    /// the meantime are buffered. It holds nothing but the two, so a wait that
     /// is over at once, as each is where the facts are at hand, costs no more.
     pub(crate) fn during<F: Future + Unpin>(
         &mut self,
+        row: &Match,
         mut probing: F,
     ) -> impl Future<Output = F::Output> {
         poll_fn(move |context| {
             let probed = probing.poll_unpin(context);
-            if probed.is_pending() && self.looks_ahead() {
-                self.fill_now(context);
+            if probed.is_pending() {
+                if self.further.is_some() && !self.fetches {
+                    self.look_further_now(row, context);
+                }
+                if self.looks_ahead() {
+                    self.fill_now(context);
+                }
             }
             probed
         })
+    }
+
+    /// Whether the steps after this one look up more of a row's entity.
+    pub(crate) fn looks_further(&self) -> bool {
+        self.further.is_some()
+    }
+
+    /// Offer what the steps after this one look up of `row` and of the rows
+    /// buffered, where the evaluation had to fetch anything. Polled once, as
+    /// [`fill_now`](Self::fill_now) is: an env answers without waiting.
+    #[inline(never)]
+    fn look_further_now(&mut self, row: &Match, context: &mut Context<'_>) {
+        let _ = pin!(self.look_further(row)).poll(context);
+    }
+
+    async fn look_further(&mut self, row: &Match) {
+        let outlook = self.held.outlook().await;
+        if !outlook.fetched {
+            return;
+        }
+        self.fetches = true;
+        self.offered = self.offered.or(match self.refused {
+            true => None,
+            false => outlook.likelihood,
+        });
+        self.offer_further(row).await;
+        for at in 0..self.window.len() {
+            let row = self.window[at].clone();
+            self.offer_further(&row).await;
+        }
+    }
+
+    /// Offer what the steps after this one look up of `row`'s entity.
+    async fn offer_further(&mut self, row: &Match) {
+        let (Some(further), Some(likelihood)) = (&self.further, self.offered) else {
+            return;
+        };
+        let mut lookups = further.lookups(row).into_iter();
+        let Some(selector) = lookups.next() else {
+            return;
+        };
+        let request = PreloadRequest {
+            selector,
+            beside: lookups.collect(),
+            likelihood,
+        };
+        if !Provider::<Preload>::execute(self.env, request).await {
+            self.further = None;
+        }
     }
 
     /// Whether another row is to be buffered.
@@ -251,6 +352,10 @@ where
                 }
             };
             let selector = (self.probe)(&candidate);
+            let beside = match (&self.further, &selector) {
+                (Some(further), Some(_)) if self.fetches => further.lookups(&candidate),
+                _ => Vec::new(),
+            };
             if self.window.is_empty() {
                 self.window.reserve(self.hold);
             }
@@ -258,6 +363,7 @@ where
             if let Some(selector) = selector {
                 let request = PreloadRequest {
                     selector,
+                    beside,
                     likelihood,
                 };
                 if !Provider::<Preload>::execute(self.env, request).await {
@@ -331,6 +437,7 @@ mod tests {
             Outlook {
                 likelihood: self.takes.or(later),
                 held: *held,
+                fetched: self.takes.is_none() && later.is_some(),
             }
         }
     }
@@ -342,7 +449,7 @@ mod tests {
         probe: fn(&Match) -> Option<Selector<Constrained>>,
     ) -> impl Selection + 'a {
         try_stream! {
-            let mut rows = Pipelined::new(selection, env, probe);
+            let mut rows = Pipelined::new(selection, env, probe, None);
             while let Some(row) = rows.next().await? {
                 yield row;
             }
@@ -489,12 +596,12 @@ mod tests {
                 }
             };
             send(1);
-            let mut read = Pipelined::new(arriving, &env, probe);
-            read.next().await?.expect("a row");
+            let mut read = Pipelined::new(arriving, &env, probe, None);
+            let row = read.next().await?.expect("a row");
             assert_eq!(hinted(), 0, "no other row is at hand");
 
             let (answer, answered) = oneshot::channel::<()>();
-            let mut probing = Box::pin(read.during(answered));
+            let mut probing = Box::pin(read.during(&row, answered));
             let mut sent = 0;
             for arrived in [3, 7, 1000] {
                 assert!((&mut probing).now_or_never().is_none());

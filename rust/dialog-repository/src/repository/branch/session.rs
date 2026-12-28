@@ -1135,9 +1135,8 @@ impl Ahead {
     }
 
     /// The next lookup of a row the query holds.
-    pub(crate) fn needed(&self) -> Option<Selector<Constrained>> {
-        let (selector, _) = self.needed.get()?.next(true, false)?;
-        Some(selector)
+    pub(crate) fn needed(&self) -> Option<PreloadRequest> {
+        self.needed.get()?.next(true, false)
     }
 }
 
@@ -2919,9 +2918,10 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         // Whether any line can fetch what it lacks is left to the first
         // hint, which is refused where none can: a read of one row gives no
         // hint, and asking the routes costs more than the rest of this.
+        outlook.fetched = ambient.fetched() > began;
         outlook.likelihood = match ambient.listening() {
             true => Some(Likelihood::Likely),
-            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+            false => outlook.fetched.then_some(Likelihood::Needed),
         };
         outlook
     }
@@ -3115,6 +3115,7 @@ impl<'a> QueryEnv<'a> {
         if alone && bodies != by_entity {
             let request = PreloadRequest {
                 selector: by_entity,
+                beside: Vec::new(),
                 likelihood: Likelihood::Needed,
             };
             Provider::<Preload>::execute(self, request).await;
@@ -3398,6 +3399,7 @@ impl<'a> QueryEnv<'a> {
                     self,
                     PreloadRequest {
                         selector: Selector::new().the(attribute),
+                        beside: Vec::new(),
                         likelihood: Likelihood::Likely,
                     },
                 )

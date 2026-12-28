@@ -29,6 +29,7 @@
 //!   the walk: the queue still holds only descriptions.
 
 use std::future::poll_fn;
+use std::iter;
 use std::mem;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -75,7 +76,7 @@ pub(crate) async fn alongside<T, Ahead: Future<Output = ()>>(
 /// kept beside it so a driver that ends before the walk does can hand
 /// the description back to the queue.
 struct Job<'a> {
-    selector: Arc<Selector<Constrained>>,
+    request: Arc<PreloadRequest>,
     likelihood: Likelihood,
     walk: FetchFuture<'a>,
 }
@@ -169,12 +170,17 @@ where
             let needed = needed
                 .then(|| self.ahead.needed())
                 .flatten()
-                .map(|selector| (selector, Likelihood::Needed));
+                .map(|request| (request, Likelihood::Needed));
             let next = match needed {
-                None if likely_spare || maybe_spare => self.queue.next(likely_spare, maybe_spare),
+                None if likely_spare || maybe_spare => {
+                    self.queue.next(likely_spare, maybe_spare).map(|request| {
+                        let likelihood = request.likelihood;
+                        (request, likelihood)
+                    })
+                }
                 needed => needed,
             };
-            let Some((selector, likelihood)) = next else {
+            let Some((request, likelihood)) = next else {
                 return started;
             };
             match likelihood {
@@ -188,8 +194,8 @@ where
                 .get_or_insert_with(|| Routes::of(self.env))
                 .clone();
             let env = self.env;
-            let selector = Arc::new(selector);
-            let walked = selector.clone();
+            let request = Arc::new(request);
+            let walked = request.clone();
             let future = async move {
                 for source in sources {
                     // Warming is advisory: an error ends this source's
@@ -200,7 +206,7 @@ where
                 likelihood
             };
             self.inflight.push(Job {
-                selector,
+                request,
                 likelihood,
                 walk: Box::pin(future),
             });
@@ -262,15 +268,15 @@ impl<S> Drop for Driven<'_, S> {
     fn drop(&mut self) {
         for job in mem::take(&mut self.inflight) {
             let Job {
-                selector,
+                request,
                 likelihood,
                 walk,
             } = job;
-            // The walk holds the other reference to the selector.
+            // The walk holds the other reference to the request.
             drop(walk);
             self.queue.preload(PreloadRequest {
-                selector: Arc::unwrap_or_clone(selector),
                 likelihood,
+                ..Arc::unwrap_or_clone(request)
             });
         }
     }
@@ -299,7 +305,7 @@ where
     }
 }
 
-/// Replicate every block `selector`'s range can touch on `source`, level
+/// Replicate every block the ranges of `request` can touch on `source`, level
 /// by level: each depth's whole frontier fetches concurrently, so a cold
 /// range costs tree-depth round trips instead of block-count round trips
 /// (the level-parallel walk `traverse_available_within` already gives
@@ -313,14 +319,14 @@ where
 /// archive with every fetched block; in-flight hydrations are shared by the env's own
 /// [`Hydrate`] scheduler with every concurrent reader anywhere in the
 /// process, and ranked at the hint's likelihood there, so warming never
-/// takes a site's slot from a demand read. The scope is the selector's exact key range; a subtree the
-/// range cannot touch is never fetched, and warming a conservative
+/// takes a site's slot from a demand read. The scope is the exact key range
+/// of each selector; a subtree none can touch is never fetched, and warming a conservative
 /// superset at the edges is harmless.
 async fn warm_source(
     source: Source,
     routes: &Routes,
     env: &Erased,
-    selector: &Selector<Constrained>,
+    request: &PreloadRequest,
     likelihood: Likelihood,
 ) -> Result<(), DialogSearchTreeError> {
     let view = source.as_view();
@@ -341,8 +347,13 @@ async fn warm_source(
     let tree = Index::at(view.subject(), NodeHash::from(root)).ranked(likelihood.into());
 
     let manifest = tree.manifest(&storage).await?;
-    let range = selector_range(selector, &manifest);
-    let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
+    let scope: Vec<_> = iter::once(&request.selector)
+        .chain(&request.beside)
+        .map(|selector| {
+            let range = selector_range(selector, &manifest);
+            range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()
+        })
+        .collect();
 
     let visits = tree.traverse_available_for(&storage, &scope, UnderAttribute::of(selector));
     futures_util::pin_mut!(visits);
@@ -537,6 +548,7 @@ mod tests {
             &env,
             PreloadRequest {
                 selector: selector("right/name"),
+                beside: Vec::new(),
                 likelihood: Likelihood::Likely,
             },
         )
@@ -595,6 +607,7 @@ mod tests {
             &env,
             PreloadRequest {
                 selector: selector("right/name"),
+                beside: Vec::new(),
                 likelihood: Likelihood::Likely,
             },
         )
@@ -705,6 +718,7 @@ mod tests {
                 &env,
                 PreloadRequest {
                     selector: selector(attribute),
+                    beside: Vec::new(),
                     likelihood: Likelihood::Likely,
                 },
             )
@@ -865,6 +879,7 @@ mod tests {
             &env,
             PreloadRequest {
                 selector: selector("b/name"),
+                beside: Vec::new(),
                 likelihood: Likelihood::Likely,
             },
         )
@@ -1527,6 +1542,7 @@ mod tests {
             env,
             PreloadRequest {
                 selector: selector(attribute),
+                beside: Vec::new(),
                 likelihood: Likelihood::Likely,
             },
         )

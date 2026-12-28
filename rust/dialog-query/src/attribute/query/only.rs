@@ -1,5 +1,5 @@
-use super::Pipelined;
 use super::all::{AttributeQueryAll, Placed, Placement};
+use super::{Further, Pipelined};
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -744,6 +744,32 @@ impl AttributeQueryOnly {
         self.query.parameters()
     }
 
+    /// The lookup this read makes of `base`, where it reads the claims of one
+    /// cell or attribute in order: its value blank, as it elects one among
+    /// them. `None` for a row it filters, and for a read by the value.
+    pub(crate) fn probed(&self, base: &Match) -> Option<Selector<Constrained>> {
+        let selector = &self.query;
+        if selector.absent_blocked(base) {
+            return None;
+        }
+        let resolved = selector.resolve(base);
+        let entity_known = resolved.of().is_constant();
+        let attribute_known = resolved.the().is_constant();
+        let value_known = resolved.is().is_constant();
+        let ranged = resolved.is_ranged() && !value_known;
+        if !entity_known && (!attribute_known || value_known || ranged) {
+            return None;
+        }
+        let scan = AttributeQueryAll::lookup(
+            resolved.the().clone(),
+            resolved.of().clone(),
+            Term::blank(),
+            resolved.cause().clone(),
+        )
+        .with_layer(resolved.layer().clone());
+        (&scan).try_into().ok()
+    }
+
     /// Evaluate with winner selection based on scan strategy.
     ///
     /// The strategy is chosen **per match** after resolving variables from
@@ -768,6 +794,20 @@ impl AttributeQueryOnly {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_further(env, selection, None)
+    }
+
+    /// [`evaluate`](Self::evaluate), where the steps after this one look up
+    /// `further` fields of a row's entity.
+    pub(crate) fn evaluate_further<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        further: Option<Further>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self.query;
         let ranking = self.ranking;
         // Pipeline the probes: while this loop awaits one row's scan, the
@@ -777,28 +817,8 @@ impl AttributeQueryOnly {
         // mirrors the sliding-window path's blanked scan exactly; the
         // challenge path pipelines its secondary lookups itself, below.
         let hinted = selector.clone();
-        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
-            if hinted.absent_blocked(base) {
-                return None;
-            }
-            let resolved = hinted.resolve(base);
-            let entity_known = resolved.of().is_constant();
-            let attribute_known = resolved.the().is_constant();
-            let value_known = resolved.is().is_constant();
-            let ranged = resolved.is_ranged() && !value_known;
-            if entity_known || (attribute_known && !value_known && !ranged) {
-                let scan = AttributeQueryAll::lookup(
-                    resolved.the().clone(),
-                    resolved.of().clone(),
-                    Term::blank(),
-                    resolved.cause().clone(),
-                )
-                .with_layer(resolved.layer().clone());
-                (&scan).try_into().ok()
-            } else {
-                None
-            }
-        });
+        let probe = move |base: &Match| hinted.probed(base);
+        let mut selection = Pipelined::new(selection, env, probe, further.clone());
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
@@ -863,15 +883,15 @@ impl AttributeQueryOnly {
                             input,
                             ranking.as_ref(),
                         ));
-                        while let Some(extension) = selection.during(layered.next()).await {
+                        while let Some(extension) = selection.during(&base, layered.next()).await {
                             yield extension?;
                         }
                     } else {
                         let pinned = scan.pinned_layer();
                         let opening = Provider::<Select<'_>>::execute(env, input);
-                        let mut stream = selection.during(opening).await?;
+                        let mut stream = selection.during(&base, opening).await?;
                         let mut window: Option<FactView> = None;
-                        while let Some(fact) = selection.during(stream.next()).await {
+                        while let Some(fact) = selection.during(&base, stream.next()).await {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };
@@ -906,19 +926,26 @@ impl AttributeQueryOnly {
                     // into the leaf the challenge is already fetching.
                     let source = selector.source().clone();
                     let elected_layer = selector.elected_layer().cloned();
-                    let mut candidates = Pipelined::new(candidates, env, move |candidate: &Match| {
+                    let probe = move |candidate: &Match| {
                         challenged(&source, candidate, elected_layer.as_ref()).ok()
-                    });
+                    };
+                    let mut candidates = Pipelined::new(candidates, env, probe, further.clone());
                     // Each cell gives one row, and a range can find a cell twice.
                     let mut answered: HashSet<(Relation, Entity, Option<Box<Value>>)> = HashSet::new();
                     loop {
                         let found = {
                             let next = pin!(candidates.next());
-                            selection.during(next).await?
+                            selection.during(&base, next).await?
                         };
-                        let Some(candidate) = found else {
+                        let Some(mut candidate) = found else {
                             break;
                         };
+                        // Kept where more of its entity is to be looked up.
+                        let held = candidates.looks_further().then(|| {
+                            candidate.share();
+                            candidate.clone()
+                        });
+                        let held = held.as_ref().unwrap_or(&base);
                         if ranged {
                             let claim = candidate.prove(selector.source())?;
                             // A read binding each row's layer has a cell in each.
@@ -938,7 +965,7 @@ impl AttributeQueryOnly {
                                 candidate,
                             ));
                             while let Some(row) =
-                                selection.during(candidates.during(verified.next())).await
+                                selection.during(&base, candidates.during(held, verified.next())).await
                             {
                                 answered.insert(cell.clone());
                                 yield row?;
@@ -947,7 +974,7 @@ impl AttributeQueryOnly {
                         }
                         let mut verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate));
                         while let Some(v) =
-                            selection.during(candidates.during(verified.next())).await
+                            selection.during(&base, candidates.during(held, verified.next())).await
                         {
                             yield v?;
                         }

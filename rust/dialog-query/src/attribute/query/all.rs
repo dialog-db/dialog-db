@@ -1,7 +1,7 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
-use crate::attribute::query::Pipelined;
+use crate::attribute::query::{Further, Pipelined};
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -954,6 +954,14 @@ impl AttributeQueryAll {
         params
     }
 
+    /// The lookup this read makes of `base`, `None` for a row it filters.
+    pub(crate) fn probed(&self, base: &Match) -> Option<Selector<Constrained>> {
+        if self.absent_blocked(base) {
+            return None;
+        }
+        self.selecting(&self.resolve(base), base).ok()
+    }
+
     /// Evaluate yielding all matching facts.
     ///
     /// Standard EAV semantics: zero rows are yielded for an input
@@ -968,18 +976,28 @@ impl AttributeQueryAll {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_further(env, selection, None)
+    }
+
+    /// [`evaluate`](Self::evaluate), where the steps after this one look up
+    /// `further` fields of a row's entity.
+    pub(crate) fn evaluate_further<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        further: Option<Further>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self;
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
         // a cold replica replicates them concurrently instead of paying
         // one round trip per row (see `super::pipelined`).
         let hinted = selector.clone();
-        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
-            if hinted.absent_blocked(base) {
-                return None;
-            }
-            hinted.selecting(&hinted.resolve(base), base).ok()
-        });
+        let probe = move |base: &Match| hinted.probed(base);
+        let mut selection = Pipelined::new(selection, env, probe, further);
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
@@ -1015,14 +1033,14 @@ impl AttributeQueryAll {
                 // its.
                 if resolved.binds_layer() {
                     let mut layered = Box::pin(reading.extend_layered(env, &base, input));
-                    while let Some(extension) = selection.during(layered.next()).await {
+                    while let Some(extension) = selection.during(&base, layered.next()).await {
                         yield extension?;
                     }
                 } else {
                     let pinned = resolved.pinned_layer();
                     let opening = Provider::<Select<'_>>::execute(env, input);
-                    let mut stream = selection.during(opening).await?;
-                    while let Some(fact) = selection.during(stream.next()).await {
+                    let mut stream = selection.during(&base, opening).await?;
+                    while let Some(fact) = selection.during(&base, stream.next()).await {
                         if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }
