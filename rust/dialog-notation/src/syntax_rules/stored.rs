@@ -87,10 +87,25 @@ const KEPT: &str = "dialog.syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    stored_by(rule, claims, &claimed_by(claims))
+}
+
+/// [`stored`], where a document that writes `rule` is not refused for the names
+/// its templates write ([`misnamed`]).
+pub(crate) fn saved(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    let relations = claimed_by(claims);
+    match misnamed(rule, &relations) {
+        Some(error) => Err(error),
+        None => stored_by(rule, claims, &relations),
+    }
+}
+
+/// The relations `claims` say.
+fn claimed_by(claims: &[Syntax]) -> Relations {
     let mut relations = Relations::new();
     let read = claims.iter().filter_map(|claim| Claim::read(claim).ok());
     read.for_each(|claim| relations.declare(claim));
-    stored_by(rule, claims, &relations)
+    relations
 }
 
 /// Whether `premise` reads a form by a pattern after a backtick.
@@ -254,15 +269,16 @@ pub(super) fn by_author(mut read: lower::Read, relations: &Relations) -> lower::
     read
 }
 
-/// Why `rule` is refused, where its templates name a relation that neither it
-/// nor `relations` claim ([`names::unclaimed`]).
-pub(super) fn unclaimed(rule: &Syntax, relations: &Relations) -> Option<Error> {
+/// Why `rule` is refused for the relations its templates name: one that
+/// neither it nor `relations` claim ([`names::unclaimed`]), or one claimed by
+/// a name no document may declare ([`names::unspelled`]).
+pub(super) fn misnamed(rule: &Syntax, relations: &Relations) -> Option<Error> {
     // One that does not read is refused for that.
     let mut read = lower::read(rule, &phase::Words::new()).ok()?;
     if let Some(said) = names::said(&read.core).ok()? {
         read.names = said;
     }
-    names::unclaimed(&read, relations)
+    names::unspelled(&read, relations).or_else(|| names::unclaimed(&read, relations))
 }
 
 /// `rule` with what `relations` say of the names its templates write said in it,
@@ -1106,7 +1122,11 @@ fn called(the: &str, many: bool) -> String {
         (Some(name), _) => format!("{WRITTEN}{name}"),
         (None, Some((domain, name))) if !many => {
             let domain = domain.replace('-', "-0").replace('.', "-1");
-            format!("{domain}/{name}")
+            // A claim's name holds no `--`, and an attribute's may.
+            match name.contains("--") {
+                true => format!("{domain}-2/{}", name.replace('-', "-0")),
+                false => format!("{domain}/{name}"),
+            }
         }
         _ => the.to_string(),
     };

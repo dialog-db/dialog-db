@@ -236,21 +236,40 @@ struct Claims {
     stored: Vec<(Entity, Claim)>,
     /// Each claim as a document writes it.
     lines: Vec<Syntax>,
+    /// What gives no name a meaning, by its entity: a claim of its relation in
+    /// full, as a document writes it, and what reads as no claim, as a refusal.
+    others: BTreeMap<Entity, Syntax>,
 }
 
 impl Claims {
-    /// Those `facts` are. One that reads as no claim is left out: a check
-    /// that meets its name warns of it.
+    /// Those `facts` are, and those that read as none, each of which means
+    /// nothing to a name.
     fn of(facts: Vec<Stored>) -> Result<Claims, Error> {
         let mut stored: BTreeMap<(String, Entity), Claim> = BTreeMap::new();
+        let mut others: BTreeMap<Entity, Syntax> = BTreeMap::new();
         for fact in facts {
             let name = Syntax::Constant(Value::Entity(fact.of.clone()));
-            if let (Some(name), Ok(this)) = (name.as_label(), claimed::entity(&fact.is))
-                && let Ok(claim) = claimed::read(name, &this, &fact.is)
-            {
-                stored.insert((name.to_string(), this), claim);
+            let (Some(name), Ok(this)) = (name.as_label(), claimed::entity(&fact.is)) else {
+                continue;
+            };
+            match claimed::read(name, &this, &fact.is) {
+                Ok(claim) => {
+                    stored.insert((name.to_string(), this), claim);
+                }
+                Err(_) => {
+                    // By its relation's name only where it has no other.
+                    let named = claimed::kept_under(&fact.is).as_ref() != Some(&fact.of);
+                    if named || !others.contains_key(&this) {
+                        let form = claimed::in_full(name, &fact.is).unwrap_or_else(|| {
+                            let why = "what is stored as the claim";
+                            refusal(format!("{why} `:{name}` reads as no claim"), None)
+                        });
+                        others.insert(this, form);
+                    }
+                }
             }
         }
+        others.retain(|this, _| !stored.keys().any(|(_, read)| read == this));
         let mut analyzer = Analyzer::new()?;
         let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_name: BTreeMap<&str, Vec<Claim>> = BTreeMap::new();
@@ -268,6 +287,7 @@ impl Claims {
             analyzer,
             names,
             lines: stored.values().filter_map(line).collect(),
+            others,
             stored: (stored.into_iter())
                 .map(|((_, this), claim)| (this, claim))
                 .collect(),
@@ -275,7 +295,7 @@ impl Claims {
     }
 
     /// Each claim as a document writes it, by each short name it has, or by
-    /// its relation where it has none.
+    /// its relation where it has none. One that does not read says so.
     fn forms(&self) -> Vec<(Entity, Syntax)> {
         let short = |claim: &Claim| bare(&claim.name) != claim.the;
         let named: BTreeSet<&Entity> = (self.stored.iter())
@@ -286,6 +306,7 @@ impl Claims {
             .iter()
             .filter(|(this, claim)| short(claim) || !named.contains(this))
             .filter_map(|(this, claim)| Some((this.clone(), line(claim)?)))
+            .chain((self.others.iter()).map(|(this, form)| (this.clone(), form.clone())))
             .collect()
     }
 
@@ -439,7 +460,7 @@ impl Claims {
         let Some([read]) = read.as_deref() else {
             return false;
         };
-        syntax_rules::stored(read, &self.lines).is_ok_and(|stored| stored.entity() == of)
+        syntax_rules::saved(read, &self.lines).is_ok_and(|stored| stored.entity() == of)
     }
 
     /// The parts of a rule or an effect.

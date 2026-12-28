@@ -5,10 +5,11 @@
 //! [`definition_syntax`]: super::definition_syntax
 
 use anyhow::{Context as _, Result, anyhow};
-use dialog_corpus::Entity;
+use dialog_corpus::{Cardinality, Changes, Entity, Relation, Update as _};
 use dialog_notation::apply::Writer;
+use dialog_notation::syntax_rules::stored;
 use dialog_notation::{Analyzer, Step, apply, check_on};
-use dialog_repository::Branch;
+use dialog_repository::{Branch, helpers};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -33,6 +34,7 @@ const CLAIMS: &str = "
 (claim :task/title :the demo.task/title :as text)
 (claim :task/total :the demo.task/total :as natural)
 (claim :task/toggle :the demo.task/toggle :as {:task entity :by (option text)})
+(claim :demo.task/word* :the demo.task/word :as text)
 (claim :list/first :the demo.list/first :as {:rank natural})";
 
 /// Of each kind: every premise, conclusion and layer that is stored in a shape
@@ -194,8 +196,13 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     let all = desk.found("?form").await?;
     assert_eq!(all.len(), claims + DEFINITIONS.len());
-    // Saved as they are given they are what is stored already.
+    // Saved as they are given they are what is stored already, and the check
+    // has nothing to say of how a claim is written.
     for (_, form) in &all {
+        let checked = check_on(&Analyzer::new()?, desk.branch, form, desk.operator).await?;
+        if form.starts_with("(claim") {
+            assert_eq!(checked.diagnostics().len(), 0, "{form}");
+        }
         desk.submit(form).await?;
     }
     assert_eq!(desk.found("?form").await?, all);
@@ -230,5 +237,47 @@ async fn it_says_which_form_cannot_be_saved_as_shown() -> Result<()> {
             "{form}"
         );
     }
+    Ok(())
+}
+
+/// What a peer stored under a name no document may declare is among what is
+/// found: a claim as one that does not read, and a macro that says such a claim
+/// of its own as one that can't be saved.
+#[dialog_common::test]
+async fn it_gives_what_is_named_as_no_document_may_as_a_refusal() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    let value = dialog_notation::parse(r#"{"the" demo.task/title "type" "text"}"#)?[0].value()?;
+    let mut changes = Changes::new();
+    let claim = "dialog.claim/value".parse::<Relation>()?;
+    changes.associate(claim, "task/Title:".parse()?, value, Cardinality::Many);
+    let written = "(deduce {:when #{(?f :syntax-form `(task/greet ?who ?text))} \
+         :assert #{(?f :syntax-expansion* `(assert (?who :task/to_do ?text)))} \
+         :names #{(claim :task/to_do :the demo.task/greeting :as text)}})";
+    let rule = stored(&dialog_notation::parse(written)?[0], &[])?;
+    for (the, is) in rule.facts() {
+        changes.record(the, rule.entity().clone(), is, Cardinality::Many);
+    }
+    helpers::arrive(desk.branch, desk.operator, changes).await?;
+    let found = desk
+        .found("`(assert _ (_ :syntax-form `(task/greet _ _)) ... _)")
+        .await?;
+    let [(_, form)] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    let unsaved = "(refusal \"this is what is stored, and it can't be saved as shown\" (deduce {";
+    assert!(form.starts_with(unsaved), "{form}");
+    let unread = "(refusal \"what is stored as the claim `:task/Title` reads as no claim\")";
+    let found = desk.found("`(refusal _)").await?;
+    assert!(
+        matches!(found.as_slice(), [(_, form)] if form == unread),
+        "{found:?}"
+    );
+    assert_eq!(desk.found("?form").await?.len(), 2);
     Ok(())
 }
