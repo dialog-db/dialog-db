@@ -962,7 +962,12 @@ impl Rules {
         let mut read = Vec::new();
         // The place of each rule among `forms`.
         let mut places = Vec::new();
-        for (place, tree) in forms.iter().enumerate() {
+        let each = |(place, tree)| {
+            let rules = crate::rule::each(tree).into_iter();
+            rules.map(move |rule| (place, rule))
+        };
+        for (place, tree) in forms.iter().enumerate().flat_map(each) {
+            let tree = &*tree;
             // The driver's own relations are the driver's to write and
             // to read: what it reads of them it trusts, the rule a copy
             // says among it.
@@ -970,14 +975,14 @@ impl Rules {
                 return Err(Error::Reserved(name));
             }
             match tree.applies() {
-                Some("claim") => claims.push(tree.to_string()),
+                Some("concept") => claims.push(tree.to_string()),
                 _ if lower::written_as_rule(tree) => {
                     read.push(lower::read(tree, &prelude)?);
                     places.push(place);
                 }
                 _ => {
                     return Err(Error::Refused(format!(
-                        "{tree} is neither a rule about syntax nor a claim of a relation one \
+                        "{tree} is neither a rule about syntax nor a concept of a relation one \
                          reads"
                     )));
                 }
@@ -1063,7 +1068,7 @@ impl Rules {
         // refusal of it calls it: the claims of the notation's relations,
         // the claims of what is kept of the forms that fit each pattern,
         // the claims the text writes, then the lowered rules.
-        const CLAIM: &str = "a claim of the rules about syntax";
+        const CLAIM: &str = "a concept of the rules about syntax";
         // The relation the rows of the origin are read by and the one
         // the later copies conclude are claimed only where a rule reads
         // the origin: a text with no such rule pays for neither.
@@ -2693,7 +2698,7 @@ impl Rules {
             Outcome::Refused(error) => return Err(error),
             Outcome::Made { results, .. } if !results.is_empty() => {
                 return Err(Error::Refused(format!(
-                    "{node} is written inside {written}, and its rules conclude {}: a claim, \
+                    "{node} is written inside {written}, and its rules conclude {}: a concept, \
                      an induction or a deduction is what a form written on its own stands \
                      for. A form inside another is given the one form compiled in its place, \
                      by `:syntax-expansion*`",
