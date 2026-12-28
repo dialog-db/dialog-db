@@ -148,11 +148,17 @@ const CASES: &[Case] = &[
 ];
 
 /// Declares a rule, a concept, two effects and an `induce` that hold `read`,
-/// named by `at`, and gives a select of what each concludes.
+/// named by `at`, and gives a select of what each concludes. The effect that
+/// `read` alone fires is left out where `read` names a second relation, since
+/// an effect that reads several names a command.
 fn forms(read: &str, at: usize) -> (String, Vec<String>) {
     let mut text = String::new();
     let mut selects = vec![format!("(select {read})")];
+    let alone = !read.contains(":k/w");
     for form in ["rule", "effect", "head", "induce"] {
+        if form == "head" && !alone {
+            continue;
+        }
         text += &format!("(claim :out/{form}{at} :the xyz.out/{form}{at} :as any)");
         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
     }
@@ -160,10 +166,12 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
         "(claim :c/v{at} :the xyz.c/v{at} :as {{:g any}})
          (assert (?t :out/rule{at}* true) {read})
          (assert (?t :c/v{at} {{:g ?g}}) (?t :c/go ?g) {read})
-         (effect {read} @name :app/h{at} (assert (?t :out/head{at}* true)))
          (effect (?t :c/go! ?g) @name :app/e{at} {read} (assert (?t :out/effect{at}* true)))
          (induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce{at}* true)}}}})"
     );
+    if alone {
+        text += &format!("(effect {read} @name :app/h{at} (assert (?t :out/head{at}* true)))");
+    }
     selects.push(format!("(select (?t :c/v{at} {{:g ?g}}))"));
     (text, selects)
 }
@@ -234,7 +242,8 @@ async fn it_elects_among_the_values_of_a_shape_in_every_form() -> Result<()> {
                         pull(&mut there, &here).await?;
                     }
                     _ => {
-                        here.submit("(assert (t:1 :c/go 1) (t:1 :c/go! 1))").await?;
+                        here.submit("(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))")
+                            .await?;
                         pull(&mut there, &here).await?;
                     }
                 }

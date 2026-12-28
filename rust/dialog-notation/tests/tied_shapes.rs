@@ -156,7 +156,7 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
                  (assert (?p :o/t* 1) (?p :a/n ?a) (?r = [{member}]))
                  (assert (?p :o/t* 2) (?p :a/n ?a) (_ = [{member}]))
                  (assert (t:1 :a/n {stored}))
-                 (assert (t:1 :a/m 1) (t:1 :a/m! 1))"
+                 (assert (t:1 :a/m 1)) (assert (t:1 :a/m! 1))"
             ))
             .await?;
         for (read, holds) in [
