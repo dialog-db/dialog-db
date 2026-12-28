@@ -1845,7 +1845,7 @@ pub const META_NAME: &str = "dialog.meta/name";
 /// map's reference names (`claim:<reference>`), which nothing stores as a
 /// reader works it out. Written as [`META`]'s are: no transaction or rule
 /// names one.
-pub const CLAIM_VALUE: &str = "dialog.claim/value";
+pub const CLAIM_VALUE: &str = "dialog.concept/value";
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
