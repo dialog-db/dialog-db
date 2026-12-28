@@ -508,6 +508,37 @@ pub enum Installation {
     Transient,
 }
 
+/// A commit refused for `effect`, which acted on the facts `held` and did not
+/// end that, as a refusal of the form of `checked` it was written in.
+fn unending(
+    analyzer: &Analyzer,
+    checked: &Checked,
+    effect: Entity,
+    held: Vec<dialog_corpus::Fact>,
+) -> ApplyError {
+    let mut steps = checked.steps.iter().zip(&checked.step_forms);
+    let form = steps.find_map(|(step, form)| match step {
+        Step::Induce(rule) if rule.this() == effect => Some(*form),
+        _ => None,
+    });
+    let Some(form) = form else {
+        return ApplyError::Commit(CommitError::EffectHolds { effect, held });
+    };
+    let facts = held.iter().map(|fact| {
+        let the = fact.the.to_string();
+        let claims = analyzer.relations().kept_under(&the);
+        let names = claims.iter().map(|claim| claim.name.trim_end_matches('*'));
+        let name = names.min().unwrap_or(&the);
+        let is = crate::compile::written(&fact.is);
+        format!("`({} :{name} {is})`", fact.of)
+    });
+    let facts = facts.collect::<Vec<_>>().join(" and ");
+    let path = vec![crate::Segment::Item(form)];
+    let mut refused = Diagnostic::refused(None, path, Error::Unending(facts));
+    refused.span = refused.place(&checked.written);
+    ApplyError::Refused(Box::new(refused))
+}
+
 /// Stage `checked`, what [`check`](crate::check) or
 /// [`check_forms`](crate::check_forms) made of a document, into
 /// `transaction`, the caller's: its writes in order, each write with a
@@ -1369,6 +1400,9 @@ pub async fn apply<E: Writer>(
             analyzer.applied_unsaved(checked);
             report.saved.clear();
             Err(error)
+        }
+        Err(ApplyError::Commit(CommitError::EffectHolds { effect, held })) => {
+            return Err(unending(analyzer, checked, effect, held));
         }
         Err(error) => return Err(error),
     };

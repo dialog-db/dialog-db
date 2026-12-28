@@ -1,0 +1,531 @@
+//! An effect has to end the matches it acts on. Once a commit has settled,
+//! no match an effect acted on in it may still hold with the same values.
+//! Where one does, the commit that installs the effect is refused, and an
+//! effect that was there before is set aside and reported, and the commit
+//! lands without what it wrote.
+//!
+//! An effect ends a match by retracting what it read, or by writing what its
+//! `unless` looks for. A command ends its own, as it is gone with the commit.
+//! So an effect fires where its guard is lifted, too: that is a match that
+//! holds and was not acted on.
+//!
+//! Each runs on the volatile and the filesystem providers.
+
+use anyhow::Result;
+use dialog_notation::apply::Writer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_repository::Download;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
+
+const CLAIMS: &str = r#"(claim :g/title :the app.g/title :as text)
+(claim :g/aisle :the app.g/aisle :as text)
+(claim :g/shelf :the app.g/shelf :as text)
+(claim :g/inbox :the app.g/inbox :as text)
+(claim :g/queue :the app.g/queue :as text)
+(claim :g/count :the app.g/count :as integer)
+(claim :g/bought :the app.g/bought :as boolean)
+(claim :g/ready :the app.g/ready :as text)
+(claim :g/note :the app.g/note :as text)
+(claim :g/other :the app.g/other :as text)
+(claim :g/add :the app.g/add :as {:item entity :title text})
+(claim :g/ask :the app.g/ask :as {:item entity :title text})
+(claim :g/asked :the app.g/asked :as text)
+(claim :rule/aside :the dialog.rule/set-aside :as text)"#;
+
+/// Files an item that has no aisle.
+const FILES: &str = r#"(effect (?i :g/title _) (unless (?i :g/aisle _))
+    (assert (?i :g/aisle "unsorted")))"#;
+
+/// The same, with nothing that says when it is done.
+const ALWAYS: &str = r#"(effect (?i :g/title _) (assert (?i :g/aisle "unsorted")))"#;
+
+async fn replica<S: PeerSpace + 'static>(
+    operator: &Peer<S, Session>,
+    repository: &Repository,
+    rules: &str,
+) -> Result<Notebook<Peer<S, Session>>>
+where
+    Peer<S, Session>: Writer,
+{
+    let name = dialog_peer::helpers::unique_name("branch");
+    let branch = repository.branch(name).open().perform(operator).await?;
+    let mut replica = Notebook::on(operator.clone(), branch)?;
+    replica.submit(&format!("{CLAIMS}\n{rules}")).await?;
+    Ok(replica)
+}
+
+/// Pull `from` into `into`, and commit there what fires what arrived.
+async fn pull<S: PeerSpace + 'static>(
+    into: &mut Notebook<Peer<S, Session>>,
+    from: &Notebook<Peer<S, Session>>,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let upstream = into.branch.set_upstream(&from.branch);
+    upstream.perform(&into.operator).await?;
+    let pull = into.branch.pull(Download::MinimalRanges);
+    pull.perform(&into.operator).await?;
+    into.submit(r#"(assert (x:1 :g/other "next"))"#).await?;
+    into.submit(r#"(retract (x:1 :g/other "next"))"#).await?;
+    Ok(())
+}
+
+async fn rows<E: Writer>(replica: &mut Notebook<E>, select: &str) -> Result<Vec<String>> {
+    Ok(replica.submit(select).await?.0)
+}
+
+/// Why each effect set aside here was.
+async fn aside<E: Writer>(replica: &mut Notebook<E>) -> Result<Vec<String>> {
+    rows(replica, "(select (?r :rule/aside* ?why :in :session))").await
+}
+
+/// Two replicas that both hold `rules`, and have read one another.
+async fn two<S: PeerSpace + 'static>(
+    operator: &Peer<S, Session>,
+    repository: &Repository,
+    rules: &str,
+) -> Result<[Notebook<Peer<S, Session>>; 2]>
+where
+    Peer<S, Session>: Writer,
+{
+    let theirs = replica(operator, repository, rules).await?;
+    let mut ours = replica(operator, repository, "").await?;
+    pull(&mut ours, &theirs).await?;
+    Ok([theirs, ours])
+}
+
+/// Whether `done` was refused for an effect whose match still holds.
+fn is_held<T>(done: Result<T>) -> bool {
+    let error = done.err();
+    matches!(
+        error.as_ref().and_then(|error| error.downcast_ref()),
+        Some(dialog_notation::Error::Unending(facts)) if facts.contains(":g/")
+    )
+}
+
+/// An effect that never ends its match. Installed over a fact that meets it,
+/// it is refused and nothing is written, also where its write changes
+/// nothing. Stored before, it is set aside when a fact comes: the commit
+/// lands, what the effect wrote does not, and another effect writes.
+async fn refuses_one_that_never_ends<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for held in ["", r#"(assert (i:milk :g/aisle "unsorted"))"#] {
+        let mut desk = replica(&operator, &repository, held).await?;
+        desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+        let revision = desk.branch.revision();
+        assert!(is_held(desk.submit(ALWAYS).await), "{held}");
+        assert_eq!(desk.branch.revision(), revision, "{held}");
+    }
+
+    let beside = r#"(effect (?i :g/title ?t) (unless (?i :g/note _)) (assert (?i :g/note ?t)))"#;
+    let mut desk = replica(&operator, &repository, &format!("{ALWAYS}\n{beside}")).await?;
+    desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+    assert_eq!(
+        rows(&mut desk, "(select (i:milk :g/title ?t))")
+            .await?
+            .len(),
+        1
+    );
+    assert_eq!(
+        rows(&mut desk, "(select (i:milk :g/note ?t))").await?.len(),
+        1
+    );
+    assert!(
+        rows(&mut desk, "(select (i:milk :g/aisle ?a))")
+            .await?
+            .is_empty()
+    );
+    let why = aside(&mut desk).await?;
+    let [why] = why.as_slice() else {
+        anyhow::bail!("one is set aside: {why:?}");
+    };
+    for said in ["(i:milk app.g/title \"Milk\")", "holds as before", "unless"] {
+        assert!(why.contains(said), "{said}: {why}");
+    }
+    Ok(())
+}
+
+/// The ways to end a match: take what was read, guard what is written, or let
+/// another effect take it a round later. None is set aside.
+async fn takes_every_way_to_end<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let moves = r#"(effect (?m :g/inbox ?text) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
+    let steps = r#"(effect (?m :g/inbox ?text) (assert (?m :g/note ?text)))
+        (effect (?m :g/note ?text) (assert (?m :g/queue ?text)) (retract (?m :g/note ?text)) (retract (?m :g/inbox ?text)))"#;
+    let guards =
+        r#"(effect (?m :g/inbox ?text) (unless (?m :g/queue ?text)) (assert (?m :g/queue ?text)))"#;
+    let twice = r#"(effect (?m :g/inbox* ?text) (unless (?m :g/queue _)) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))"#;
+    for (rules, left) in [(moves, 0), (steps, 0), (guards, 1), (twice, 0)] {
+        let mut desk = replica(&operator, &repository, rules).await?;
+        for text in ["a", "b"] {
+            desk.submit(&format!("(assert (m:{text} :g/inbox \"{text}\"))"))
+                .await?;
+            let queued = rows(&mut desk, &format!("(select (m:{text} :g/queue ?t))")).await?;
+            assert_eq!(queued.len(), 1, "{rules}");
+            let inbox = rows(&mut desk, &format!("(select (m:{text} :g/inbox ?t))")).await?;
+            assert_eq!(inbox.len(), left, "{rules}");
+        }
+        assert!(aside(&mut desk).await?.is_empty(), "{rules}");
+        // The same over what is there already.
+        let mut desk = replica(&operator, &repository, "").await?;
+        desk.submit(r#"(assert (m:a :g/inbox "a"))"#).await?;
+        desk.submit(rules).await?;
+        assert_eq!(
+            rows(&mut desk, "(select (m:a :g/queue ?t))").await?.len(),
+            1
+        );
+    }
+
+    // A move without the retraction: the example of the message queue.
+    let mut desk = replica(&operator, &repository, r#"(assert (m:a :g/inbox "a"))"#).await?;
+    let copies = "(effect (?m :g/inbox ?text) (assert (?m :g/queue ?text)))";
+    assert!(is_held(desk.submit(copies).await));
+    Ok(())
+}
+
+/// A command ends its match by itself, whatever the effect writes, and also
+/// one an effect sends.
+async fn lets_a_command_pass<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(effect (_ :g/add! {:item ?i :title ?t}) (assert (?i :g/title ?t)))
+        (effect (_ :g/add! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))"#;
+    let mut desk = replica(&operator, &repository, rules).await?;
+    desk.submit("(assert (i:milk :g/count 0))").await?;
+    for count in 1..=2 {
+        desk.submit(r#"(:g/add! {:item i:milk :title "Milk"})"#)
+            .await?;
+        let counted = rows(&mut desk, "(select (i:milk :g/count ?n))").await?;
+        assert_eq!(counted, [format!("(i:milk :g/count {count})")]);
+    }
+    assert!(aside(&mut desk).await?.is_empty());
+    Ok(())
+}
+
+/// A guard that names any value lets what a person writes stand; the effect
+/// writes again when nothing is there. One that names a value puts it back.
+/// A fact said again writes nothing.
+async fn fires_when_its_guard_is_lifted<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    const AISLE: &str = "(select (i:milk :g/aisle ?a))";
+    let unsorted = ["(i:milk :g/aisle \"unsorted\")"];
+    let mut desk = replica(&operator, &repository, FILES).await?;
+    desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+    assert_eq!(rows(&mut desk, AISLE).await?, unsorted);
+    desk.submit(r#"(assert (i:milk :g/aisle "3"))"#).await?;
+    desk.submit(r#"(assert (i:milk :g/title "Whole milk"))"#)
+        .await?;
+    assert_eq!(rows(&mut desk, AISLE).await?, ["(i:milk :g/aisle \"3\")"]);
+    desk.submit(r#"(retract (i:milk :g/aisle "3"))"#).await?;
+    assert_eq!(rows(&mut desk, AISLE).await?, unsorted);
+
+    let back = r#"(effect (?i :g/shelf ?a) (unless (?i :g/aisle ?a)) (assert (?i :g/aisle ?a)))"#;
+    let mut desk = replica(&operator, &repository, back).await?;
+    desk.submit(r#"(assert (i:milk :g/shelf "7"))"#).await?;
+    for write in [
+        r#"(assert (i:milk :g/aisle "3"))"#,
+        r#"(retract (i:milk :g/aisle "7"))"#,
+        r#"(assert (i:milk :g/shelf "7"))"#,
+    ] {
+        desk.submit(write).await?;
+        let read = rows(&mut desk, AISLE).await?;
+        assert_eq!(read, ["(i:milk :g/aisle \"7\")"], "{write}");
+    }
+    assert!(aside(&mut desk).await?.is_empty());
+
+    // A guard over what a rule concludes, and one said of another entity.
+    let derived = r#"(assert (?i :g/ready ?t) (?i :g/note ?t))
+        (effect (?i :g/title _) (unless (?i :g/ready _)) (assert (?i :g/note "new")))"#;
+    let mut desk = replica(&operator, &repository, derived).await?;
+    desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+    desk.submit(r#"(assert (i:milk :g/note "old"))"#).await?;
+    assert_eq!(
+        rows(&mut desk, "(select (i:milk :g/ready ?t))").await?,
+        ["(i:milk :g/ready \"old\")"]
+    );
+    desk.submit(r#"(retract (i:milk :g/note "old"))"#).await?;
+    assert_eq!(
+        rows(&mut desk, "(select (i:milk :g/ready ?t))").await?,
+        ["(i:milk :g/ready \"new\")"]
+    );
+
+    let elsewhere = r#"(effect (?i :g/title ?t) (unless (_ :g/inbox ?t)) (unless (?i :g/bought true)) (assert (?i :g/bought true)))"#;
+    let mut desk = replica(&operator, &repository, elsewhere).await?;
+    desk.submit(r#"(assert (m:1 :g/inbox "Milk")) (assert (i:milk :g/title "Milk"))"#)
+        .await?;
+    assert!(
+        rows(&mut desk, "(select (i:milk :g/bought ?b))")
+            .await?
+            .is_empty()
+    );
+    desk.submit(r#"(retract (m:1 :g/inbox "Milk"))"#).await?;
+    assert_eq!(
+        rows(&mut desk, "(select (i:milk :g/bought ?b))")
+            .await?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+/// An optional read is part of a match: the effect fires on a change of it,
+/// and has to end that match as any other.
+async fn fires_on_an_optional_read<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(effect (?i :g/title ?t) (?i :g/shelf (option ?s)) ({:source ?s :fallback "none"} coalesce ?a)
+        (unless (?i :g/note ?a)) (assert (?i :g/note ?a)))"#;
+    let mut desk = replica(&operator, &repository, rules).await?;
+    let steps = [
+        (r#"(assert (i:milk :g/title "Milk"))"#, "none"),
+        (r#"(assert (i:milk :g/shelf "3"))"#, "3"),
+        (r#"(assert (i:milk :g/shelf "4"))"#, "4"),
+        (r#"(retract (i:milk :g/shelf "4"))"#, "none"),
+    ];
+    for (write, note) in steps {
+        desk.submit(write).await?;
+        let read = rows(&mut desk, "(select (i:milk :g/note ?a))").await?;
+        assert_eq!(read, [format!("(i:milk :g/note \"{note}\")")], "{write}");
+    }
+    assert!(aside(&mut desk).await?.is_empty());
+    Ok(())
+}
+
+/// A match a rule holds, and a count, end as a stored one does.
+async fn ends_what_a_rule_holds<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rule = "(assert (?i :g/ready ?t) (?i :g/title ?t) (?i :g/shelf _))";
+    let ends = "(effect (?i :g/ready ?t) (assert (?i :g/note ?t)) (retract (?i :g/title ?t)))";
+    let holds = "(effect (?i :g/ready ?t) (assert (?i :g/note ?t)))";
+    let facts = r#"(assert (i:milk :g/title "Milk")) (assert (i:milk :g/shelf "3"))"#;
+    let mut desk = replica(&operator, &repository, &format!("{rule} {ends}")).await?;
+    desk.submit(facts).await?;
+    assert_eq!(
+        rows(&mut desk, "(select (i:milk :g/note ?t))").await?.len(),
+        1
+    );
+    assert!(aside(&mut desk).await?.is_empty());
+    let mut desk = replica(&operator, &repository, &format!("{rule} {holds}")).await?;
+    desk.submit(facts).await?;
+    assert!(
+        rows(&mut desk, "(select (i:milk :g/note ?t))")
+            .await?
+            .is_empty()
+    );
+    assert_eq!(aside(&mut desk).await?.len(), 1);
+    Ok(())
+}
+
+/// Over a sync: a match two replicas complete between them fires once it is
+/// whole, an edit stands on both, an unguarded effect a peer wrote is set
+/// aside and the pull lands, and replicas that hold the same make no new
+/// version by turns.
+async fn ends_over_a_sync<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    const AISLE: &str = "(select (i:milk :g/aisle* ?a))";
+    let both = r#"(effect (?i :g/title _) (?i :g/shelf _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
+    let [mut theirs, mut ours] = two(&operator, &repository, both).await?;
+    theirs
+        .submit(r#"(assert (i:milk :g/title "Milk"))"#)
+        .await?;
+    ours.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
+    pull(&mut ours, &theirs).await?;
+    assert_eq!(rows(&mut ours, AISLE).await?.len(), 1);
+    ours.submit(r#"(assert (i:milk :g/aisle "7"))"#).await?;
+    for _ in 0..2 {
+        pull(&mut theirs, &ours).await?;
+        pull(&mut ours, &theirs).await?;
+    }
+    for desk in [&mut theirs, &mut ours] {
+        assert_eq!(rows(desk, AISLE).await?, ["(i:milk :g/aisle* \"7\")"]);
+        assert!(aside(desk).await?.is_empty());
+    }
+
+    let [mut theirs, mut ours] = two(&operator, &repository, ALWAYS).await?;
+    theirs
+        .submit(r#"(assert (i:milk :g/title "Milk"))"#)
+        .await?;
+    pull(&mut ours, &theirs).await?;
+    assert_eq!(
+        rows(&mut ours, "(select (i:milk :g/title ?t))")
+            .await?
+            .len(),
+        1
+    );
+    assert!(rows(&mut ours, AISLE).await?.is_empty());
+    ours.submit(r#"(assert (i:milk :g/note "works"))"#).await?;
+    Ok(())
+}
+
+/// An effect asks the outside world by a command, and keeps in this session
+/// that it asked: it asks once, not again as other facts come, and the answer
+/// is written by the command that brings it.
+async fn asks_once<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    // The command is heard by an effect that counts what it hears.
+    let hears = "(effect (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))";
+    let asks =
+        "(effect (?i :g/title ?t) (unless (?i :g/note _)) (unless (?i :g/asked ?t :in :session))
+        (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
+    let [mut theirs, mut ours] = two(&operator, &repository, &format!("{hears} {asks}")).await?;
+    let count = "(select (i:milk :g/count ?n))";
+    theirs
+        .submit(r#"(assert (i:milk :g/count 0)) (assert (i:milk :g/title "Milk"))"#)
+        .await?;
+    assert_eq!(rows(&mut theirs, count).await?, ["(i:milk :g/count 1)"]);
+    theirs
+        .submit(r#"(assert (i:milk :g/title "Milk"))"#)
+        .await?;
+    theirs.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
+    assert_eq!(rows(&mut theirs, count).await?, ["(i:milk :g/count 1)"]);
+    pull(&mut ours, &theirs).await?;
+    assert_eq!(
+        rows(&mut ours, count).await?,
+        ["(i:milk :g/count 2)"],
+        "each asks"
+    );
+    ours.submit(r#"(assert (i:milk :g/note "answered"))"#)
+        .await?;
+    pull(&mut theirs, &ours).await?;
+    assert_eq!(rows(&mut theirs, count).await?, ["(i:milk :g/count 2)"]);
+    for desk in [&mut theirs, &mut ours] {
+        assert!(aside(desk).await?.is_empty());
+    }
+    Ok(())
+}
+
+/// An effect stored with fewer relations than it reads fires on those alone,
+/// also where its guard is lifted.
+async fn stays_with_the_relations_it_names<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(induce {:on :g/title
+        :when #{(?i :g/title _) (?i :g/shelf _) (unless (?i :g/aisle _))}
+        :assert #{(?i :g/aisle "unsorted")}})"#;
+    let mut desk = replica(&operator, &repository, rules).await?;
+    desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+    desk.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
+    desk.submit(r#"(assert (i:milk :g/aisle "3"))"#).await?;
+    desk.submit(r#"(retract (i:milk :g/aisle "3"))"#).await?;
+    let aisle = "(select (i:milk :g/aisle ?a))";
+    assert!(rows(&mut desk, aisle).await?.is_empty());
+    desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+    assert_eq!(rows(&mut desk, aisle).await?.len(), 1);
+    Ok(())
+}
+
+async fn volatile() -> Result<(
+    Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
+    Repository,
+)> {
+    let (operator, profile) = dialog_peer::helpers::test_session_with_peer().await;
+    let repository = dialog_peer::helpers::test_repo(&operator, &profile).await;
+    Ok((operator, repository))
+}
+
+/// Each scenario as two tests: on the volatile provider, and on the
+/// filesystem one. The second is native only: in the browser a branch is
+/// kept in IndexedDB and OPFS, and the web run of the first pins the same
+/// scenario there.
+macro_rules! on_both_providers {
+    ($($scenario:ident: $volatile:ident, $filesystem:ident;)*) => {$(
+        #[dialog_common::test]
+        async fn $volatile() -> Result<()> {
+            let (operator, repository) = volatile().await?;
+            $scenario(operator, repository).await
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        #[dialog_common::test]
+        async fn $filesystem() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let (operator, repository) = filesystem::repository(root.path()).await?;
+            $scenario(operator, repository).await
+        }
+    )*};
+}
+
+on_both_providers! {
+    refuses_one_that_never_ends:
+        it_refuses_one_that_never_ends_on_a_volatile_branch,
+        it_refuses_one_that_never_ends_on_a_filesystem_branch;
+    takes_every_way_to_end:
+        it_takes_every_way_to_end_on_a_volatile_branch,
+        it_takes_every_way_to_end_on_a_filesystem_branch;
+    lets_a_command_pass:
+        it_lets_a_command_pass_on_a_volatile_branch,
+        it_lets_a_command_pass_on_a_filesystem_branch;
+    fires_when_its_guard_is_lifted:
+        it_fires_when_its_guard_is_lifted_on_a_volatile_branch,
+        it_fires_when_its_guard_is_lifted_on_a_filesystem_branch;
+    fires_on_an_optional_read:
+        it_fires_on_an_optional_read_on_a_volatile_branch,
+        it_fires_on_an_optional_read_on_a_filesystem_branch;
+    ends_what_a_rule_holds:
+        it_ends_what_a_rule_holds_on_a_volatile_branch,
+        it_ends_what_a_rule_holds_on_a_filesystem_branch;
+    ends_over_a_sync:
+        it_ends_over_a_sync_on_a_volatile_branch,
+        it_ends_over_a_sync_on_a_filesystem_branch;
+    asks_once:
+        it_asks_once_on_a_volatile_branch,
+        it_asks_once_on_a_filesystem_branch;
+    stays_with_the_relations_it_names:
+        it_stays_with_the_relations_it_names_on_a_volatile_branch,
+        it_stays_with_the_relations_it_names_on_a_filesystem_branch;
+}
