@@ -1044,6 +1044,32 @@ one that had changed since.
   older release holds the same facts, and may read another of the competing
   values from them until it is upgraded.
 
+### A sync takes about a third of the stack it took
+
+[#2227](https://github.com/dialog-db/dialog-db/pull/2227), for [#2210](https://github.com/dialog-db/dialog-db/issues/2210).
+
+What a merge reads is held on the heap, not on the stack of whoever polls it.
+An optimized sync that merges a layer two replicas wrote takes 351 KiB of
+stack, and a pull that merges 95.
+
+What this changes for you:
+
+- A host with a small stack has more of it left for its own calls. A sync took
+  975 KiB since [#1655](https://github.com/dialog-db/dialog-db/pull/1655), 511
+  before it, and a pull that merges took 543.
+- `PersistentTree::compare_within`, `differentiate_within` and
+  `differentiate_within_with` in `dialog-search-tree`, and `screen_data`,
+  `screen_history` and `observe_revisions` in `dialog-corpus`, allocate once a
+  call. Their signatures are the same.
+
+Why: the linker gives a WebAssembly module 1 MiB of stack unless its host asks
+for more, and a sync came close to that before a host had made a call of its
+own.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and an embedder runs nothing.
+
 ### Breaking: a form with a backtick is a value, and a form is kept as a list
 
 [#2018](https://github.com/dialog-db/dialog-db/pull/2018), for [#1550](https://github.com/dialog-db/dialog-db/issues/1550) and [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
@@ -17535,9 +17561,8 @@ What this changes for you:
   before one is elected, in every premise that reads the variable on the same
   side of an `unless`. A value written out is compared with the one elected
   among the values of its type, as before.
-- On a member of a one-valued record a listing does as `(text ?v)` does there
-  until [#1310](https://github.com/dialog-db/dialog-db/issues/1310): the record
-  is elected first, and one whose member is not listed answers nothing.
+- On a member of a one-valued record a listing does as `(text ?v)` does there:
+  the record is elected among those whose member is listed.
 - A variable read so may be written into a claim that lists every one of its
   cases, also where it is read from an attribute of `any` or `keyword`.
 - A listing no value of the claim fits is refused at the check,
