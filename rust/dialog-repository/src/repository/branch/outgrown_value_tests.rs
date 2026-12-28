@@ -656,6 +656,41 @@ async fn it_says_live_what_a_join_leaves_out() -> Result<()> {
     Ok(())
 }
 
+/// A recursive rule that makes its value beside what it reads of itself is
+/// said as any other is. The value grows with no round, so the recursion
+/// ends, and it leaves out the row that would hold a list too deep.
+#[dialog_common::test]
+async fn it_names_a_rule_that_makes_its_value_beside_its_recursion() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let starting = deducing("s/reach", var("n"), vec![read("s/starts", "t", "n")])?;
+    let following = deducing(
+        "s/reach",
+        listing("k"),
+        vec![
+            read("s/next", "t", "b"),
+            read("s/reach", "b", "n"),
+            read("s/holds", "t", "k"),
+        ],
+    )?;
+    let mut facts = Changes::new();
+    starting.assert(&mut facts);
+    following.clone().assert(&mut facts);
+    put(&mut facts, "s/starts", "t:0", text("start"))?;
+    put(&mut facts, "s/next", "t:1", entity("t:0"))?;
+    put(&mut facts, "s/holds", "t:1", text("flat"))?;
+    put(&mut facts, "s/next", "t:2", entity("t:1"))?;
+    put(&mut facts, "s/holds", "t:2", nested(MAX_DEPTH)?)?;
+    arrive(&main, session, facts).await?;
+
+    let (rows, said) = answered(&main, session, &holding("s/reach")?).await?;
+    assert_eq!(rows, BTreeSet::from(["t:0".into(), "t:1".into()]));
+    assert_eq!(said, [left_out(Some(&following.this()), ValueLimit::Depth)]);
+    Ok(())
+}
+
 /// Nothing is said where another premise leaves the row out, whichever is
 /// asked first: one that finds nothing, one that compares the value with what
 /// is stored, one that compares it through another variable, and one under
