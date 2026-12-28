@@ -447,12 +447,13 @@ fn required_through_a_tie(to: &str) -> Result<DeductiveRule> {
 
 /// A rule whose head requires a variable that an `==` ties is taken, and
 /// concludes both its writes of the rows that hold the variable and neither of
-/// the others. A rule whose heads a read cannot make is left out and named by
-/// the read, which answers what the facts and the other rules say.
+/// the others. One whose heads a read cannot make, `headless`, is left out and
+/// named by the read, which answers what the facts and the other rules say.
 async fn tied_entity_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     to: &str,
+    headless: bool,
 ) -> Result<()> {
     let rule = required_through_a_tie(to)?;
     let repo = test_repo(session, peer).await;
@@ -501,6 +502,11 @@ async fn tied_entity_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let local = repo.branch("main").open().perform(session).await?;
+    if headless {
+        // No rule that compiles is known to have no heads, so the test says
+        // that this one has none, before anything reads it.
+        local.rule_cache().headless.lock().insert(rule.this());
+    }
     for the in [
         "dialog.rule/error",
         "dialog.rule/invalid",
@@ -512,33 +518,20 @@ async fn tied_entity_scenario<S: PeerSpace>(
             "{the}"
         );
     }
+    let (titled, of) = match headless {
+        true => (vec![text("doc:3", "written")?], vec![]),
+        false => (
+            vec![text("doc:1", "one")?, text("doc:3", "written")?],
+            vec![(entity("doc:9")?, Value::Entity(entity("doc:1")?))],
+        ),
+    };
+    assert_eq!(answers(&local, session, "out/f0", "text:").await?, titled);
+    assert_eq!(answers(&local, session, "out/f1", "entity:").await?, of);
     assert_eq!(
-        answers(&local, session, "out/f0", "text:").await?,
-        vec![text("doc:1", "one")?, text("doc:3", "written")?]
-    );
-    assert_eq!(
-        answers(&local, session, "out/f1", "entity:").await?,
-        vec![(entity("doc:9")?, Value::Entity(entity("doc:1")?))]
+        answers(&local, session, "doc/title", "text:").await?,
+        vec![text("doc:1", "one")?, text("doc:2", "two")?]
     );
 
-    // No rule that compiles is known to have no heads, so the test says that
-    // this one has none.
-    local.rule_cache().headless.lock().insert(rule.this());
-    for (the, kind, held) in [
-        ("out/f0", "text:", vec![text("doc:3", "written")?]),
-        ("out/f1", "entity:", vec![]),
-        (
-            "doc/title",
-            "text:",
-            vec![text("doc:1", "one")?, text("doc:2", "two")?],
-        ),
-    ] {
-        assert_eq!(answers(&local, session, the, kind).await?, held, "{the}");
-    }
-    assert_eq!(
-        answers(&local, session, "dialog.rule/quarantined", "text:").await?,
-        vec![]
-    );
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("is".into(), Term::var("is"));
@@ -553,23 +546,22 @@ async fn tied_entity_scenario<S: PeerSpace>(
         .perform(session)
         .try_report()
         .await?;
-    let entries = report.entries();
-    assert!(
-        entries.iter().any(|entry| matches!(
+    let named = report.entries().iter().any(|entry| {
+        matches!(
             entry,
             Entry::RuleSkipped { rule: said, reason: RuleError::IllTyped { .. }, .. }
                 if *said == rule.this()
-        )),
-        "{entries:?}"
-    );
+        )
+    });
+    assert_eq!(named, headless, "{:?}", report.entries());
     Ok(())
 }
 
 #[dialog_common::test]
 async fn it_requires_an_entity_through_a_tie_on_a_volatile_branch() -> Result<()> {
-    for to in ["k", "m"] {
+    for (to, headless) in [("k", false), ("m", false), ("k", true)] {
         let (session, peer) = test_session_with_peer().await;
-        tied_entity_scenario(&session, &peer, to).await?;
+        tied_entity_scenario(&session, &peer, to, headless).await?;
     }
     Ok(())
 }
@@ -580,10 +572,10 @@ async fn it_requires_an_entity_through_a_tie_on_a_volatile_branch() -> Result<()
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_requires_an_entity_through_a_tie_on_a_filesystem_branch() -> Result<()> {
-    for to in ["k", "m"] {
+    for (to, headless) in [("k", false), ("m", false), ("k", true)] {
         let root = tempfile::tempdir()?;
         let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-        tied_entity_scenario(&session, &peer, to).await?;
+        tied_entity_scenario(&session, &peer, to, headless).await?;
     }
     Ok(())
 }
