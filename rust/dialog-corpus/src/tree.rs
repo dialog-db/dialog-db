@@ -264,7 +264,7 @@ pub fn spill_cache() -> SpillCache {
 /// A single `parse_key` walk yields the value payload as an already-classified
 /// [`ValuePayload`] (inline vs reference), so this reads the spill flag and the
 /// reference bytes from one parse rather than re-splitting the key per accessor.
-fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
+pub fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
     let Some(parts) = varkey::parse_key(key.as_ref()) else {
         // An unparseable key is corruption, not an inline value: classifying
         // it as "no spill" would silently read a wrong value.

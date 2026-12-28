@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A delegation this replica cannot read costs itself and no other
+
+[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
+
+A peer, or a newer release, can store a fact on a delegation that this replica
+cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
+DID. `Delegations::prove` stopped at the first one it met, though another grant
+proved the claim. It also followed every way through the delegations, so that 64
+sound ones could hold up a refusal for half a minute.
+
+What this changes for you:
+
+- `prove` skips such a delegation as a whole and goes on. With no other grant it
+  answers `AuthorizeError::UnprovenSubject`, where it was `Malformed`.
+- `issued_by` and `issued_to` pass over such a fact, and `retained` finds a
+  certificate behind one.
+- `prove` reads the `dialog.ucan/*` facts of a delegation and nothing else on its
+  entity, and fetches no value too large for its key. Such a value costs no round
+  trip, whether a remote holds it or not.
+- `prove` expands each audience once, the shortest chains first. The verdict is
+  the same. Where several chains prove a claim, the one it returns can be
+  another than before, and with it the time the proof holds for.
+- `prove` looks up all grantors that are as many links away together. A cold
+  proof with up to 16 grantors takes about the round trips of its links alone:
+  with eight grantors and chains of four links 14, where it took 44. It asks for
+  more at once: at most 16 audiences and the facts of 16 delegations, then 16
+  envelopes.
+- A store that does not answer for the tree is an error, as before.
+
+Why: what one peer writes may not take the grants of a holder away, or the time to
+prove them.
+
 ### A read after a write that landed finds it, also when writers race
 
 [#1673](https://github.com/dialog-db/dialog-db/pull/1673), for [#1387](https://github.com/dialog-db/dialog-db/issues/1387).
