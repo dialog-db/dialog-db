@@ -650,12 +650,7 @@ fn compile_rule_as<T: Compile>(
     // identity and its body, and run as what they lower to. A rule
     // holding neither lowers nothing and keeps nothing apart.
     if let Some(premise) = shaped::negated(&premises) {
-        return Err(TypeError::TypeInference {
-            reason: format!(
-                "{premise} is negated: a read or a formula holding a pattern, or a read by a \
-                 key it binds, is more than one premise, and a negation is of one"
-            ),
-        });
+        return Err(TypeError::NegatedPattern { premise });
     }
     // What a set's part collected has an order no set has, and is read
     // nowhere but under a run of a set in the head. Asked of every rule

@@ -118,12 +118,13 @@ Bob wants a new item to have a shelf from the start:
 (concept :grocery/shelf :the demo.grocery/shelf :as text)
 
 (rule (?item :grocery/name _)
+  (unless (?item :grocery/shelf _))
   (assert (?item :grocery/shelf "unsorted")))
 ```
 
 This rule does not listen for a command. It reads a stored fact, and a stored fact syncs, so the rule runs on every device the name reaches. Alice adds butter. Her laptop files it under "unsorted", and she moves it to "dairy". Then Bob syncs. The butter's name arrives on his phone, the rule runs there too, and the butter is still under "dairy", on both devices.
 
-It stays because of what came with the name. For a fact that a sync brought, a rule writes no value that somebody replaced or took back after that fact. Alice replaced "unsorted" after she named the butter, so Bob's phone does not write it again. When a new name is written later, the rule answers that one as it answered the first.
+It stays because of the `unless`. The butter's shelf arrives with its name, so on Bob's phone the butter has a shelf already and there is nothing to do. A new name later leaves it there too. If Alice takes the shelf away, the butter has none, and the rule files it under "unsorted" again.
 
 Counting is the case to keep away from `assert`. A rule that reads a number, adds one and asserts it does so on each device, and one item is counted twice. A rule that deduces the count reads what is there and stores nothing, so it counts each item once wherever it runs:
 
