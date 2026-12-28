@@ -2314,10 +2314,19 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
+    // Beside the first induction it is asked whether the writes change
+    // anything at all. Where they do not, that one is dropped, and the next
+    // reacts to nothing of them, as where it had settled them itself.
+    let unsettled = deferred.is_some() && shares.is_empty();
+    let mut idle = unsettled.then(|| {
+        let overlay = shared_metadata(from_ref(&view), &operator);
+        let settled = succession::unchanged(composite.clone(), overlay, &written, env);
+        (settled, transients.clone())
+    });
     // Twice at most: once the writes are settled they are not again.
     let mut stimulus = transients;
     let ran = loop {
-        let induction = pin!(induce(
+        let induction = induce(
             &view,
             Reads {
                 composite: &composite,
@@ -2340,8 +2349,26 @@ where
                 durable: &durable,
             }),
             env,
-        ));
-        match beside(induction, &mut ahead).await? {
+        );
+        let induction = async { beside(pin!(induction), &mut ahead).await };
+        let raced = match idle.take() {
+            Some((idle, start)) => match select(pin!(induction), idle).await {
+                Either::Left((induced, _)) => Ok(induced?),
+                Either::Right((settled, _)) => Err((settled, start)),
+            },
+            None => Ok(induction.await?),
+        };
+        let induced = match raced {
+            Ok(induced) => induced,
+            Err(((cells, without), start)) => {
+                succession::replace(&mut changes, cells);
+                if let Some(deferred) = &mut deferred {
+                    deferred.close();
+                }
+                Induction::Settled(start, without)
+            }
+        };
+        match induced {
             Induction::Ran(ran) => break ran,
             Induction::Settled(start, without) => {
                 aside.extend(without);

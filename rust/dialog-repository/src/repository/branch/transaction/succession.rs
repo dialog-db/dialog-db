@@ -62,7 +62,7 @@ use futures_util::future::{Either, join, join_all, select, try_join, try_join_al
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt, stream};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
-use std::future::ready;
+use std::future::{pending, ready};
 use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -207,11 +207,10 @@ fn spread<T: Ord>(cells: impl IntoIterator<Item = T>) -> Vec<T> {
 /// was held already, which its own rows say, decides whether it fires over
 /// what stands.
 ///
-/// The rules are read beside the cell, before it is known whether the write
-/// needs them: what they read may be derived in turn, which only their
-/// bodies say, so asked for after the cell they would keep a commit waiting
-/// for one block more. They are held then until a rule changes. What they
-/// conclude is evaluated only where it is needed.
+/// Whether a rule concludes the relation is asked beside the cell. The rules
+/// themselves are read only where the write says what is stored already: no
+/// other needs them, and there may be many. That keeps no commit waiting, as
+/// which rules to read is known no sooner than the cell.
 ///
 /// Whether what they read is derived is asked beside their bodies too
 /// ([`derives_ahead`]): the `reads` facts of the rule index say what each rule
@@ -250,44 +249,108 @@ pub(crate) fn look_ahead<'a>(
             if !change.elects() {
                 // The tree looks for the claim itself, and no rule matters.
                 cells.push(Resume::later(async move {
-                    let _ = claims_in(line, the, of, Some(layer)).await;
+                    claims_in(line, the, of, Some(layer)).await.ok()?;
+                    Some(())
                 }));
                 continue;
             }
             cells.push(Resume::later(async move {
-                let rules = async {
-                    if !rules_derive(line, the).await.ok()? {
-                        return None;
-                    }
-                    let derived = Derives::default().at(line, the).await.ok()?;
-                    let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
-                    let mut ahead = Box::pin(derives_ahead(line, the, bodies.clone())).fuse();
-                    // Asked first: where the rules are held nothing is read.
-                    beside(
-                        pin!(try_join_all(reads.iter().map(|read| rules_of(line, read)))),
-                        &mut ahead,
-                    )
-                    .await
-                    .ok()?;
-                    Some(derived)
-                };
-                let rules = Box::pin(rules).shared();
-                let cell = async {
+                let asks = async {
                     let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
-                    let asks = Cell::over(claims).asks(change, edition);
-                    if asks && let Some(derived) = rules.clone().await {
-                        let _ = derived_candidates(line, the, of, derived).await;
-                    }
-                    Some(())
+                    Some(Cell::over(claims).asks(change, edition))
                 };
                 // The rules first, so that it is known here where none derive the
                 // relation and that is held already.
-                join(rules.clone(), cell).await;
+                let (derives, asks) = join(rules_derive(line, the), asks).await;
+                if !(asks? && derives.ok()?) {
+                    return None;
+                }
+                let derived = Derives::default().at(line, the).await.ok()?;
+                let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
+                let mut ahead = Box::pin(derives_ahead(line, the, bodies.clone())).fuse();
+                // Asked first: where the rules are held nothing is read.
+                beside(
+                    pin!(try_join_all(reads.iter().map(|read| rules_of(line, read)))),
+                    &mut ahead,
+                )
+                .await
+                .ok()?;
+                let _ = derived_candidates(line, the, of, derived).await;
+                Some(())
             }));
         }
-        let cells = stream::iter(cells).buffer_unordered(AHEAD).collect::<()>();
+        let cells = stream::iter(cells)
+            .buffer_unordered(AHEAD)
+            .for_each(|_| ready(()));
         join(cells, parent).await;
     })
+}
+
+/// What the writes of `staged` settle to, once a block is asked of a remote,
+/// where each writes the value stored already and is no change over what the
+/// rules conclude either. It never answers for others, nor where a read fails:
+/// the commit goes on as if it had not been asked.
+///
+/// A commit that writes nothing waits for its cells alone then, and not for the
+/// index of what rules watch, which it asks for beside them. Where no rule
+/// concludes a relation written this does not answer: an effect on it fires for
+/// such a write (dialog-db/dialog-db#1439).
+pub(crate) fn unchanged<'a>(
+    composite: Composite,
+    overlay: Ephemeral,
+    staged: &'a Staged,
+    env: &'a Erased,
+) -> Resume<'a, (SettledCells, Aside)> {
+    Resume::later(async move {
+        let line = QueryEnv::over(composite.clone(), overlay.clone(), env).keeping_judged();
+        line.routes().asked().await;
+        match settled_to_nothing(&line, &composite, &overlay, staged, env).await {
+            Some(settled) => settled,
+            None => pending().await,
+        }
+    })
+}
+
+/// Whether what the rules conclude decides if `change` is one: it writes the
+/// value `layer` holds already, of a relation a rule concludes.
+async fn asks_rules(
+    line: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    change: &Change,
+    layer: &Entity,
+    edition: Edition,
+) -> Option<()> {
+    let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
+    let asks = Cell::over(claims).asks(change, edition);
+    (asks && rules_derive(line, the).await.ok()?).then_some(())
+}
+
+async fn settled_to_nothing(
+    line: &QueryEnv<'_>,
+    composite: &Composite,
+    overlay: &Ephemeral,
+    staged: &Staged,
+    env: &Erased,
+) -> Option<(SettledCells, Aside)> {
+    let edition = line.pending_edition();
+    let primary = memory_layer();
+    let layer = staged.layer().unwrap_or(&primary);
+    let log = staged.log();
+    if log.iter().any(|(_, _, change)| !change.elects()) {
+        return None;
+    }
+    let asked: Vec<_> = log
+        .iter()
+        .map(|(the, of, change)| asks_rules(line, the, of, change, layer, edition))
+        .collect();
+    let mut asked = stream::iter(asked).buffer_unordered(AHEAD);
+    while let Some(asks) = asked.next().await {
+        asks?;
+    }
+    let (cells, aside) = settle_whole(composite, overlay, staged, env).await.ok()?;
+    let nothing = cells.iter().all(|(_, changes)| changes.is_empty());
+    nothing.then_some((cells, aside))
 }
 
 /// Read `cells` in every layer once a block is asked of a remote, for work
@@ -404,6 +467,11 @@ async fn derives_ahead(
 impl Deferred<'_> {
     pub(crate) fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The writes were settled apart ([`unchanged`]).
+    pub(crate) fn close(&mut self) {
+        self.open = false;
     }
 
     /// Settle every write now, where a rule concludes some relation written.
