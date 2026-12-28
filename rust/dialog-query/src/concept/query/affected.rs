@@ -34,6 +34,11 @@
 //! reads it again on its side with what the change bound and binds
 //! the rest of it: a target concept's fields.
 //!
+//! A premise may name no entity: `(_ :game/top ?n)` finds a derived row by
+//! its value. There is then no variable to bind a moved row's entity to, so
+//! the body is read once with the entity named, and the heads kept are those
+//! whose row came through one that moved (#2233).
+//!
 //! The discovery over-approximates but never misses: a fact bound
 //! into a premise it merely *could* match yields candidate heads,
 //! and re-derivation settles the truth per head. `None` means the
