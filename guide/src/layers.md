@@ -18,7 +18,7 @@ Every fact is in a **layer**, and the layer's name says what becomes of the fact
 
 Everything in the chapters before this one was in `:memory`, except the commands. They were in `:channel`, and the [next chapter](./channels.md) is about them.
 
-A layer is a property of a fact, not of its relation. The same relation can hold facts in any layer, and a claim says nothing of one.
+A layer is a property of a fact, not of its relation. The same relation can hold facts in any layer, and a concept says nothing of one.
 
 ## A fact that stays here
 
@@ -50,9 +50,9 @@ A fact or a pattern that names no layer means `:memory`. That is why nothing bef
 
 The same holds in the other direction. `(select (item:3 :grocery/name ?name :in :session))` answers nothing, because the bread's name is in `:memory`.
 
-## An effect names the layer it writes
+## A rule names the layer it writes
 
-The page should not assert facts by hand any more than it did for the list. Walking into a shop is a command, and the effect that receives it says where its write goes:
+The page should not assert facts by hand any more than it did for the list. Walking into a shop is a command, and the rule that receives it says where its write goes:
 
 ```clj
 (concept :grocery/enter :the demo.grocery/enter :as {:shop entity})
@@ -66,7 +66,7 @@ The page should not assert facts by hand any more than it did for the list. Walk
 (:grocery/enter! {:shop shop:bakery})
 ```
 
-`:grocery/here` is written plainly, as one value, so entering the market later replaces the bakery, as a second name replaced the first in the [data model](./model.md#changing-a-fact-and-taking-one-back). The difference from an effect of the list is one `:in`. This write is in no commit, and no history remembers which shops Bob walked through.
+`:grocery/here` is written plainly, as one value, so entering the market later replaces the bakery, as a second name replaced the first in the [data model](./model.md#changing-a-fact-and-taking-one-back). The difference from a rule of the list is one `:in`. This write is in no commit, and no history remembers which shops Bob walked through.
 
 ## A rule reads across layers
 
@@ -92,7 +92,7 @@ Each condition says where it reads. The first names the session. The second name
 (item:4 :grocery/nearby true)
 ```
 
-The rye bread and the flour, since Bob is at the bakery. What a rule concludes is stored nowhere, and is found in the layer its conclusion names: `:memory` here, since it names none. The question above names none either, and finds it.
+The rye bread and the flour, since Bob is at the bakery. What a rule deduces is stored nowhere, and is found in the layer its `deduce` names: `:memory` here, since it names none. The question above names none either, and finds it.
 
 A view is a rule, so a view reads the session the same way:
 
@@ -161,7 +161,7 @@ Bob entered the bakery and ticked the flour. Alice's laptop pulls.
 
 On her laptop the flour is done. Where Bob is, her laptop has never heard: `(select (app:grocery :grocery/here ?shop :in _))`, which reads every layer, answers nothing there. So nothing is nearby, and her page has no aisle.
 
-The rule and the effect did travel, as rules and effects do. So when Alice stops at the market on her way home and her phone, which pulled that morning, invokes `(:grocery/enter! {:shop shop:market})`, the effect Bob wrote writes into *her* session, and the rule Bob wrote answers her with the butter. Bob's phone still says the bakery.
+The two rules did travel, as rules do. So when Alice stops at the market on her way home and her phone, which pulled that morning, invokes `(:grocery/enter! {:shop shop:market})`, the rule Bob wrote for entering writes into *her* session, and his other rule answers her with the butter. Bob's phone still says the bakery.
 
 One definition, shared, gives each device an answer of its own. The definition is in `:memory`. What it reads is partly in whichever session it runs beside.
 
