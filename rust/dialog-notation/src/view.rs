@@ -39,6 +39,8 @@
 //! properties of the element by the attribute's name.
 
 #[cfg(feature = "repository")]
+pub mod followed;
+#[cfg(feature = "repository")]
 pub mod leveled;
 pub mod lower;
 pub(crate) mod markup;

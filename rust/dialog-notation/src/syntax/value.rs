@@ -284,13 +284,19 @@ fn form(value: &Value) -> Result<Syntax, Error> {
                     if rest_of(&operator).is_some() && items.len() == 0 && said.is_empty() {
                         return Ok(operator);
                     }
-                    let call = called(Syntax::Application(
+                    let call = Syntax::Application(
                         Box::new(operator),
                         Parameters {
                             items: items.collect(),
                             terms: BTreeMap::new(),
                         },
-                    ));
+                    );
+                    // A row that is a record is the one part of its repeat,
+                    // where a call's is what the call says by name.
+                    let call = match crate::view::shape::spread::is_rows(&call) {
+                        true => call,
+                        false => called(call),
+                    };
                     match said.is_empty() {
                         true => call,
                         false => Syntax::Said(Box::new(call), said),
