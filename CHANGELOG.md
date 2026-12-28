@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept that may have no value says so on every device
+
+Row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+`(concept :shop/note :the app.shop/note :as (option text))` says that a shop may
+have no note. The database kept the concept without the `option`. So a program
+that knew the name from the database alone was let read it plainly,
+`(?shop :shop/note ?note)`, and shops with no note were left out in silence.
+
+What this changes for you:
+
+- A program that takes such a name from the database is refused the plain read,
+  as its author's is, and told to write `(option ?note)`: `Error::ReadUnmarked`.
+- It may also write `(option ?note)` under that name, which was refused.
+- A database may hold one name with `option` and without: from a build before
+  this one, or from a peer. The two are one concept, and `option` counts.
+  Uninstall the one that says `option` to go back to a value that is always there.
+- A document that declares the name itself is read by what it says, as before.
+
+#### Compatibility and migration
+
+- A concept typed `(option …)` is stored as another entity than before: its
+  `"type"` is `{"option" "text"}`, where it was `"text"`. No other concept's
+  entity changes, and no fact, rule or view does.
+- Nothing is rewritten. The author's program stores the new declaration the next
+  time its document is applied, beside the old one. Until then other programs
+  read the name as they did.
+- A build before this one sets the new declaration aside and says so. It knows
+  the name only where the old one is stored too, or where its own document
+  declares it.
+
+Why: a plain variable never leaves a row out in silence. That held in the
+author's program, and has to hold in every other.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
