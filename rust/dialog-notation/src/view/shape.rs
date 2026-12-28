@@ -44,8 +44,10 @@ use crate::phase::primitive::Fact;
 use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
+mod placed;
 mod said;
 mod ways;
+pub(super) use placed::placed;
 use ways::Ways;
 pub(crate) mod spread;
 
@@ -1301,121 +1303,6 @@ pub(super) fn names(tree: &Syntax) -> Vec<String> {
     let mut seen = BTreeSet::new();
     found.retain(|name| seen.insert(name.clone()));
     found
-}
-
-/// `names`, in an order that says nothing of what they are called: those of
-/// `before` as they stand there, then each by how `premises` read it, beside
-/// which of the ones already told apart. Two that nothing but their names tells
-/// apart are the same either way.
-pub(super) fn placed(
-    names: impl IntoIterator<Item = String>,
-    before: &[String],
-    premises: &[Syntax],
-) -> Vec<String> {
-    let mut left: BTreeSet<String> = names.into_iter().collect();
-    let mut order: Vec<String> = Vec::new();
-    for name in before {
-        if left.remove(name) {
-            order.push(name.clone());
-        }
-    }
-    if left.len() > 1 {
-        let mut told: Vec<String> = Vec::new();
-        for name in before {
-            if !told.contains(name) {
-                told.push(name.clone());
-            }
-        }
-        while left.len() > 1 {
-            let classes = classes(&told, premises);
-            let class = |name: &String| classes.get(name).copied();
-            let Some(next) = left.iter().min_by_key(|name| class(name)).cloned() else {
-                break;
-            };
-            left.remove(&next);
-            told.push(next.clone());
-            order.push(next);
-        }
-    }
-    order.extend(left);
-    order
-}
-
-/// The variables `premises` read, each with the class of those read alike:
-/// one of `told` is a class of its own, and any other is told by the premises
-/// it stands in and the classes of what stands beside it there.
-fn classes(told: &[String], premises: &[Syntax]) -> BTreeMap<String, usize> {
-    let read: Vec<(Vec<String>, &Syntax)> = premises
-        .iter()
-        .map(|premise| (names(premise), premise))
-        .collect();
-    let all: BTreeSet<&String> = read.iter().flat_map(|(names, _)| names).collect();
-    let mut classes: BTreeMap<String, usize> = all
-        .iter()
-        .map(|name| {
-            let at = told.iter().position(|told| told == *name);
-            ((*name).clone(), at.unwrap_or(told.len()))
-        })
-        .collect();
-    let mut many = 0;
-    loop {
-        let marks: BTreeMap<&String, (usize, Vec<String>)> = all
-            .iter()
-            .map(|name| {
-                let mut stands: Vec<String> = read
-                    .iter()
-                    .filter(|(names, _)| names.contains(name))
-                    .map(|(_, premise)| called_by(premise, name, &classes).to_string())
-                    .collect();
-                stands.sort();
-                stands.dedup();
-                (*name, (classes[*name], stands))
-            })
-            .collect();
-        let distinct: BTreeSet<&(usize, Vec<String>)> = marks.values().collect();
-        if distinct.len() == many {
-            return classes;
-        }
-        many = distinct.len();
-        let rank: BTreeMap<_, usize> = distinct.into_iter().zip(0..).collect();
-        classes = marks
-            .iter()
-            .map(|(name, mark)| ((*name).clone(), rank[mark]))
-            .collect();
-    }
-}
-
-/// `tree` with each variable called by its class, and `name` as itself, the
-/// entries of a record in the order of their keys.
-fn called_by(tree: &Syntax, name: &str, classes: &BTreeMap<String, usize>) -> Syntax {
-    let inner = |tree: &Syntax| called_by(tree, name, classes);
-    match tree {
-        Syntax::Variable(other) if other == name => Syntax::Variable("this".into()),
-        Syntax::Variable(other) => {
-            Syntax::Variable(format!("of{}", classes.get(other).copied().unwrap_or(0)))
-        }
-        Syntax::Application(operator, operand) => Syntax::Application(
-            Box::new(inner(operator)),
-            Parameters {
-                items: operand.items.iter().map(inner).collect(),
-                terms: operand
-                    .terms
-                    .iter()
-                    .map(|(term, value)| (term.clone(), inner(value)))
-                    .collect(),
-            },
-        ),
-        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(inner).collect()),
-        Syntax::Map(entries) => {
-            let mut entries: Vec<_> = entries
-                .iter()
-                .map(|(key, value)| (inner(key), inner(value)))
-                .collect();
-            entries.sort_by_cached_key(|(key, value)| (key.to_string(), value.to_string()));
-            Syntax::Map(entries)
-        }
-        other => other.clone(),
-    }
 }
 
 /// The first fold `value` writes that no reading of a shape works out, and
@@ -3149,6 +3036,7 @@ fn assign(
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     let subject_names = names(subject);
+    let whole: Vec<Syntax> = premises.iter().chain(written.first()).cloned().collect();
     // The variables each part shows, outermost first.
     let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
     let introduced = introduced(parts, written, premises);
@@ -3356,8 +3244,8 @@ fn assign(
             before.extend(part.identity.iter().chain(&part.order).cloned());
         }
         before.extend(parts[at].holes.iter().cloned());
-        let introduced = placed(introduced[at].iter().cloned(), &before, &line_reads);
-        let hidden = placed(hidden.cloned(), &before, &line_reads);
+        let introduced = placed(introduced[at].iter().cloned(), &before, &line_reads, &whole);
+        let hidden = placed(hidden.cloned(), &before, &line_reads, &whole);
         for entities in [true, false] {
             let order = parts[at].holes.iter().chain(&introduced);
             for name in order.chain(&hidden) {
@@ -3883,33 +3771,6 @@ mod tests {
             premises.iter().map(|premise| one(premise)).collect(),
             &BTreeSet::new(),
         )
-    }
-
-    /// Variables stand in one order whatever they are called: by the ones
-    /// placed before them, then by how they are read.
-    #[dialog_common::test]
-    fn it_places_variables_by_how_they_are_read() {
-        let order = |called: [&str; 4]| {
-            let [p, a, b, c] = called;
-            let premises = [
-                one(&format!("(?{p} :x/to* ?{a})")),
-                one(&format!("(?{a} :x/to* ?{b})")),
-                one(&format!("(?{c} :x/by {{:m ?{b} :k ?{a}}})")),
-            ];
-            let names = [c, b, a].map(str::to_string);
-            let placed = placed(names, &[p.to_string()], &premises);
-            let at = |name: &String| called.iter().position(|called| called == name);
-            placed.iter().map(at).collect::<Vec<_>>()
-        };
-        let first = order(["p", "a", "b", "c"]);
-        assert_eq!(first.len(), 3);
-        for called in [
-            ["a", "b", "c", "p"],
-            ["z", "y", "x", "w"],
-            ["b", "z", "a", "q"],
-        ] {
-            assert_eq!(order(called), first, "{called:?}");
-        }
     }
 
     fn identities(shaped: &Shaped) -> Vec<Vec<String>> {

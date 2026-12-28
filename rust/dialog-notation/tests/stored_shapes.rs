@@ -511,7 +511,21 @@ fn it_stores_a_shape_alike_whatever_its_variables_are_called() -> Result<()> {
         }
     };
     let backwards = |name: char| format!("{}y", char::from(b'z' - (name as u8 - b'a')));
-    for shape in shapes() {
+    // Two items of one title, told apart by how many tags are read of each,
+    // or by which of them is counted.
+    let tagged = "(?l :list/name _) (?a :item/list ?l) (?b :item/list ?l) (?a :item/title ?t) \
+                  (?b :item/title ?t) (?b :item/tag* ?e)";
+    let alike = [
+        format!(
+            "(assert (?l :list/shape {{:titles [... (distinct ?t)]}}) {tagged} \
+             (?a :item/tag* ?c) (?a :item/tag* ?d))"
+        ),
+        format!(
+            "(assert (?l :list/shape {{:titles [... (distinct {{:title ?t :many (count ?a)}})]}}) \
+             {tagged} (?a :item/tag* ?c))"
+        ),
+    ];
+    for shape in shapes().into_iter().chain(alike) {
         let stored = rules(&shape)?;
         for by in [5, 11, 17] {
             let other = renamed(&shape, turned(by));

@@ -74,6 +74,12 @@ const UNNAMED: &str = "unnamed";
 pub(crate) fn rules(shaped: &Shaped, head: &Fact) -> Result<Vec<DeductiveRule>, Error> {
     let mut split = Split {
         shaped,
+        whole: shaped
+            .premises
+            .iter()
+            .chain([&shaped.value])
+            .cloned()
+            .collect(),
         entities: entities(shaped),
         named: BTreeMap::new(),
         rules: Vec::new(),
@@ -112,6 +118,8 @@ struct Level {
 
 struct Split<'s> {
     shaped: &'s Shaped,
+    /// Its premises and its value.
+    whole: Vec<Syntax>,
     entities: BTreeSet<String>,
     named: BTreeMap<usize, Level>,
     rules: Vec<DeductiveRule>,
@@ -265,7 +273,7 @@ impl Split<'_> {
         };
         let mut reads = reads;
         reads.extend(level.premises.iter().cloned());
-        let under = shape::placed(under, &told, &reads);
+        let under = shape::placed(under, &told, &reads, &self.whole);
         let mut body = Body::default();
         // The level is read under what the rows above bind: by its own
         // premises where they bind that, and by the ones above with them
@@ -390,7 +398,7 @@ impl Split<'_> {
             let under = shape::names(&absent)
                 .into_iter()
                 .filter(|name| bound.contains(name));
-            let under = shape::placed(under, &[], std::slice::from_ref(&absent));
+            let under = shape::placed(under, &[], std::slice::from_ref(&absent), &self.whole);
             let mut counted = Body::default();
             // What the read is asked by and does not bind itself is a
             // variable it reads all the same: a part of the value.
