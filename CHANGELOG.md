@@ -7577,6 +7577,14 @@ What this changes for you:
   4, also through a second rule, did not find the first. Only a rule built in
   Rust reads a `number:`. An effect writes what it did. Nothing stored is
   rewritten: a stored rule answers so from the upgrade on.
+- A rule that writes one number into two fields of different types (`w/n` as a
+  `decimal:`, `w/b` as a `natural64`) gives each field the number as its own
+  type reads it, whichever is written first: a stored 4.3 is 4.3 in `w/n` and 4
+  in `w/b`, and a stored -4 is in `w/n` alone. The first field took the second
+  one's type, so it held 4 and lost the -4. Such a rule is taken where the
+  rule of each write alone is: some were refused for the order they were
+  written in, and some were taken of which one half could not be read. An
+  effect of two writes is as it was.
 
 Why: the number was put into the rule's body as one written there, which is
 met by the number stored. What is asked for is the number the rule concludes.

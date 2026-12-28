@@ -244,6 +244,11 @@ pub struct AnalyzedRule {
     /// and is refused where it is written
     /// (`DeductiveRule::strict`).
     pub unheld: Option<Box<str>>,
+    /// The variables a deduction writes into fields that read a number
+    /// differently, one under two names an equality ties included. The body
+    /// holds the number as none of the fields types it, and each such write
+    /// is evaluated as the rule of it alone.
+    pub several: BTreeSet<String>,
 }
 
 /// A rule body as its author spelled it.
@@ -364,6 +369,7 @@ impl AnalyzedRule {
             writes: None,
             shaped: true,
             unheld: None,
+            several: BTreeSet::new(),
         }
     }
 
@@ -626,11 +632,14 @@ pub fn analyze_with(
 /// One variable a head reads, with what the head declares of it: the
 /// relation it is written into, its declared type, and whether the head
 /// writes it only where the body binds it.
+#[derive(Clone)]
 struct HeadOperand {
     variable: String,
     the: The,
     declared: Option<Kind>,
     optional: bool,
+    /// Whether it is a value the head writes, and no entity or key.
+    value: bool,
 }
 
 /// The variables a head reads: a concept's `this` and fields, or each
@@ -646,6 +655,7 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
                 the: descriptor.the().clone(),
                 declared: descriptor.content_type().map(Kind::from),
                 optional: descriptor.is_optional(),
+                value: true,
             })
             .collect(),
         Some(writes) => writes
@@ -658,6 +668,7 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
                         the: write.the().clone(),
                         declared: write.attribute.content_type().map(Kind::from),
                         optional: write.optional,
+                        value: true,
                     });
                 }
                 for term in [Some(&write.of), write.key.as_ref()].into_iter().flatten() {
@@ -667,6 +678,7 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
                             the: write.the().clone(),
                             declared: None,
                             optional: false,
+                            value: false,
                         });
                     }
                 }
@@ -759,12 +771,93 @@ pub(crate) fn self_negation(
 /// fields of `conclusion`, which is then only how the head is shown.
 pub(crate) fn analyze_head(
     conclusion: ConceptDescriptor,
-    mut premises: Vec<Premise>,
+    premises: Vec<Premise>,
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
     writes: Option<&Writes>,
 ) -> Result<AnalyzedRule, AnalysisError> {
-    let operands = head_operands(&conclusion, writes);
+    let mut operands = head_operands(&conclusion, writes);
+    let several = match kind {
+        RuleKind::Deductive => several_types(&premises, &operands),
+        RuleKind::Inductive => BTreeSet::new(),
+    };
+    if !several.is_empty() {
+        let typed = |operand: &HeadOperand| {
+            operand.declared.is_some() && several.contains(&operand.variable)
+        };
+        // Each of them is checked beside the rest of the head, as it would
+        // be without the others.
+        for at in (0..operands.len()).filter(|at| typed(&operands[*at])) {
+            let mut alone = operands.clone();
+            for (other, operand) in alone.iter_mut().enumerate() {
+                if other != at && typed(operand) {
+                    operand.declared = None;
+                }
+            }
+            analyze_operands(
+                conclusion.clone(),
+                premises.clone(),
+                kind,
+                reduce.clone(),
+                writes,
+                &alone,
+            )?;
+        }
+        for at in 0..operands.len() {
+            if typed(&operands[at]) {
+                operands[at].declared = None;
+            }
+        }
+    }
+    let analyzed = analyze_operands(conclusion, premises, kind, reduce, writes, &operands)?;
+    Ok(AnalyzedRule {
+        several,
+        ..analyzed
+    })
+}
+
+/// The variables among `operands`, a head's, that it writes into fields that
+/// read a number differently: through more than one number type, or through
+/// one and as the body holds it. Those an equality of `premises` ties count as
+/// one.
+fn several_types(premises: &[Premise], operands: &[HeadOperand]) -> BTreeSet<String> {
+    let number = |operand: &HeadOperand| {
+        operand.declared.as_ref().is_some_and(|declared| {
+            Primitive::NUMBERS.includes(declared.clone().required().primitive_part())
+        })
+    };
+    let values: Vec<&HeadOperand> = operands
+        .iter()
+        .filter(|operand| operand.value && (operand.declared.is_none() || number(operand)))
+        .collect();
+    let mut several = BTreeSet::new();
+    if values
+        .iter()
+        .all(|operand| operand.declared == values[0].declared)
+    {
+        return several;
+    }
+    for (at, operand) in values.iter().enumerate() {
+        let tied = TypeEnv::tied_names(premises, &operand.variable);
+        for other in &values[at + 1..] {
+            if operand.declared != other.declared && tied.contains(other.variable.as_str()) {
+                several.insert(operand.variable.clone());
+                several.insert(other.variable.clone());
+            }
+        }
+    }
+    several
+}
+
+/// [`analyze_head`] of a head whose fields read `operands`.
+fn analyze_operands(
+    conclusion: ConceptDescriptor,
+    mut premises: Vec<Premise>,
+    kind: RuleKind,
+    reduce: Vec<(String, ReduceSpec)>,
+    writes: Option<&Writes>,
+    operands: &[HeadOperand],
+) -> Result<AnalyzedRule, AnalysisError> {
     // No rule holds a formula or resolver the engine declares and another
     // crate supplies (`crate::supplied`). A built-in formula is on every
     // replica. One whose implementation comes from another crate is only
@@ -976,7 +1069,7 @@ pub(crate) fn analyze_head(
     // have a fraction is not an integer), anything else as its own
     // type. A failing field names the premise that gave the variable
     // the shape it does not read.
-    for operand in &operands {
+    for operand in operands {
         let field = operand.variable.as_str();
         let Some(declared) = operand.declared.clone() else {
             continue;
@@ -1147,6 +1240,7 @@ pub(crate) fn analyze_head(
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
         unheld,
+        several: BTreeSet::new(),
     })
 }
 

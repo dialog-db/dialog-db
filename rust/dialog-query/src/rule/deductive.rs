@@ -131,6 +131,17 @@ pub struct Origin {
     /// collection.
     pub key: Option<Term<Any>>,
 }
+
+impl Origin {
+    /// Whether the head takes its rows from the source's body, evaluated
+    /// once for every head. One of a number the source writes into fields of
+    /// several types evaluates its own body, which reads it as this head
+    /// does.
+    pub(crate) fn shares_body(&self) -> bool {
+        let several = &self.rule.analysis.several;
+        !self.value.name().is_some_and(|name| several.contains(name))
+    }
+}
 impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
 
@@ -1528,6 +1539,11 @@ impl DeductiveRule {
         // A head of writes that is no concept's is read through its
         // writes, each its own relation.
         if !self.reduce().is_empty() || !self.is_shaped() {
+            return None;
+        }
+        // The body holds a number it writes into fields of several types as
+        // none of them reads it.
+        if !self.analysis.several.is_empty() {
             return None;
         }
         // A head in the layer its body binds concludes nothing where that is

@@ -6,7 +6,7 @@ use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Value, ValueDataTyp
 use dialog_peer::helpers::{Seed, test_session_with_peer};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term, Type};
@@ -595,6 +595,78 @@ async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
         hold(&branch, &session, "item:1", Value::Float(5.2)).await?;
         let gone = four.poll(&session).await?.expect("a size read as 5");
         assert_eq!((gone.asserted.len(), gone.retracted.len()), (0, 1));
+    }
+    Ok(())
+}
+
+/// A rule that writes a number into fields of two types is read in the round
+/// trips and from the blocks of the same rule over one type, though it reads
+/// its body for each: the two bodies read the same facts.
+#[dialog_common::test]
+async fn it_reads_two_fields_of_a_number_together() -> Result<()> {
+    let shown = |asked: Option<u128>, whom: Option<&str>| -> Result<ConceptQuery> {
+        let mut terms = Parameters::new();
+        let this = match whom {
+            Some(whom) => Term::Constant(Value::Entity(whom.parse()?)),
+            None => Term::var("this"),
+        };
+        let first = asked.map(|asked| Term::Constant(Value::UnsignedInt(asked)));
+        terms.insert("this".into(), this);
+        terms.insert("a".into(), first.unwrap_or_else(|| Term::var("a")));
+        terms.insert("b".into(), Term::var("b"));
+        let predicate = serde_json::from_value(json!({ "with": {
+            "a": typed("derived/a", None), "b": typed("derived/b", None)
+        } }))?;
+        Ok(ConceptQuery { predicate, terms })
+    };
+    for count in [1usize, 200, 4000] {
+        for (asked, whom) in [(None, None), (Some(4), None), (None, Some(0))] {
+            let mut costs = Vec::new();
+            for heads in [["decimal:", "decimal:"], ["natural:8", "decimal:"]] {
+                let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+                    let write = |the: &str, kind: &str| {
+                        let of = var("this");
+                        json!({ "attribute": typed(the, Some(kind)), "of": of, "is": var("n") })
+                    };
+                    let rule: DeduceDescriptor = serde_json::from_value(json!({
+                        "deduce": [write("derived/a", heads[0]), write("derived/b", heads[1])],
+                        "when": [{
+                            "assert": { "with": { "v": typed("item/size", None) } },
+                            "where": { "this": var("this"), "v": var("n") }
+                        }]
+                    }))?;
+                    let mut facts = Vec::new();
+                    for at in 0..count {
+                        let is = Value::UnsignedInt((at % 200 + 4) as u128);
+                        let (the, of) = ("item/size".parse()?, spread(at).parse()?);
+                        facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::One));
+                    }
+                    upstream
+                        .transaction()
+                        .assert(&rule.compile()?)
+                        .integrate(facts.into_iter().collect::<Changes>())
+                        .commit()
+                        .publish()
+                        .perform(operator)
+                        .await?;
+                    Ok(())
+                })
+                .await?;
+                env.reset();
+                let whom = whom.map(spread);
+                let query = shown(asked, whom.as_deref())?;
+                let read = async { branch.select(query).perform(&env).try_vec().await };
+                let (found, rounds) = env.rounds(Order::Together, read).await;
+                costs.push((found?.len(), rounds.len(), env.fetched_blocks().0));
+            }
+            let (one, two) = (costs[0], costs[1]);
+            println!("ZZ {count} {asked:?} {whom:?}: {one:?} {two:?}");
+            assert!(one.0 > 0, "{count} {asked:?} {whom:?}");
+            assert!(
+                two.1 <= one.1 && two.2 <= one.2,
+                "{count} items, {asked:?} of {whom:?}: {two:?} rather than {one:?}"
+            );
+        }
     }
     Ok(())
 }
