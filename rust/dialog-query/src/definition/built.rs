@@ -620,10 +620,11 @@ impl Body {
                 let Pattern::Term(of) = &write.is else {
                     return Err(Unsayable::Fold(fold.apply.to_string()));
                 };
-                Written::Fold(self.fold(fold.apply, of, fold.by.as_ref())?)
+                Written::Fold(self.fold(fold.apply, of, fold.by.as_ref(), fold.fits.as_ref())?)
             }
             (None, Some(entry)) => {
-                Written::Fold(self.fold(entry.aggregator, &entry.input, entry.by.as_ref())?)
+                let (by, fits) = (entry.by.as_ref(), entry.fits.as_ref());
+                Written::Fold(self.fold(entry.aggregator, &entry.input, by, fits)?)
             }
             (None, None) => {
                 let mut is = shape(&write.is)?;
@@ -656,6 +657,7 @@ impl Body {
         with: Aggregator,
         of: &EngineTerm<Any>,
         by: Option<&EngineTerm<Any>>,
+        fits: Option<&Pattern>,
     ) -> Said<Fold> {
         let refused = || Unsayable::Fold(with.to_string());
         let named = |term| match bare(term)? {
@@ -671,6 +673,7 @@ impl Body {
                 greatest: with == Aggregator::Max,
                 of,
                 by: by.map(named).transpose()?,
+                fits: fits.map(shape).transpose()?,
             },
             _ => return Err(refused()),
         })

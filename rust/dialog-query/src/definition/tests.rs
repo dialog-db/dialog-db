@@ -261,6 +261,9 @@ fn it_writes_each_production_as_it_read_it() {
         "(min ?0)",
         "(max ?0 by ?1)",
         "(min ?0 by ?1)",
+        "(max ?0 as (natural8 _))",
+        "(max ?0 by ?1 as ([:done :todo] _))",
+        "(min ?0 by ?1 as {:a (text _) :b (option (entity _))})",
         "{:a ?0}",
     ];
     let whole = [
@@ -583,6 +586,11 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(max ?0 ?1)", Part::Fold),
         ("(max ?0 by 1)", Part::Fold),
         ("(min ?0 by _)", Part::Fold),
+        ("(min ?0 as (text ?1))", Part::Fold),
+        ("(max ?0 as)", Part::Fold),
+        ("(max ?0 as _ by ?1)", Part::Fold),
+        ("(count ?0 as (natural _))", Part::Fold),
+        ("(list ?0 by ?1 as _)", Part::Fold),
         ("(sum ?0)", Part::Shape),
     ] {
         expected(concluding(is), part);

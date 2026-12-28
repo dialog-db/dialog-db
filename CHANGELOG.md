@@ -150,6 +150,33 @@ What this changes for you:
 Why: a retraction that does nothing because a `*` is missing looked the same as
 one of a value that was never there.
 
+### A `max` or `min` in a head concludes only what its claim takes
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2195](https://github.com/dialog-db/dialog-db/issues/2195).
+
+```clj
+(claim :o/case :the app.o/case :as [:low :mid])
+(assert (?t :o/case (max ?p :by ?rank)) (?t :t/rec* {:p ?p :rank ?rank}))
+```
+
+The rule picks among all its premises find, and then asks whether the claim
+takes what it picked. With `:mid` ranked 1 and `:gone` ranked 9 it concludes
+nothing.
+
+What this changes for you:
+
+- Such a rule concluded `:gone`, a case its claim does not list, or a text
+  into a claim `:as natural`. It holds for a pick of a record too, `{:v ?p :rank
+  (max ?rank)}`, each member by its own type.
+- The best of the values that do fit is not concluded in its place: it is not
+  the greatest. To leave a value out of the pick, read it by a claim of the
+  type wanted.
+- An embedder says it with `Fold::fitting`, a pattern that names no variable. A
+  rule that does not say it concludes whatever it picks, as before.
+
+Why: a reader of a claim gets the values the claim says, and a pick was the one
+way a rule could conclude another.
+
 ### `max` and `min` in a head pick among their own rule's rows
 
 [#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).

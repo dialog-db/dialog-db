@@ -104,6 +104,7 @@ use crate::corpus::{Composite, Value};
 use crate::error::{EvaluationError, TypeError};
 use crate::formula::number::Numeric;
 use crate::matching::as_read;
+use crate::pattern::Pattern;
 use crate::selection::{Binding, Match, Selection};
 use crate::selective::Selective;
 use crate::term::Term;
@@ -353,6 +354,10 @@ pub struct ReduceSpec {
     /// one of several folds of the rule it was split from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<Term<Any>>,
+    /// What the chosen value has to be, for a `max` or a `min`
+    /// ([`ReduceEntry::fits`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Pattern>,
 }
 
 impl ReduceSpec {
@@ -364,6 +369,7 @@ impl ReduceSpec {
             listed: Vec::new(),
             by: None,
             with: Vec::new(),
+            fits: None,
         }
     }
 
@@ -389,6 +395,7 @@ impl ReduceSpec {
             listed,
             by: None,
             with: Vec::new(),
+            fits: None,
         }
     }
 }
@@ -401,6 +408,7 @@ impl From<&ReduceEntry> for ReduceSpec {
             listed: entry.listed.clone(),
             by: entry.by.clone(),
             with: entry.with.clone(),
+            fits: entry.fits.clone(),
         }
     }
 }
@@ -431,6 +439,12 @@ pub struct ReduceEntry {
     /// ([`ReduceSpec::with`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<Term<Any>>,
+    /// What the value a `max` or a `min` chose has to be: a pattern of
+    /// blanks, each of the type its place takes. It is asked of the one
+    /// chosen among all, so where that does not fit, the group has no value:
+    /// not the best of those that would have fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Pattern>,
 }
 
 impl ReduceEntry {
@@ -449,6 +463,7 @@ impl ReduceEntry {
             listed: Vec::new(),
             by: None,
             with: Vec::new(),
+            fits: None,
         }
     }
 
@@ -468,6 +483,25 @@ impl ReduceEntry {
             self.aggregator,
             Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top
         )
+    }
+
+    /// `chosen` as what it has to be reads it ([`Self::fits`]), or `None`
+    /// where it is none of that.
+    fn fitted(&self, chosen: Input) -> Result<Option<Input>, EvaluationError> {
+        let Some(fits) = &self.fits else {
+            return Ok(Some(chosen));
+        };
+        if !fits.unify(&chosen.value, &mut Match::new())? {
+            return Ok(None);
+        }
+        let read = fits
+            .as_term()
+            .and_then(Term::kind)
+            .and_then(|kind| kind.view(chosen.value.clone()));
+        Ok(Some(match read {
+            Some(value) => Input { value, ..chosen },
+            None => chosen,
+        }))
     }
 
     /// Whether the fold gives another value over a row and its repeat than
@@ -511,6 +545,7 @@ impl ReduceEntry {
             listed: Vec::new(),
             by: None,
             with: Vec::new(),
+            fits: None,
         })
     }
 
@@ -532,6 +567,7 @@ impl ReduceEntry {
             listed,
             by: None,
             with: Vec::new(),
+            fits: None,
         };
         entry.output_type(input_type)?;
         Ok(entry)
@@ -823,7 +859,11 @@ impl Table {
                 // A chosen value stands as the row it was chosen from; a
                 // computed one as the newest of those it was computed from.
                 if entry.is_selective() {
-                    match choose(entry, read.as_ref(), column.inputs)? {
+                    let chosen = match choose(entry, read.as_ref(), column.inputs)? {
+                        Some(chosen) => entry.fitted(chosen)?,
+                        None => None,
+                    };
+                    match chosen {
                         Some(chosen) => chosen.bind(&entry.field, &mut row)?,
                         None => row.bind_absent(&out)?,
                     }

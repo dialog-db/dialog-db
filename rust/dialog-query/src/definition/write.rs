@@ -1,5 +1,6 @@
 //! A [`Definition`] to its value.
 
+use super::settle::names_a_variable;
 use super::word::{self, keyword, symbol};
 use super::{
     Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Kind, Layer, Member, Part, Pick,
@@ -209,7 +210,12 @@ fn fold(fold: &Fold) -> Result<Draft, WriteError> {
             words(word::BY)?,
             variable(by)?,
         ],
-        Fold::Pick { greatest, of, by } => {
+        Fold::Pick {
+            greatest,
+            of,
+            by,
+            fits,
+        } => {
             let pick = match greatest {
                 true => word::MAX,
                 false => word::MIN,
@@ -217,6 +223,12 @@ fn fold(fold: &Fold) -> Result<Draft, WriteError> {
             let mut parts = vec![words(pick)?, variable(of)?];
             if let Some(by) = by {
                 parts.extend([words(word::BY)?, variable(by)?]);
+            }
+            if let Some(fits) = fits {
+                if names_a_variable(fits) {
+                    return unwritable(Part::Fold, format!("{fold:?}"));
+                }
+                parts.extend([words(word::AS)?, shape(fits)?]);
             }
             parts
         }

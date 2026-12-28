@@ -203,6 +203,9 @@ fn write_reference(write: &Write) -> Option<Reference> {
         if let Some(by) = &fold.by {
             folded.push((text("by"), term_reference(by)?));
         }
+        if let Some(fits) = &fold.fits {
+            folded.push((text("fits"), pattern_reference(fits)?));
+        }
         terms.push((text("fold"), Type::MAP.map(folded)));
     }
     // Keyed as `field_reference` keys a field of the attribute, with no

@@ -1,0 +1,326 @@
+//! A rule that picks in its head, `(max ?p :by ?r)`, picks among all that its
+//! premises find, and concludes what it picked only where the claim it
+//! concludes into takes it (#2195). Where it does not, the rule concludes
+//! nothing: neither what it picked nor the best of those that would have
+//! fitted, which would say of a value that it is the greatest when it is not.
+
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::live::Live;
+use dialog_repository::Download;
+
+#[path = "support/session.rs"]
+#[allow(dead_code)]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = "
+    (claim :t/any* :the fit.t/any :as entity)
+    (claim :t/rec* :the fit.t/rec :as {:p entity :r natural})
+    (claim :t/mix* :the fit.t/mix :as {:p any :r natural})
+    (claim :t/edge* :the fit.t/edge :as entity)
+    (claim :o/one :the fit.o/one :as [:low])
+    (claim :o/case :the fit.o/case :as [:low :mid])
+    (claim :o/text :the fit.o/text :as text)
+    (claim :o/size :the fit.o/size :as natural8)
+    (claim :o/any :the fit.o/any :as any)
+    (claim :o/row :the fit.o/row :as {:v [:low :mid] :r natural})
+    (claim :o/line :the fit.o/line :as {:v text :r natural})
+    (claim :o/note :the fit.o/note :as {:v [:low :mid] :r natural :of (option text)})";
+
+/// Each rule, the relation it concludes and what it finds: with the greatest
+/// of what it ranks out of the claim, and then without that one.
+const PICKS: [(&str, &str, &str, &str); 13] = [
+    (
+        "(assert (?t :o/one (max ?p)) (?t :t/any* ?p))",
+        ":o/one",
+        "",
+        ":low",
+    ),
+    (
+        "(assert (?t :o/one (min ?p)) (?t :t/any* ?p))",
+        ":o/one",
+        ":low",
+        ":low",
+    ),
+    (
+        "(assert (?t :o/case (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+        ":o/case",
+        "",
+        ":mid",
+    ),
+    (
+        "(assert (?t :o/case (min ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+        ":o/case",
+        ":low",
+        ":low",
+    ),
+    (
+        "(assert (?t :o/row (max {:v ?p :r ?r} :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+        ":o/row",
+        "",
+        "{:r 2 :v :mid}",
+    ),
+    (
+        "(assert (?t :o/row {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+        ":o/row",
+        "",
+        "{:r 2 :v :mid}",
+    ),
+    (
+        "(assert (?t :o/note {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+        ":o/note",
+        "",
+        "{:r 2 :v :mid}",
+    ),
+    (
+        "(assert (?t :o/note {:v ?p :r (max ?r) :of \"it\"}) (?t :t/rec* {:p ?p :r ?r}))",
+        ":o/note",
+        "",
+        "{:of \"it\" :r 2 :v :mid}",
+    ),
+    (
+        "(assert (?t :o/text (max ?p :by ?r)) (?t :t/mix* {:p ?p :r ?r}))",
+        ":o/text",
+        "",
+        "\"b\"",
+    ),
+    (
+        "(assert (?t :o/line {:v ?p :r (max ?r)}) (?t :t/mix* {:p ?p :r ?r}))",
+        ":o/line",
+        "",
+        "{:r 2 :v \"b\"}",
+    ),
+    (
+        "(assert (?t :o/size (min ?p :by ?r)) (?t :t/mix* {:p ?p :r ?r}))",
+        ":o/size",
+        "",
+        "",
+    ),
+    (
+        "(assert (?t :o/any (max ?p :by ?r)) (?t :t/mix* {:p ?p :r ?r}))",
+        ":o/any",
+        ":zzz",
+        "\"b\"",
+    ),
+    (
+        "(assert (?t :o/case (max ?p :by ?r)) (?t :t/edge* ?u) (?u :t/rec* {:p ?p :r ?r}))",
+        ":o/case",
+        "",
+        ":mid",
+    ),
+];
+
+const FACTS: [&str; 10] = [
+    "(t:1 :t/any* :low)",
+    "(t:1 :t/any* :zzz)",
+    "(t:1 :t/rec* {:p :low :r 1})",
+    "(t:1 :t/rec* {:p :mid :r 2})",
+    "(t:1 :t/rec* {:p :zzz :r 9})",
+    "(t:1 :t/mix* {:p 300 :r 1})",
+    "(t:1 :t/mix* {:p \"b\" :r 2})",
+    "(t:1 :t/mix* {:p :zzz :r 9})",
+    "(t:1 :t/edge* t:1)",
+    "(t:2 :t/any* :low)",
+];
+
+/// Those of [`FACTS`] that rank greatest and are no value of a claim.
+const GREATEST: [&str; 3] = [
+    "(t:1 :t/any* :zzz)",
+    "(t:1 :t/rec* {:p :zzz :r 9})",
+    "(t:1 :t/mix* {:p :zzz :r 9})",
+];
+
+/// What `t:1` is concluded to be in `relation`, by a read of it.
+async fn said(book: &mut Notebook, relation: &str) -> Result<String> {
+    let (rows, _) = book
+        .submit(&format!("(select (t:1 {relation} ?x))"))
+        .await?;
+    let said = format!("(t:1 {relation} ");
+    let rows: Vec<&str> = rows
+        .iter()
+        .map(|row| {
+            row.strip_prefix(&said)
+                .and_then(|row| row.strip_suffix(')'))
+                .unwrap_or(row)
+        })
+        .collect();
+    Ok(rows.join(" "))
+}
+
+/// The rule stands before the facts and after them, and what it concludes
+/// follows them: what ranks greatest is taken back, and then said again.
+#[dialog_common::test]
+async fn it_concludes_what_it_picked_only_where_the_claim_takes_it() -> Result<()> {
+    for (rule, relation, whole, rest) in PICKS {
+        for first in [true, false] {
+            let mut book = Notebook::open().await?;
+            book.submit(CLAIMS).await?;
+            if first {
+                book.submit(rule).await?;
+            }
+            for fact in FACTS {
+                book.submit(&format!("(assert {fact})")).await?;
+            }
+            if !first {
+                book.submit(rule).await?;
+            }
+            assert_eq!(said(&mut book, relation).await?, whole, "{rule} {first}");
+            for fact in GREATEST {
+                book.submit(&format!("(retract {fact})")).await?;
+            }
+            assert_eq!(said(&mut book, relation).await?, rest, "{rule} {first}");
+            for fact in GREATEST {
+                book.submit(&format!("(assert {fact})")).await?;
+            }
+            assert_eq!(said(&mut book, relation).await?, whole, "{rule} {first}");
+        }
+    }
+    Ok(())
+}
+
+/// What the pick is of may come out of a cycle, with the rules saved in any
+/// order.
+#[dialog_common::test]
+async fn it_picks_so_over_what_a_cycle_concludes() -> Result<()> {
+    let rules = [
+        "(assert (?t :t/rec* {:p ?p :r ?r}) (?t :t/edge* ?u) (?u :t/rec* {:p ?p :r ?r}))",
+        "(assert (?t :o/case (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+        "(assert (?t :o/row {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut book = Notebook::open().await?;
+        book.submit(CLAIMS).await?;
+        for at in order {
+            book.submit(rules[at]).await?;
+        }
+        for fact in [
+            "(t:1 :t/edge* t:2)",
+            "(t:2 :t/edge* t:1)",
+            "(t:1 :t/rec* {:p :mid :r 1})",
+            "(t:2 :t/rec* {:p :zzz :r 9})",
+        ] {
+            book.submit(&format!("(assert {fact})")).await?;
+        }
+        assert_eq!(said(&mut book, ":o/case").await?, "", "{order:?}");
+        assert_eq!(said(&mut book, ":o/row").await?, "", "{order:?}");
+        book.submit("(retract (t:2 :t/rec* {:p :zzz :r 9}))")
+            .await?;
+        assert_eq!(said(&mut book, ":o/case").await?, ":mid", "{order:?}");
+        assert_eq!(
+            said(&mut book, ":o/row").await?,
+            "{:r 1 :v :mid}",
+            "{order:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule carries what its claim takes: pulled by a replica that has made no
+/// claim of the relation, or a wider one, it concludes what it does at home.
+#[dialog_common::test]
+async fn it_concludes_the_same_where_a_peer_pulls_the_rule() -> Result<()> {
+    for (rule, relation) in [
+        (
+            "(assert (?t :o/case (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+            ":o/case",
+        ),
+        (
+            "(assert (?t :o/row {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+            ":o/row",
+        ),
+    ] {
+        let branches = Notebook::open_branches(&["main", "peer"]).await?;
+        let [mut book, mut peer]: [Notebook; 2] = branches.try_into().ok().expect("two");
+        peer.submit(CLAIMS).await?;
+        peer.submit(rule).await?;
+        for fact in &FACTS[2..5] {
+            peer.submit(&format!("(assert {fact})")).await?;
+        }
+        book.branch
+            .pull(Download::MinimalRanges)
+            .from(&peer.branch)
+            .perform(&book.operator)
+            .await?;
+        book.submit(
+            "(claim :o/case :the fit.o/case :as any)
+             (claim :o/row :the fit.o/row :as any)
+             (claim :t/rec* :the fit.t/rec :as {:p entity :r natural})",
+        )
+        .await?;
+        assert_eq!(said(&mut book, relation).await?, "", "{rule}");
+        book.submit("(retract (t:1 :t/rec* {:p :zzz :r 9}))")
+            .await?;
+        assert!(said(&mut book, relation).await?.contains(":mid"), "{rule}");
+    }
+    Ok(())
+}
+
+/// A rule a peer saved under a claim of another type says nothing to a reader
+/// whose claim does not take what it picked.
+#[dialog_common::test]
+async fn it_reads_nothing_of_a_peers_pick_of_another_type() -> Result<()> {
+    let branches = Notebook::open_branches(&["main", "peer"]).await?;
+    let [mut book, mut peer]: [Notebook; 2] = branches.try_into().ok().expect("two");
+    peer.submit(
+        "(claim :t/rec* :the fit.t/rec :as {:p entity :r natural})
+         (claim :o/text :the fit.o/text :as entity)",
+    )
+    .await?;
+    peer.submit("(assert (?t :o/text (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))")
+        .await?;
+    for fact in &FACTS[2..5] {
+        peer.submit(&format!("(assert {fact})")).await?;
+    }
+    assert_eq!(said(&mut peer, ":o/text").await?, ":zzz");
+    book.branch
+        .pull(Download::MinimalRanges)
+        .from(&peer.branch)
+        .perform(&book.operator)
+        .await?;
+    book.submit(CLAIMS).await?;
+    assert_eq!(said(&mut book, ":o/text").await?, "");
+    Ok(())
+}
+
+/// Kept live, a pick goes and comes as what ranks greatest does.
+#[dialog_common::test]
+async fn it_keeps_the_pick_live() -> Result<()> {
+    let mut book = Notebook::open().await?;
+    book.submit(CLAIMS).await?;
+    for (rule, ..) in [PICKS[2], PICKS[4], PICKS[6]] {
+        book.submit(rule).await?;
+    }
+    for relation in [":o/case", ":o/row", ":o/note"] {
+        let query = book.select(&format!("(select (t:1 {relation} ?x))"))?;
+        let mut live = Live::new(book.branch.clone()).standing(&query)?;
+        for (write, some) in [
+            ("(assert (t:1 :t/rec* {:p :mid :r 2}))", true),
+            ("(assert (t:1 :t/rec* {:p :zzz :r 9}))", false),
+            ("(assert (t:1 :t/rec* {:p :low :r 10}))", true),
+            ("(retract (t:1 :t/rec* {:p :low :r 10}))", false),
+            ("(retract (t:1 :t/rec* {:p :zzz :r 9}))", true),
+            ("(retract (t:1 :t/rec* {:p :mid :r 2}))", false),
+        ] {
+            book.submit(write).await?;
+            let held = live.poll(&book.operator).await?.unwrap_or_default();
+            assert_eq!(
+                !held.is_empty(),
+                some,
+                "{relation}, after {write}: {held:?}"
+            );
+        }
+    }
+    Ok(())
+}

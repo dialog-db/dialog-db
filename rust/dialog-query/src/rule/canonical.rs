@@ -383,6 +383,7 @@ pub(crate) fn canonicalize(
                 listed: spec.listed.clone(),
                 by: spec.by.as_ref().map(|by| rename_term(by, &holes)),
                 with: renamed_with(spec, &holes)?,
+                fits: spec.fits.clone(),
             },
         ))?;
         let mut terms = vec![
@@ -475,6 +476,7 @@ pub(crate) fn canonicalize(
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, &working)),
                     with: renamed_with(spec, &working)?,
+                    fits: spec.fits.clone(),
                 },
             ))
         })
@@ -1017,6 +1019,15 @@ fn write_key(polarity: Polarity, attribute: &[u8], write: &Write) -> Result<Vec<
         bytes.push(6);
         part(&mut bytes, fold.apply.to_string().as_bytes());
         term(&mut bytes, fold.by.as_ref())?;
+        // What the chosen value has to be, only where the fold says it.
+        if let Some(fits) = &fold.fits {
+            let reference =
+                reference::pattern_reference(fits).ok_or_else(|| TypeError::TypeInference {
+                    reason: format!("what a fold has to fit, with no reference: {fits}"),
+                })?;
+            bytes.push(7);
+            part(&mut bytes, reference.as_bytes());
+        }
     }
     Ok(bytes)
 }
@@ -2331,6 +2342,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, names)),
                     with: renamed_with(spec, names)?,
+                    fits: spec.fits.clone(),
                 },
             ))
         })
