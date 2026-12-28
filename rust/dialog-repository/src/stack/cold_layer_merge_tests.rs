@@ -684,3 +684,48 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
     );
     Ok(())
 }
+
+/// What a pull takes whose upstream holds our one commit already (`taken`),
+/// another replica having taken it from elsewhere and written on.
+async fn zt_pull(size: usize, ours: usize, theirs: usize, commits: usize, key: u64, taken: bool) -> Result<(Vec<usize>, u64, String)> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..size), operator).await?;
+    let keys = Seed::new(key);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let origin = connect("again", served.address.clone(), served.repository.did(), &session).await?;
+    let side = origin.branch("side").open().perform(&session).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch.transaction().integrate(saying((0..ours).map(|at| (at * 97) % size), "ours")).commit().publish().perform(&env).await?;
+    branch.refresh(&env).await?;
+    if taken {
+        branch.push().to(&side).perform(&env).await?.context("push")?;
+        let there = served.branch("side").await?;
+        there.pull(Download::Everything).perform(operator).await?;
+        there.refresh(operator).await?;
+        upstream.pull(Download::Everything).from(&there).perform(operator).await?;
+        upstream.refresh(operator).await?;
+    }
+    for at in 0..commits { commit(&upstream, saying((0..theirs).map(|it| (it * 97 + at) % size), "theirs"), operator).await?; }
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    branch.refresh(&env).await?;
+    let head = branch.revision().context("a head")?;
+    Ok((rounds, env.fetched_blocks().0, format!("{} {}", head.tree, head.version() == upstream.revision().context("a head")?.version())))
+}
+
+#[dialog_common::test]
+async fn zt_taken() -> Result<()> {
+    for taken in [true, false] { for size in [600, 6_000] { for ours in [1, 20, 300] { for theirs in [1, 20, 300] { for commits in [1, 5] { for key in [7, 8] {
+        let (rounds, blocks, head) = zt_pull(size, ours, theirs, commits, key, taken).await?;
+        println!("ZT {taken} {size} {ours} {theirs} {commits} {key} | {} {blocks} {rounds:?} | {head}", rounds.len());
+    } } } } } }
+    Ok(())
+}
