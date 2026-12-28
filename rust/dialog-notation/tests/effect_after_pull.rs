@@ -36,6 +36,7 @@ const CLAIMS: &str = r#"(claim :g/name :the app.g/name :as text)
 (claim :g/price :the app.g/price :as integer)
 (claim :g/items :the app.g/items :as integer)
 (claim :g/total :the app.g/total :as integer)
+(claim :g/sum :the app.g/sum :as integer)
 (claim :g/other :the app.g/other :as text)
 (claim :g/add :the app.g/add :as {:item entity :name text})
 (claim :g/file :the app.g/file :as {:item entity :aisle text})"#;
@@ -71,6 +72,11 @@ where
     upstream.perform(&into.operator).await?;
     let pull = into.branch.pull(Download::MinimalRanges);
     pull.perform(&into.operator).await?;
+    fire(into).await
+}
+
+/// Commit in `into` what fires what arrived.
+async fn fire<E: Writer>(into: &mut Notebook<E>) -> Result<()> {
     into.submit(r#"(assert (x:1 :g/other "next"))"#).await?;
     into.submit(r#"(retract (x:1 :g/other "next"))"#).await?;
     Ok(())
@@ -541,6 +547,265 @@ where
     Ok(())
 }
 
+/// Two replicas write apart, each what `written` gives it after as many other
+/// saves, then exchange what they hold until neither has news. Answers what
+/// `read` gives in the first after its first pull, and in both at the end.
+/// Where it `pushes`, the first pull is followed by a push, as a sync is, and
+/// what arrived fires only then.
+async fn apart<S: PeerSpace + 'static>(
+    [ours, theirs]: [&mut Notebook<Peer<S, Session>>; 2],
+    written: [(usize, &[&str]); 2],
+    pushes: bool,
+    read: &str,
+) -> Result<[Vec<String>; 3]>
+where
+    Peer<S, Session>: Writer,
+{
+    for (side, (saves, steps)) in [&mut *ours, &mut *theirs].into_iter().zip(written) {
+        for save in 0..saves {
+            let note = format!(r#"(assert (x:2 :g/other "{save}"))"#);
+            side.submit(&note).await?;
+        }
+        for step in steps {
+            side.submit(step).await?;
+        }
+    }
+    if pushes {
+        let upstream = ours.branch.set_upstream(&theirs.branch);
+        upstream.perform(&ours.operator).await?;
+        let pull = ours.branch.pull(Download::MinimalRanges);
+        pull.perform(&ours.operator).await?;
+        ours.branch.push().perform(&ours.operator).await?;
+        theirs.branch.refresh(&theirs.operator).await?;
+        fire(ours).await?;
+    } else {
+        pull(ours, theirs).await?;
+    }
+    let first = rows(ours, read).await?;
+    for _ in 0..2 {
+        pull(theirs, ours).await?;
+        pull(ours, theirs).await?;
+    }
+    Ok([first, rows(ours, read).await?, rows(theirs, read).await?])
+}
+
+/// Butter is added on one replica and filed by a person on the other, before
+/// either has news. The filing stands on both where it is newer than the fact,
+/// whichever replica pulls first and whether the one that holds the filing held
+/// the effect too. Where it is older the effect's stands.
+async fn keeps_a_newer_edit<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let concluded = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
+        (effect (?i :g/known _) (assert (?i :g/aisle "unsorted")))"#;
+    let sent = r#"(effect (?i :g/name _) (assert (:g/file! {:item ?i :aisle "unsorted"})))
+        (effect (_ :g/file! {:item ?i :aisle ?a}) (assert (?i :g/aisle ?a)))"#;
+    let adds: &[&str] = &[r#"(assert (item:1 :g/name "butter"))"#];
+    let files: &[&str] = &[r#"(assert (item:1 :g/aisle "dairy"))"#];
+    let read = "(select (item:1 :g/aisle ?a))";
+    let mut wrong = Vec::new();
+    for (what, rules) in [("stored", FILES), ("concluded", concluded), ("sent", sent)] {
+        for newer in [true, false] {
+            for filer_pulls in [true, false] {
+                for (held, pushes) in [(true, false), (false, false), (true, true)] {
+                    let [adder, filer] = match held {
+                        true => two(&operator, &repository, rules).await?,
+                        false => [
+                            replica(&operator, &repository, rules).await?,
+                            replica(&operator, &repository, "").await?,
+                        ],
+                    };
+                    let (mut adder, mut filer) = (adder, filer);
+                    let (added, filed) = match newer {
+                        true => ((0, adds), (4, files)),
+                        false => ((4, adds), (0, files)),
+                    };
+                    let reads = match filer_pulls {
+                        true => {
+                            apart([&mut filer, &mut adder], [filed, added], pushes, read).await?
+                        }
+                        false => {
+                            apart([&mut adder, &mut filer], [added, filed], pushes, read).await?
+                        }
+                    };
+                    let aisle = if newer { "dairy" } else { "unsorted" };
+                    let expected = vec![format!(r#"(item:1 :g/aisle "{aisle}")"#)];
+                    if reads.iter().any(|read| *read != expected) {
+                        wrong.push(format!(
+                            "{what}, newer {newer}, filer pulls first {filer_pulls}, \
+                             filer held the effect {held}, pushes {pushes}: {reads:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// What an effect stored over what one replica held is written again when an
+/// older fact arrives, though it is newer than the fact: a product of two
+/// facts, and a count over what both hold, also where the other replica took
+/// one back.
+async fn writes_its_own_answer_again<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let product = "(assert (?i :g/sum ?s) (?i :g/price ?p) (?i :g/items ?q) ({:of ?p :times ?q} math-product ?s))
+        (effect (?i :g/sum ?s) (assert (?i :g/total ?s)))";
+    let count = r#"(assert (list:1 :g/items (count ?i)) (?i :g/tag "in"))
+        (effect (?l :g/items ?n) (assert (?l :g/total ?n)))"#;
+    let first = "(assert (item:1 :g/price 3)) (assert (item:1 :g/items 2))";
+    let price: &[&str] = &["(assert (item:1 :g/price 4))"];
+    let items: &[&str] = &["(assert (item:1 :g/items 5))"];
+    let one: &[&str] = &[r#"(assert (item:1 :g/tag* "in"))"#];
+    let two_more: &[&str] = &[
+        r#"(assert (item:4 :g/tag* "in"))"#,
+        r#"(assert (item:5 :g/tag* "in"))"#,
+    ];
+    let two_then_one: &[&str] = &[
+        r#"(assert (item:2 :g/tag* "in"))"#,
+        r#"(assert (item:3 :g/tag* "in"))"#,
+        r#"(retract (item:2 :g/tag "in"))"#,
+    ];
+    let mut wrong = Vec::new();
+    for (what, rules, first, [here, there], read, expected) in [
+        (
+            "product",
+            product,
+            Some(first),
+            [price, items],
+            "(select (item:1 :g/total ?n))",
+            "(item:1 :g/total 20)",
+        ),
+        (
+            "count",
+            count,
+            None,
+            [one, two_then_one],
+            "(select (list:1 :g/total ?n))",
+            "(list:1 :g/total 2)",
+        ),
+        (
+            "count nobody had",
+            count,
+            None,
+            [two_more, two_then_one],
+            "(select (list:1 :g/total ?n))",
+            "(list:1 :g/total 3)",
+        ),
+    ] {
+        for saves in [[0, 0], [6, 0], [0, 6]] {
+            for (turned, pushes) in [(false, false), (true, false), (false, true), (true, true)] {
+                let [mut theirs, mut ours] = two(&operator, &repository, rules).await?;
+                if let Some(first) = first {
+                    theirs.submit(first).await?;
+                    pull(&mut ours, &theirs).await?;
+                    pull(&mut theirs, &ours).await?;
+                }
+                let sides = match turned {
+                    true => [(saves[0], there), (saves[1], here)],
+                    false => [(saves[0], here), (saves[1], there)],
+                };
+                let reads = apart([&mut ours, &mut theirs], sides, pushes, read).await?;
+                if reads.iter().any(|read| *read != [expected]) {
+                    wrong.push(format!(
+                        "{what}, saves {saves:?}, turned {turned}, pushes {pushes}: {reads:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// What stands in the cell is not always an edit: a value a person writes that
+/// is the effect's answer all the same is written again with it, what another
+/// effect wrote for a newer fact stays, and an effect that writes only where
+/// nothing stands finds the edit itself.
+async fn tells_whose_value_stands<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let product = "(assert (?i :g/sum ?s) (?i :g/price ?p) (?i :g/items ?q) ({:of ?p :times ?q} math-product ?s))
+        (effect (?i :g/sum ?s) (assert (?i :g/total ?s)))";
+    let stocks = format!(r#"{FILES} (effect (?i :g/stock _) (assert (?i :g/aisle "stocked")))"#);
+    let empty = r#"(effect (?i :g/name _) (unless (?i :g/aisle _))
+        (assert (?i :g/aisle "unsorted")))"#;
+    let name: &[&str] = &[r#"(assert (item:1 :g/name "butter"))"#];
+    let mut wrong = Vec::new();
+    for (what, rules, [here, there], read, expected) in [
+        (
+            "typed",
+            product,
+            [
+                &[
+                    "(assert (item:1 :g/price 3)) (assert (item:1 :g/items 2))",
+                    "(assert (item:1 :g/total 6))",
+                ][..],
+                &["(assert (item:1 :g/items 5)) (assert (item:1 :g/price 4))"],
+            ],
+            "(select (item:1 :g/total ?n))",
+            None,
+        ),
+        (
+            "another effect",
+            stocks.as_str(),
+            [&[r#"(assert (item:1 :g/stock "full"))"#], name],
+            "(select (item:1 :g/aisle ?a))",
+            Some(r#"(item:1 :g/aisle "stocked")"#),
+        ),
+        (
+            "where nothing stands",
+            empty,
+            [&[r#"(assert (item:1 :g/aisle "dairy"))"#], name],
+            "(select (item:1 :g/aisle ?a))",
+            Some(r#"(item:1 :g/aisle "dairy")"#),
+        ),
+    ] {
+        for turned in [false, true] {
+            let [mut ours, mut theirs] = two(&operator, &repository, rules).await?;
+            let sides = match turned {
+                true => [(0, there), (4, here)],
+                false => [(4, here), (0, there)],
+            };
+            let mut reads = apart([&mut ours, &mut theirs], sides, false, read)
+                .await?
+                .to_vec();
+            let expected = match expected {
+                Some(expected) => vec![expected.to_string()],
+                // The product of what stands.
+                None => {
+                    let sum = rows(&mut ours, "(select (item:1 :g/sum ?n))").await?;
+                    sum.iter()
+                        .map(|row| row.replace(":g/sum", ":g/total"))
+                        .collect()
+                }
+            };
+            reads.retain(|read| *read != expected);
+            if !reads.is_empty() {
+                wrong.push(format!(
+                    "{what}, turned {turned}: {reads:?} for {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// An effect only the replica that pulls holds still fires for what arrives.
 async fn fires_for_who_has_none<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
@@ -611,7 +876,7 @@ where
         (concluded, "memory:a"),
         (beside, "memory:"),
     ];
-    let edited = [(false, "unsorted"), (true, "dairy")];
+    let edited = [("none", "unsorted"), ("there", "dairy"), ("here", "dairy")];
     for ((rules, held), (edits, expected)) in cases
         .into_iter()
         .flat_map(|case| edited.map(|edit| (case, edit)))
@@ -634,7 +899,7 @@ where
             layered(held, "app.g/name", "butter")?,
         )
         .await?;
-        if edits {
+        if edits == "there" {
             stacked(
                 &operator,
                 &theirs.branch,
@@ -642,12 +907,153 @@ where
             )
             .await?;
         }
+        if edits == "here" {
+            for save in ["1", "2", "3"] {
+                stacked(&operator, &ours.branch, layered(held, "app.g/other", save)?).await?;
+            }
+            let edit = layered(held, "app.g/aisle", "dairy")?;
+            stacked(&operator, &ours.branch, edit).await?;
+        }
         pull().await?;
         stacked(&operator, &ours.branch, layered(held, "app.g/other", "b")?).await?;
         let stack = ours.branch.stack().perform(&operator).await?;
         let held = aisles(&operator, &stack).await?;
         assert_eq!(held, [expected], "{rules}: edited: {edits}");
     }
+    Ok(())
+}
+
+/// A count over what a durable layer holds, stored in the layer: ours has two
+/// items, and the peer, which adds two and takes one back, says one last.
+async fn counts_in_a_layer<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(assert (list:1 :g/items (count ?i) :in memory:a) (?i :g/tag "in" :in memory:a))
+        (effect (?l :g/items ?n :in memory:a) (assert (?l :g/total ?n :in memory:a)))"#;
+    let item = |at: usize, taken: bool| -> Result<Changes> {
+        let mut changes = Changes::new();
+        let (the, of) = ("app.g/tag".parse()?, format!("item:{at}").parse()?);
+        let (layer, is) = ("memory:a".parse()?, Value::String("in".into()));
+        match taken {
+            true => changes.dissociate_in(layer, the, of, is),
+            false => changes.associate_in(layer, the, of, is, Cardinality::Many),
+        }
+        Ok(changes)
+    };
+    let mut wrong = Vec::new();
+    for synced in [false, true] {
+        let theirs = replica(&operator, &repository, rules).await?;
+        let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+        let stack = theirs.branch.stack().perform(&operator).await?;
+        stack.assert(layer).perform(&operator).await?;
+        theirs.branch.refresh(&operator).await?;
+        let ours = replica(&operator, &repository, "").await?;
+        let upstream = ours.branch.set_upstream(&theirs.branch);
+        upstream.perform(&operator).await?;
+        let pull = || ours.branch.pull(Download::MinimalRanges).perform(&operator);
+        pull().await?;
+        for at in [1, 2] {
+            stacked(&operator, &ours.branch, item(at, false)?).await?;
+        }
+        for save in ["1", "2", "3", "4", "5", "6"] {
+            let other = layered("memory:a", "app.g/other", save)?;
+            stacked(&operator, &theirs.branch, other).await?;
+        }
+        for (at, taken) in [(3, false), (4, false), (3, true)] {
+            stacked(&operator, &theirs.branch, item(at, taken)?).await?;
+        }
+        let stack = theirs.branch.stack().perform(&operator).await?;
+        assert_eq!(
+            held(&operator, &stack, "app.g/total").await?,
+            ["1"],
+            "alone"
+        );
+        if synced {
+            ours.branch.refresh(&operator).await?;
+            let stack = ours.branch.stack().perform(&operator).await?;
+            stack
+                .sync(Download::MinimalRanges)
+                .perform(&operator)
+                .await?;
+            ours.branch.refresh(&operator).await?;
+        } else {
+            pull().await?;
+        }
+        stacked(
+            &operator,
+            &ours.branch,
+            layered("memory:a", "app.g/other", "b")?,
+        )
+        .await?;
+        let stack = ours.branch.stack().perform(&operator).await?;
+        let total = held(&operator, &stack, "app.g/total").await?;
+        if total != ["3"] {
+            wrong.push(format!("synced {synced}: {total:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The same in a durable layer: butter was hidden in it, and is known again once
+/// it is not, for a name both replicas had there long before the pull. The rule
+/// that concludes it reads the layer, and so does the effect.
+async fn keeps_an_edit_in_a_layer_after_an_old_fact<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let hides = r#"(assert (?i :g/known ?n :in memory:a) (?i :g/name ?n :in memory:a)
+            (unless (?i :g/tag "hidden" :in memory:a)))
+        (effect (?i :g/known _ :in memory:a) (assert (?i :g/aisle "unsorted" :in memory:a)))"#;
+    let mut wrong = Vec::new();
+    for (edited, expected) in [(false, "unsorted"), (true, "dairy")] {
+        let theirs = replica(&operator, &repository, hides).await?;
+        let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+        let stack = theirs.branch.stack().perform(&operator).await?;
+        stack.assert(layer).perform(&operator).await?;
+        theirs.branch.refresh(&operator).await?;
+        let there = |changes| stacked(&operator, &theirs.branch, changes);
+        there(layered("memory:a", "app.g/tag", "hidden")?).await?;
+        there(layered("memory:a", "app.g/name", "butter")?).await?;
+        let ours = replica(&operator, &repository, "").await?;
+        let upstream = ours.branch.set_upstream(&theirs.branch);
+        upstream.perform(&operator).await?;
+        let pull = || ours.branch.pull(Download::MinimalRanges).perform(&operator);
+        let here = |changes| stacked(&operator, &ours.branch, changes);
+        pull().await?;
+        here(layered("memory:a", "app.g/other", "a")?).await?;
+        assert_eq!(
+            aisles(&operator, &ours.branch.stack().perform(&operator).await?).await?,
+            [""; 0]
+        );
+
+        let mut shown = Changes::new();
+        shown.dissociate_in(
+            "memory:a".parse()?,
+            "app.g/tag".parse()?,
+            "item:1".parse()?,
+            Value::String("hidden".into()),
+        );
+        there(shown).await?;
+        if edited {
+            there(layered("memory:a", "app.g/aisle", "dairy")?).await?;
+        }
+        pull().await?;
+        here(layered("memory:a", "app.g/other", "b")?).await?;
+        let stack = ours.branch.stack().perform(&operator).await?;
+        let read = aisles(&operator, &stack).await?;
+        if read != [expected] {
+            wrong.push(format!("edited {edited}: {read:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 
@@ -659,21 +1065,35 @@ async fn aisles<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
+    held(operator, stack, "app.g/aisle").await
+}
+
+/// The values a cell of `the` reads as through `stack`.
+async fn held<S: PeerSpace + 'static>(
+    operator: &Peer<S, Session>,
+    stack: &dialog_repository::Stack,
+    the: &str,
+) -> Result<Vec<String>>
+where
+    Peer<S, Session>: Writer,
+{
     use dialog_query::attribute::Relation as AttributeRelation;
     use dialog_query::query::Output as _;
     use dialog_query::{Any, AttributeQuery, Term};
-    let the = AttributeRelation::from("app.g/aisle".parse::<dialog_corpus::Relation>()?);
+    let the = AttributeRelation::from(the.parse::<dialog_corpus::Relation>()?);
     let query = AttributeQuery::new(
         Term::from(the),
         Term::<dialog_corpus::Entity>::var("of"),
         Term::<Any>::var("is"),
         Term::<Vec<u8>>::blank(),
-        None,
+        Some(dialog_corpus::Cardinality::One),
     );
     let reader = stack.query();
     let rows = reader.select(query).perform(operator).try_vec().await?;
     let text = |value: &Value| match value {
         Value::String(text) => text.clone(),
+        Value::SignedInt(number) => number.to_string(),
+        Value::UnsignedInt(number) => number.to_string(),
         other => format!("{other:?}"),
     };
     Ok(rows.iter().map(|row| text(row.is())).collect())
@@ -712,9 +1132,24 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    keeps_an_edit_in_a_layer_after_an_old_fact:
+        it_keeps_an_edit_in_a_layer_after_an_old_fact_on_a_volatile_branch,
+        it_keeps_an_edit_in_a_layer_after_an_old_fact_on_a_filesystem_branch;
     completes_a_match_from_both_sides:
         it_completes_a_match_from_both_sides_on_a_volatile_branch,
         it_completes_a_match_from_both_sides_on_a_filesystem_branch;
+    tells_whose_value_stands:
+        it_tells_whose_value_stands_on_a_volatile_branch,
+        it_tells_whose_value_stands_on_a_filesystem_branch;
+    counts_in_a_layer:
+        it_counts_in_a_layer_on_a_volatile_branch,
+        it_counts_in_a_layer_on_a_filesystem_branch;
+    keeps_a_newer_edit:
+        it_keeps_a_newer_edit_on_a_volatile_branch,
+        it_keeps_a_newer_edit_on_a_filesystem_branch;
+    writes_its_own_answer_again:
+        it_writes_its_own_answer_again_on_a_volatile_branch,
+        it_writes_its_own_answer_again_on_a_filesystem_branch;
     keeps_an_edit:
         it_keeps_an_edit_on_a_volatile_branch,
         it_keeps_an_edit_on_a_filesystem_branch;

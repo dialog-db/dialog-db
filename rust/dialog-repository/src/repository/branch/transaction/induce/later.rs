@@ -57,6 +57,7 @@ use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
 use futures_util::future::try_join_all;
 
+use super::newer::Before;
 use super::trigger::{Rows, Stimulus, Trigger};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::QueryEnv;
@@ -223,9 +224,21 @@ impl Later {
         same.map(|(_, at)| at).max()
     }
 
+    /// Whether the commit itself replaces or takes back the value `is` of the
+    /// cell.
+    fn replaces(&self, of: &Entity, the: &Relation, is: &Value) -> bool {
+        let value = is.to_reference();
+        let here = |(held, did): &(Hash, Own)| match did {
+            Own::Set => *held != value,
+            Own::Added => false,
+            Own::TakenBack => *held == value,
+        };
+        self.done(of, the).iter().any(here)
+    }
+
     /// Whether the value `is` of the cell was replaced or taken back by a
-    /// later revision than the one that wrote `cause`, or is by the commit.
-    /// `learned` is what the history left unread says, where it was asked.
+    /// later revision than the one that wrote `cause`. `learned` is what the
+    /// history left unread says, where it was asked.
     fn replaced(
         &self,
         learned: Option<&Replaced>,
@@ -235,14 +248,6 @@ impl Later {
         is: &Value,
     ) -> bool {
         let value = is.to_reference();
-        let here = |(held, did): &(Hash, Own)| match did {
-            Own::Set => *held != value,
-            Own::Added => false,
-            Own::TakenBack => *held == value,
-        };
-        if self.done(of, the).iter().any(here) {
-            return true;
-        }
         let cell = (of.clone(), the.clone());
         let mut said = [Some(&self.replaced), learned].into_iter().flatten();
         said.any(|said| {
@@ -390,6 +395,11 @@ pub(super) struct Cause {
 }
 
 impl Cause {
+    /// Whether something that stands since `at` was written after it.
+    pub(super) fn is_before(&self, at: &Standing) -> bool {
+        *at > self.at
+    }
+
     /// Whether a write naming `layer`, or none for the primary, lands beside
     /// the fact.
     pub(super) fn is_of(&self, layer: Option<&Entity>) -> bool {
@@ -525,6 +535,8 @@ pub(super) struct Order<'o> {
     /// The rows of `stimulus` that arrived.
     pub(super) arrived: Range<usize>,
     pub(super) brought: Brought<'o>,
+    /// The state without what arrived.
+    pub(super) before: Before<'o>,
     /// The layer of each revision something arrived by, where the branch has
     /// more than one: see [`layers`].
     pub(super) layers: Option<&'o OnceLock<Layers>>,
@@ -673,8 +685,22 @@ impl Order<'_> {
         Ok(())
     }
 
+    /// Whether the commit itself replaces or takes back the value `is` of the
+    /// cell, in the layer of `cause`.
+    pub(super) fn replaced_here(
+        &self,
+        cause: &Cause,
+        of: &Entity,
+        the: &Relation,
+        is: &Value,
+    ) -> bool {
+        let later = self.later.get(&cause.layer);
+        later.is_some_and(|later| later.replaces(of, the, is))
+    }
+
     /// Whether the value `is` of the cell was replaced or taken back after
-    /// `cause`, of which the history has been asked ([`learn`](Self::learn)).
+    /// `cause`, before the commit. The history of it has been asked
+    /// ([`learn`](Self::learn)).
     pub(super) fn replaced_after(
         &self,
         cause: &Cause,

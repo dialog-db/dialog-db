@@ -478,6 +478,12 @@ pub(crate) struct Bases {
     /// what it writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dropped: Vec<RevisionRecord>,
+    /// The head last pulled from each upstream. The sync base does not say
+    /// it, as a push moves that to our own head. An effect that finds a newer
+    /// value than the fact it runs for asks what it concluded there (see
+    /// `induce::newer`). An older release leaves them out of what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pulled: Vec<(Target, Revision)>,
 }
 
 /// One upstream's sync base, the revision whose tree it is, and the head
@@ -502,6 +508,22 @@ impl Bases {
     /// The records of dropped merges.
     pub(crate) fn dropped(&self) -> &[RevisionRecord] {
         &self.dropped
+    }
+
+    /// The head last pulled from each upstream.
+    pub(crate) fn pulled(&self) -> impl Iterator<Item = &Revision> {
+        self.pulled.iter().map(|(_, head)| head)
+    }
+
+    /// Hold `head`, without the context it carries, as the one last pulled
+    /// from `target`.
+    fn pull(&mut self, target: Target, head: &Revision) {
+        let head = Revision {
+            context: None,
+            ..head.clone()
+        };
+        self.pulled.retain(|(held, _)| *held != target);
+        self.pulled.push((target, head));
     }
 
     /// Hold `records` as those of the dropped merges.
@@ -646,6 +668,8 @@ impl Branch {
     /// `held` also holds every base that `dropped` did, where a pull dropped
     /// that merge of ours for it (see [`Bases::replace`]).
     ///
+    /// `pulled` is the head where a pull merged it.
+    ///
     /// Written after the tracking cell and not atomically with it: a crash
     /// between the two, or an older release moving the tracking cell, leaves
     /// this record naming another tree, which reads as an unknown revision,
@@ -657,7 +681,7 @@ impl Branch {
         &self,
         target: Target,
         tree: TreeReference,
-        (version, doubts): (Version, Option<Doubts>),
+        (version, doubts, pulled): (Version, Option<Doubts>, Option<&Revision>),
         held: Version,
         dropped: Option<&Version>,
         env: &Env,
@@ -674,6 +698,9 @@ impl Branch {
             let mut bases = self.based();
             let base = (version, doubts.clone());
             bases.record(target.clone(), tree.clone(), base, held);
+            if let Some(head) = pulled {
+                bases.pull(target.clone(), head);
+            }
             if let Some(dropped) = dropped {
                 bases.replace(dropped, held);
             }

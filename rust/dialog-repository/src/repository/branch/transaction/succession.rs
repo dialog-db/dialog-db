@@ -607,6 +607,31 @@ pub(crate) async fn read_as(
     })
 }
 
+/// The value a read under one returns of the claims a cell holds in `layer`,
+/// or in the primary where none is named, among those of the shape of `like`,
+/// and since when it stands.
+pub(crate) async fn newest(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    layer: Option<&Entity>,
+    like: &Value,
+) -> Result<Option<(Value, Option<Standing>)>, CommitError> {
+    let mut claims = claims_in(view, the, of, layer).await?;
+    claims.retain(|claim| {
+        (claim.claim || layer.is_some()) && claim.value.stratum() == like.stratum()
+    });
+    let newest = claims.into_iter().reduce(|held, claim| {
+        let (one, other) = (&claim, &held);
+        let one = (&one.value, one.standing.as_ref());
+        match Cardinality::newer(one, (&other.value, other.standing.as_ref())) {
+            true => claim,
+            false => held,
+        }
+    });
+    Ok(newest.map(|claim| (claim.value, claim.standing)))
+}
+
 /// The stored claims a cell holds as `view` reads them, each with its
 /// standing: what a reference election runs over.
 #[cfg(test)]

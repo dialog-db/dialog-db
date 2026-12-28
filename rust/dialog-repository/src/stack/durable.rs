@@ -432,6 +432,19 @@ pub(crate) struct Claims {
     pub(crate) unread: Vec<(Pointed, Unread)>,
 }
 
+impl Claims {
+    /// Where the layer stands: the revision of its newest claim, or that claim
+    /// with why it does not read.
+    pub(crate) fn newest(&self) -> Option<Result<&Revision, &(Pointed, Unread)>> {
+        let read = self.readable.first();
+        let stands = read.map(|(claim, _)| claim.standing);
+        match self.unread.first() {
+            Some(unread) if stands.is_none_or(|at| unread.0.standing > at) => Some(Err(unread)),
+            _ => read.map(|(_, revision)| Ok(revision)),
+        }
+    }
+}
+
 /// Why a replica cannot read what a claim names.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Unread {
@@ -1058,14 +1071,11 @@ impl Pinned {
     pub(crate) fn place(&mut self, index: usize, layer: &Entity, claims: Claims) {
         self.reported.retain(|reported| reported.layer != *layer);
         self.waiting.retain(|waiting| waiting.layer != *layer);
-        let Claims { readable, unread } = claims;
-        let blocked = match (readable.first(), unread.first()) {
-            (_, None) => None,
-            (None, Some(newest)) => Some(newest.clone()),
-            (Some((stands, _)), Some(newest)) => {
-                (newest.0.standing > stands.standing).then(|| newest.clone())
-            }
+        let blocked = match claims.newest() {
+            Some(Err(newest)) => Some(newest.clone()),
+            _ => None,
         };
+        let Claims { readable, unread } = claims;
         if let Some((claim, why)) = &blocked {
             self.reported
                 .push(stands_unread(layer, claim, why.reason.clone()));
