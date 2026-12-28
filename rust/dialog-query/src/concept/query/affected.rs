@@ -18,11 +18,10 @@
 //! derivation through a fact that stopped being readable held
 //! *before* the change, one through a fact that became readable
 //! holds *after* it, and a negated premise swaps the two, since the
-//! derivation holds where the fact is absent. A rule that folds holds on both:
-//! one fact more gives its row another value and takes the one it had.
-//! So the sideways join
-//! runs against the state the derivation exists in. Joining every
-//! change against the new state alone misses a derivation two
+//! derivation holds where the fact is absent. A rule that folds is on
+//! both sides: one fact more gives its row another value and takes the
+//! one it had. So the sideways join runs against the state the
+//! derivation exists in. Joining every change against the new state alone misses a derivation two
 //! retracted facts supported, since each is bound into its premise
 //! and the other is already gone from the state the rest is joined
 //! against (#708); the same holds mirrored for two facts asserted
