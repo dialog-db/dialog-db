@@ -39,7 +39,7 @@ use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
-use crate::primitive::{IN, OPTIONAL};
+use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
 mod said;
@@ -164,6 +164,18 @@ pub enum ShapeError {
          spread writes no key of its own"
     )]
     Malformed(String),
+    /// A fold where nothing works it out: as a row, `[... (distinct
+    /// (count ?t))]`, or where a member holds a fold it does not gather
+    /// ([`spread::Gather`]).
+    #[error("{fold} is not worked out in this place: {}", worked_out(fold, word, *concluded))]
+    Folded {
+        /// The fold, as it is written.
+        fold: String,
+        /// Its word.
+        word: String,
+        /// Whether a rule of its own concludes it.
+        concluded: bool,
+    },
     /// A value the root shows that its subject does not determine: one
     /// subject would have several. The message names only what a head
     /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
@@ -401,12 +413,36 @@ fn sent(variable: &str, member: &Option<String>) -> String {
     }
 }
 
+/// What to write in the place of `fold`, a fold by `word` that nothing works
+/// out where it stands ([`ShapeError::Folded`]).
+fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
+    match concluded {
+        true => format!(
+            "conclude it by a rule of its own, `(assert (?s :my/{word} {fold}) …)`, and show \
+             what is read of `:my/{word}`"
+        ),
+        false => "a rule of its own folds by `(count ?x)`, `(distinct ?x)`, `(max ?x)`, `(min \
+                  ?x)` or, in an order, `(list ?x :by ?at)`, and by no other fold: conclude one \
+                  of these, and show what is read of it"
+            .into(),
+    }
+}
+
 impl ShapeError {
     /// The same refusal with every form it quotes passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
         match self {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
+            ShapeError::Folded {
+                fold,
+                word,
+                concluded,
+            } => ShapeError::Folded {
+                fold: say(&fold),
+                word,
+                concluded,
+            },
             ShapeError::Unelemented(repeat) => ShapeError::Unelemented(say(&repeat)),
             ShapeError::Unspread(gathered) => ShapeError::Unspread(say(&gathered)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
@@ -672,7 +708,14 @@ fn read_again(value: &Syntax, written: &[Syntax]) -> BTreeSet<String> {
     for (at, premise) in written.iter().enumerate() {
         for optional in Optional::of(premise) {
             let variable = &optional.variable;
-            if optional.is_shared(at, written) || sends(value, variable) || orders(value, variable)
+            // A record beside what shows it holds it too, missing or not.
+            let renamed = Syntax::Variable(crate::syntax::tagged(variable, SHOWN));
+            let renamed = BTreeMap::from([(variable.clone(), renamed)]);
+            let held = || mentions(&lifted(value, variable, true, &renamed).0, variable);
+            if optional.is_shared(at, written)
+                || sends(value, variable)
+                || orders(value, variable)
+                || held()
             {
                 again.insert(variable.clone());
             }
@@ -1335,6 +1378,33 @@ pub(super) fn names(tree: &Syntax) -> Vec<String> {
     found
 }
 
+/// The first fold `value` writes that no reading of a shape works out, and
+/// its word. A form that is quoted is what is written, whatever it says.
+fn folded(value: &Syntax) -> Option<(&Syntax, &str)> {
+    match value {
+        Syntax::Application(operator, operand) => {
+            let word = value.applies();
+            if matches!(word, Some(QUOTE | QUASIQUOTE)) {
+                return None;
+            }
+            if let Some(word) = word
+                && (FOLDS.contains(&word) || word == LIST || word == DISTINCT)
+                && !names(value).is_empty()
+            {
+                return Some((value, word));
+            }
+            folded(operator)
+                .or_else(|| operand.items.iter().find_map(folded))
+                .or_else(|| operand.terms.values().find_map(folded))
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(key, value)| folded(key).or_else(|| folded(value))),
+        Syntax::Tuple(items) => items.iter().find_map(folded),
+        _ => None,
+    }
+}
+
 /// The parts of a shape as they are read, before premises are given out.
 struct Reading {
     parts: Vec<Part>,
@@ -1413,7 +1483,9 @@ impl Reading {
 }
 
 /// The variables a shape shows, outside the repeats in it but for those whose
-/// rows `within` gives.
+/// rows `within` gives, in the order they are written. A record has none: its
+/// members are in the order of their names, as in the form stored beside a
+/// rule, which has to come to the same rule.
 fn shown<'a>(
     shape: &'a Shape,
     within: &dyn Fn(usize) -> Option<&'a Shape>,
@@ -1427,9 +1499,16 @@ fn shown<'a>(
         }
         Shape::Hole(name) if !into.contains(name) => into.push(name.clone()),
         Shape::Hole(_) | Shape::Literal(_) | Shape::Repeat(_) | Shape::Gathered(_) => {}
-        Shape::Record(entries) => entries
-            .iter()
-            .for_each(|(_, value)| shown(value, within, into)),
+        Shape::Record(entries) => {
+            let mut entries: Vec<_> = entries
+                .iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect();
+            entries.sort_by(|(one, _), (other, _)| one.cmp(other));
+            entries
+                .iter()
+                .for_each(|(_, value)| shown(value, within, into));
+        }
         Shape::Tuple(items) => items.iter().for_each(|item| shown(item, within, into)),
         Shape::Apply(_, items, terms) => {
             items.iter().for_each(|item| shown(item, within, into));
@@ -1473,7 +1552,9 @@ impl Shaped {
     }
 
     /// The rule `name` of `subject` whose value is `value`, over
-    /// `premises`, each as the engine reads one.
+    /// `premises`, each as the engine reads one. `required` are the
+    /// variables that may have no value and are read required for the rows
+    /// that show them ([`elided`]): no other part reads those premises.
     pub fn new(
         name: &str,
         subject: &Syntax,
@@ -1485,6 +1566,20 @@ impl Shaped {
             Syntax::Variable(name) => name.clone(),
             _ => String::new(),
         };
+        if let Some((fold, word)) = folded(value) {
+            // A rule folds by these, and lists in the order it is given.
+            let concluded = match word {
+                "count" | "max" | "min" | DISTINCT => true,
+                LIST => matches!(fold, Syntax::Application(_, operand)
+                    if operand.items.len() + operand.terms.len() > 1),
+                _ => false,
+            };
+            return Err(ShapeError::Folded {
+                fold: fold.to_string(),
+                word: word.into(),
+                concluded,
+            });
+        }
         let mut reading = Reading {
             parts: vec![Part {
                 row: Shape::Literal(Syntax::Blank),
@@ -3043,7 +3138,7 @@ fn assign(
         .cloned()
         .partition(|premise| names(premise).iter().any(|name| first(name).is_some()));
     if again.is_empty() && !written.iter().any(spread::is_element) {
-        return told(parts, written, subject, &premises);
+        return told(parts, written, subject, &premises, needed);
     }
     let as_written = |name: &String| first(name).unwrap_or_else(|| name.clone());
     let missing: BTreeSet<String> = again
@@ -3131,7 +3226,7 @@ fn assign(
         });
     }
     let as_rows: Vec<Syntax> = rows.iter().map(|at| written[*at].clone()).collect();
-    told(&mut read, &as_rows, subject, &premises)?;
+    told(&mut read, &as_rows, subject, &premises, needed)?;
     for (at, read) in rows.iter().zip(read) {
         // A row that shows the value read again is told by that.
         let holes = parts[*at].holes.clone();
@@ -3187,6 +3282,7 @@ fn told(
     written: &[Syntax],
     subject: &Syntax,
     premises: &[Syntax],
+    required: &BTreeSet<String>,
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     let subject_names = names(subject);
@@ -3222,7 +3318,7 @@ fn told(
             writes
         })
         .collect();
-    let given = Ways::new(premises, &read).give(parts, &shown, &writes, &subject_names);
+    let given = Ways::new(premises, &read, required).give(parts, &shown, &writes, &subject_names);
     if let Some(crossed) = (0..premises.len())
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
@@ -3375,16 +3471,17 @@ fn told(
         // determine; the layer of a read `:in ?layer` of a subject told
         // apart comes first, since with it the read holds one value and
         // determines it (one row a layer, its value set in place), then
-        // what the row shows, in the order it is written, then what holds
-        // that. An entity goes before a value it may hold.
+        // what the row shows, in the order of its holes, then what holds
+        // that, in the order of its names. An entity goes before a value it may hold.
         let entity = |name: &String| is_entity(&line_reads, name);
         let mut pending: Vec<String> = Vec::new();
         let hidden = given[at]
             .tells
             .iter()
             .filter(|name| !shown[at].contains(*name));
+        let introduced: BTreeSet<&String> = introduced[at].iter().collect();
         for entities in [true, false] {
-            let order = parts[at].holes.iter().chain(&introduced[at]);
+            let order = parts[at].holes.iter().chain(introduced.iter().copied());
             for name in order.chain(hidden.clone()) {
                 if own(name) && entity(name) == entities && !pending.contains(name) {
                     pending.push(name.clone());

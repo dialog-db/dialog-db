@@ -174,7 +174,7 @@ fn reference(name: &str) -> Syntax {
 
 /// What a concept whose head's record holds a field that is a variable one
 /// `=` among its premises binds to a list written out, `(?view = [:ul ...
-/// #{[:li ?title]}])`, is with the list in its head: the head's value,
+/// (distinct [:li ?title])])`, is with the list in its head: the head's value,
 /// the spreads of rows in the list read as the repeats a shape reads
 /// (`crate::view::shape::spread`), and the premises but that one, each
 /// with the list put where the variable is written ([`put`]). Whatever
@@ -184,9 +184,9 @@ fn reference(name: &str) -> Syntax {
 /// (assert (?list :list/view {:html ?view})
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title)
-///   (?view = [:ul ... #{[:li ?title]}]))
+///   (?view = [:ul ... (distinct [:li ?title])]))
 ///
-/// (assert (?list :list/view {:html [:ul ... #{[:li ?title]}]})
+/// (assert (?list :list/view {:html [:ul ... (distinct [:li ?title])]})
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title))
 /// ```

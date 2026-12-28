@@ -14,6 +14,65 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a count where a row stands is refused
+
+For [#2097](https://github.com/dialog-db/dialog-db/issues/2097).
+
+```clj
+(assert (?l :list/all {:rows [... (distinct (count ?t))]}) (?l :list/tag* ?t))
+```
+
+This was accepted, and its rows were the text `(count "fruit")`, not a number.
+The same went for `sum`, `min`, `max`, `list` and `distinct`, for `... {?k (count
+?t)}`, and for one of them deeper in a row.
+
+What this changes for you:
+
+- **Refused**: each of these at the check, with `ShapeError::Folded`. Conclude a
+  count, a set, a greatest, a least or a list in an order by a rule of its own,
+  and show what is read of that. No rule folds by `sum` or `avg`.
+- `{:n (count ?t)}` and `{:all (distinct ?t)}` gather as before, in a row too, and
+  a quoted form, `'(count ?t)`, stays the form that is written.
+
+Why: a fold that nothing works out was shown as its own text.
+
+### A count on a page counts what a list beside it finds no value for
+
+For [#2087](https://github.com/dialog-db/dialog-db/issues/2087).
+
+```clj
+(view/html (?l :shop/page [:main [:p (count ?i)] ... (distinct [:u ?i [:b ?n]])])
+  (?l :shop/item* ?i)
+  (?i :item/note (option ?n)))
+```
+
+With two items and a note on one of them, the page drew both rows and counted 1.
+The list needs the note for its `[:b ?n]`, and the count was folded over what the
+list needs.
+
+What this changes for you:
+
+- **Results differ**: `(count ?i)`, `(distinct ?i)` and a second list beside such
+  a list take in every item, whether the first finds what it shows or not. This
+  holds in a view, in a list inside a list, and in the record of a rule.
+- **Results differ**: over a field of many records with an optional member,
+  `(?l :list/cards* {:text ?t :note (option ?n)})`, a row shows its own record's
+  note or none. Of two cards with one text, the one with no note showed the
+  other's.
+- **Accepted, and refused before**: a count, or another list, beside a list over
+  such a field.
+- A view whose attributes or record members are not written in the order of their
+  names, `[:li {:title ?t :class ?n} ?b]`, is drawn by a program that did not
+  define it. It was answered whole, with a warning.
+
+Why: what a page says in one place does not depend on what stands beside it.
+
+#### Compatibility and migration
+
+- A view or a rule of these kinds becomes other rules than before. No release has
+  stored one. What an unreleased build of 0.6 stored answers as it did until its
+  text is applied again.
+
 ### An element that shows a missing value is left out however the value is read
 
 [#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118)
@@ -912,7 +971,7 @@ What this changes for you:
 - Two variables of a head tied to each other are one, in the row and in a
   `concept` too, and so are two that an effect writes. A head that folds,
   `(count ?v)`, keeps the two.
-- A map that repeats rows, `[... #{{:text ?x :kind ?y}}]`, answers as the row
+- A map that repeats rows, `[... (distinct {:text ?x :kind ?y})]`, answers as the row
   does where a value of them is tied, `(?t :c/kind ?y) (?y = "a")`: a subject of
   another kind has no answer. It had one with no rows.
 - A pair of variables that nothing else in a map says, `(?x = ?y)`, is no
@@ -7221,7 +7280,7 @@ What this changes for you:
 Why: the element left out was the outermost that holds the value anywhere,
 rows inside it included, and a row leaves out its own.
 
-### A set of rows is spread as `... (distinct ROW)`, and `... {?value ROW}` orders rows by any value
+### Breaking: a set of rows is spread as `... (distinct ROW)` alone, and `... {?value ROW}` orders rows by any value
 
 [#1854](https://github.com/dialog-db/dialog-db/pull/1854), for [#1505](https://github.com/dialog-db/dialog-db/issues/1505).
 
@@ -7232,16 +7291,17 @@ value the row reads, a number in the order of numbers.
 
 What this changes for you:
 
-- Write `... (distinct ROW)` for `... #{ROW}`. Both are read as the same, and
-  the errors advise the new one. `... #{ROW}` will be refused in a later
-  change. `scripts/respell-spreads.py PATH...` rewrites it in `.rs`, `.clj`
-  and `.md` files, and with `--check` only counts.
+- **Refused**: `... #{ROW}`, with `ShapeError::Malformed`. Write `... (distinct
+  ROW)`. `scripts/respell-spreads.py PATH...` rewrites it in `.rs`, `.clj` and
+  `.md` files, and with `--check` only counts.
 - `... {?value ROW}` was refused as `ShapeError::Unkeyed` where `?value` is no
   key. It is still where it is an entity, a keyword or a case of a listing, a
   value of a row above, or a name that no premise gives a value.
 - A value that a row holds several of tells rows apart: one stands for each.
   One that a row holds one of only orders them, so writing it moves the row.
 - `(distinct ?x)` without the dots gathers values in a field, as before.
+- A list after `'` stays as it is written, a set or a `distinct` after its dots
+  too.
 - `(distinct {:a 1})` is `distinct` of one map. It was `distinct` with a part
   named `a:`, in quoted data too.
 
@@ -7250,9 +7310,9 @@ repeats.
 
 #### Compatibility and migration
 
-- A branch stores nothing of a view, so there is nothing to run. A view is in
-  the document its host evaluates, and that is where the spelling has to be
-  changed before `... #{ROW}` is refused.
+- Nothing is rewritten. What a branch stores of a view holds neither spelling. The
+  document a host evaluates has to be respelled, and a macro whose template
+  writes `... #{ROW}` defined again.
 - `(distinct {:a 1})` in quoted data or in a macro's template is another value
   than it was, so such a form gets another entity when its text is read again.
   One already stored stays as it is.
@@ -7261,7 +7321,7 @@ repeats.
 
 [#2010](https://github.com/dialog-db/dialog-db/pull/2010), fixes
 [#1954](https://github.com/dialog-db/dialog-db/issues/1954). A view
-whose page and list both write `?t`, `[:main [:b ?t] [:ul ... #{[:li ?t ?n]}]]`,
+whose page and list both write `?t`, `[:main [:b ?t] [:ul ... (distinct [:li ?t ?n])]]`,
 was accepted and drew nothing at all as soon as the list had a row.
 
 What this changes for you:
@@ -7296,9 +7356,9 @@ order of the premises, or a list beside, could change which rows there were.
 
 What this changes for you:
 
-- **Results differ: a set draws every row, and each once.** `... #{[:li ?x]}`
+- **Results differ: a set draws every row, and each once.** `... (distinct [:li ?x])`
   over `(?c :c/has* ?m) (?m :m/text ?x)`, with `?c` shown outside the set,
-  drew one item. An author of three messages, `... #{[:li ?a]}` over `(?p
+  drew one item. An author of three messages, `... (distinct [:li ?a])` over `(?p
   :p/has* ?m) (?m :m/by ?a)`, stands once and counts once in `(count ?a)`.
   For a row for each message show the message: `[:li {:data-m ?m} ?a]`.
 - **Results differ: a row stands with nothing inside it too.** A list inside
@@ -7306,13 +7366,13 @@ What this changes for you:
   empty list, and so is the page. Where a row has two ways to what it stands
   in and two lists inside it could each take one, it asks for both.
 - **Results differ: a list no longer leaves the filtering to the list beside
-  it.** Rooms beside a list of messages, `[:ul ... #{[:li ?n]}] [:ul ...
-  #{[:li ?x]}]` over `(?p :p/has* ?r) (?r :r/name ?n) (?r :r/has* ?m) (?m
+  it.** Rooms beside a list of messages, `[:ul ... (distinct [:li ?n])] [:ul ...
+  (distinct [:li ?x])]` over `(?p :p/has* ?r) (?r :r/name ?n) (?r :r/has* ?m) (?m
   :m/text ?x)`, are those that have a message, as they are alone. Put the
   list of messages inside the row, or drop the premise, to have them all.
 - **Results differ: a condition on what the page determines leaves the page
   out**, where nothing on the page shows what it leads to: over `(?p :p/one
-  ?c) (?c :c/has* ?m) (?c :c/member* ?q)`, `... #{[:li ?m]}` is not there for
+  ?c) (?c :c/has* ?m) (?c :c/member* ?q)`, `... (distinct [:li ?m])` is not there for
   a channel with no member. It was drawn with an empty list. So is a page
   with an `unless` on what it determines. List or count what the condition is
   about, or leave the condition out, to keep the page. A list of one of many,
@@ -7324,10 +7384,10 @@ What this changes for you:
   page out where it does not hold, and changes nothing where it does.
 - **A condition that holds can change a page in two cases.** What a page has
   two ways to that disagree, it does not have: over `(?p :p/one ?c) (?p :p/by
-  ?c) (?c :c/has* ?m)`, `[:main ... #{[:li ?m]}]` stands with an empty list,
+  ?c) (?c :c/has* ?m)`, `[:main ... (distinct [:li ?m])]` stands with an empty list,
   and with `(?c :c/title _)` added it is gone, also where both rooms have a
   title. And a list that nothing ties to the page is found by what is said
-  of what it shows: `[:main ... #{[:li ?m ... #{[:b ?t]}]}]` over `(?m
+  of what it shows: `[:main ... (distinct [:li ?m ... (distinct [:b ?t])])]` over `(?m
   :m/tag* ?t)` has all that have a tag. With `(?m :m/name _)` added it has all
   that have a name, and one with no tag stands with none.
 - Drawing a set that shows a text many entries lead to takes time in the
@@ -9564,12 +9624,12 @@ to, and what is sent is what the `coalesce` gives.
 [#1791](https://github.com/dialog-db/dialog-db/pull/1791), for [#1561](https://github.com/dialog-db/dialog-db/issues/1561).
 
 A repeat that shows an entity once, though a collection holds it under several
-keys, shows the least of those keys. A keyed repeat did. A set, `... #{ROW}`,
+keys, shows the least of those keys. A keyed repeat did. A set, `... (distinct ROW)`,
 showed the greatest.
 
 What this changes for you:
 
-- **Results differ**: `[:ul ... #{[:li {:of ?m} ?k]}]` over `(?p :p/log {?k
+- **Results differ**: `[:ul ... (distinct [:li {:of ?m} ?k])]` over `(?p :p/log {?k
   ?m})` shows `a` for an `?m` under `"a"` and `"b"`, where it showed `b`. When
   `"a"` is retracted it shows `b`. An entity under one key is shown as before.
 - `view::shape::Part` and `view::lower::Level` have a field `least`: what a row
@@ -12415,18 +12475,18 @@ What this changes for you:
 
 Why: positions converge across replicas where integer ranks collide, and order through an entry's position makes a reorder a move rather than a trade of two rows' contents. Nothing a replica stores elsewhere changes; this is a fixture and its tests.
 
-### Breaking: a value holds rows as a spread, `... {?at ROW}` or `... #{ROW}`; `(... ROW)` is refused
+### Breaking: a value holds rows as a spread, `... {?at ROW}` or `... (distinct ROW)`; `(... ROW)` is refused
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/views/differential-subscriptions.md` §3.11, `design/notation-integration.md` §6 (calls table, 2026-12-13).
 
-A view's markup, or any rule head kept as a shape, repeats a row by spreading a collection, as the notation already spreads a map, `{... ?entries}`, a set and a sequence: `[:ul ... {?at [:li ?title]}]` holds the rows of a keyed collection or positional relation in the order of the key `?at` of the entry that introduces each row, and `[:ul ... #{[:li ?title]}]` holds a set of rows in the order of their identity. A field holds its rows as a vector with a spread alone, `{:items [... {?k {:text ?t}}]}`. A row's identity is natural, as before.
+A view's markup, or any rule head kept as a shape, repeats a row by spreading a collection, as the notation already spreads a map, `{... ?entries}`, a set and a sequence: `[:ul ... {?at [:li ?title]}]` holds the rows of a keyed collection or positional relation in the order of the key `?at` of the entry that introduces each row, and `[:ul ... (distinct [:li ?title])]` holds a set of rows in the order of their identity. A field holds its rows as a vector with a spread alone, `{:items [... {?k {:text ?t}}]}`. A row's identity is natural, as before.
 
 What this changes for you:
 
-- `(... ROW)` is refused at check, `ShapeError::Malformed`. Write `... {?k ROW}` where an entry orders the rows, `... #{ROW}` elsewhere. Entries below that spell a repeat `(... ROW)` describe what was built before this change.
+- `(... ROW)` is refused at check, `ShapeError::Malformed`. Write `... {?k ROW}` where an entry orders the rows, `... (distinct ROW)` elsewhere. Entries below that spell a repeat `(... ROW)` describe what was built before this change.
 - New: `ShapeError::Unkeyed`, for a keyed spread whose key is not the key of the entry that introduces its rows.
-- New: `ShapeError::Unelemented`, for a spread in a view's markup whose row is no element, `[:p ... #{?title}]`: refused at check, where before it was accepted and a page of it failed to mount (`PlaceError::Unplaced`). Put the text in an element, `[:p ... #{[:span ?title]}]`. `...` among an element's children before what is no spread of rows, `[:ul ... ?rows]`, is `ShapeError::Malformed`, where it was a generic refusal.
-- A set, `... #{ROW}`, stands in the order of its rows' identity even where an entry introduces them; before, `(... ROW)` took the entry's order.
+- New: `ShapeError::Unelemented`, for a spread in a view's markup whose row is no element, `[:p ... (distinct ?title)]`: refused at check, where before it was accepted and a page of it failed to mount (`PlaceError::Unplaced`). Put the text in an element, `[:p ... (distinct [:span ?title])]`. `...` among an element's children before what is no spread of rows, `[:ul ... ?rows]`, is `ShapeError::Malformed`, where it was a generic refusal.
+- A set, `... (distinct ROW)`, stands in the order of its rows' identity even where an entry introduces them; before, `(... ROW)` took the entry's order.
 - A `query` whose value repeats markup as the retired repeat did,
   `(?view = [:ul (... [:li ?title])])` or `(is ?view [:ul (... [:li
   ?title])])`, is refused at the check, `Error::Refused`, naming a view
@@ -13165,7 +13225,7 @@ What this changes for you:
   a read electing by `(max ?x)` or `(min ?x)` where ?x is read; a
   concept electing so in its head, read in its place; a read of a
   relation holding one value a subject; or a row of a spread, in markup
-  an element a row, `[:ul ... #{[:li ?x]}]`, and elsewhere `[... #{?x}]`.
+  an element a row, `[:ul ... (distinct [:li ?x])]`, and elsewhere `[... (distinct ?x)]`.
   `(distinct ?x)`, `(count ?x)` and `(list ?x by: ?k)` are not accepted
   in a concept's, a rule's or a view's head, and the message does not
   name them. An `induce`'s head is not refused for it:
