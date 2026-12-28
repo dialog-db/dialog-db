@@ -24,7 +24,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// with two repeats of the authors under one `li` before a static `hr`.
 const AUTHORED: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)
+    (claim :todo/author :the xyz.todo/author :as text)
     (claim :todo/byline :the xyz.todo/byline :as {:html any})
     (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/byline ?line)
