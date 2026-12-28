@@ -182,6 +182,14 @@ before: it would act again for good.
 
 After the rule has written the aisle, the milk is still that product and the product is still in that aisle. Nothing says the rule is finished with the milk. Once a commit has settled, nothing a rule acted on may still hold with the same values.
 
+Written before there is any milk, the same rule is accepted, since only a fact it acts on shows whether it ends. When Alice adds the milk later, her commit goes through and the milk is on the list. The rule writes nothing for it and keeps working for everything else. What was set aside can be asked for, and the answer names the rule and the facts:
+
+```clj
+(concept :rule/set-aside :the dialog.rule/set-aside :as text)
+
+(select (?rule :rule/set-aside* ?why :in :session))
+```
+
 A rule can be finished by taking away what it read. One that moves a message from an inbox to a queue asserts it in the queue and retracts it from the inbox, and then there is no message left for it to move:
 
 ```clj

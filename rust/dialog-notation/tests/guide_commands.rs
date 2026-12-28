@@ -562,3 +562,41 @@ async fn it_deduces_the_aisle_from_two_sources() -> Result<()> {
     assert_eq!(run(&mut notebook, found).await?, Vec::<String>::new());
     Ok(())
 }
+
+/// A rule nothing meets yet is accepted. A fact that meets it later is
+/// stored, the rule writes nothing for it, and a query says why.
+#[dialog_common::test]
+async fn it_sets_aside_what_a_stored_rule_would_never_end() -> Result<()> {
+    let mut notebook = list().await?;
+    run(&mut notebook, AISLES).await?;
+    run(
+        &mut notebook,
+        r#"
+(rule (?item :grocery/product ?product)
+  (?product :product/aisle ?aisle)
+  (assert (?item :grocery/aisle ?aisle)))
+"#,
+    )
+    .await?;
+    run(&mut notebook, MILK).await?;
+    assert_eq!(
+        run(&mut notebook, "(select (item:5 :grocery/name ?name))").await?,
+        [r#"(item:5 :grocery/name "Milk")"#]
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (item:5 :grocery/aisle ?aisle))").await?,
+        Vec::<String>::new()
+    );
+    let why = run(
+        &mut notebook,
+        "(concept :rule/set-aside :the dialog.rule/set-aside :as text)\n\
+         (select (?rule :rule/set-aside* ?why :in :session))",
+    )
+    .await?;
+    assert!(
+        matches!(why.as_slice(), [one] if one.contains("was set aside where it has no end")
+            && one.contains("(item:5 demo.grocery/product product:milk)")),
+        "{why:?}"
+    );
+    Ok(())
+}
