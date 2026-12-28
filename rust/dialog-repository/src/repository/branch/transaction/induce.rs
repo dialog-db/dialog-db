@@ -1097,9 +1097,10 @@ where
                 let mut derived = Changes::new();
                 let mut held = HeldClaims::default();
                 let mut emitted = Changes::new();
+                // Boxed, for a commit to stay small where nothing arrived.
                 let effect = match later.is_empty() {
                     true => None,
-                    false => Trigger::of(&rule),
+                    false => Trigger::of(&rule).map(Box::new),
                 };
                 let order = effect.as_ref().map(|trigger| Order {
                     later: &later,
