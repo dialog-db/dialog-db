@@ -122,6 +122,55 @@ where
     Ok(())
 }
 
+/// One replica names the milk and the other has it in stock, which only
+/// together file it. Whichever hears of the other first files it, a person
+/// moves it there, and it stays where they put it on both, whether the other
+/// replica had completed the match by itself or meets it as it pulls.
+async fn completes_a_match_from_both_sides<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let files = r#"(effect (?i :g/name _) (?i :g/stock "yes")
+        (assert (?i :g/aisle "unsorted")))"#;
+    let (name, stock) = (
+        r#"(assert (i:milk :g/name "milk"))"#,
+        r#"(assert (i:milk :g/stock "yes"))"#,
+    );
+    let aisle = "(select (i:milk :g/aisle* ?a))";
+    let filed = |at: &str| vec![format!("(i:milk :g/aisle* {at:?})")];
+    for [mine, others] in [[name, stock], [stock, name]] {
+        let mut both = two(&operator, &repository, files).await?;
+        let [theirs, ours] = &mut both;
+        theirs.submit(mine).await?;
+        ours.submit(others).await?;
+        assert!(rows(theirs, aisle).await?.is_empty(), "{mine}");
+        assert!(rows(ours, aisle).await?.is_empty(), "{mine}");
+        pull(theirs, ours).await?;
+        assert_eq!(rows(theirs, aisle).await?, filed("unsorted"), "{mine}");
+        let step = r#"(assert (i:milk :g/aisle "dairy"))"#;
+        let stays = r#"(i:milk :g/aisle* "dairy")"#;
+        exchange(&mut both, &[step], aisle, &[stays], mine).await?;
+    }
+
+    // Each completes it apart, and one moves it before they meet.
+    let mut both = two(&operator, &repository, files).await?;
+    for replica in &mut both {
+        replica.submit(name).await?;
+        replica.submit(stock).await?;
+        assert_eq!(rows(replica, aisle).await?, filed("unsorted"));
+    }
+    let [theirs, ours] = &mut both;
+    pull(ours, theirs).await?;
+    assert_eq!(rows(ours, aisle).await?, filed("unsorted"));
+    pull(theirs, ours).await?;
+    let step = r#"(assert (i:milk :g/aisle "dairy"))"#;
+    let stays = r#"(i:milk :g/aisle* "dairy")"#;
+    exchange(&mut both, &[step], aisle, &[stays], "apart").await
+}
+
 /// Butter is added, filed under "unsorted" by the effect and under "dairy" by
 /// a person. It stays there on both replicas, whatever the effect fires on: a
 /// stored fact, one concluded from it, one a command had stored, and a command
@@ -634,6 +683,9 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    completes_a_match_from_both_sides:
+        it_completes_a_match_from_both_sides_on_a_volatile_branch,
+        it_completes_a_match_from_both_sides_on_a_filesystem_branch;
     keeps_an_edit:
         it_keeps_an_edit_on_a_volatile_branch,
         it_keeps_an_edit_on_a_filesystem_branch;
