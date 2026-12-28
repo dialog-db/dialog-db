@@ -150,6 +150,14 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_value(is)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_value(is)),
+        }
+    }
+
     /// Return a copy with the `is` term's type narrowed to `kind`.
     /// See [`AttributeQueryAll::with_type`].
     pub(crate) fn with_type(self, kind: Kind) -> Self {
