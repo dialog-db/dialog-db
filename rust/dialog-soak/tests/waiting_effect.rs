@@ -116,7 +116,11 @@ fn effect() -> Result<InductiveRule> {
     };
     let rule: InductiveRule = serde_json::from_value(serde_json::json!({
         "assert!": { "with": { "seen": { "the": "log/seen", "as": "text:" } } },
-        "when": [read("done", "cmd/done", "done"), read("body", "doc/body", "seen")]
+        "when": [read("done", "cmd/done", "done"), read("body", "doc/body", "seen")],
+        "unless": [{
+            "assert": { "with": { "seen": { "the": "log/seen", "as": "text:", "in": "memory:" } } },
+            "where": { "this": var("this"), "seen": var("seen") }
+        }]
     }))?;
     Ok(rule.labeled(Label {
         trigger: Some("cmd/done".into()),

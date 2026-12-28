@@ -157,7 +157,8 @@ async fn into_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         "when": [{
             "assert": { "with": { "done": text("cmd/done", Some(PRIMARY)) } },
             "where": { "this": var("this"), "done": var("seen") }
-        }]
+        }],
+        "unless": guard("seen", text("log/seen", Some(OTHER)))
     }))?;
     let branch = holding(&repo, &operator, "main", vec![copies], &minted).await?;
     let away = [(root(&minted), Fault::Away)];
@@ -345,7 +346,7 @@ async fn lacking<S: PeerSpace>(
 
 /// What `(uninstall rule:…)` writes of a rule `gone` takes back: it takes the
 /// facts the rule is found by and leaves its body.
-fn uninstalled(gone: &Changes) -> Changes {
+fn uninstall(gone: &Changes) -> Changes {
     let found_by = index_attrs();
     let mut changes = Changes::new();
     for (of, the, change) in gone.iter() {
@@ -392,7 +393,8 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         "when": [{
             "assert": { "with": { "is": text("cmd/done", Some(PRIMARY)) } },
             "where": { "this": var("this"), "is": var("is") }
-        }]
+        }],
+        "unless": guard("is", text("log/other", Some(PRIMARY)))
     }))?;
     let other = other.labeled(Label {
         trigger: Some("cmd/done".into()),
@@ -445,7 +447,7 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
                     let pull = theirs.pull(Download::MinimalRanges).from(&branch);
                     pull.perform(&operator).await?;
                     let takes = match how.starts_with("uninstalled") {
-                        true => uninstalled(&gone),
+                        true => uninstall(&gone),
                         false => gone.clone(),
                     };
                     alone!(theirs, &operator, takes);
@@ -462,7 +464,7 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
                 } else {
                     let changes = match how {
                         "replaced" => replaced.clone(),
-                        "uninstalled" => uninstalled(&gone),
+                        "uninstalled" => uninstall(&gone),
                         _ => gone.clone(),
                     };
                     let changes = placed(holder, changes)?;
@@ -512,7 +514,8 @@ async fn through<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
                 "where": { "this": var("this"), "done": var("done") }
             },
             read("doc/shown")
-        ]
+        ],
+        "unless": guard("is", text("log/seen", Some(PRIMARY)))
     }))?;
     let waits = waits.labeled(Label {
         trigger: Some("cmd/done".into()),
@@ -602,11 +605,12 @@ async fn in_turn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     let mut into = text("cmd/done", Some(LOG));
     into["cardinality"] = json!("many");
     let first: InductiveRule = serde_json::from_value(json!({
-        "assert!": { "with": { "done": into } },
+        "assert!": { "with": { "done": &into } },
         "when": [{
             "assert": { "with": { "go": text("cmd/go", Some(PRIMARY)) } },
             "where": { "this": var("this"), "go": var("done") }
-        }]
+        }],
+        "unless": guard("done", into)
     }))?;
     let effects = vec![first, effect(Some(LOG), None)?];
     let branch = holding(&repo, &operator, "main", effects, &minted).await?;
@@ -1014,12 +1018,22 @@ async fn ends<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>)
     let mut into = text("log/also", Some(LOG));
     into["cardinality"] = json!("many");
     let reads_what_reads: InductiveRule = serde_json::from_value(json!({
-        "assert!": { "with": { "also": into } },
-        "when": [{
-            "assert": { "with": { "done": text("cmd/done", Some(PRIMARY)) } },
-            "where": { "this": var("this"), "done": var("also") }
-        }]
+        "assert!": { "with": { "also": &into } },
+        "when": [
+            {
+                "assert": { "with": { "done": text("cmd/done", Some(PRIMARY)) } },
+                "where": { "this": var("this"), "done": var("also") }
+            },
+            {
+                "assert": { "with": { "title": text("doc/title", Some(PRIMARY)) } },
+                "where": { "this": var("this"), "title": var("title") }
+            }
+        ],
+        "unless": guard("also", into)
     }))?;
+    let reads_what_reads = reads_what_reads.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?;
     for next in NEXT {
         for back in [true, false] {
             let name = format!("{next:?}-{back}");
@@ -1091,7 +1105,7 @@ async fn uninstalls<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> 
         let effects = listed.into_iter().map(|it| it.effect);
         effects.filter(Option::is_some).collect()
     };
-    for (body, takes) in [("body", gone.clone()), ("uninstall", uninstalled(&gone))] {
+    for (body, takes) in [("body", gone.clone()), ("uninstall", uninstall(&gone))] {
         for when in ["away", "back", "together", "never"] {
             let case = &format!("{body}-{when}");
             let branch = holding(&repo, &operator, case, vec![whole.clone()], &minted).await?;
@@ -1154,7 +1168,7 @@ async fn loses_one<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     let keeps: Entity = "on:cmd/done".parse()?;
     let (mut one, mut rest) = (Changes::new(), Changes::new());
     let mut lost = 0;
-    for (of, the, change) in uninstalled(&gone).iter() {
+    for (of, the, change) in uninstall(&gone).iter() {
         let is = change.value().clone();
         let first = *the == on_attr() && is != Value::Entity(keeps.clone());
         lost += usize::from(first);
@@ -1179,7 +1193,7 @@ async fn loses_one<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
             let takes = [Some(one.clone()), last.then(|| rest.clone())];
             for (at, takes) in takes.into_iter().flatten().enumerate() {
                 if by_peer {
-                    let theirs = repo.branch(&format!("{case}-peer-{at}"));
+                    let theirs = repo.branch(format!("{case}-peer-{at}"));
                     let theirs = theirs.open().perform(&operator).await?;
                     branch.refresh(&operator).await?;
                     let pull = theirs.pull(Download::MinimalRanges).from(&branch);
@@ -1214,7 +1228,25 @@ async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     let repo = test_repo(&operator, &peer).await;
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
     let both = ["cmd/done".to_string(), "doc/title".to_string()];
-    let either = effect(None, None)?.labeled(Label {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, layer: Option<&str>, is: &str| {
+        json!({
+            "assert": { "with": { "is": text(the, layer) } },
+            "where": { "this": var("this"), "is": var(is) }
+        })
+    };
+    // It reads a relation it is not named for, so it does not act again where
+    // what it wrote is taken away.
+    let either: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": text("log/seen", None) } },
+        "when": [
+            read("cmd/done", None, "done"),
+            read("doc/title", None, "seen"),
+            read("doc/kind", Some(PRIMARY), "kind")
+        ],
+        "unless": guard("seen", text("log/seen", Some(PRIMARY)))
+    }))?;
+    let either = either.labeled(Label {
         trigger: Trigger::new(both),
     })?;
     for (case, faults) in [
@@ -1223,6 +1255,7 @@ async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     ] {
         let effects = vec![either.clone()];
         let branch = holding(&repo, &operator, case, effects, &minted).await?;
+        stacked!(branch, &operator, write(PRIMARY, "doc/kind", "doc:4", "a")?);
         let title = write(PRIMARY, "doc/title", "doc:4", "a")?;
         for changes in [done(&["doc:4"])?, title] {
             commit_without(&repo, &operator, case, &faults, changes).await?;
@@ -1236,7 +1269,218 @@ async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     Ok(())
 }
 
+/// The values of `the` in the primary, and why the effects of the branch that
+/// were set aside were.
+async fn stands<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    the: &str,
+) -> Result<(Vec<String>, Vec<String>)> {
+    HeldCaches::of(operator).clear();
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let mut answers = [Vec::new(), Vec::new()];
+    let reads = [(the, Some(PRIMARY)), ("dialog.rule/set-aside", None)];
+    for (answer, (the, layer)) in answers.iter_mut().zip(reads) {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("is".into(), Term::var("is"));
+        let predicate = serde_json::from_value(json!({ "with": { "is": text(the, layer) } }))?;
+        let reader = stack.query();
+        let query = reader.select(ConceptQuery { predicate, terms });
+        let rows: Vec<ConceptConclusion> = query.perform(operator).try_vec().await?;
+        for row in rows {
+            answer.push(format!(
+                "{} {:?}",
+                row.entity(),
+                row.source().value_of("is")
+            ));
+        }
+    }
+    let [rows, aside] = answers;
+    Ok((rows, aside))
+}
+
+/// `rule`, which fires on `trigger`: only one that says so is held to its end.
+fn named(rule: InductiveRule, trigger: &str) -> Result<InductiveRule> {
+    Ok(rule.labeled(Label {
+        trigger: Some(trigger.into()),
+    })?)
+}
+
+/// One effect may leave it to another to end the match it acted on. Where that
+/// other one waits, for a layer or for a value, the first waits with it: its
+/// match would hold on, and it would be set aside and its write be lost. Both
+/// act once what was away is there. Where the other is uninstalled meanwhile,
+/// nothing is left that could end it, and it is set aside then.
+async fn ends_another<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let large = "z".repeat(40_000);
+    let rows = write(PRIMARY, "doc/heading", "doc:1", &large)?;
+    let minted = mint_apart(&repo, &operator, "rows", rows).await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, layer: Option<&str>, is: &str| {
+        json!({
+            "assert": { "with": { "is": text(the, layer) } },
+            "where": { "this": var("this"), "is": var(is) }
+        })
+    };
+    // The first acts until the second has copied the heading.
+    let first: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "is": text("log/other", Some(PRIMARY)) } },
+        "when": [read("cmd/asked", Some(PRIMARY), "is")],
+        "unless": [{
+            "assert": { "with": { "is": text("log/also", Some(PRIMARY)) } },
+            "where": { "this": var("this"), "is": { "?": {} } }
+        }]
+    }))?;
+    let first = named(first, "cmd/asked")?;
+    let second: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "is": text("log/also", Some(PRIMARY)) } },
+        "when": [
+            read("log/other", Some(PRIMARY), "other"),
+            read("doc/heading", None, "is")
+        ],
+        "unless": guard("is", text("log/also", Some(PRIMARY)))
+    }))?;
+    let second = named(second, "log/other")?;
+    let mut held = Changes::new();
+    second.clone().assert(&mut held);
+    let asked = || write(PRIMARY, "cmd/asked", "doc:1", "a");
+    for (case, block, uninstalled) in [
+        ("here", None, false),
+        ("layer", Some(root(&minted)), false),
+        ("value", Some(Blake3Hash::hash(large.as_bytes())), false),
+        (
+            "value-uninstalled",
+            Some(Blake3Hash::hash(large.as_bytes())),
+            true,
+        ),
+    ] {
+        let effects = vec![first.clone(), second.clone()];
+        let branch = holding(&repo, &operator, case, effects, &minted).await?;
+        let away: Vec<_> = block
+            .map(|block| (block, Fault::Absent))
+            .into_iter()
+            .collect();
+        let before = branch.revision();
+        commit_without(&repo, &operator, case, &away, asked()?).await?;
+        branch.refresh(&operator).await?;
+        assert_ne!(branch.revision(), before, "{case}: it landed");
+        if !away.is_empty() {
+            let (written, aside) = stands(&branch, &operator, "log/other").await?;
+            assert_eq!((written, aside), (vec![], vec![]), "{case}: both wait");
+            let listed = waiting(&repo, &operator, case, &away).await?;
+            let listed: BTreeSet<_> = listed.into_iter().filter_map(|it| it.effect).collect();
+            // Whether a rule of the layer concludes what the first writes is not
+            // known while it does not read, so there the first waits for that.
+            let both = [Some(first.this()), (case != "layer").then(|| second.this())];
+            assert_eq!(listed, both.into_iter().flatten().collect(), "{case}");
+            // A save beside them leaves them so.
+            commit_without(&repo, &operator, case, &away, note("doc:61")?).await?;
+        }
+        if uninstalled {
+            commit_without(&repo, &operator, case, &away, uninstall(&held)).await?;
+            commit_without(&repo, &operator, case, &away, note("doc:62")?).await?;
+            let listed = waiting(&repo, &operator, case, &away).await?;
+            assert_eq!(listed, [], "{case}: nothing is left to wait for");
+            let (written, _) = stands(&branch, &operator, "log/other").await?;
+            assert_eq!(written, NONE, "{case}: it is set aside, with no end");
+            continue;
+        }
+        stacked!(branch, &operator, note("doc:60")?);
+        let (written, aside) = stands(&branch, &operator, "log/other").await?;
+        assert_eq!((written.len(), aside), (1, vec![]), "{case}: it acted");
+        let (ended, _) = stands(&branch, &operator, "log/also").await?;
+        assert_eq!(ended.len(), 1, "{case}: and the other ended it");
+        assert_eq!(waiting(&repo, &operator, case, &[]).await?, [], "{case}");
+    }
+    Ok(())
+}
+
+/// What an effect writes can lead its guard on to what is away, so that its
+/// firing read and the state it leaves does not. The save lands, the effect
+/// waits, and it acts once that is there.
+async fn leads_on<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let large = "z".repeat(40_000);
+    let rows = write(PRIMARY, "doc/heading", "shelf:1", &large)?;
+    let minted = mint_apart(&repo, &operator, "rows", rows).await?;
+    let away = [(Blake3Hash::hash(large.as_bytes()), Fault::Absent)];
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let on = |the: &str| json!({ "the": the, "as": "entity:", "in": PRIMARY });
+    // It is placed where the shelf it is on has a heading.
+    let placed: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "is": text("doc/placed", None) } },
+        "when": [
+            {
+                "assert": { "with": { "on": on("doc/on") } },
+                "where": { "this": var("this"), "on": var("shelf") }
+            },
+            {
+                "assert": { "with": { "is": text("doc/heading", None) } },
+                "where": { "this": var("shelf"), "is": var("is") }
+            }
+        ]
+    }))?;
+    let places: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "on": on("doc/on") } },
+        "when": [{
+            "assert": { "with": { "on": on("cmd/place") } },
+            "where": { "this": var("this"), "on": var("on") }
+        }],
+        "unless": [{
+            "assert": { "with": { "is": text("doc/placed", None) } },
+            "where": { "this": var("this"), "is": { "?": {} } }
+        }]
+    }))?;
+    let places = named(places, "cmd/place")?;
+    let branch = holding(&repo, &operator, "main", vec![], &minted).await?;
+    stacked!(branch, &operator, placed.compile()?);
+    stacked!(branch, &operator, places.clone());
+    let mut asked = Changes::new();
+    let shelf = Value::Entity("shelf:1".parse()?);
+    asked.associate(
+        "cmd/place".parse()?,
+        "doc:1".parse()?,
+        shelf,
+        Cardinality::One,
+    );
+    let before = branch.revision();
+    commit_without(&repo, &operator, "main", &away, asked).await?;
+    branch.refresh(&operator).await?;
+    assert_ne!(branch.revision(), before, "it landed");
+    let listed = waiting(&repo, &operator, "main", &away).await?;
+    let listed: Vec<_> = listed.into_iter().map(|it| it.effect).collect();
+    assert_eq!(listed, [Some(places.this())]);
+    let written = async || -> Result<usize> {
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        let predicate = serde_json::from_value(json!({ "with": { "on": on("doc/on") } }))?;
+        let reader = stack.query();
+        let query = reader.select(ConceptQuery { predicate, terms });
+        let rows: Vec<ConceptConclusion> = query.perform(&operator).try_vec().await?;
+        Ok(rows.len())
+    };
+    assert_eq!(written().await?, 0, "it waits");
+    stacked!(branch, &operator, note("doc:60")?);
+    assert_eq!(written().await?, 1, "it acted");
+    assert_eq!(waiting(&repo, &operator, "main", &[]).await?, []);
+    let (_, aside) = stands(&branch, &operator, "log/other").await?;
+    assert_eq!(aside, NONE);
+    Ok(())
+}
+
 on_both_providers! {
+    ends_another:
+        it_waits_with_the_effect_that_ends_its_match_on_a_volatile_replica,
+        it_waits_with_the_effect_that_ends_its_match_on_a_filesystem_replica;
+    leads_on:
+        it_waits_where_what_it_wrote_leads_to_what_is_away_on_a_volatile_replica,
+        it_waits_where_what_it_wrote_leads_to_what_is_away_on_a_filesystem_replica;
     loses_one:
         it_waits_on_while_one_fact_finds_it_on_a_volatile_replica,
         it_waits_on_while_one_fact_finds_it_on_a_filesystem_replica;
