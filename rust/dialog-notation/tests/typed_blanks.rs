@@ -283,17 +283,20 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
                 let mut derived = Notebook::open().await?;
                 derived.submit(CLAIMS).await?;
                 derived
-                    .submit("(claim :out/o :the xyz.out/o :as any) (claim :out/f :the xyz.out/f :as any)")
+                    .submit("(claim :out/o :the xyz.out/o :as any) (claim :out/f :the xyz.out/f :as any)
+                             (claim :out/go :the xyz.out/go :as any)")
                     .await?;
                 derived
                     .submit(&format!(
                         "(assert (?x :out/o* true) (?x :m/b* ?n) {fact})
-                         (effect (?x :m/b* ?n) @name :app/e {fact} (assert (?x :out/f* true)))"
+                         (effect (?x :out/go! _) @name :app/e (?x :m/b* ?n) {fact} (assert (?x :out/f* true)))"
                     ))
                     .await?;
                 for fact in &facts {
                     derived.submit(fact).await?;
                 }
+                let go = "(assert (t:1 :out/go! 1)) (assert (t:2 :out/go! 1))";
+                derived.submit(go).await?;
                 for select in ["(select (?x :out/o* ?v))", "(select (?x :out/f* ?v))"] {
                     let answered = rows(&mut derived, select).await?;
                     assert_eq!(entities(&answered), ["t:1"], "{fact}: {select}");

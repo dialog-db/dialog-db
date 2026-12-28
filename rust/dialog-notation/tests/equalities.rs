@@ -16,6 +16,7 @@ use spellings::spellings;
 
 const CLAIMS: &str = "(claim :c/any :the xyz.c/any :as any)
     (claim :c/other :the xyz.c/other :as any)
+    (claim :c/go :the xyz.c/go :as any)
     (claim :c/entity :the xyz.c/entity :as entity)
     (claim :c/natural :the xyz.c/natural :as natural)
     (claim :c/float :the xyz.c/float :as float)
@@ -72,7 +73,7 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
 const FORMS: [&str; 4] = [
     "(deduce {:when #{%} :assert #{(?t :out/v* ?v)}})",
     "(assert (?t :k/v* {:v ?v}) %)",
-    "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* ?v)))",
+    "(effect (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* ?v)))",
     "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
 ];
 
