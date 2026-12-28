@@ -1511,40 +1511,6 @@ What this changes for you:
 Why: the pattern said that the nick may be missing, and the assertion read
 as if it never were.
 
-### A member of a set that fits two records is in both
-
-[#1685](https://github.com/dialog-db/dialog-db/issues/1685). In a rule over
-data, two parts of a set pattern that each name a key the other does not
-both take a member with the two keys:
-
-```clj
-(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})
-```
-
-`{:email "e" :phone "p"}` gives its email to `?e` and its phone to `?n`.
-
-What this changes for you:
-
-- A variable under two keys of a part says that they hold one value. That
-  is weighed against the other part whichever is written first, and whatever
-  constants it writes: `{:from ?x :to ?x ...}` and
-  `{:by ?y :from 1 :to ?y ...}` both take `{:by 1 :from 1 :to 1}`.
-- The pattern was refused with `SetPatternError::EqualSpecificity`, and is
-  accepted. A member with neither key still fits no part, so the set does
-  not match unless `...` takes the rest.
-- A more specific part still takes a member from the parts it is above:
-  `... {:email ?x :phone ?y}` beside the two takes that member from both.
-- Two parts written alike, which hold the same members, stay refused, and
-  so do two open records in a rule about syntax, where a form is in one
-  part only.
-- `Specificity::Crossed` is new, for two patterns that each say more than
-  the other under some key; `Specificity::Level` is now only of two written
-  alike. `SetPattern::order` refuses crossed parts, `SetPattern::new` and
-  `Pattern::set` accept them.
-
-Why: a record in a rule over data takes the entries it does not name, so
-the two parts are two questions about one member and not two claims on it.
-
 ### Breaking: a bound written in a type is held
 
 [#2141](https://github.com/dialog-db/dialog-db/pull/2141), for
@@ -1584,6 +1550,40 @@ Nothing written in the notation changes: it has no bound inside a type, and
 says one with a comparison.
 
 Why: a rule means what its text says.
+
+### A member of a set that fits two records is in both
+
+[#1685](https://github.com/dialog-db/dialog-db/issues/1685). In a rule over
+data, two parts of a set pattern that each name a key the other does not
+both take a member with the two keys:
+
+```clj
+(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})
+```
+
+`{:email "e" :phone "p"}` gives its email to `?e` and its phone to `?n`.
+
+What this changes for you:
+
+- A variable under two keys of a part says that they hold one value. That
+  is weighed against the other part whichever is written first, and whatever
+  constants it writes: `{:from ?x :to ?x ...}` and
+  `{:by ?y :from 1 :to ?y ...}` both take `{:by 1 :from 1 :to 1}`.
+- The pattern was refused with `SetPatternError::EqualSpecificity`, and is
+  accepted. A member with neither key still fits no part, so the set does
+  not match unless `...` takes the rest.
+- A more specific part still takes a member from the parts it is above:
+  `... {:email ?x :phone ?y}` beside the two takes that member from both.
+- Two parts written alike, which hold the same members, stay refused, and
+  so do two open records in a rule about syntax, where a form is in one
+  part only.
+- `Specificity::Crossed` is new, for two patterns that each say more than
+  the other under some key; `Specificity::Level` is now only of two written
+  alike. `SetPattern::order` refuses crossed parts, `SetPattern::new` and
+  `Pattern::set` accept them.
+
+Why: a record in a rule over data takes the entries it does not name, so
+the two parts are two questions about one member and not two claims on it.
 
 ### Breaking: a document is checked by the rules about syntax its branch stores
 
