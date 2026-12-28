@@ -1006,6 +1006,84 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
     Ok(())
 }
 
+/// What another view puts together is no attribute's value, alone or as a
+/// part of one: it is refused at the check by the premise that reads it, with
+/// a member to read in its place, and that member is taken. A list of parts,
+/// written here or by the other rule, stays a value.
+#[dialog_common::test]
+async fn it_refuses_the_markup_of_another_view_in_an_attribute() -> Result<()> {
+    let held = "(claim :card/title :the xyz.card/title :as text)
+         (claim :card/item :the xyz.card/item :as {:html any :title text})
+         (claim :card/path :the xyz.card/path :as {:href any})
+         (claim :card/page :the xyz.card/page :as {:html any})
+         (assert (a:1 :card/title \"T\"))";
+    let item = |markup: &str| {
+        format!(
+            "(assert (?x :card/item {{:html {markup} :title ?s}}) (?x :card/title ?s))
+             (assert (?x :card/path {{:href [\"/n/\" ?s]}}) (?x :card/title ?s))"
+        )
+    };
+    let page = |read: &str, value: &str| {
+        format!(
+            "(view/html (?x :card/page ?p) {read}
+               (?p = [:ul [:li {{:title {value}}} \"x\"]]))"
+        )
+    };
+    let markups = [
+        "[:b ?s]",
+        "[:b]",
+        "[:b \"x\" ?s]",
+        "[:b {:title ?s} ?s]",
+        "[:b [:i ?s]]",
+    ];
+    for markup in markups {
+        for value in ["?c", "[\"a \" ?c]"] {
+            for read in ["(?x :card/item {:html ?c})", "(?x :card/item ?c)"] {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(held).await?;
+                notebook.submit(&item(markup)).await?;
+                let Err(refused) = notebook.submit(&page(read, value)).await else {
+                    anyhow::bail!("{markup} is accepted as {value}, {read}");
+                };
+                assert!(
+                    matches!(
+                        refused.downcast_ref::<Error>(),
+                        Some(Error::Shape(ShapeError::MarkupInAttribute {
+                            premise, variable, attribute, member: Some(member),
+                        })) if **premise == *read && **variable == *"c" && **attribute == *"title"
+                            && **member == *"{:title ?c}"
+                    ),
+                    "{markup} as {value}, {read}: {refused:?}"
+                );
+            }
+        }
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(held).await?;
+    notebook.submit(&item("[:b ?s]")).await?;
+    let taken: [(&str, &str, &[&str]); 3] = [
+        ("(?x :card/item {:title ?c})", "?c", &["\"T\""]),
+        (
+            "(?x :card/item {:title ?c})",
+            "[\"a \" ?c]",
+            &["\"a \"", "\"T\""],
+        ),
+        ("(?x :card/path {:href ?c})", "?c", &["\"/n/\"", "\"T\""]),
+    ];
+    for (read, value, shown) in taken {
+        notebook.submit(&page(read, value)).await?;
+        let (rows, _) = notebook
+            .submit("(select (a:1 :card/page {:html ?h}))")
+            .await?;
+        let said = rows.concat();
+        anyhow::ensure!(
+            rows.len() == 1 && shown.iter().all(|part| said.contains(part)),
+            "{read} as {value}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A view read under `unless` is refused by the premise as it is written.
 #[dialog_common::test]
 async fn it_quotes_a_view_read_under_unless_as_it_is_written() -> Result<()> {

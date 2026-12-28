@@ -291,6 +291,25 @@ pub enum ShapeError {
         /// the variable is bound to a record that holds a value.
         member: Option<String>,
     },
+    /// A premise that binds a variable to a record or the markup of a rule
+    /// kept as a shape, `(?t :todo/card {:html ?card})`, where the value of
+    /// an attribute holds the variable, `[:li {:title ?card}]`: an
+    /// attribute's value is text, values and variables.
+    #[error(
+        "{premise} binds ?{variable} to {}",
+        valued(variable, attribute, member)
+    )]
+    MarkupInAttribute {
+        /// The read.
+        premise: Box<str>,
+        /// The variable the attribute's value holds.
+        variable: Box<str>,
+        /// The attribute, `title`.
+        attribute: Box<str>,
+        /// The record that reads a member the attribute can hold,
+        /// `{:title ?card}`, where the rule's record has one.
+        member: Option<Box<str>>,
+    },
     /// A premise that reads the value of a rule kept as a shape without
     /// placing it in the value, to filter by.
     #[error(
@@ -393,6 +412,19 @@ fn sent(variable: &str, member: &Option<String>) -> String {
     }
 }
 
+/// What an attribute whose value holds `variable` is told where it is no
+/// value: the `member` to read in its place, or that there is none.
+fn valued(variable: &str, attribute: &str, member: &Option<Box<str>>) -> String {
+    let said = format!(
+        "a record or markup that rule puts together, and `:{attribute}` takes ?{variable} as its \
+         value: an attribute takes text and single values"
+    );
+    match member {
+        Some(member) => format!("{said}, so read the member to show, `{member}`, in its place"),
+        None => format!("{said}, so read what that rule reads"),
+    }
+}
+
 impl ShapeError {
     /// The same refusal with every form it quotes passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
@@ -425,6 +457,17 @@ impl ShapeError {
             } => ShapeError::WholeSent {
                 premise: say(&premise),
                 variable,
+                member,
+            },
+            ShapeError::MarkupInAttribute {
+                premise,
+                variable,
+                attribute,
+                member,
+            } => ShapeError::MarkupInAttribute {
+                premise: say(&premise).into(),
+                variable,
+                attribute,
                 member,
             },
             ShapeError::Filtered { premise, relation } => ShapeError::Filtered {
@@ -2174,6 +2217,17 @@ pub(crate) fn called(
             return Err(refused());
         }
         for (name, held) in &bound {
+            let record = matches!(held, Syntax::Map(_)) && !crate::select::is_set(held);
+            if (record || is_element(held))
+                && let Some(attribute) = attribute_of(&value, name)
+            {
+                return Err(ShapeError::MarkupInAttribute {
+                    premise: spoken(premise).into(),
+                    variable: name.as_str().into(),
+                    attribute: attribute.into(),
+                    member: sendable(&given).map(|member| format!("{{:{member} ?{name}}}").into()),
+                });
+            }
             if let Syntax::Map(members) = held
                 && !crate::select::is_set(held)
                 && marks(&value, name)
@@ -2273,6 +2327,44 @@ fn sendable(held: &Syntax) -> Option<&str> {
             .then(|| crate::phase::member(key))
             .flatten()
     })
+}
+
+/// Whether `tree` is an element, `[:b ?s]`, and not the parts of a value,
+/// `["/n/" ?n]`.
+fn is_element(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Tuple(items) if items.first().is_some_and(|tag| tag.as_label().is_some()))
+}
+
+/// The first attribute of an element in `tree` whose value holds `variable`,
+/// a handler left out.
+fn attribute_of<'a>(tree: &'a Syntax, variable: &str) -> Option<&'a str> {
+    match tree {
+        Syntax::Tuple(items) => {
+            if let (true, Some(Syntax::Map(entries))) = (is_element(tree), items.get(1))
+                && !crate::select::is_set(&items[1])
+            {
+                let held = entries.iter().find_map(|(key, value)| {
+                    let name = crate::view::markup::attribute_name(key)?;
+                    let holds = !name.starts_with("on/") && mentions(value, variable);
+                    holds.then_some(name)
+                });
+                return held.or_else(|| {
+                    items[2..]
+                        .iter()
+                        .find_map(|item| attribute_of(item, variable))
+                });
+            }
+            items.iter().find_map(|item| attribute_of(item, variable))
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(_, entry)| attribute_of(entry, variable)),
+        Syntax::Application(_, operand) => {
+            let mut items = operand.items.iter().chain(operand.terms.values());
+            items.find_map(|item| attribute_of(item, variable))
+        }
+        _ => None,
+    }
 }
 
 /// Whether the markup of `value`, a view's record `{:html [:p ?title]}`,

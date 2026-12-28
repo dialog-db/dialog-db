@@ -387,7 +387,7 @@ fn node(
 /// read as the name `title`, or one named as a type is, `:entity` or
 /// `:text`, read as the keyword, as a record's member of that name is
 /// ([`crate::phase::member`]). Any other keyword or value names none.
-fn attribute_name(key: &Syntax) -> Option<&str> {
+pub(crate) fn attribute_name(key: &Syntax) -> Option<&str> {
     match key {
         Syntax::Reference(name) => Some(name),
         other => other

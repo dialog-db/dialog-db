@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### Another view's markup is refused as an attribute's value
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
+
+What this changes for you:
+
+- `(?x :card/item {:html ?c})` with `[:li {:title ?c}]` is refused where the
+  view is checked. The error is `ShapeError::MarkupInAttribute`, and names a
+  member to read in its place, `{:title ?c}`. Where the other view was
+  `[:b ?s]` it was accepted, and drew `title=":bT"`. Other markup was refused
+  by quoting the other view's template.
+- A whole record in an attribute, `(?x :card/item ?c)`, is refused by the same
+  error. `ShapeError::WholeInMarkup` said to read `{:html ?c}` there.
+- A value written as a list of parts, `{:href ["/n/" ?n]}`, is as before, also
+  where another rule holds it.
+
+Why: an attribute takes text and single values, and what a check accepts means
+what its author wrote.
+
 ### A view writes an attribute named as a type is
 
 [#2110](https://github.com/dialog-db/dialog-db/pull/2110), for
