@@ -80,7 +80,7 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
                         Error::Unsupported(format!(
                             "{part}: what is said of a definition, `@name :todo/toggled`, is a \
                              fact of its entity and no part of its form: ask for it beside the \
-                             pattern, `(?def :meta/name :todo/toggled)`, by a claim, `(claim \
+                             pattern, `(?def :meta/name :todo/toggled)`, by a concept, `(concept \
                              :meta/name :the dialog.meta/name :as any)`"
                         )),
                     ));

@@ -55,10 +55,10 @@ use crate::rules::error::{
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
 use crate::rules::syntax::refuse_joint;
-use crate::rules::{TriggerFootprint, source_attr};
+use crate::rules::{TriggerFootprint, is_noted_attribute, source_attr};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
-    merge_claims, point, read_failure,
+    merge_claims, note_rules, point, read_failure,
 };
 use crate::stack::layout::{Written, declared_in};
 use crate::stack::registry::{Registry, record as discovery};
@@ -98,7 +98,6 @@ use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
 use std::slice::from_ref;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 /// A staged chain of commits on a branch: minted, persisted, invisible.
@@ -1254,7 +1253,7 @@ impl TransactionCommit<&Branch> {
         {
             let (resolved, moved) = stack.state.at(base.as_ref(), erased(env)).await?;
             if moved {
-                stack.scheduled.store(true, Ordering::Release);
+                stack.scheduled.set();
             }
             if !resolved.stands_as(&stack.pinned) {
                 return Err(PublishError::VersionMismatch {
@@ -1712,7 +1711,7 @@ impl Refused<'_> {
             CommitError::LayerUnread { tree, .. } if state.is_faulted(tree) => {
                 return match state.repin(self.base, store).await {
                     Ok(_) => {
-                        stack.scheduled.store(true, Ordering::Release);
+                        stack.scheduled.set();
                         error
                     }
                     Err(unread) => unread,
@@ -1736,7 +1735,7 @@ impl Refused<'_> {
             Ok(repinned) => repinned,
             Err(unread) => return unread,
         };
-        stack.scheduled.store(true, Ordering::Release);
+        stack.scheduled.set();
         let standing = repinned.blocked.iter().position(|blocked| {
             blocked
                 .as_ref()
@@ -1767,7 +1766,7 @@ impl Refused<'_> {
 /// subscription reads. A write into a channel alone does not.
 fn schedule(stack: &StackContext, published: bool, wrote: bool) {
     if published || wrote {
-        stack.scheduled.store(true, Ordering::Release);
+        stack.scheduled.set();
     }
 }
 
@@ -1936,7 +1935,7 @@ fn facts(share: &Changes) -> impl Iterator<Item = (&CorpusRelation, &Change)> {
 /// checked (see [`mint_link`]).
 ///
 /// [`MAX_DECIMAL_PLACES`]: dialog_corpus::MAX_DECIMAL_PLACES
-pub(super) fn refuse_unwritable<'a>(
+pub(crate) fn refuse_unwritable<'a>(
     changes: impl Iterator<Item = &'a Change>,
 ) -> Result<(), CommitError> {
     for value in changes.filter_map(Change::asserted) {
@@ -2968,6 +2967,7 @@ where
         let earlier = at.map(|at| staged.remove(at));
         let pointed = writes_pointer(pointers, &layer);
         let tells = asked.is_some();
+        let rules = writes_rules(&share);
         minting.push(Box::pin(async move {
             // A write that cannot read through the tree it would build on
             // takes that tree out of the layer and is made again: at most
@@ -2990,7 +2990,7 @@ where
                     env,
                 );
                 let minted = match Box::pin(minting).await {
-                    Ok(Ok(landed)) => Ok((durable, landed, told)),
+                    Ok(Ok(landed)) => Ok((durable, landed, told, rules)),
                     Ok(Err(_)) if again > 0 => {
                         again -= 1;
                         continue;
@@ -3006,7 +3006,7 @@ where
         // Of the trees that do not read through, the stack learns what the
         // writes up to the first refusal found, as if made one by one.
         finds.settle();
-        let (durable, landed, told) = minted?;
+        let (durable, landed, told, rules) = minted?;
         if let Some(asked) = &mut asked {
             for (fact, held) in told {
                 asked.found(&durable.layer, fact, held);
@@ -3018,10 +3018,22 @@ where
         if let (Some(retract), Some(revision)) = (retract, &stood.revision) {
             let apart = stood.apart.is_some();
             point(pointers, &stood.layer, revision, &retract, apart);
+            if rules {
+                note_rules(pointers, &stood.layer, revision, apart);
+            }
         }
         staged.push(stood);
     }
     Ok(staged)
+}
+
+/// Whether `share` writes or takes back a fact that the layer it is minted
+/// into is noted to have changed for ([`is_noted_attribute`],
+/// [`note_rules`]).
+fn writes_rules(share: &Changes) -> bool {
+    let named = share.iter().map(|(_, the, _)| the);
+    let mut every = named.chain(share.iter_in().map(|(_, _, the, _)| the));
+    every.any(is_noted_attribute)
 }
 
 /// Mint `share`, the writes of one link into the durable layer
