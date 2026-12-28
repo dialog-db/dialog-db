@@ -1013,7 +1013,15 @@ where
             (unless (?i :g/tag "hidden" :in memory:a)))
         (effect (?i :g/known _ :in memory:a) (assert (?i :g/aisle "unsorted" :in memory:a)))"#;
     let mut wrong = Vec::new();
-    for (edited, expected) in [(false, "unsorted"), (true, "dairy")] {
+    // Where this replica wrote into the layer itself, it stands at two trees
+    // after the pull.
+    for (edited, held) in [
+        (false, "memory:"),
+        (true, "memory:"),
+        (false, "memory:a"),
+        (true, "memory:a"),
+    ] {
+        let expected = if edited { "dairy" } else { "unsorted" };
         let theirs = replica(&operator, &repository, hides).await?;
         let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
         let stack = theirs.branch.stack().perform(&operator).await?;
@@ -1028,7 +1036,7 @@ where
         let pull = || ours.branch.pull(Download::MinimalRanges).perform(&operator);
         let here = |changes| stacked(&operator, &ours.branch, changes);
         pull().await?;
-        here(layered("memory:a", "app.g/other", "a")?).await?;
+        here(layered(held, "app.g/other", "a")?).await?;
         assert_eq!(
             aisles(&operator, &ours.branch.stack().perform(&operator).await?).await?,
             [""; 0]
@@ -1046,11 +1054,11 @@ where
             there(layered("memory:a", "app.g/aisle", "dairy")?).await?;
         }
         pull().await?;
-        here(layered("memory:a", "app.g/other", "b")?).await?;
+        here(layered(held, "app.g/other", "b")?).await?;
         let stack = ours.branch.stack().perform(&operator).await?;
         let read = aisles(&operator, &stack).await?;
         if read != [expected] {
-            wrong.push(format!("edited {edited}: {read:?}"));
+            wrong.push(format!("edited {edited}, written in {held}: {read:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

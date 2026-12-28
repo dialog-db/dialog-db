@@ -40,11 +40,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 use std::ops::Range;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::history::Version;
+use dialog_corpus::history::{Origin, Version, context_in};
 use dialog_corpus::merge::history_scope;
 use dialog_corpus::{
     Changes, Datum, DialogCorpusError, Entity, Fact, Instruction, Key, Relation, State, Value,
@@ -52,11 +52,13 @@ use dialog_corpus::{
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::Match;
+use dialog_query::rule::write::Polarity;
 use dialog_query::selection::Standing;
 use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::future::{try_join, try_join_all};
 
+use super::WrittenHead;
 use super::newer::Before;
 use super::trigger::{Rows, Stimulus, Trigger};
 use crate::placement::{channel_layer, memory_layer};
@@ -511,6 +513,8 @@ pub(super) struct History<'o> {
     archive: ArchiveScope,
     store: &'o dyn TreeEnv,
     learned: Mutex<BTreeMap<Entity, Replaced>>,
+    /// Who wrote into each layer an old fact was looked for in.
+    origins: Mutex<BTreeMap<Entity, Arc<Vec<Origin>>>>,
 }
 
 impl<'o> History<'o> {
@@ -519,6 +523,7 @@ impl<'o> History<'o> {
             archive,
             store,
             learned: Mutex::default(),
+            origins: Mutex::default(),
         }
     }
 }
@@ -561,6 +566,36 @@ fn layers(later: &BTreeMap<Entity, Later>) -> Layers {
     layers
 }
 
+/// What a match fires for.
+enum Fired {
+    For(Cause),
+    /// A fact from before what arrived, that has stood so since, of a layer
+    /// that is not known.
+    Old(Standing),
+    /// A write of the commit, or it is not known.
+    Unknown,
+}
+
+/// What `locally` reads where `error` met a tree of `layer`. A durable layer
+/// that does not read is named, so an effect waits for it.
+async fn unread<T>(
+    layer: &Entity,
+    tree: &TreeReference,
+    error: CommitError,
+    locally: impl Future<Output = Result<T, CommitError>>,
+) -> Result<T, CommitError> {
+    if *layer == memory_layer() {
+        return Err(error);
+    }
+    judge(error, locally).await?.map_err(|why| {
+        CommitError::Fact(DialogCorpusError::UnreadLayer {
+            layer: layer.clone(),
+            tree: tree.to_string(),
+            reason: why.reason,
+        })
+    })
+}
+
 impl Order<'_> {
     /// Whether a row of `stimulus` is one `matched` fires on.
     pub(super) fn is_told(&self, matched: &Match) -> bool {
@@ -570,9 +605,113 @@ impl Order<'_> {
             .is_some()
     }
 
-    /// The fact `matched` fires for; `None` where the commit wrote one it
-    /// can fire for, or where it is not known.
-    pub(super) fn cause(&self, matched: &Match) -> Option<Cause> {
+    /// The fact each of `matches` fires for, by what it writes into `heads`;
+    /// `None` where the commit wrote one it can fire for, or where it is not
+    /// known. The history of what was done after each has been asked.
+    pub(super) async fn causes(
+        &self,
+        matches: &[Match],
+        heads: &[Result<WrittenHead, CommitError>],
+    ) -> Result<Vec<Option<Cause>>, CommitError> {
+        let mut causes = Vec::with_capacity(matches.len());
+        let mut asked = Vec::new();
+        // The facts from before what arrived, and each layer a match of one
+        // writes into, where an edit may be newer.
+        let mut sought: Vec<(usize, Cause)> = Vec::new();
+        for (at, (matched, head)) in matches.iter().zip(heads).enumerate() {
+            let cause = self.cause(matched);
+            let asserts = head.iter().flatten().filter_map(|(polarity, .., layer)| {
+                (*polarity == Polarity::Assert).then_some(layer.as_ref())
+            });
+            match &cause {
+                Fired::For(cause) => {
+                    let mut asserts = asserts;
+                    if asserts.any(|layer| cause.is_of(layer)) {
+                        asked.push(cause.clone());
+                    }
+                }
+                Fired::Old(stands) => {
+                    let layers: BTreeSet<Entity> = asserts
+                        .map(|layer| layer.cloned().unwrap_or_else(memory_layer))
+                        .filter(|layer| self.later.contains_key(layer))
+                        .collect();
+                    sought.extend(layers.into_iter().map(|layer| {
+                        let stands = stands.clone();
+                        (at, Cause { layer, at: stands })
+                    }));
+                }
+                Fired::Unknown => {}
+            }
+            causes.push(match cause {
+                Fired::For(cause) => Some(cause),
+                _ => None,
+            });
+        }
+        // What asks reads both together, so neither waits for the other.
+        asked.extend(sought.iter().map(|(_, cause)| cause.clone()));
+        if !asked.is_empty() {
+            // Boxed, so a firing nothing asks for does not carry the reads.
+            let read = Box::pin(try_join(self.learn(&asked), self.search(&sought)));
+            let ((), ()) = read.await?;
+        }
+        let origins = self.history.origins.lock().expect("history lock");
+        let mut found: BTreeMap<usize, Vec<Cause>> = BTreeMap::new();
+        for (at, cause) in sought {
+            let mut origins = origins
+                .get(&cause.layer)
+                .into_iter()
+                .flat_map(|it| it.iter());
+            if origins.any(|origin| cause.at.is_by(origin)) {
+                found.entry(at).or_default().push(cause);
+            }
+        }
+        for (at, mut found) in found {
+            // One found in two layers is of neither for certain.
+            if found.len() == 1 {
+                causes[at] = found.pop();
+            }
+        }
+        Ok(causes)
+    }
+
+    /// Read who wrote into each layer `sought` names, as it stands.
+    async fn search(&self, sought: &[(usize, Cause)]) -> Result<(), CommitError> {
+        let mut layers: BTreeSet<&Entity> = sought.iter().map(|(_, cause)| &cause.layer).collect();
+        {
+            let known = self.history.origins.lock().expect("history lock");
+            layers.retain(|layer| !known.contains_key(*layer));
+        }
+        let read = layers.into_iter().map(async |layer| {
+            let composite = self.before.composite;
+            let mut lines = composite.sources.iter().zip(&composite.names);
+            let line = lines.find(|(_, name)| match name {
+                Some(name) => name == layer,
+                None => *layer == memory_layer(),
+            });
+            let Some(head) = line.and_then(|(line, _)| line.revision()) else {
+                return Ok(());
+            };
+            let History { archive, store, .. } = self.history;
+            let read = async |store: &dyn TreeEnv| {
+                let subject = Subject::from(archive.subject().clone());
+                let tree = Index::at(subject, NodeHash::from(*head.tree.hash()));
+                Ok::<_, CommitError>(context_in(&tree, &store).await?)
+            };
+            let context = match read(*store).await {
+                Ok(context) => context,
+                Err(error) => unread(layer, &head.tree, error, read(&Local(*store))).await?,
+            };
+            let mut origins: Vec<Origin> = context.iter().map(|(origin, _)| *origin).collect();
+            origins.push(head.origin());
+            let mut known = self.history.origins.lock().expect("history lock");
+            known.insert(layer.clone(), Arc::new(origins));
+            Ok::<_, CommitError>(())
+        });
+        try_join_all(read).await?;
+        Ok(())
+    }
+
+    fn cause(&self, matched: &Match) -> Fired {
         let rows = self.trigger.read_by(matched, self.stimulus);
         let causes = rows.map(|(at, layer, fact)| {
             if self.arrived.contains(&at) {
@@ -583,7 +722,10 @@ impl Order<'_> {
             self.carried.of(layer, fact)
         });
         if let Some(cause) = causes.reduce(both) {
-            return cause.map(|cause| self.completed(cause, matched));
+            return match cause {
+                Some(cause) => Fired::For(self.completed(cause, matched)),
+                None => Fired::Unknown,
+            };
         }
         let brought = match &self.brought {
             Brought::Unknown => false,
@@ -593,15 +735,19 @@ impl Order<'_> {
                 .is_some_and(|rows| self.trigger.is_among(matched, rows)),
         };
         // It is as old as the newest fact it is concluded from.
-        let at = self.trigger.stands(matched).filter(|_| brought)?;
-        if !at.is_versioned() {
-            return None;
-        }
-        let layer = match self.layers {
-            Some(held) => held.get_or_init(|| layers(self.later)).get(&at)?.clone()?,
-            None => memory_layer(),
+        let stands = self.trigger.stands(matched);
+        let Some(at) = stands.filter(|at| brought && at.is_versioned()) else {
+            return Fired::Unknown;
         };
-        Some(Cause { layer, at })
+        let layer = match self.layers {
+            None => memory_layer(),
+            Some(held) => match held.get_or_init(|| layers(self.later)).get(&at) {
+                Some(Some(layer)) => layer.clone(),
+                Some(None) => return Fired::Unknown,
+                None => return Fired::Old(at),
+            },
+        };
+        Fired::For(Cause { layer, at })
     }
 
     /// `cause`, a fact that arrived and `matched` reads, or the fact here
@@ -627,8 +773,8 @@ impl Order<'_> {
     /// Where that of a durable layer does not read, it fails as any read of
     /// the layer does, and the effect waits for it. Where it is damaged here,
     /// or the store fails, it fails with that.
-    pub(super) async fn learn(&self, causes: Vec<&Cause>) -> Result<(), CommitError> {
-        let asked = causes.into_iter().filter(|cause| self.asks(cause));
+    async fn learn(&self, causes: &[Cause]) -> Result<(), CommitError> {
+        let asked = causes.iter().filter(|cause| self.asks(cause));
         let layers: BTreeSet<&Entity> = asked.map(|cause| &cause.layer).collect();
         let read = layers.into_iter().map(|layer| self.learn_of(layer));
         try_join_all(read).await?;
@@ -654,26 +800,21 @@ impl Order<'_> {
             archive,
             store,
             learned,
+            ..
         } = self.history;
         let Some(later) = self.later.get(layer) else {
             return Ok(());
         };
-        let read = later.unread.iter().map(async |unread| {
-            let (then, now) = (unread.then.as_ref(), &unread.now);
-            let error = match Box::pin(records(archive, then, now, store, store)).await {
-                Ok(read) => return Ok(read),
-                Err(error) if *layer == memory_layer() => return Err(error),
-                Err(error) => error,
-            };
-            let local = Local(*store);
-            let locally = Box::pin(records(archive, then, now, &local, &local));
-            judge(error, locally).await?.map_err(|why| {
-                CommitError::Fact(DialogCorpusError::UnreadLayer {
-                    layer: layer.clone(),
-                    tree: now.to_string(),
-                    reason: why.reason,
-                })
-            })
+        let read = later.unread.iter().map(async |left| {
+            let (then, now) = (left.then.as_ref(), &left.now);
+            match Box::pin(records(archive, then, now, store, store)).await {
+                Ok(read) => Ok(read),
+                Err(error) => {
+                    let local = Local(*store);
+                    let locally = Box::pin(records(archive, then, now, &local, &local));
+                    unread(layer, now, error, locally).await
+                }
+            }
         });
         let read = try_join_all(read).await?;
         let mut said = Replaced::new();

@@ -3732,19 +3732,10 @@ async fn emit_matches<'a>(
     // What an effect does for a fact that arrived is as old as that fact: a
     // value replaced or taken back since is not written again.
     let causes: Vec<Option<Cause>> = match emits.order {
-        Some(order) => matches.iter().map(|matched| order.cause(matched)).collect(),
+        Some(order) => order.causes(&matches, &heads).await?,
         None => vec![None; heads.len()],
     };
     if let Some(order) = emits.order {
-        let asked = heads.iter().zip(&causes).filter_map(|(head, cause)| {
-            let (cells, cause) = (head.as_ref().ok()?, cause.as_ref()?);
-            let beside = |(polarity, .., layer): &WrittenCell| {
-                *polarity == Polarity::Assert && cause.is_of(layer.as_ref())
-            };
-            cells.iter().any(beside).then_some(cause)
-        });
-        // Boxed, so a firing nothing asks for does not carry the read.
-        Box::pin(order.learn(asked.collect())).await?;
         for (head, cause) in heads.iter_mut().zip(&causes) {
             if let (Ok(cells), Some(cause)) = (head, cause) {
                 cells.retain(|(polarity, of, the, is, _, _, layer)| {

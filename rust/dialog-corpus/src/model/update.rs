@@ -1,6 +1,7 @@
 use crate::Blake3Hash;
-use crate::history::Edition;
+use crate::history::{Edition, Origin, Version};
 use crate::key::value_tail_bytes;
+use crate::make_reference;
 use crate::tree::{is_engine_written, is_reserved};
 use crate::{Asset, Entity, Fact, Instruction, Relation, Value, ValueDataType};
 use dialog_search_tree::Manifest;
@@ -501,6 +502,20 @@ impl Standing {
     /// Whether the claim carries a version: a commit has landed it.
     pub fn is_versioned(&self) -> bool {
         self.version != UNVERSIONED
+    }
+
+    /// Whether a revision of `origin` wrote the claim.
+    pub fn is_by(&self, origin: &Origin) -> bool {
+        let past = UNVERSIONED.0.saturating_add(1).get();
+        let (landed, hash) = &self.version;
+        let edition = landed.get().checked_sub(past).map(Edition::new);
+        edition.is_some_and(|edition| {
+            let version = Version {
+                origin: *origin,
+                edition,
+            };
+            make_reference(version.key_bytes()) == *hash
+        })
     }
 
     /// The standing of a value drawn from a claim standing as this one, that
