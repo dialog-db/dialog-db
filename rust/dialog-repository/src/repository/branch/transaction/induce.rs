@@ -3997,6 +3997,7 @@ mod oracle {
                 transients: &mut expected_transients,
                 judge: emits.judge,
                 aside: &mut aside,
+                acted: Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }

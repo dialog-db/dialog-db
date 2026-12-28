@@ -65,7 +65,7 @@ const USES: [(&str, &str, &str, &[&str]); 4] = [
         &[],
     ),
     (
-        "(effect (?t :app.task/open _) @name :app.task/mark (assert (?t :task/flag true)))",
+        "(effect (?t :app.task/open _) @name :app.task/mark (unless (?t :task/flag true)) (assert (?t :task/flag true)))",
         r#"(assert (t:2 :task/name "b" :task/done false))"#,
         "(select (?t :task/flag ?n))",
         &["(t:1 :task/flag true)", "(t:2 :task/flag true)"],

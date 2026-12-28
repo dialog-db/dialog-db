@@ -95,7 +95,9 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
             &format!("(assert (?t :out/done* ?v) {read})"),
             "(claim :k/v :the xyz.k/v :as {:v any})",
             &format!("(assert (?t :k/v* {{:v ?v}}) {read})"),
-            &format!("(effect {read} @name :app/e (assert (?t :c/one ?v)))"),
+            &format!(
+                "(effect {read} @name :app/e (unless (?t :c/one ?v)) (assert (?t :c/one ?v)))"
+            ),
         ])
         .await?;
         for (at, case) in [(1, ":done"), (2, ":todo"), (3, ":huge"), (4, "e:1")] {

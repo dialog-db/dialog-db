@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an effect has to end the match it acts on
 
-#PRNUM, #2240, #2164.
+[#2270](https://github.com/dialog-db/dialog-db/pull/2270), #2240, #2164.
 
 An effect acts for as long as its conditions match. So it has to end each match
 it acts on, or it would act for good. There are three ways:

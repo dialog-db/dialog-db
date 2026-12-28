@@ -560,7 +560,8 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
             text += &format!(
                 "(claim :k/card :the app.k/card :as {{{types}}})\n\
                  (concept (?t :k/card* {{{fields}}}){body})\n(claim :n/seen :the app.n/seen :as natural)\n\
-                 (effect (?t :k/card* {{:f0 ?x}}) @name :app/seen (assert (?t :n/seen* ?x)))"
+                 (effect (?t :k/card* {{:f0 ?x}}) @name :app/seen (unless (?t :n/seen* ?x))
+                   (assert (?t :n/seen* ?x)))"
             );
             let select = "(select (?t :k/card* {:f0 ?x}))";
             let mut replica = Replica::open(&text).await?;
@@ -737,7 +738,7 @@ async fn it_builds_rows_by_member_for_blanks_in_a_commit_with_an_effect() -> Res
     let mut replica = Replica::open(&format!(
         "{}
 (claim :n/seen :the app.n/seen :as natural)
-(effect (?t :k/full* ?x) @name :app/seen (assert (?t :n/seen* ?x)))",
+(effect (?t :k/full* ?x) @name :app/seen (unless (?t :n/seen* ?x)) (assert (?t :n/seen* ?x)))",
         blanks(members, "")
     ))
     .await?;

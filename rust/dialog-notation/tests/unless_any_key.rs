@@ -43,7 +43,10 @@ fn ways(absent: &str) -> [(String, String); 5] {
             format!("(induce {{:when #{{{body}}} :assert #{{(?x :o/x* ?v)}}}})"),
             read(),
         ),
-        (format!("(effect {body} (assert (?x :o/x* ?v)))"), read()),
+        (
+            format!("(effect {body} (unless (?x :o/x* ?v)) (assert (?x :o/x* ?v)))"),
+            read(),
+        ),
     ]
 }
 

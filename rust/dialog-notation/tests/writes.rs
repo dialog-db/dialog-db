@@ -842,7 +842,8 @@ async fn reads_a_member_of_a_later_type<E: Writer>(
     notebook
         .submit(
             "(assert (?t :out/derived ?a) (?t :app.k/r {:a ?a}))
-             (effect (?t :app.k/r {:a ?a}) @name :app/e (assert (?t :out/written ?a)))",
+             (effect (?t :app.k/r {:a ?a}) @name :app/e
+               (unless (?t :out/written ?a)) (assert (?t :out/written ?a)))",
         )
         .await?;
     match peer {

@@ -236,7 +236,8 @@ async fn an_effect_leaves_a_number_that_is_not_the_last() -> Result<()> {
         "(claim :todo/score :the xyz.todo/score :as integer)
          (claim :todo/stored :the xyz.todo/score :as any)
          (claim :todo/drop :the xyz.todo/drop :as integer)
-         (effect (?t :todo/drop ?n) @name :todo/dropping (retract (?t :todo/score ?n)))",
+         (effect (?t :todo/drop ?n) @name :todo/dropping
+           (retract (?t :todo/score ?n)) (retract (?t :todo/drop ?n)))",
         "(assert (todo:1 :todo/stored* 4))",
         "(assert (todo:1 :todo/stored* 7))",
         "(assert (todo:1 :todo/drop 4))",
