@@ -4736,6 +4736,42 @@ What this changes for you:
 Why: what one layer's writes read does not depend on what another's do, so
 nothing has to wait.
 
+### A constant at what a formula makes has one verdict in every form
+
+[#1880](https://github.com/dialog-db/dialog-db/pull/1880), for [#1044](https://github.com/dialog-db/dialog-db/issues/1044) and [#1156](https://github.com/dialog-db/dialog-db/issues/1156).
+
+`({:of ?x :with 1} math-sum ?y) (?y = 3.5)` of an integer `?x` was refused in a
+select and a concept, and accepted in a `deduce`, which concluded nothing.
+`(?x text-length ?y) (?y = 2.0)` was answered by a `deduce` and refused by the
+other two. Each form gives the same verdict and the same answer now, whether the
+constant is written in the formula or tied to its result.
+
+What this changes for you:
+
+- A `deduce` tying a formula's result to a value the formula never makes is
+  refused at the check: 3.5 to an integer sum, `-1` to a `text-length`. Some
+  of them answered, and wrongly: `({:of ?r :by 2} math-modulo ?k) (?k = 0.5)`
+  gave each even natural.
+- Under `unless` too, whatever the formula makes: `(unless (?x text-length ?k))
+  (?k = "HI")` left nothing out in the forms that took it.
+- `2.0` where a formula makes a whole number is the number 2 in a select and a
+  concept too, which refused it for `math-floor`, `math-round`,
+  `math-truncate` and `text-length`. So is one past 64 bits, `(?x math-floor
+  1.0e30)`, which every form refused.
+- The size an operand is read as does not limit the constant: over a `natural8`
+  that holds 255, `({:of ?r :with 1} math-sum ?k) (?k = 256)` answers in every
+  form, and `math-sum 256` too. An `assert` and a concept refused the first, and
+  every form the second.
+- The refusal of a value of another kind, `(?x text-upper-case 3)`, says the
+  formula and the value as you wrote them.
+
+Why: one body means one thing, whichever form holds it.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
+  before.
+
 ### Breaking: a claim that stands in several layers is elected at its newest version
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246).
