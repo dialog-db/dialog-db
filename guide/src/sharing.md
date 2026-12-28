@@ -93,9 +93,9 @@ Bob did not ship Alice a program and then some data for it to open. What the lis
 The page came the same way. A view is stored as rules, so the page on her laptop asks for the one question of [The View](./view.md#drawing-it) and draws the answer, and it holds the markup that arrived to the same checks as markup written there. It takes one thing more of Bob. A view needs no claim in the text that defines it, but a short name means something on another device only through a stored claim. So before he pushes, he claims the relations of his three views, and the claims travel with the rest:
 
 ```clj
-(claim :grocery/row :the demo.grocery/row :as {:html any})
-(claim :shop/list :the demo.shop/list :as {:html any})
-(claim :grocery/page :the demo.grocery/page :as {:html any})
+(concept :grocery/row :the demo.grocery/row :as {:html any})
+(concept :shop/list :the demo.shop/list :as {:html any})
+(concept :grocery/page :the demo.grocery/page :as {:html any})
 ```
 
 ## Two people, one list

@@ -119,8 +119,8 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
     let mut notebook = Notebook::open().await?;
     rows(
         &mut notebook,
-        "(claim :a/f :the xyz.a/f :as float) (claim :a/g :the xyz.a/g :as float) \
-         (claim :a/any :the xyz.a/any :as any) (claim :a/zero :the xyz.a/zero :as natural)",
+        "(concept :a/f :the xyz.a/f :as float) (concept :a/g :the xyz.a/g :as float) \
+         (concept :a/any :the xyz.a/any :as any) (concept :a/zero :the xyz.a/zero :as natural)",
     )
     .await?;
     rows(
@@ -164,7 +164,7 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
             for form in ["deduce", "induce"] {
                 let (field, relation) =
                     (format!(":made/{form}{at}"), format!("xyz.made/{form}{at}"));
-                let claim = format!("(claim {field} :the {relation} :as integer8)");
+                let claim = format!("(concept {field} :the {relation} :as integer8)");
                 rows(&mut notebook, &claim).await?;
                 let writes = write(&relation, "integer:8", "p");
                 let head = match form {
@@ -227,10 +227,10 @@ async fn it_reads_each_number_of_a_recursion_through_its_type() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         rows(
             &mut notebook,
-            "(claim :t/after :the xyz.t/after :as entity) (claim :t/start :the xyz.t/start :as natural8) \
-             (claim :t/by :the xyz.t/by :as float) \
-             (claim :t/grown :the xyz.t/grown :as natural8) \
-             (assert (?a :t/grown* ?m) (?a :t/start ?m))",
+            "(concept :t/after :the xyz.t/after :as entity) (concept :t/start :the xyz.t/start :as natural8) \
+             (concept :t/by :the xyz.t/by :as float) \
+             (concept :t/grown :the xyz.t/grown :as natural8) \
+             (rule (deduce (?a :t/grown* ?m)) (?a :t/start ?m))",
         )
         .await?;
         store(

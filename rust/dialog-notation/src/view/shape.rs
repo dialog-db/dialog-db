@@ -442,7 +442,7 @@ fn valued(variable: &str, attribute: &str, member: &Option<Box<str>>) -> String 
 fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
     match concluded {
         true => format!(
-            "conclude it by a rule of its own, `(assert (?s :my/{word} {fold}) …)`, and show \
+            "conclude it by a rule of its own, `(rule (deduce (?s :my/{word} {fold})) …)`, and show \
              what is read of `:my/{word}`"
         ),
         false => "a rule of its own folds by `(count ?x)`, `(distinct ?x)`, `(max ?x)`, `(min \
