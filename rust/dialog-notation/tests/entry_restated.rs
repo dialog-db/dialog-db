@@ -128,7 +128,8 @@ const DERIVED: &str = "(concept :j/a :the app.j/a :as natural)
     (concept :j/c :the app.j/c :as natural)
     (concept :j/go :the app.j/go :as natural)
     (rule (deduce (?x :j/a ?v)) (?x :j/c ?v))
-    (rule (?x :j/go _) @name :app.j/again (assert (?x :j/a 1)))";
+    (rule (?x :j/go ?go) @name :app.j/again
+      (assert (?x :j/a 1)) (retract (?x :j/go ?go)))";
 
 /// A write is what a read answers next where the value read before it is
 /// derived and an older stored claim says the same as that (#2067): written

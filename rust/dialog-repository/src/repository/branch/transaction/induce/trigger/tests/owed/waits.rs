@@ -479,6 +479,211 @@ async fn refuses<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     Ok(())
 }
 
+/// An effect fires on what reads, and meets the layer that is away in the round
+/// after, where what it wrote is a part of its `unless`, which reads that layer
+/// too. The save lands without what the effect wrote, and the effect fires
+/// once, when the layer is back.
+async fn unread_by_its_unless<S: PeerSpace>(
+    operator: Peer<S, Session>,
+    peer: Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let known = write(PRIMARY, "probe/known", "doc:1", "a")?;
+    let minted = mint_apart(&repo, &operator, "rows", known).await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let done = |name: &str| {
+        json!({
+            "assert": { "with": { "done": text("cmd/done", Some(PRIMARY)) } },
+            "where": { "this": var("this"), "done": var(name) }
+        })
+    };
+    let flag = text("log/flag", Some(PRIMARY));
+    let known = text("probe/known", Some(OTHER));
+    let flags: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": text("log/seen", Some(PRIMARY)), "flag": &flag } },
+        "when": [done("seen"), done("flag")],
+        "unless": [{
+            "assert": { "with": { "flag": flag, "known": known } },
+            "where": { "this": var("this"), "flag": var("flag"), "known": var("seen") }
+        }]
+    }))?;
+    let flags = flags.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?;
+    for (case, fault) in [("away", Fault::Away), ("absent", Fault::Absent)] {
+        let branch = holding(&repo, &operator, case, vec![flags.clone()], &minted).await?;
+        let away = [(root(&minted), fault)];
+        let before = branch.revision();
+        commit_without(&repo, &operator, case, &away, super::done(&["doc:1"])?).await?;
+        branch.refresh(&operator).await?;
+        assert_ne!(branch.revision(), before, "{case}: it landed");
+        let waits = waiting(&repo, &operator, case, &away).await?;
+        let named: Vec<Entity> = waits.into_iter().filter_map(|it| it.effect).collect();
+        assert_eq!(named, [flags.this()], "{case}: it waits");
+        HeldCaches::of(&operator).clear();
+        let stack = branch.stack().perform(&operator).await?;
+        let rows = seen(&stack, &operator, None).await?;
+        assert_eq!(rows, NONE, "{case}: nothing it wrote landed");
+        let fires = after(&branch, &operator).await?;
+        assert_eq!(fires, [vec![row("doc:1", "a")], vec![]], "{case}");
+        let waits = waiting(&repo, &operator, case, &[]).await?;
+        assert_eq!(waits, [], "{case}: fired");
+    }
+    Ok(())
+}
+
+/// What ends an effect is concluded by a rule, from what the effect writes and
+/// from the layer that is away. Where the `unless` names the primary, the layer
+/// is read only once the commit has settled, to see that the effect ended;
+/// where it names none, as the effect fires. Either way the save lands without
+/// what the effect wrote, and the effect fires once, when the layer is back.
+async fn unread_at_its_end<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let known = write(PRIMARY, "probe/known", "doc:9", "a")?;
+    let minted = mint_apart(&repo, &operator, "rows", known).await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let entity = |the: &str| json!({ "the": the, "as": "entity:", "in": PRIMARY });
+    let ends: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "ended": text("log/ended", None) } },
+        "when": [
+            {
+                "assert": { "with": { "to": entity("log/to") } },
+                "where": { "this": var("this"), "to": var("to") }
+            },
+            {
+                "assert": { "with": { "known": text("probe/known", Some(OTHER)) } },
+                "where": { "this": var("to"), "known": var("ended") }
+            }
+        ]
+    }))?;
+    for (case, layer, fault) in [
+        ("settled", Some(PRIMARY), Fault::Away),
+        ("settled-absent", Some(PRIMARY), Fault::Absent),
+        ("firing", None, Fault::Away),
+        ("firing-absent", None, Fault::Absent),
+    ] {
+        let links: InductiveRule = serde_json::from_value(json!({
+            "assert!": { "with": {
+                "to": entity("log/to"),
+                "seen": text("log/seen", Some(PRIMARY))
+            } },
+            "when": [
+                {
+                    "assert": { "with": { "done": text("cmd/done", Some(PRIMARY)) } },
+                    "where": { "this": var("this"), "done": var("seen") }
+                },
+                {
+                    "assert": { "with": { "link": entity("doc/link") } },
+                    "where": { "this": var("this"), "link": var("to") }
+                }
+            ],
+            "unless": [{
+                "assert": { "with": { "ended": text("log/ended", layer) } },
+                "where": { "this": var("this"), "ended": var("seen") }
+            }]
+        }))?;
+        let links = links.labeled(Label {
+            trigger: Some("cmd/done".into()),
+        })?;
+        let branch = holding(&repo, &operator, case, vec![links.clone()], &minted).await?;
+        stacked!(branch, &operator, ends.clone().compile()?);
+        let mut link = Changes::new();
+        let to = Value::Entity("doc:9".parse()?);
+        link.associate("doc/link".parse()?, "doc:1".parse()?, to, Cardinality::One);
+        stacked!(branch, &operator, link);
+        let away = [(root(&minted), fault)];
+        let before = branch.revision();
+        commit_without(&repo, &operator, case, &away, done(&["doc:1"])?).await?;
+        branch.refresh(&operator).await?;
+        assert_ne!(branch.revision(), before, "{case}: it landed");
+        let waits = waiting(&repo, &operator, case, &away).await?;
+        let named: Vec<Entity> = waits.into_iter().filter_map(|it| it.effect).collect();
+        assert_eq!(named, [links.this()], "{case}: it waits");
+        HeldCaches::of(&operator).clear();
+        let stack = branch.stack().perform(&operator).await?;
+        let rows = seen(&stack, &operator, None).await?;
+        assert_eq!(rows, NONE, "{case}: nothing it wrote landed");
+        let fires = after(&branch, &operator).await?;
+        assert_eq!(fires, [vec![row("doc:1", "a")], vec![]], "{case}");
+        let waits = waiting(&repo, &operator, case, &[]).await?;
+        assert_eq!(waits, [], "{case}: fired");
+    }
+    Ok(())
+}
+
+/// What lifts the `unless` of an effect is a value of the session replaced,
+/// which no later commit would find again: the save is refused while a layer
+/// the effect reads is away, and nothing is written. One that replaces a value
+/// no effect asks for lands. In a stack opened once the layer is back, the same
+/// value replaced fires the effect.
+async fn refuses_what_lifts<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let mut unless = guard("seen", text("log/seen", Some(PRIMARY)));
+    unless.as_array_mut().context("its guard")?.push(json!({
+        "assert": { "with": { "held": text("app/held", Some(SESSION)) } },
+        "where": { "this": var("this"), "held": "yes" }
+    }));
+    let held: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": text("log/seen", Some(PRIMARY)) } },
+        "when": [{
+            "assert": { "with": { "done": text("cmd/done", None) } },
+            "where": { "this": var("this"), "done": var("seen") }
+        }],
+        "unless": unless
+    }))?;
+    let held = held.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?;
+    let branch = holding(&repo, &operator, "main", vec![held], &minted).await?;
+    let set = |the: &str, is: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        let (the, of, one) = (the.parse()?, "doc:1".parse()?, Cardinality::One);
+        changes.associate_in(SESSION.parse()?, the, of, Value::String(is.into()), one);
+        Ok(changes)
+    };
+    let failing = Failing::new(operator.clone());
+    let through = repo.branch("main").open().perform(&failing).await?;
+    let stack = through.stack().perform(&failing).await?;
+    for the in ["app/held", "app/other"] {
+        stack.assert(set(the, "yes")?).perform(&failing).await?;
+    }
+    stack.assert(done(&["doc:1"])?).perform(&failing).await?;
+    assert_eq!(seen(&stack, &operator, None).await?, NONE, "it is held");
+
+    HeldCaches::of(&operator).clear();
+    failing.fault(root(&minted), Fault::Away);
+    stack
+        .assert(set("app/other", "no")?)
+        .perform(&failing)
+        .await?;
+    branch.refresh(&operator).await?;
+    let before = branch.revision();
+    let refused = stack.assert(set("app/held", "no")?).perform(&failing).await;
+    let refused = refused.expect_err("the save is refused");
+    assert!(
+        matches!(
+            &refused,
+            CommitError::Fact(DialogCorpusError::UnreadLayer { layer, .. })
+                if layer.to_string() == OTHER
+        ),
+        "{refused:?}"
+    );
+    branch.refresh(&operator).await?;
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    HeldCaches::of(&operator).clear();
+    let stack = branch.stack().perform(&operator).await?;
+    let yes = set("app/held", "yes")?;
+    stack.assert(yes).perform(&operator).await?;
+    assert_eq!(seen(&stack, &operator, None).await?, NONE, "held again");
+    let no = set("app/held", "no")?;
+    stack.assert(no).perform(&operator).await?;
+    assert_eq!(seen(&stack, &operator, None).await?, [row("doc:1", "a")]);
+    Ok(())
+}
+
 /// An effect a peer saved, new here or again, arrives while a layer it reads is
 /// away. It stops no save here, not even its own retraction, and waits as one
 /// held before does: it fires once on what stands when the layer is back.
@@ -882,4 +1087,13 @@ on_both_providers! {
     refuses:
         it_refuses_what_no_later_commit_would_find_on_a_volatile_replica,
         it_refuses_what_no_later_commit_would_find_on_a_filesystem_replica;
+    refuses_what_lifts:
+        it_refuses_what_lifts_an_effect_and_is_not_found_again_on_a_volatile_replica,
+        it_refuses_what_lifts_an_effect_and_is_not_found_again_on_a_filesystem_replica;
+    unread_at_its_end:
+        it_saves_while_the_layer_that_ends_an_effect_is_away_on_a_volatile_replica,
+        it_saves_while_the_layer_that_ends_an_effect_is_away_on_a_filesystem_replica;
+    unread_by_its_unless:
+        it_saves_while_the_layer_an_unless_reads_is_away_on_a_volatile_replica,
+        it_saves_while_the_layer_an_unless_reads_is_away_on_a_filesystem_replica;
 }
