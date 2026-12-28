@@ -1,6 +1,6 @@
 //! older-rule-word: both words are written here on purpose.
 //!
-//! `(assert HEAD premise…)` concludes its head while its premises hold, and
+//! `(rule (deduce HEAD) premise…)` concludes its head while its premises hold, and
 //! `(assert FACT)` stores the fact until it is retracted. The older word of
 //! the first, `concept`, is the same rule.
 
@@ -16,17 +16,17 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-(claim :grocery/name :the app.grocery/name :as text)
-(claim :grocery/done :the app.grocery/done :as boolean)
-(claim :grocery/open :the app.grocery/open :as text)
-(claim :grocery/tag :the app.grocery/tag :as natural)
-(claim :grocery/card :the app.grocery/card :as {:name text})
-(claim :grocery/page :the app.grocery/page :as {:html any})
-(claim :grocery/top :the app.grocery/top :as {:tag natural})
-(claim :grocery/buy :the app.grocery/buy :as {:item entity})
-(claim :grocery/pick :the app.grocery/pick :as entity)";
+(concept :grocery/name :the app.grocery/name :as text)
+(concept :grocery/done :the app.grocery/done :as boolean)
+(concept :grocery/open :the app.grocery/open :as text)
+(concept :grocery/tag :the app.grocery/tag :as natural)
+(concept :grocery/card :the app.grocery/card :as {:name text})
+(concept :grocery/page :the app.grocery/page :as {:html any})
+(concept :grocery/top :the app.grocery/top :as {:tag natural})
+(concept :grocery/buy :the app.grocery/buy :as {:item entity})
+(concept :grocery/pick :the app.grocery/pick :as entity)";
 
-const OPEN: &str = "(assert (?item :grocery/open ?name)
+const OPEN: &str = "(rule (deduce (?item :grocery/open ?name))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))";
 
@@ -87,12 +87,12 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 fn it_is_one_rule_under_either_word() -> Result<()> {
     for rule in [
         OPEN,
-        "(assert (?item :grocery/open ?name) :description \"To buy.\"
+        "(rule (deduce (?item :grocery/open ?name)) :description \"To buy.\"
            (?item :grocery/name ?name))",
-        "(assert (?item :grocery/card {:name ?name}) (?item :grocery/name ?name))",
-        "(assert (?item :grocery/top {:tag (max ?tag)}) (?item :grocery/tag* ?tag))",
-        "(assert (?item :app.shelf/label ?name) (?item :grocery/name ?name))",
-        "(assert (?item :grocery/page {:html ?page})
+        "(rule (deduce (?item :grocery/card {:name ?name})) (?item :grocery/name ?name))",
+        "(rule (deduce (?item :grocery/top {:tag (max ?tag)})) (?item :grocery/tag* ?tag))",
+        "(rule (deduce (?item :app.shelf/label ?name)) (?item :grocery/name ?name))",
+        "(rule (deduce (?item :grocery/page {:html ?page}))
            (?item :grocery/name ?name)
            (?page = [:p ?name]))",
     ] {
@@ -158,8 +158,8 @@ async fn it_stores_a_fact_with_no_premise() -> Result<()> {
 #[dialog_common::test]
 fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
     for rule in [
-        "(assert (item:1 :grocery/open ?name) (?name = \"milk\"))",
-        "(assert (item:1 :grocery/open ?name) :description \"To buy.\" (?name = \"milk\"))",
+        "(rule (deduce (item:1 :grocery/open ?name)) (?name = \"milk\"))",
+        "(rule (deduce (item:1 :grocery/open ?name)) :description \"To buy.\" (?name = \"milk\"))",
     ] {
         assert_eq!(rules(rule)?.len(), 1, "{rule}");
     }
@@ -172,15 +172,15 @@ fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     const MORE: &str = "
-(claim :grocery/aisle :the app.grocery.aisle :as {text text})
-(claim :grocery/count :the app.grocery/count :as integer)
-(claim :grocery/weight :the app.grocery/weight :as float)";
+(concept :grocery/aisle :the app.grocery.aisle :as {text text})
+(concept :grocery/count :the app.grocery/count :as integer)
+(concept :grocery/weight :the app.grocery/weight :as float)";
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(MORE).await?;
     notebook
         .submit(
-            "(assert (?item :grocery/aisle* {?name \"dairy\"}) (?item :grocery/name ?name))
+            "(rule (deduce (?item :grocery/aisle* {?name \"dairy\"})) (?item :grocery/name ?name))
              (assert (item:1 :grocery/name \"milk\"))",
         )
         .await?;
@@ -190,13 +190,14 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     )
     .await?;
     assert_eq!(entries.len(), 1, "{entries:?}");
-    let weight = "(assert (?item :grocery/weight ?count) (?item :grocery/count ?count))";
+    let weight = "(rule (deduce (?item :grocery/weight ?count)) (?item :grocery/count ?count))";
     let error = refused(&format!("{MORE} {weight}"))?;
     assert!(
         matches!(&error, Error::Mistyped(said) if said.declared == "float"),
         "{error:?}"
     );
-    let error = refused("(assert (?item :grocery/top {:name ?n}) (?item :grocery/name ?n))")?;
+    let error =
+        refused("(rule (deduce (?item :grocery/top {:name ?n})) (?item :grocery/name ?n))")?;
     assert!(
         matches!(&error, Error::Refused(why) if why.contains("no claim of `:grocery/top` with its record")),
         "{error:?}"
@@ -208,8 +209,8 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
 /// the template of a macro. `assert` is not.
 #[dialog_common::test]
 async fn it_warns_of_the_older_word() -> Result<()> {
-    let template = "(assert (?f :syntax-expansion* `(assert (?i :grocery/open ?n)
-                      (?i :grocery/name ?n)))
+    let template = "(rule (deduce (?f :syntax-expansion* `(rule (deduce (?i :grocery/open ?n))
+                      (?i :grocery/name ?n))))
                     (?f :syntax-form `(app/open)))";
     for (text, older) in [
         (OPEN.to_string(), false),
@@ -241,8 +242,8 @@ async fn it_warns_of_the_older_word_where_it_is_written() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     let (_, said) = notebook
         .submit(
-            "(assert (?f :syntax-expansion* `(concept (?i :grocery/open ?n)
-                       (?i :grocery/name ?n)))
+            "(rule (deduce (?f :syntax-expansion* `(concept (?i :grocery/open ?n)
+                             (?i :grocery/name ?n))))
                (?f :syntax-form `(app/open)))",
         )
         .await?;
@@ -256,14 +257,15 @@ async fn it_warns_of_the_older_word_where_it_is_written() -> Result<()> {
 /// nothing: it is warned of. A rule with a variable is not.
 #[dialog_common::test]
 fn it_warns_of_a_rule_that_reads_as_two_writes() -> Result<()> {
-    let said = warnings("(assert (item:1 :grocery/name \"milk\") (item:1 :grocery/done false))")?;
+    let said =
+        warnings("(rule (deduce (item:1 :grocery/name \"milk\")) (item:1 :grocery/done false))")?;
     assert!(
         matches!(said.as_slice(), [one] if one.contains("write each in its own `(assert …)`")),
         "{said:?}"
     );
     for text in [
-        "(assert (item:1 :grocery/done true) (item:1 :grocery/name _))",
-        "(assert (item:1 :grocery/done true) (?any :grocery/name \"milk\"))",
+        "(rule (deduce (item:1 :grocery/done true)) (item:1 :grocery/name _))",
+        "(rule (deduce (item:1 :grocery/done true)) (?any :grocery/name \"milk\"))",
     ] {
         assert_eq!(warnings(text)?, Vec::<String>::new(), "{text}");
     }
@@ -281,16 +283,16 @@ fn it_warns_of_a_rule_that_needs_a_command() -> Result<()> {
         "(_ :grocery/buy {:item ?item} :in :channel)",
         "(_ :grocery/buy {:item ?item} :in channel:outbox)",
     ] {
-        let text = format!("(assert (?item :grocery/done true) {command})");
+        let text = format!("(rule (deduce (?item :grocery/done true)) {command})");
         let said = warnings(&text)?;
-        let effect = format!("(effect {command} (assert (?item :grocery/done true)))");
+        let effect = format!("(rule {command} (assert (?item :grocery/done true)))");
         assert!(
             matches!(said.as_slice(), [one] if one.contains(&effect)),
             "{text}: {said:?}"
         );
         assert_eq!(warnings(&effect)?, Vec::<String>::new(), "{effect}");
     }
-    let text = "(assert (?item :grocery/done false)
+    let text = "(rule (deduce (?item :grocery/done false))
   (?item :grocery/name _)
   (unless (_ :grocery/pick! ?item)))";
     assert_eq!(warnings(text)?, Vec::<String>::new(), "{text}");
@@ -307,8 +309,8 @@ fn it_refuses_premises_where_nothing_is_concluded() -> Result<()> {
         "{retract:?}"
     );
     let effect = refused(
-        "(effect (_ :grocery/buy! {:item ?item})
-           (assert (?item :grocery/done true) (?item :grocery/name _)))",
+        "(rule (_ :grocery/buy! {:item ?item})
+           (rule (deduce (?item :grocery/done true)) (?item :grocery/name _)))",
     )?;
     assert!(
         matches!(&effect, Error::Refused(why) if why.contains("an effect writes one fact")),
@@ -331,7 +333,7 @@ async fn a_macro_gives_a_rule_or_a_write() -> Result<()> {
         notebook
             .submit(
                 "(assert (item:1 :grocery/name \"milk\"))
-                 (assert (?f :syntax-expansion* `(assert (?item :grocery/open \"yes\") ... ?when))
+                 (rule (deduce (?f :syntax-expansion* `(rule (deduce (?item :grocery/open \"yes\")) ... ?when)))
                    (?f :syntax-form `(app/open ?item ... ?when)))",
             )
             .await?;

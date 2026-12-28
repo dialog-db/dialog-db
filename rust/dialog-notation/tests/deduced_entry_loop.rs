@@ -14,12 +14,12 @@ use dialog_notation::live::Live;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :list/entry :the app.list :as {text integer})
-(claim :list/x :the app.list/x :as integer)
-(claim :r/a :the app.r/a :as integer)
-(claim :r/b :the app.r/b :as integer)
-(claim :r/source :the app.r/source :as integer)
-(claim :rule/quarantined :the dialog.rule/quarantined :as entity)";
+const CLAIMS: &str = "(concept :list/entry :the app.list :as {text integer})
+(concept :list/x :the app.list/x :as integer)
+(concept :r/a :the app.r/a :as integer)
+(concept :r/b :the app.r/b :as integer)
+(concept :r/source :the app.r/source :as integer)
+(concept :rule/quarantined :the dialog.rule/quarantined :as entity)";
 
 /// Saves `rules` in `order`, writes each of `writes`, and compares what
 /// `read` answers after them all, anew and live, with `holds`.
@@ -61,7 +61,7 @@ async fn it_sets_aside_a_loop_that_asks_whether_an_entry_was_deduced() -> Result
     let rules = [
         r#"(deduce {:when #{(_ claim-many {:the :app.list/x :of ?p :is ?v :deduced true})}
                     :assert #{(?p :list/entry* {"y" ?v})}})"#,
-        r#"(assert (?p :list/entry* {"x" ?v}) (?p :list/entry* {?k ?v}))"#,
+        r#"(rule (deduce (?p :list/entry* {"x" ?v})) (?p :list/entry* {?k ?v}))"#,
     ];
     let writes = [
         r#"(assert (l:1 :list/entry* {"z" 3}))"#,
@@ -84,10 +84,10 @@ async fn it_sets_aside_a_loop_that_asks_whether_a_relation_was_deduced() -> Resu
     let rules = [
         "(deduce {:when #{(_ claim-many {:the :app.r/b :of ?p :is ?v :deduced true})}
                   :assert #{(?p :r/a* ?v)}})",
-        "(assert (?p :r/b* ?v) (?p :r/a* ?v))",
+        "(rule (deduce (?p :r/b* ?v)) (?p :r/a* ?v))",
     ];
     let writes = [
-        "(assert (?p :r/b* ?v) (?p :r/source* ?v))",
+        "(rule (deduce (?p :r/b* ?v)) (?p :r/source* ?v))",
         "(assert (r:1 :r/source* 3))",
         "(assert (r:1 :r/a* 7))",
     ];
