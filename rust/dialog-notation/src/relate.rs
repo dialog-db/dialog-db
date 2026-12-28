@@ -15,7 +15,7 @@
 //! of a claim, it is one more name the claim is stored under.
 //! It and `@description "…"` are the only keys with no namespace: what
 //! is written under any other could not be taken back by a document. A name
-//! is what a revoke finds an effect by ([`called`]).
+//! is read by [`called`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,9 +59,9 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
-        // The name a revoke tells its effects by is a pattern, read where
-        // the revoke is (`phase::document`), and says nothing of a form.
-        if crate::phase::document::revoking(tree).is_some() {
+        // What stands inside an uninstall, or inside a retract of a
+        // definition, defines nothing here: `phase::document` refuses it.
+        if crate::phase::document::of_definition(tree) {
             continue;
         }
         if let Syntax::Said(form, said) = tree {
@@ -136,6 +136,7 @@ pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
             (!derived).then(|| rule.this())
         }
         Step::Induce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         _ => None,
     })
 }
