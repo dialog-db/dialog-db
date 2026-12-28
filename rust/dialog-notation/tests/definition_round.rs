@@ -75,13 +75,13 @@ const CLAIMS: &str = "
     (claim :c/f :the xyz.c/f :as float) (claim :c/t :the xyz.c/t :as text)
     (claim :c/n8 :the xyz.c/n8 :as natural8) (claim :c/ok :the xyz.c/ok :as boolean)
     (claim :c/a :the xyz.c/a :as any) (claim :c/at :the xyz.c/at :as entity)
-    (claim :c/ns* :the xyz.c/ns :as natural)
+    (claim :c/ns :the xyz.c/ns :as natural)
     (claim :c/r :the xyz.c/r :as {:k text :m (option natural)})
     (claim :c/l :the xyz.c/l :as any)
-    (claim :c/e* :the xyz.c.e :as {keyword any})
-    (claim :c/p* :the xyz.c.p :as {position entity})
+    (claim :c/e :the xyz.c.e :as {keyword any})
+    (claim :c/p :the xyz.c.p :as {position entity})
     (claim :out/a :the xyz.out/a :as any) (claim :out/n :the xyz.out/n :as natural)
-    (claim :out/ns* :the xyz.out/ns :as natural)
+    (claim :out/ns :the xyz.out/ns :as natural)
     (claim :out/r :the xyz.out/r :as any) (claim :out/go :the xyz.out/go :as text)";
 
 /// Premises of each kind. Every one stands in a rule of `(?p :c/n ?n)`.

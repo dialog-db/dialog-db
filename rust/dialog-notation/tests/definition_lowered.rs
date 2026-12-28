@@ -177,9 +177,9 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
 #[dialog_common::test]
 fn it_lowers_the_definition_of_a_rule_to_the_rule() {
     let claims = "(claim :c/t :the xyz.c/t :as text) (claim :c/n :the xyz.c/n :as natural)
-         (claim :c/e :the xyz.c/e :as entity) (claim :c/many* :the xyz.c/many :as natural)
+         (claim :c/e :the xyz.c/e :as entity) (claim :c/many :the xyz.c/many :as natural)
          (claim :c/r :the xyz.c/r :as {:k natural :m (option text)}) (claim :c/out :the xyz.c/out :as any)
-         (claim :c/outs* :the xyz.c/outs :as any)
+         (claim :c/outs :the xyz.c/outs :as any)
          (claim :c/n8 :the xyz.c/n8 :as natural8) (claim :c/i8 :the xyz.c/i8 :as integer8)
          (claim :c/out8 :the xyz.c/out8 :as integer8) (claim :c/outn :the xyz.c/outn :as natural)";
     let mut moved = Vec::new();
