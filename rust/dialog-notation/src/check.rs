@@ -291,6 +291,8 @@ impl Checked {
         for (declaration, at) in self.declarations.iter().zip(&self.declaration_forms) {
             let entities = defined.entry(*at).or_default();
             match declaration {
+                // What is said of a view is said of its rule alone.
+                Declaration::Claim(claim) if claim.claim.concept => {}
                 Declaration::Claim(claim) => {
                     entities.insert(claim.stored.this.clone());
                 }
@@ -330,7 +332,10 @@ impl Checked {
     ) -> BTreeSet<usize> {
         let mut declared: Vec<(usize, Declaration)> = Vec::new();
         let mut failed = BTreeSet::new();
-        for (at, claim) in analyzer.document_claims() {
+        // A view of a name no claim declares brings the claim along, so that
+        // whoever holds the view can ask for it by that name.
+        let brought = analyzer.relations().brought();
+        for (at, claim) in analyzer.document_claims().iter().chain(&brought) {
             if refused.contains(at) {
                 continue;
             }
