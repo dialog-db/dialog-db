@@ -2352,10 +2352,10 @@ mod tests {
     /// map gives them back, a map as its keys.
     #[test]
     fn it_takes_the_attributes_after_a_head_as_a_run_of_entries() {
-        let pattern = "(assert ?head ... {?key ?value} ... ?premise)";
+        let pattern = "(rule (deduce ?head) ... {?key ?value} ... ?premise)";
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) :name :x/y :doc \"d\" (p ?i) (q ?i))",
+                "(rule (deduce (?i :a 1)) :name :x/y :doc \"d\" (p ?i) (q ?i))",
                 pattern,
                 "(out {:when #{... ?premise} :head ?head ... {?key ?value}})"
             )
@@ -2365,7 +2365,7 @@ mod tests {
         // None of either, and a run given back.
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1))",
+                "(rule (deduce (?i :a 1)))",
                 pattern,
                 "(out ?head ... {?key ?value} ... ?premise)"
             )
@@ -2374,7 +2374,7 @@ mod tests {
         );
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) :name :x/y (p ?i))",
+                "(rule (deduce (?i :a 1)) :name :x/y (p ?i))",
                 pattern,
                 "(out ?head ... {?key ?value} ... ?premise)"
             )
@@ -2385,7 +2385,7 @@ mod tests {
         // takes it, as it takes anything that is no keyword.
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) :name)",
+                "(rule (deduce (?i :a 1)) :name)",
                 pattern,
                 "(out [... ?key] [... ?premise])"
             )
@@ -2394,7 +2394,7 @@ mod tests {
         );
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) \"x\" :name :y)",
+                "(rule (deduce (?i :a 1)) \"x\" :name :y)",
                 pattern,
                 "(out [... ?key] [... ?premise])"
             )

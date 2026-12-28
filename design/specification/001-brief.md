@@ -10,7 +10,7 @@ Nothing here is taken from a 0.5 form.
 An author defines a new form by writing an ordinary rule. No implementation changes.
 
 ```clj
-(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(rule (deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?f :syntax-form `(app/greet ?who ?text)))
 ```
 
@@ -51,7 +51,7 @@ It reads `(?f :syntax-form PATTERN)` and concludes one or more of:
 | Relation | Meaning |
 |---|---|
 | `:syntax-expansion*` | the form becomes this form, compiled in its place |
-| `:syntax-claim*`, `:syntax-deduction*`, `:syntax-induction*` | the form compiles to this core form |
+| `:syntax-concept*`, `:syntax-deduction*`, `:syntax-induction*` | the form compiles to this core form |
 | `:syntax-error*`, `:syntax-warning*` | `{:at ?part :reason "…"}`; an error refuses the form |
 | a relation of the author's own | read by other rules about syntax |
 
@@ -76,7 +76,7 @@ It reads `(?f :syntax-form PATTERN)` and concludes one or more of:
   One named only once is refused; write `_`. **[you, 12-22]**
 
 **Relations on a form** are written `@key value` among its parts:
-`(effect HEAD @name :hello/world PREMISE …)`. **[you, 12-24]**
+`(rule HEAD @name :hello/world PREMISE …)`. **[you, 12-24]**
 
 - Labels (`name:`) are dropped. `:in` stays a named parameter.
 - The relation becomes a fact on each definition the form gives. No rule about syntax
