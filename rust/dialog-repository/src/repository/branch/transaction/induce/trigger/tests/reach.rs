@@ -18,7 +18,7 @@ use dialog_query::{ConceptConclusion, DeductiveRule, InductiveRule, Parameters, 
 use serde_json::{Value as Json, json};
 
 use super::super::super::oracle;
-use super::{NOTES, PRIMARY, declared};
+use super::{NOTES, PRIMARY, declared, guard};
 
 /// A small generator, so a program is its seed.
 struct Random(u64);
@@ -246,8 +246,9 @@ fn effect(shape: Shape, beside: Beside) -> Result<InductiveRule> {
         seen = json!({ "the": "log/seen", "cardinality": "many" });
     }
     let rule: InductiveRule = serde_json::from_value(json!({
-        "assert!": { "with": { "seen": seen } },
-        "when": when
+        "assert!": { "with": { "seen": &seen } },
+        "when": when,
+        "unless": guard("seen", seen)
     }))?;
     Ok(rule.labeled(Label {
         trigger: Some("doc/label".into()),
@@ -374,8 +375,9 @@ async fn fires_for_a_number_that_moved(layer: &str) -> Result<()> {
     };
     let seen = json!({ "the": "log/seen", "as": "integer:", "cardinality": "many" });
     let effect: InductiveRule = serde_json::from_value(json!({
-        "assert!": { "with": { "seen": seen } },
-        "when": [integer("doc/label", "this", "seen")]
+        "assert!": { "with": { "seen": &seen } },
+        "when": [integer("doc/label", "this", "seen"), read("doc/kind", "this", "kind")],
+        "unless": guard("seen", seen.clone())
     }))?;
     let effect = effect.labeled(Label {
         trigger: Some("doc/label".into()),
@@ -383,6 +385,11 @@ async fn fires_for_a_number_that_moved(layer: &str) -> Result<()> {
     let mut link = Changes::new();
     let to = Value::Entity("doc:0".parse()?);
     link.associate("doc/link".parse()?, "doc:1".parse()?, to, Cardinality::One);
+    // The effect requires a kind, so taking out what it logged wakes nothing.
+    for of in ["doc:0", "doc:1"] {
+        let kind = Value::String("note".into());
+        link.associate("doc/kind".parse()?, of.parse()?, kind, Cardinality::One);
+    }
     branch
         .transaction()
         .assert(derives(json!([integer("doc/size", "this", "is")]))?)
