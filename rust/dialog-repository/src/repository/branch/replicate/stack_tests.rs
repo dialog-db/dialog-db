@@ -5,7 +5,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 
 use anyhow::Result;
 use dialog_capability::{Fork, Provider};
@@ -23,7 +23,7 @@ use parking_lot::Mutex;
 use super::{Merged, Replicated, Step, Take, pass};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Failing, Interposing, Under};
+use crate::helpers::{Failing, Interposing, Order, Under};
 use crate::stack::sync::Pass;
 use crate::stack::sync_race_tests::{all, apart, held, note, overtaking, row, written_by_two};
 use crate::{
@@ -207,7 +207,7 @@ async fn it_merges_on_a_tick_what_a_step_failed_to() -> Result<()> {
     let (ours, _) = written_by_two(&session, &peer).await?;
     let mut merged = Merged::default();
     let env = Interposing::new(session.clone());
-    let commits = Arc::new(AtomicU64::new(0));
+    let commits = Arc::new(AtomicUsize::new(0));
     overtaking(&env, &ours, &ours.primary().revision(), &commits);
     let step = Step {
         pull: Take::Upstreams,
@@ -262,7 +262,7 @@ async fn it_merges_after_a_while_what_a_step_failed_to() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let (ours, _) = written_by_two(&session, &peer).await?;
     let env = Interposing::new(session.clone());
-    let commits = Arc::new(AtomicU64::new(0));
+    let commits = Arc::new(AtomicUsize::new(0));
     overtaking(&env, &ours, &ours.primary().revision(), &commits);
     let events = ours.replicate(Download::MinimalRanges).pull().perform(&env);
     pin_mut!(events);
@@ -481,7 +481,7 @@ async fn it_merges_what_another_handle_pulls_as_a_merge_ends() -> Result<()> {
 /// none of `layers` layers of `size` rows another peer wrote; those of the
 /// next commit into every layer; and those of that commit after a pull that
 /// merged nothing.
-async fn trips(size: usize, layers: usize) -> Result<(u64, u64, u64)> {
+async fn trips(size: usize, layers: usize) -> Result<(usize, usize, usize)> {
     let next = |layers: &[Entity]| {
         let mut rows = Changes::new();
         for layer in layers {
@@ -493,21 +493,20 @@ async fn trips(size: usize, layers: usize) -> Result<(u64, u64, u64)> {
     let (ours, env) = (cold.ours, cold.env);
     let mut step = Pass::begin(&ours, &env).await?;
     step.pull(Download::MinimalRanges, None, true, &env).await?;
-    env.reset();
-    let done = step.merge(&env).await?;
-    assert!(done.pointed, "the layers had two sides");
-    let merge = env.round_trips();
-    env.reset();
-    ours.assert(next(&cold.layers)).perform(&env).await?;
-    let after = env.round_trips();
+    let (done, merge) = env.rounds(Order::Together, step.merge(&env)).await;
+    assert!(done?.pointed, "the layers had two sides");
+    let commit = ours.assert(next(&cold.layers)).perform(&env);
+    let (committed, after) = env.rounds(Order::Together, commit).await;
+    committed?;
 
     let cold = apart(size, layers).await?;
     let (ours, env) = (cold.ours, cold.env);
     let pull = ours.primary().pull(Download::MinimalRanges);
     pull.perform(&env).await?;
-    env.reset();
-    ours.assert(next(&cold.layers)).perform(&env).await?;
-    Ok((merge, after, env.round_trips()))
+    let commit = ours.assert(next(&cold.layers)).perform(&env);
+    let (committed, unmerged) = env.rounds(Order::Together, commit).await;
+    committed?;
+    Ok((merge.len(), after.len(), unmerged.len()))
 }
 
 /// The merge waits for no more round trips than it takes off the next commit
