@@ -1400,7 +1400,7 @@ impl<'a> Readings<'a> {
                 self.claimed[at]
                     .entry(forms.clone())
                     .or_insert_with(|| {
-                        let read = check_landed(&known.landed(waiting), self.texts[at].made());
+                        let read = check_landed(&known.landed(waiting), self.texts[at].read());
                         let mut landing = read.landing;
                         landing.refused.extend(forms);
                         landing
@@ -1508,7 +1508,7 @@ impl<'a> Readings<'a> {
             let mut known = self.knowing(&by.0, Some(&by.1), &given.landings);
             known.hide(&rests.2);
             count(1, 0);
-            check_landed(&known.landed(aside.clone()), self.texts[at].made())
+            check_landed(&known.landed(aside.clone()), self.texts[at].read())
         });
         self.made[at].insert(rests.clone(), made.clone());
         self.last[at] = Some(rests);
@@ -2097,7 +2097,7 @@ impl<'a> Readings<'a> {
         let mut known = known.clone();
         known.hide(&rests.2);
         count(1, 0);
-        let made = check_landed(&known.landed(Aside::new()), self.texts[at].made());
+        let made = check_landed(&known.landed(Aside::new()), self.texts[at].read());
         self.made[at].insert(rests, made.clone());
         made
     }
@@ -2794,8 +2794,8 @@ impl<'a> Text<'a> {
         }
     }
 
-    /// The forms as they are checked.
-    fn made(&self) -> &Parsed {
+    /// The forms as they are read.
+    fn read(&self) -> &Parsed {
         &self.document.read
     }
 
@@ -2976,7 +2976,7 @@ fn unsettled(restless: &BTreeSet<(usize, usize)>, texts: &[Text<'_>], aside: &mu
             "{said}, read with the other documents of the branch, does not come to one meaning"
         ));
         let mut diagnostic = Diagnostic::refused(tree.clone(), vec![Segment::Item(*at)], error);
-        diagnostic.span = diagnostic.place(&texts[*document].made().written);
+        diagnostic.span = diagnostic.place(&texts[*document].read().written);
         aside[*document].insert(*at, vec![diagnostic]);
     }
     !forms.is_empty()
