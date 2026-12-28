@@ -6111,27 +6111,50 @@ impl<'a> QueryEnv<'a> {
     /// The heads of `rule` re-spelled onto the attribute concept
     /// `attribute`, cached on the first line by content address: one per
     /// write of the relation, which a rule writing it about two entities
-    /// makes twice.
+    /// makes twice. `None` for a rule whose heads cannot be made, which
+    /// joins `skipped`: it is left out, and fails no read of what the other
+    /// rules and the facts say.
     fn head_for(
         &self,
         rule: &DeductiveRule,
         on: &Entity,
-    ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
+        skipped: &mut Vec<Entry>,
+    ) -> Option<Arc<[DeductiveRule]>> {
         let cache = self
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
+        let mut leave_out = |reason: RuleError| {
+            skipped.push(Entry::RuleSkipped {
+                rule: rule.this(),
+                concludes: on.clone(),
+                reason,
+            });
+            None
+        };
+        #[cfg(test)]
+        if cache
+            .as_ref()
+            .is_some_and(|cache| cache.headless.lock().contains(&rule.this()))
+        {
+            return leave_out(RuleError::IllTyped {
+                reason: "rule head: refused by a test".into(),
+            });
+        }
         let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
             && let Some(heads) = cache.head(identity, on)
         {
-            return Ok(heads);
+            return Some(heads);
         }
-        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
+        let heads: Arc<[DeductiveRule]> = match head_onto(rule, on) {
+            Ok(heads) => heads.into(),
+            Err(reason) => return leave_out(reason),
+        };
         if let (Some(cache), Some(identity)) = (cache, identity) {
             cache.record_head(identity, on.clone(), heads.clone());
         }
-        Ok(heads)
+        Some(heads)
     }
 
     /// The rule bundle for `descriptor`, resolved from every layer.
@@ -6222,10 +6245,8 @@ impl<'a> QueryEnv<'a> {
                 let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
                 for (rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
-                    let heads = match self.head_for(&rule, &on) {
-                        Ok(heads) => heads,
-                        Err(_) if self.verdict_on().is_some() => continue,
-                        Err(error) => return Err(error),
+                    let Some(heads) = self.head_for(&rule, &on, skipped) else {
+                        continue;
                     };
                     for head in heads.iter() {
                         let admitted = head.concludes_for(kind);
@@ -6275,7 +6296,18 @@ impl<'a> QueryEnv<'a> {
                         let read = match read {
                             Ok(read) => read,
                             Err(_) if self.verdict_on().is_some() => continue,
-                            Err(error) => return Err(EvaluationError::Store(error.to_string())),
+                            // It costs the rule and not whoever reads the
+                            // relation: a peer's rule can bring it about.
+                            Err(error) => {
+                                skipped.push(Entry::RuleSkipped {
+                                    rule: rule.this(),
+                                    concludes: on.clone(),
+                                    reason: RuleError::IllTyped {
+                                        reason: error.to_string(),
+                                    },
+                                });
+                                continue;
+                            }
                         };
                         let head = read.unwrap_or_else(|| head.clone());
                         if let Some(every) = every.as_mut() {
@@ -6355,11 +6387,9 @@ impl<'a> QueryEnv<'a> {
                     };
                     let read = kind.is_none()
                         || concludes()
-                        || match self.head_for(&rule, &on) {
-                            Ok(heads) => heads.iter().any(|head| head.concludes_for(kind)),
-                            Err(_) if self.verdict_on().is_some() => false,
-                            Err(error) => return Err(error),
-                        };
+                        || self
+                            .head_for(&rule, &on, skipped)
+                            .is_some_and(|heads| heads.iter().any(|head| head.concludes_for(kind)));
                     #[cfg(test)]
                     let read = read || self.untyped();
                     if read {

@@ -3598,27 +3598,8 @@ impl Scope {
                 spelled(&pattern)
             }
             // What must not hold is one proposition, whose record is the
-            // pattern in its cell: a blank in it anything, and each of its
-            // variables one the premises that must hold bind.
-            Term::Struct(form) if self.negated => {
-                let bound = self.bound.clone();
-                let mut unbound = Vec::new();
-                let pattern = shape(form, true, &mut |name| match name {
-                    Some(name) if bound.contains(name) => Variable::var(self.name(name)),
-                    Some(name) => {
-                        unbound.push(name.to_string());
-                        Variable::blank()
-                    }
-                    None => Variable::blank(),
-                })?;
-                if let Some(name) = unbound.first() {
-                    return Err(Error::Refused(format!(
-                        "?{name} is in `unless` and no premise binds it: write `_` for \
-                         anything at all"
-                    )));
-                }
-                spelled(&pattern)
-            }
+            // pattern in its cell.
+            Term::Struct(form) if self.negated => self.unmatched(form, true),
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
@@ -3909,6 +3890,48 @@ impl Scope {
         Ok(json!({ "assert": head, "where": terms }))
     }
 
+    /// A side of an equality. A record there is the record it says and no
+    /// more, as in a rule of the primitive forms, so that the equality can
+    /// build it: `(?h = {:a 1})` binds `?h`. Under `unless` it is that record
+    /// too: what is not equal to it is what `=` does not hold of.
+    fn side(&mut self, term: &Term) -> Result<Json, Error> {
+        match term {
+            Term::Struct(form) if !self.facts && !self.negated => {
+                let pattern = shape(form, false, &mut |name| match name {
+                    Some(name) => Variable::var(self.name(name)),
+                    None => Variable::var(self.fresh()),
+                })?;
+                let place = self.fresh();
+                self.shapes.push((place.clone(), form.clone(), pattern));
+                Ok(variable(&place))
+            }
+            Term::Struct(form) if self.negated => self.unmatched(form, false),
+            other => self.term(other, None),
+        }
+    }
+
+    /// `form` as the pattern of what must not hold, `open` as [`shape`] has
+    /// it: a blank in it anything, and each of its variables one the premises
+    /// that must hold bind.
+    fn unmatched(&mut self, form: &Syntax, open: bool) -> Result<Json, Error> {
+        let bound = self.bound.clone();
+        let mut unbound = Vec::new();
+        let pattern = shape(form, open, &mut |name| match name {
+            Some(name) if bound.contains(name) => Variable::var(self.name(name)),
+            Some(name) => {
+                unbound.push(name.to_string());
+                Variable::blank()
+            }
+            None => Variable::blank(),
+        })?;
+        if let Some(name) = unbound.first() {
+            return Err(Error::Refused(format!(
+                "?{name} is in `unless` and no premise binds it: write `_` for anything at all"
+            )));
+        }
+        spelled(&pattern)
+    }
+
     /// A formula as a premise. `result` is the variable its value goes
     /// to when it stands where a term does; otherwise its `:is` field
     /// says.
@@ -4048,8 +4071,8 @@ impl Scope {
                 // the other a value.
                 let facts = self.facts;
                 self.facts |= *this == Term::Blank || *is == Term::Blank;
-                let this = self.term(this, None);
-                let is = self.term(is, None);
+                let this = self.side(this);
+                let is = self.side(is);
                 self.facts = facts;
                 Ok(json!({ "assert": "==", "where": { "this": this?, "is": is? } }))
             }

@@ -73,9 +73,9 @@ impl Reading {
 
     /// These reads, for a reader that takes every entry of a range. A forward
     /// scan asks for the nodes of its range as it learns of them, up to a
-    /// thousand or so, and does not wait for the first leaf alone. It reads them again as it comes to them,
-    /// from where the environment keeps them: one that keeps none is asked for
-    /// each twice.
+    /// thousand or so, and does not wait for the first leaf alone. It reads
+    /// them again as it comes to them, from where the environment keeps them:
+    /// one that keeps none is asked for each twice.
     pub fn whole(mut self) -> Self {
         self.whole = true;
         self
