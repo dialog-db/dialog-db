@@ -584,9 +584,19 @@ where
         }
     }
     let planner = Planner::with_types(vec![premise], Arc::new(types));
-    let Ok(plan) = planner.plan(&bound) else {
+    let Ok(mut plan) = planner.plan(&bound) else {
         return Ok(None);
     };
+    // It is the read it stands for, over many rows at once, so it chooses
+    // among the same values: a list or a record it takes apart is of a shape
+    // the types of the variables within do not say.
+    if let Plan::Concept(Header { narrowing, .. }, _) = inner {
+        for step in &mut plan.steps {
+            if let Plan::Concept(header, _) = step {
+                header.narrowing = narrowing.clone();
+            }
+        }
+    }
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {

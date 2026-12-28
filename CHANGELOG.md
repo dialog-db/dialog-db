@@ -30,8 +30,9 @@ that gives `?n` the text `"free range"`, both of these held for eggs:
 (select (?s :shelf/label* ?n) (?i :item/kind _) (unless (?i :item/note ?n)))
 ```
 
-The second now holds for none of what the first holds for. A premise and its
-`unless` part the rows between them: each row is kept by one of the two.
+The second now holds for none of what the first holds for. One premise and the
+same one under `unless` part the rows: each row is kept by one of the two. An
+`unless` of several premises keeps the rows where none of them holds, as before.
 
 What this changes for you:
 
