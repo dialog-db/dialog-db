@@ -88,8 +88,9 @@ came back stays until it is retracted again.
   two replicas write into can lose facts for good when one takes changes with
   a plain pull, or when a sync gives up or fails halfway (#2207). Where three
   or more write into it, a commit that lands while a sync runs can lose facts
-  too, the committed one or earlier ones of that replica (#2284). That happened
-  in 31 of 2,500 random runs; with 0.5.0 it was 401 of the same 2,500.
+  too, the committed one or earlier ones, also those another replica wrote
+  (#2284). That happened in 31 of 2,500 random runs; with 0.5.0 it was 401 of
+  the same 2,500.
 - When one commit wrote two values of an attribute, and a later write replaces
   one of them, a merge can still take out both (#1419). Written in two
   commits, both are safe.
@@ -812,7 +813,7 @@ What this changes for you:
   ([#2207](https://github.com/dialog-db/dialog-db/issues/2207)).
 - Where three or more replicas write into one layer, a commit into it that
   lands while a sync runs can still, seldom, lose facts: the committed one or
-  earlier ones of that replica
+  earlier ones, also those another replica wrote
   ([#2284](https://github.com/dialog-db/dialog-db/issues/2284)).
 - A layer that already reads as empty for this is not repaired.
 
