@@ -263,10 +263,16 @@ impl Running {
                     };
                     row.bind(&out, value)?
                 }
-                Accumulator::Extreme { chosen, .. } => match chosen {
-                    Some((chosen, _)) => chosen.bind(&entry.field, &mut row)?,
-                    None => row.bind_absent(&out)?,
-                },
+                Accumulator::Extreme { chosen, .. } => {
+                    let chosen = match chosen {
+                        Some((chosen, _)) => entry.fitted(chosen.clone())?,
+                        None => None,
+                    };
+                    match chosen {
+                        Some(chosen) => chosen.bind(&entry.field, &mut row)?,
+                        None => row.bind_absent(&out)?,
+                    }
+                }
             }
         }
         Ok(Some(row))
