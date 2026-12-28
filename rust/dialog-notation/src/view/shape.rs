@@ -5,7 +5,7 @@
 //!
 //! ```clj
 //! (rule (?b :app.board/view {:name  ?bn
-//!                            :lists [... #{{:name ?ln}}]})
+//!                            :lists [... (distinct {:name ?ln})]})
 //!   (?b :board/name ?bn)
 //!   (?l :list/board ?b) (?l :list/name ?ln))
 //! ```
@@ -24,7 +24,7 @@
 //! in the order of the key of the keyed collection or positional
 //! relation whose entry introduces them, and a change of that key alone
 //! moves the row, which stays the row it was (`Edit::Move`); the rows of
-//! a set, `... #{ROW}`, in the order of their identity.
+//! a set, `... (distinct ROW)`, in the order of their identity.
 //!
 //! [`ValueHost`] folds the edits a [`Mount`](super::mount::Mount) makes
 //! of a shape's frames into the value, which the conformance test
@@ -43,6 +43,8 @@ use crate::primitive::{IN, OPTIONAL};
 use crate::syntax::{Parameters, Syntax};
 
 mod said;
+mod ways;
+use ways::Ways;
 pub(crate) mod spread;
 
 /// The static shape of a value, as its rule's text spells it.
@@ -83,6 +85,10 @@ pub struct Part {
     /// ?t})`: what its rows stand in the order of. Empty where no entry
     /// introduces them, and they stand in the order of their identity.
     pub order: Vec<String>,
+    /// What its row shows or stands in the order of that its identity does
+    /// not determine: the key of an entry that holds the row's entity. An
+    /// entity under several keys has one row, which shows the least.
+    pub least: Vec<String>,
     /// What tells its rows apart, a row's key: its own variables that
     /// nothing above it determines, its order's left out. The root's is
     /// its subject.
@@ -136,7 +142,7 @@ pub enum ShapeError {
     #[error(
         "{0}: a tuple holds rows as a spread, `[:ul ... {{?at [:li ?title]}}]` for the rows of a \
          keyed collection or positional relation in the order of its key `?at`, or `[:ul ... \
-         #{{[:li ?title]}}]` for a set of rows. A row is told apart by what it reads, so a \
+         (distinct [:li ?title])]` for a set of rows. A row is told apart by what it reads, so a \
          spread writes no key of its own"
     )]
     Malformed(String),
@@ -158,7 +164,7 @@ pub enum ShapeError {
          `(max ?{0})` or `(min ?{0})` in its place, or in a rule's head, and read what \
          it concludes; read ?{0} of the \
          relation named with no `*`, for its last value; show each as a row of a spread, in markup an \
-         element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`; or \
+         element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
          their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
          it is read in every layer, one value a layer, elected or not: bind the layer by \
@@ -166,14 +172,31 @@ pub enum ShapeError {
          across every layer"
     )]
     Undetermined(String),
+    /// An entry of a keyed collection holding one value a key whose value,
+    /// the variable, the premises do not determine from its subject and its
+    /// key together. An entry takes no `(max ?x)`, `(count ?x)` or
+    /// `(distinct ?x)`, in the head or where it is read, so the message
+    /// names them only where a plain relation does.
+    #[error(
+        "the collection holds one value a key, and ?{0} can take several for one entry of one \
+         subject: read ?{0} of a relation named with no `*`, for its last value, or of a \
+         collection named with no `*`, at the key the head writes; elect the greatest or the \
+         least, `(max ?{0})` or `(min ?{0})`, where ?{0} is read of a relation, no collection, \
+         named with a `*`; or gather them in a rule of their own, how many there are, \
+         `(count ?{0})`, or their set, `(distinct ?{0})`, which concludes a relation, and read \
+         that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
+         one value a layer: bind the layer by another premise to read that layer's, or read it \
+         `:in _` for one value elected across every layer"
+    )]
+    UndeterminedEntry(String),
     /// A spread in a view's markup whose row is no element, the spread
-    /// as written: text a row reads, `[:p ... #{?title}]`, or a constant.
+    /// as written: text a row reads, `[:p ... (distinct ?title)]`, or a constant.
     /// A page places each row at an element, so a row that is none would
     /// stand nowhere; it is refused at the check rather than met when the
     /// page is mounted.
     #[error(
         "{0}: in markup, each row a spread holds stands at an element, so its row is one, \
-         `[:ul ... #{{[:li ?title]}}]`; text a row reads goes inside it"
+         `[:ul ... (distinct [:li ?title])]`; text a row reads goes inside it"
     )]
     Unelemented(String),
     /// A set gathered in a view's markup, `[:p (distinct ?x)]`, the
@@ -181,7 +204,7 @@ pub enum ShapeError {
     /// its members is drawn as an element of a spread.
     #[error(
         "{0}: markup draws no set as text: spread its members as elements, `[:ul ... \
-         #{{[:li ?x]}}]`, or show how many there are, `(count ?x)`"
+         (distinct [:li ?x])]`, or show how many there are, `(count ?x)`"
     )]
     Unspread(String),
     /// A repeat whose rows two collections introduce, each a candidate
@@ -191,27 +214,28 @@ pub enum ShapeError {
          order them: read the entries of one"
     )]
     Ordered(String),
-    /// A keyed spread, `... {?at ROW}`, whose key is not the key of the
-    /// entry of the keyed collection or positional relation that
-    /// introduces its rows, nor, where no entry introduces them, a value
-    /// one a subject the row reads of its own entity.
+    /// A keyed spread, `... {?at ROW}`, whose key orders none of its rows:
+    /// neither the key of the entry that introduces them nor a value they
+    /// read, but an entity, a value of a row above or the key of an entry
+    /// that introduces none.
     #[error(
         "{0}: its rows stand in the order of the key of the keyed collection or positional \
-         relation whose entry introduces them, or where none does, of a value one a subject the \
-         row reads of its own entity, and ?{1} is neither: write the entry's key, as in \
-         `(?l :list/item* {{?at ?t}})` read by `... {{?at ROW}}`, a value of the row's entity, as \
-         in `(?t :todo/position ?at)`, or a set, `... #{{ROW}}`"
+         relation whose entry introduces them, or of a value they read, and ?{1} is neither: write \
+         the entry's key, as in `(?l :list/item* {{?at ?t}})` read by `... {{?at ROW}}`, a value, \
+         as in `(?t :todo/position ?at)`, or a set, `... (distinct ROW)`"
     )]
     Unkeyed(String, String),
-    /// A repeat no premise but its row names.
-    #[error("{0} repeats once per row, and no premise but the value's names what it holds")]
-    Unread(String),
-    /// A premise that joins the rows of two repeats beside each other:
-    /// two of its variables are each of one of them alone.
+    /// A repeat with no premise of its own: none but its row names what it
+    /// holds, or each that does names what a repeat inside it holds too.
     #[error(
-        "{premise} joins the rows of two repeats beside each other: each holds its own rows, so \
-         read what joins them inside one repeat"
+        "{0} repeats once per row, and nothing says which rows there are: each premise that names \
+         what it holds, if any does, also names what a repeat inside it holds, so write one that \
+         does not"
     )]
+    Unread(String),
+    /// A premise that neither the value nor a repeat of it reads. It is
+    /// refused, not left out in silence.
+    #[error("{premise} is read by no row of the value: leave it out, or show what it leads to")]
     Crossed {
         /// The premise.
         premise: String,
@@ -236,6 +260,36 @@ pub enum ShapeError {
     Called {
         /// The read.
         premise: String,
+    },
+    /// A premise that binds a variable to the whole record of a rule kept
+    /// as a shape, `(?t :todo/card ?card)`, where markup places the
+    /// variable: a page draws a record's markup, and no record.
+    #[error(
+        "{premise} binds ?{variable} to the whole record of a rule, and markup places \
+         ?{variable}: a page draws no record, so read the member to place, `{member}`, in its \
+         place"
+    )]
+    WholeInMarkup {
+        /// The read.
+        premise: String,
+        /// The variable the markup places.
+        variable: String,
+        /// The record that reads the member to place, `{:html ?card}`.
+        member: String,
+    },
+    /// A premise that binds a variable to a record or the markup of a rule
+    /// kept as a shape, `(?t :todo/card ?card)`, where a handler sends the
+    /// variable, `:onclick (:todo/pick! {:card ?card})`: a handler cannot
+    /// send what a view puts together.
+    #[error("{premise} binds ?{variable} to {}", sent(variable, member))]
+    WholeSent {
+        /// The read.
+        premise: String,
+        /// The variable the handler sends.
+        variable: String,
+        /// The record that reads a member to send, `{:title ?card}`, where
+        /// the variable is bound to a record that holds a value.
+        member: Option<String>,
     },
     /// A premise that reads the value of a rule kept as a shape without
     /// placing it in the value, to filter by.
@@ -292,7 +346,7 @@ pub enum ShapeError {
     #[error(
         "{repeat} stands in the view's value where no element of its markup does: a page draws \
          each row of a spread as an element, so spread an element inside the markup, `[:ul ... \
-         #{{[:li ?title]}}]`, or the markup of a view the rule reads, `[:ul ... #{{?item}}]`; the \
+         (distinct [:li ?title])]`, or the markup of a view the rule reads, `[:ul ... (distinct ?item)]`; the \
          whole of a read put in markup is no element"
     )]
     Unplaced {
@@ -324,6 +378,21 @@ pub enum ShapeError {
     },
 }
 
+/// What a handler that sends `variable` is told where it is no single
+/// value: the `member` to read in its place, or that there is none.
+fn sent(variable: &str, member: &Option<String>) -> String {
+    match member {
+        Some(member) => format!(
+            "the whole record of a rule, and a handler sends ?{variable}: a handler cannot send \
+             what a view puts together, so read the member to send, `{member}`, in its place"
+        ),
+        None => format!(
+            "what its rule puts together, markup or a list, and a handler sends ?{variable}: a \
+             handler cannot send what a view puts together, so send what that rule reads"
+        ),
+    }
+}
+
 impl ShapeError {
     /// The same refusal with every form it quotes passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
@@ -339,6 +408,24 @@ impl ShapeError {
             },
             ShapeError::Called { premise } => ShapeError::Called {
                 premise: say(&premise),
+            },
+            ShapeError::WholeInMarkup {
+                premise,
+                variable,
+                member,
+            } => ShapeError::WholeInMarkup {
+                premise: say(&premise),
+                variable,
+                member,
+            },
+            ShapeError::WholeSent {
+                premise,
+                variable,
+                member,
+            } => ShapeError::WholeSent {
+                premise: say(&premise),
+                variable,
+                member,
             },
             ShapeError::Filtered { premise, relation } => ShapeError::Filtered {
                 premise: say(&premise),
@@ -356,6 +443,7 @@ impl ShapeError {
             | ShapeError::Unlowered(_)
             | ShapeError::Template(_)
             | ShapeError::Undetermined(_)
+            | ShapeError::UndeterminedEntry(_)
             | ShapeError::Unrooted(_)
             | ShapeError::Stored { .. }
             | ShapeError::Redefined { .. }
@@ -406,7 +494,7 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
 
 /// The spread of the first vector of rows `markup` holds where an
 /// element or text would stand, the whole of a read put in markup,
-/// `[:ul ?all]` of a concept's `{:all [... #{?t}]}`: a page draws a row as
+/// `[:ul ?all]` of a concept's `{:all [... (distinct ?t)]}`: a page draws a row as
 /// an element, and a vector of rows is neither.
 fn whole_read(markup: &Syntax) -> Option<String> {
     match markup {
@@ -512,6 +600,11 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 /// it again, required, under a name of its own: only that element is
 /// left out. A variable another premise reads too, or that only a
 /// handler sends, is left as it is.
+///
+/// Each variable is taken by itself, on the page as it is written: what one
+/// repeats is still an element of its layer for the next ([`LIFTED`]). An
+/// element that shows two of them is left out where either has no value, in
+/// whatever order the premises stand.
 pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
     let mut value = value.clone();
     for at in 0..premises.len() {
@@ -562,12 +655,13 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         // A handler that sends the field too sends it absent where it is:
         // the read stays optional for the row the handler is in, and the
         // element that shows the field reads it again, required, under a
-        // name of its own, so it alone is left out where the field is.
+        // name of its own, so it alone is left out where the field is. So
+        // it is where the field orders the rows that show it.
         let renamed = BTreeMap::from([(
             variable.clone(),
             Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
         )]);
-        if sends(&value, &variable)
+        if (sends(&value, &variable) || orders(&value, &variable))
             && let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed)
         {
             value = shown;
@@ -593,7 +687,7 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
             operand.terms.insert(label, required);
         }
     }
-    (value, premises)
+    (laid(&value), premises)
 }
 
 /// `term`, a field read optional, read as required: `(:optional …)` taken
@@ -735,6 +829,61 @@ fn mentions(tree: &Syntax, variable: &str) -> bool {
     }
 }
 
+/// Whether the element `tree` shows `variable` in its own layer: a row of
+/// a repeat inside it is the top of a layer of its own, and what that shows
+/// is no part of this. A gathering, `(count ?x)`, is a value the element
+/// shows.
+fn shows(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Tuple(items) => items.iter().any(|item| shows(item, variable)),
+        Syntax::Application(_, operand) if is_lifted(tree) => {
+            operand.items.iter().any(|item| shows(item, variable))
+        }
+        _ if is_repeat(tree) && spread::Gather::of(tree).is_none() => false,
+        _ => mentions(tree, variable),
+    }
+}
+
+/// The operator of an element [`lifted`] repeats, until every variable is
+/// taken: told from a spread the page itself writes, whose row is the top of
+/// a layer of its own. No name an author writes has a space.
+const LIFTED: &str = "lifted element";
+
+/// Whether `tree` is an element [`lifted`] repeated.
+fn is_lifted(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(name) if name == LIFTED))
+}
+
+/// `tree` with each element [`lifted`] repeated as the spread of rows it is
+/// drawn as.
+fn laid(tree: &Syntax) -> Syntax {
+    match tree {
+        Syntax::Application(operator, operand) => Syntax::Application(
+            match is_lifted(tree) {
+                true => Box::new(Syntax::Reference(spread::ROWS.into())),
+                false => operator.clone(),
+            },
+            Parameters {
+                items: operand.items.iter().map(laid).collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(name, term)| (name.clone(), laid(term)))
+                    .collect(),
+            },
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(laid).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| (key.clone(), laid(entry)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// `tree`, the top of a layer where `top`, with the outermost element
 /// in it that mentions `variable` repeated, and whether an element
 /// mentions it: one repeated, or the layer's own element, which then has
@@ -754,9 +903,11 @@ fn lifted(
             // attribute: the layer has no row without it, and nothing in
             // it is repeated.
             let own = items.iter().enumerate().any(|(index, item)| {
-                index > 0 && !matches!(item, Syntax::Tuple(_)) && !is_repeat(item) && {
-                    mentions(item, variable)
-                }
+                index > 0
+                    && !matches!(item, Syntax::Tuple(_))
+                    && !is_lifted(item)
+                    && !is_repeat(item)
+                    && mentions(item, variable)
             });
             if own {
                 return (tree.clone(), Some(Touched::Own));
@@ -766,10 +917,15 @@ fn lifted(
                 .iter()
                 .enumerate()
                 .map(|(index, item)| match item {
-                    Syntax::Tuple(_) if index > 0 && mentions(item, variable) => {
+                    // Repeated already, for another variable it shows.
+                    _ if is_lifted(item) && shows(item, variable) => {
+                        touched = Touched::most(touched, Touched::Repeated);
+                        filled(item, renamed)
+                    }
+                    Syntax::Tuple(_) if index > 0 && shows(item, variable) => {
                         touched = Touched::most(touched, Touched::Repeated);
                         Syntax::Application(
-                            Box::new(Syntax::Reference(spread::ROWS.into())),
+                            Box::new(Syntax::Reference(LIFTED.into())),
                             Parameters {
                                 items: vec![filled(item, renamed)],
                                 terms: Default::default(),
@@ -783,6 +939,22 @@ fn lifted(
                         }
                         lifted
                     }
+                })
+                .collect();
+            (Syntax::Tuple(items), touched)
+        }
+        // An element of its layer that shows nothing of it, but may hold
+        // the rows that do.
+        Syntax::Tuple(items) => {
+            let mut touched = None;
+            let items = items
+                .iter()
+                .map(|item| {
+                    let (lifted, inner) = lifted(item, variable, false, renamed);
+                    if let Some(inner) = inner {
+                        touched = Touched::most(touched, inner);
+                    }
+                    lifted
                 })
                 .collect();
             (Syntax::Tuple(items), touched)
@@ -801,13 +973,16 @@ fn lifted(
                 .collect();
             (Syntax::Map(entries), touched)
         }
-        Syntax::Application(operator, operand) if is_repeat(tree) => {
+        Syntax::Application(operator, operand) if is_repeat(tree) || is_lifted(tree) => {
+            // A row is the top of a layer of its own. An element repeated
+            // for another variable is where it was written, in its layer.
+            let row = is_repeat(tree);
             let mut touched = None;
             let items = operand
                 .items
                 .iter()
                 .map(|item| {
-                    let (lifted, inner) = lifted(item, variable, true, renamed);
+                    let (lifted, inner) = lifted(item, variable, row, renamed);
                     if let Some(inner) = inner {
                         touched = Touched::most(touched, inner);
                     }
@@ -844,6 +1019,22 @@ impl Touched {
     fn most(so_far: Option<Touched>, now: Touched) -> Option<Touched> {
         Some(so_far.map_or(now, |so_far| so_far.max(now)))
     }
+}
+
+/// Whether a keyed spread in `tree` stands in the order of `variable`.
+fn orders(tree: &Syntax, variable: &str) -> bool {
+    let key = spread::parts(tree).and_then(|(_, key)| key);
+    key == Some(variable)
+        || match tree {
+            Syntax::Tuple(items) => items.iter().any(|item| orders(item, variable)),
+            Syntax::Map(entries) => entries.iter().any(|(_, entry)| orders(entry, variable)),
+            Syntax::Application(_, operand) => operand
+                .items
+                .iter()
+                .chain(operand.terms.values())
+                .any(|item| orders(item, variable)),
+            _ => false,
+        }
 }
 
 /// Whether a handler in `tree`, an `on/<kind>` event, sends `variable`.
@@ -977,6 +1168,7 @@ impl Reading {
                     parent: Some(at),
                     children: Vec::new(),
                     order: Vec::new(),
+                    least: Vec::new(),
                     identity: Vec::new(),
                     holes: Vec::new(),
                     premises: Vec::new(),
@@ -1088,6 +1280,7 @@ impl Shaped {
                 parent: None,
                 children: Vec::new(),
                 order: Vec::new(),
+                least: Vec::new(),
                 identity: Vec::new(),
                 holes: Vec::new(),
                 premises: Vec::new(),
@@ -1116,9 +1309,20 @@ impl Shaped {
                     true => Why::Required,
                     false => Why::Joined,
                 };
-                conditions.extend(parts[*at].premises.iter().map(|premise| Condition {
-                    premise: premise.clone(),
-                    why: why.clone(),
+                // What a part further in reads again is read there: its own
+                // read holds what the row's asks, and an entry read by its
+                // key and by what it holds would join the collection to
+                // itself.
+                let again = |premise: &&Syntax| {
+                    let mut further = line[depth + 1..].iter();
+                    further.any(|part| parts[*part].premises.contains(premise))
+                };
+                let premises = parts[*at].premises.iter();
+                conditions.extend(premises.filter(|premise| !again(premise)).map(|premise| {
+                    Condition {
+                        premise: premise.clone(),
+                        why: why.clone(),
+                    }
                 }));
                 for name in &parts[*at].identity {
                     if !row.contains(name) {
@@ -1212,6 +1416,7 @@ impl Shaped {
                         place: *at,
                         layer: *at,
                         key: self.parts[*at].identity.clone(),
+                        least: self.parts[*at].least.clone(),
                         holes: self.parts[*at]
                             .holes
                             .iter()
@@ -1479,6 +1684,45 @@ fn everywhere(layer: &Syntax) -> bool {
     *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
+/// `premise` as an author writes it, `(?t :todo/card ?card)`, and not as
+/// the engine reads it: its relation by its attribute, `:app.todo/card`,
+/// which the checker says by the name the document calls it. One that
+/// reads no relation is said as it is, and one under `unless` by the read
+/// it negates.
+fn spoken(premise: &Syntax) -> String {
+    if let (Some("unless"), Some(negated)) = (premise.applies(), premise.operand()) {
+        let negated: Vec<String> = negated.items.iter().map(spoken).collect();
+        return format!("(unless {})", negated.join(" "));
+    }
+    let Some((relation, subject, term, layer)) = read_of(premise) else {
+        return premise.to_string();
+    };
+    let whole = premise
+        .operand()
+        .and_then(|read| read.terms.values().next());
+    let term = match whole.is_some_and(|whole| within(whole, term, crate::primitive::OPTIONAL)) {
+        true => format!("(option {})", closed(term)),
+        false => closed(term).to_string(),
+    };
+    match layer.filter(|layer| layer.as_label() != Some(crate::primitive::MEMORY)) {
+        Some(layer) => format!("({subject} :{relation} {term} :in {layer})"),
+        None => format!("({subject} :{relation} {term})"),
+    }
+}
+
+/// Whether `term` stands in `tree` under the wrapper `word`, `(optional:
+/// …)`, one in the other.
+fn within(tree: &Syntax, term: &Syntax, word: &str) -> bool {
+    match tree {
+        Syntax::Application(wrapper, inner) if tree != term => {
+            matches!(&**wrapper, Syntax::Constant(Value::Entity(label))
+                if label.as_str().strip_suffix(':') == Some(word))
+                || inner.items.iter().any(|item| within(item, term, word))
+        }
+        _ => false,
+    }
+}
+
 impl Shaped {
     /// What to write to join on what this value gathers, `(count ?x)`: a
     /// concept of the values, gathered where a premise reads it. The premise
@@ -1562,7 +1806,7 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
         .find(|premise| relation_in(premise, &own).is_some())
     {
         Some(premise) => Err(ShapeError::Recursive {
-            premise: premise.to_string(),
+            premise: spoken(premise),
             relation: relation.to_string(),
         }),
         None => Ok(()),
@@ -1948,7 +2192,7 @@ pub(crate) fn called(
         }
         calls += 1;
         let refused = || ShapeError::Called {
-            premise: premise.to_string(),
+            premise: spoken(premise),
         };
         // The callee's variables renamed apart, each tagged with the call,
         // `?title[call1]`, which no author can write, its subject the
@@ -1986,6 +2230,37 @@ pub(crate) fn called(
         let mut bound = BTreeMap::new();
         if !bind(term, &given, &mut bound) {
             return Err(refused());
+        }
+        for (name, held) in &bound {
+            if let Syntax::Map(members) = held
+                && !crate::select::is_set(held)
+                && marks(&value, name)
+            {
+                let first = || {
+                    members
+                        .first()
+                        .and_then(|(key, _)| crate::phase::member(key))
+                };
+                let member = match is_view(held) {
+                    true => "html",
+                    false => first().unwrap_or("member"),
+                };
+                return Err(ShapeError::WholeInMarkup {
+                    premise: spoken(premise),
+                    variable: name.clone(),
+                    member: format!("{{:{member} ?{name}}}"),
+                });
+            }
+            if matches!(held, Syntax::Map(_) | Syntax::Tuple(_))
+                && !crate::select::is_set(held)
+                && sends(&value, name)
+            {
+                return Err(ShapeError::WholeSent {
+                    premise: spoken(premise),
+                    variable: name.clone(),
+                    member: sendable(held).map(|member| format!("{{:{member} ?{name}}}")),
+                });
+            }
         }
         // A variable another premise reads stands there for what the
         // callee binds it to, which must be one value of its row: a
@@ -2036,12 +2311,34 @@ pub(crate) fn called(
     for premise in &kept {
         if let Some(relation) = reads(premise, shapes) {
             return Err(ShapeError::Filtered {
-                premise: premise.to_string(),
+                premise: spoken(premise),
                 relation: relation.to_string(),
             });
         }
     }
     Ok(Some((value, kept)))
+}
+
+/// The first member of `held`, a record, that is one value, which a
+/// handler can send.
+fn sendable(held: &Syntax) -> Option<&str> {
+    let Syntax::Map(members) = held else {
+        return None;
+    };
+    members.iter().find_map(|(key, held)| {
+        let held = crate::phase::typed(held).map_or(held, |(_, term)| term);
+        matches!(held, Syntax::Variable(_) | Syntax::Constant(_))
+            .then(|| crate::phase::member(key))
+            .flatten()
+    })
+}
+
+/// Whether the markup of `value`, a view's record `{:html [:p ?title]}`,
+/// shows `variable`. What a handler sends is not shown.
+fn marks(value: &Syntax, variable: &str) -> bool {
+    matches!(value, Syntax::Map(entries) if entries.iter().any(|(key, markup)| {
+        crate::phase::member(key) == Some("html") && mentions(markup, variable)
+    }))
 }
 
 /// Whether part `ancestor` stands above part `part`, or is it.
@@ -2057,20 +2354,6 @@ fn above(parts: &[Part], ancestor: usize, mut part: usize) -> bool {
     }
 }
 
-/// `among` with every part that stands above another of them left out:
-/// the innermost on each line.
-fn innermost(parts: &[Part], among: &BTreeSet<usize>) -> BTreeSet<usize> {
-    among
-        .iter()
-        .copied()
-        .filter(|part| {
-            !among
-                .iter()
-                .any(|other| other != part && above(parts, *part, *other))
-        })
-        .collect()
-}
-
 /// How far each variable is from `from`, in premises: a variable of
 /// `from` is 0, one a premise names beside it 1, and so on, never going
 /// on from a variable `fixed` gives another part than `at`: that part's,
@@ -2081,8 +2364,23 @@ fn reach(
     read: &[Vec<String>],
     fixed: &BTreeMap<String, BTreeSet<usize>>,
 ) -> BTreeMap<String, usize> {
+    let closed = |name: &str| {
+        fixed
+            .get(name)
+            .is_some_and(|parts| !parts.contains(&at) && !from.contains(name))
+    };
+    spread_from(from, read, &closed)
+}
+
+/// How far each variable is from `from`, in premises, never going on from
+/// one that is `closed`.
+fn spread_from(
+    from: &BTreeSet<String>,
+    read: &[Vec<String>],
+    closed: &dyn Fn(&str) -> bool,
+) -> BTreeMap<String, usize> {
     let mut far: BTreeMap<String, usize> = from.iter().map(|name| (name.clone(), 0)).collect();
-    let mut edge: Vec<String> = from.iter().cloned().collect();
+    let mut edge: Vec<String> = from.iter().filter(|name| !closed(name)).cloned().collect();
     let mut step = 0;
     while !edge.is_empty() {
         step += 1;
@@ -2094,7 +2392,7 @@ fn reach(
             for name in names {
                 if !far.contains_key(name) {
                     far.insert(name.clone(), step);
-                    if fixed.get(name).is_none_or(|parts| parts.contains(&at)) {
+                    if !closed(name) {
                         next.push(name.clone());
                     }
                 }
@@ -2103,20 +2401,6 @@ fn reach(
         edge = next;
     }
     far
-}
-
-/// `among` with every part that stands below another of them left out:
-/// the outermost on each line.
-fn outermost(parts: &[Part], among: &BTreeSet<usize>) -> BTreeSet<usize> {
-    among
-        .iter()
-        .copied()
-        .filter(|part| {
-            !among
-                .iter()
-                .any(|other| other != part && above(parts, *other, *part))
-        })
-        .collect()
 }
 
 /// A read as the analyzer writes one, `(domain {:of subject :name term})`:
@@ -2129,6 +2413,10 @@ fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
     let Syntax::Reference(domain) = &**operator else {
         return None;
     };
+    // `(?n = ?t)` and the comparisons are written alike and read nothing.
+    if matches!(domain.as_str(), "==" | "<" | "<=" | ">" | ">=") {
+        return None;
+    }
     let [subject] = operand.items.as_slice() else {
         return None;
     };
@@ -2161,7 +2449,8 @@ fn wrapper(term: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
 /// whatever is claimed of the relation, since one relation may be claimed
 /// with a star and without. A read `:in` a layer a variable names holds one value a layer, so one of its
 /// subject only once that layer is `fixed`. An entry of a keyed
-/// collection or positional relation holds many.
+/// collection or positional relation holds many, and one at each key where
+/// its read says so.
 fn one(term: &Syntax, fixed: &BTreeSet<String>) -> bool {
     let mut term = term;
     while let Some((label, held, inner)) = wrapper(term) {
@@ -2175,6 +2464,15 @@ fn one(term: &Syntax, fixed: &BTreeSet<String>) -> bool {
                         .terms
                         .get("key")
                         .is_some_and(|key| matches!(key, Syntax::Constant(_))) =>
+            {
+                term = held;
+            }
+            // The entry at a key that is fixed is as many as its read says.
+            "entry"
+                if inner.terms.get("key").is_some_and(|key| {
+                    let key = names(key);
+                    !key.is_empty() && key.iter().all(|name| fixed.contains(name))
+                }) =>
             {
                 term = held;
             }
@@ -2340,22 +2638,22 @@ fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String>
 }
 
 /// The first variable of `value`, the head value of a rule of a relation
-/// holding one value a subject `subject` in each layer, that `premises` do
-/// not determine from the subject and the `layer` the head concludes in: one
-/// definition would give one subject several candidates for it there. A head that elects, `(max ?rank)` or
-/// `(min ?rank)`, picks one whole candidate itself, and has none; an
-/// aggregate gathers what it holds into one value.
+/// holding one value a subject in each layer, that `premises` do not
+/// determine from what is `given` of a fact the head concludes: its subject,
+/// its layer and, of an entry of a keyed collection, its key. One definition
+/// would give one subject, or one entry of it, several candidates there. A
+/// head that elects, `(max ?rank)` or `(min ?rank)`, picks one whole
+/// candidate itself, and has none; an aggregate gathers what it holds into
+/// one value.
 pub(crate) fn undetermined(
-    subject: &Syntax,
-    layer: &Syntax,
+    given: &[&Syntax],
     value: &Syntax,
     premises: &[Syntax],
 ) -> Option<String> {
     if elects(value) {
         return None;
     }
-    let given = [subject, layer];
-    let fixed: BTreeSet<String> = given.into_iter().flat_map(names).collect();
+    let fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).collect();
     let fixed = determined(&fixed, premises);
     let mut shown = Vec::new();
     bare(value, &mut shown);
@@ -2419,30 +2717,6 @@ fn free_layers(premises: &[Syntax], known: &BTreeSet<String>) -> BTreeSet<String
     layers
 }
 
-/// Whether `key` is the one value a read among `premises` gives of a
-/// subject that is a row's own and nothing above it fixes, the row's
-/// entity: `(?t :todo/position ?at)`, where `?t` tells the rows apart.
-/// Such a key orders the rows and tells none apart, since the row
-/// determines it.
-fn attributed(
-    key: &str,
-    premises: &[Syntax],
-    fixed: &BTreeSet<String>,
-    own: &dyn Fn(&String) -> bool,
-) -> bool {
-    premises.iter().any(|premise| {
-        let Some((_, Syntax::Variable(subject), term)) = read_parts(premise) else {
-            return false;
-        };
-        if !own(subject) || fixed.contains(subject) || names(term) != [key.to_string()] {
-            return false;
-        }
-        let mut known = fixed.clone();
-        known.insert(subject.clone());
-        fixes(premise, &known).iter().any(|name| name == key)
-    })
-}
-
 /// The entry of a keyed collection or positional relation `premise`
 /// reads, `(?l :list/item {?k ?t})`: the variables of what it holds, `?t`,
 /// and of its key, `?k`.
@@ -2458,37 +2732,67 @@ fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
     None
 }
 
+/// The variables that each keyed spread, `... {?k ROW}`, introduces with
+/// the entry whose key it names: `?k` and `?t` of `(?l :list/item {?k
+/// ?t})`. Each of its rows is one entry, whatever else shows about them.
+///
+/// Where a spread inside it names a key of the same entry, a collection
+/// keyed twice, what the entry holds is that spread's, and only the key is
+/// this one's. A key of no entry, a value the rows stand in the order of,
+/// is shown by the row too.
+fn introduced(parts: &[Part], written: &[Syntax], premises: &[Syntax]) -> Vec<Vec<String>> {
+    let keys: Vec<Option<String>> = (0..parts.len())
+        .map(|at| {
+            let (_, key) = spread::parts(&written[at]).filter(|_| at > 0)?;
+            key.map(ToString::to_string)
+        })
+        .collect();
+    let entries: Vec<(Vec<String>, Vec<String>)> = premises.iter().filter_map(entry).collect();
+    (0..parts.len())
+        .map(|at| {
+            let Some(key) = &keys[at] else {
+                return Vec::new();
+            };
+            let mut found = Vec::new();
+            for (held, named) in &entries {
+                if named != std::slice::from_ref(key) {
+                    continue;
+                }
+                found.push(key.clone());
+                let inside = (0..parts.len()).any(|other| {
+                    above(parts, at, other)
+                        && keys[other].as_ref().is_some_and(|key| held.contains(key))
+                });
+                if !inside {
+                    found.extend(held.iter().cloned());
+                }
+            }
+            // No entry has the key: a value the rows stand in the order of.
+            if found.is_empty() {
+                found.push(key.clone());
+            }
+            found
+        })
+        .collect()
+}
+
 /// Give out `premises` among `parts`, and tell each part's rows apart and
-/// order them (`design/views/differential-subscriptions.md`, §3.1).
+/// order them (`design/views/differential-subscriptions.md`, §2 and §3.1).
 ///
-/// Each variable is of one part, or of several beside each other:
+/// The subject is the root's, and what a part's row shows is that part's,
+/// the outermost where a row shows what a row above it shows. What a keyed
+/// spread's entry introduces counts as shown by its row ([`introduced`]).
+/// A part reads the premises on the ways to what is its own, and the
+/// conditions that hang on them ([`ways`]). A premise no part reads is
+/// refused as [`ShapeError::Crossed`].
 ///
-/// - the subject's are the root's, and what a part's row shows is that
-///   part's, the outermost where a row shows what a row above it shows;
-/// - any other is of the part whose shown variables it is fewest premises
-///   from, the outermost on a line where two are as near: an outer row
-///   joins its inner rows on it, so the outer reads it once and the inner
-///   rows take it fixed. It is of each of several beside each other as
-///   near; one nothing reaches is the root's.
-///
-/// So `(?l :list/board ?b) (?l :list/name ?ln)` puts `?l` with the lists
-/// that show `?ln`, and `(?b :board/owner ?o) (?o :user/name ?n)` puts
-/// `?o` with the root that shows `?n`, though a repeat reads it too.
-///
-/// A premise is read by the innermost part of its variables, so at the
-/// outermost level where all of them are there. Where those are several
-/// beside each other, it is read by each, a premise of the same rows
-/// shown twice, unless two of its variables are each of one of them
-/// alone: that premise would join two repeats' rows, and is refused as
-/// [`ShapeError::Crossed`].
-///
-/// A part's identity is its own variables that nothing above it and no
-/// read of one value determines ([`determined`]), never a repeat's
-/// inside it; the root's is its subject, and a value it shows that the
-/// subject does not determine is refused ([`ShapeError::Undetermined`]).
-/// Its order is the key of the entry that introduces its rows, left out
-/// of its identity but where the part gathers that key; two such entries
-/// are refused ([`ShapeError::Ordered`]).
+/// A part's identity is what tells its rows apart that nothing above it and
+/// no read of one value determines ([`determined`]); the root's is its
+/// subject, and a value it shows that the subject does not determine is
+/// refused ([`ShapeError::Undetermined`]). A keyed spread's order is the key
+/// of the entry that introduces its rows, left out of its identity but
+/// where the part gathers that key; two such entries are refused
+/// ([`ShapeError::Ordered`]).
 fn assign(
     parts: &mut [Part],
     written: &[Syntax],
@@ -2496,98 +2800,58 @@ fn assign(
     premises: &[Syntax],
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
+    let subject_names = names(subject);
     // The variables each part shows, outermost first.
-    let mut of: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for name in names(subject) {
-        of.insert(name, BTreeSet::from([0]));
-    }
     let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
-    for (at, part) in parts.iter().enumerate() {
-        for name in &part.holes {
-            // A variable a row above shows is that row's; one a row
-            // beside shows is of both.
-            let beside = match of.get(name) {
-                None => true,
-                Some(owners) => owners
-                    .iter()
-                    .all(|owner| !above(parts, *owner, at) && !above(parts, at, *owner)),
-            };
-            if beside {
-                of.entry(name.clone()).or_default().insert(at);
+    let introduced = introduced(parts, written, premises);
+    let mut by_depth: Vec<usize> = (0..parts.len()).collect();
+    by_depth.sort_by_key(|at| {
+        (0..parts.len())
+            .filter(|part| above(parts, *part, *at))
+            .count()
+    });
+    for at in by_depth {
+        for name in parts[at].holes.iter().chain(&introduced[at]) {
+            let above_it = (0..parts.len())
+                .any(|part| part != at && above(parts, part, at) && shown[part].contains(name));
+            if !above_it && !subject_names.contains(name) {
                 shown[at].insert(name.clone());
             }
         }
     }
-    let fixed = of.clone();
-    let near: Vec<BTreeMap<String, usize>> = shown
-        .iter()
-        .enumerate()
-        .map(|(at, from)| reach(at, from, &read, &fixed))
+    // What each part writes or introduces, also where a row above it writes
+    // that too. What a row above introduces is that row's entry, which the
+    // row is.
+    let writes: Vec<BTreeSet<String>> = (0..parts.len())
+        .map(|at| {
+            let mut writes: BTreeSet<String> = parts[at].holes.iter().cloned().collect();
+            writes.extend(introduced[at].iter().cloned());
+            for part in (0..at).filter(|part| above(parts, *part, at)) {
+                writes.retain(|name| !introduced[part].contains(name));
+            }
+            writes.retain(|name| !subject_names.contains(name));
+            writes
+        })
         .collect();
-    let mut every: Vec<String> = Vec::new();
-    for names in &read {
-        for name in names {
-            if !every.contains(name) {
-                every.push(name.clone());
-            }
-        }
+    let given = Ways::new(premises, &read).give(parts, &shown, &writes, &subject_names);
+    if let Some(crossed) = (0..premises.len())
+        .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
+    {
+        return Err(ShapeError::Crossed {
+            premise: spoken(&premises[crossed]),
+        });
     }
-    for name in &every {
-        if of.contains_key(name) {
-            continue;
-        }
-        let Some(least) = near.iter().filter_map(|far| far.get(name)).min() else {
-            of.insert(name.clone(), BTreeSet::from([0]));
-            continue;
-        };
-        let parts_of: BTreeSet<usize> = near
-            .iter()
-            .enumerate()
-            .filter(|(_, far)| far.get(name) == Some(least))
-            .map(|(at, _)| at)
-            .collect();
-        of.insert(name.clone(), outermost(parts, &parts_of));
-    }
-    let mut given: Vec<Vec<Syntax>> = vec![Vec::new(); parts.len()];
-    for (premise, names) in premises.iter().zip(&read) {
-        let mut readers = BTreeSet::new();
-        for name in names {
-            readers.extend(of[name].iter().copied());
-        }
-        if readers.is_empty() {
-            readers.insert(0);
-        }
-        let readers = innermost(parts, &readers);
-        if readers.len() > 1 {
-            // Two of its variables each of one repeat alone, beside the
-            // other: the premise joins their rows.
-            let alone: Vec<usize> = names
+    let given_premises: Vec<Vec<Syntax>> = given
+        .iter()
+        .map(|reads| {
+            reads
+                .premises
                 .iter()
-                .filter_map(|name| {
-                    let parts_of = innermost(parts, &of[name]);
-                    match parts_of.len() {
-                        1 => parts_of.into_iter().next(),
-                        _ => None,
-                    }
-                })
-                .filter(|part| readers.iter().any(|reader| above(parts, *part, *reader)))
-                .collect();
-            let crossed = alone.iter().any(|one| {
-                alone
-                    .iter()
-                    .any(|other| !above(parts, *one, *other) && !above(parts, *other, *one))
-            });
-            if crossed {
-                return Err(ShapeError::Crossed {
-                    premise: premise.to_string(),
-                });
-            }
-        }
-        for reader in readers {
-            given[reader].push(premise.clone());
-        }
-    }
-    for (at, premises) in given.into_iter().enumerate() {
+                .map(|premise| premises[*premise].clone())
+                .collect()
+        })
+        .collect();
+    for (at, premises) in given_premises.into_iter().enumerate() {
         parts[at].premises = premises;
     }
     // Each repeat is read, and what each part shows is bound on its line.
@@ -2596,7 +2860,6 @@ fn assign(
             return Err(ShapeError::Unread(spread::said(&written[at])));
         }
     }
-    let subject_names = names(subject);
     for at in 0..parts.len() {
         let mut bound: BTreeSet<String> = subject_names.iter().cloned().collect();
         let mut line = Some(at);
@@ -2611,30 +2874,16 @@ fn assign(
     // What tells each part's rows apart, and what orders them.
     for at in 0..parts.len() {
         let mut fixed: BTreeSet<String> = subject_names.iter().cloned().collect();
+        let mut line_reads: Vec<Syntax> = parts[at].premises.clone();
         let mut line = parts[at].parent;
         while let Some(part) = line {
-            fixed.extend(
-                of.iter()
-                    .filter(|(_, owners)| owners.contains(&part))
-                    .map(|(name, _)| name.clone()),
-            );
+            fixed.extend(given[part].tells.iter().cloned());
+            line_reads.extend(parts[part].premises.iter().cloned());
             line = parts[part].parent;
         }
-        let fixed = determined(&fixed, &parts[at].premises);
-        let own = |name: &String| of.get(name).is_some_and(|owners| owners.contains(&at));
-        let mut ranged: Vec<String> = Vec::new();
-        for premise in &parts[at].premises {
-            for name in names(premise) {
-                if own(&name) && !ranged.contains(&name) {
-                    ranged.push(name);
-                }
-            }
-        }
-        for name in &parts[at].holes {
-            if own(name) && !ranged.contains(name) {
-                ranged.push(name.clone());
-            }
-        }
+        fixed.retain(|name| !shown[at].contains(name));
+        let fixed = determined(&fixed, &line_reads);
+        let own = |name: &String| given[at].tells.contains(name);
         if at == 0 {
             if let Some(hole) = parts[0].holes.iter().find(|hole| !fixed.contains(*hole)) {
                 return Err(ShapeError::Undetermined(hole.clone()));
@@ -2642,29 +2891,88 @@ fn assign(
             parts[0].identity = subject_names.clone();
             continue;
         }
-        let mut entries = parts[at]
-            .premises
+        let key = spread::parts(&written[at])
+            .and_then(|(_, key)| key)
+            .map(ToString::to_string);
+        let introduces = line_reads
             .iter()
             .filter_map(entry)
-            .filter(|(held, _)| held.iter().any(|name| own(name) && !fixed.contains(name)));
-        let keyed = match (entries.next(), entries.next()) {
-            (Some(_), Some(_)) => return Err(ShapeError::Ordered(spread::said(&written[at]))),
-            (Some((_, key)), None) => key,
-            (None, _) => Vec::new(),
+            .any(|(_, named)| key.is_some() && named.iter().eq(key.iter()));
+        // What the entry whose key the spread names holds. An entry of that,
+        // `(?r :r/log {?j ?m})` under `(?p :p/log {?k ?r})`, has its rows in
+        // the order of the first.
+        let holds: BTreeSet<String> = line_reads
+            .iter()
+            .filter_map(entry)
+            .filter(|(_, named)| key.is_some() && named.iter().eq(key.iter()))
+            .flat_map(|(held, _)| held)
+            .collect();
+        let nested = |premise: &&Syntax| {
+            read_parts(premise).is_some_and(
+                |(_, subject, _)| matches!(subject, Syntax::Variable(of) if holds.contains(of)),
+            )
         };
+        // The keys of the entries that hold what is the row's.
+        let mut keyed: Vec<Vec<String>> = line_reads
+            .iter()
+            .filter(|premise| !nested(premise))
+            .filter_map(entry)
+            .filter(|(held, _)| {
+                held.iter().any(|name| {
+                    // Beside the entry whose key it names, one that holds
+                    // what the row does not show orders no row.
+                    let shows = !introduces || shown[at].contains(name);
+                    own(name) && !fixed.contains(name) && shows
+                })
+            })
+            .map(|(_, key)| key)
+            // A key that a row above has orders nothing within it.
+            .filter(|key| key.is_empty() || !key.iter().all(|name| fixed.contains(name)))
+            .collect();
+        // An entry that holds what a repeat inside shows, and none of this
+        // row's: the row is one of the key, which tells it apart.
+        let bare = keyed.is_empty()
+            && parts[at]
+                .premises
+                .iter()
+                .filter_map(entry)
+                .any(|(_, named)| named.iter().eq(key.iter()));
+        keyed.sort();
+        keyed.dedup();
+        // Entries of several collections under one key stand in one order. A
+        // set promises none, so it may be led to by any number of keys.
+        if introduces && keyed.len() > 1 {
+            return Err(ShapeError::Ordered(spread::said(&written[at])));
+        }
+        let keyed: Vec<String> = keyed.into_iter().flatten().collect();
         // A keyed spread, `... {?at ROW}`, stands in the order of the key
         // of the entry that introduces its rows, and names that key; a
-        // set, `... #{ROW}`, in the order of its rows' identity. Either
+        // set, `... (distinct ROW)`, in the order of its rows' identity. Either
         // way the entry's key is no part of a row's identity: a member
-        // under two keys is one row. Where no entry introduces the rows,
-        // a keyed spread may stand in the order of a value the row reads
-        // of its own entity, one a subject, `(?t :todo/position ?at)`: a
-        // member of a reorderable set at the position it holds, which a
-        // write of that value alone moves.
-        let order = match spread::parts(&written[at]).and_then(|(_, key)| key) {
+        // under two keys is one row. A key of no entry is a value the row
+        // reads. One that the row determines, `(?t :todo/position ?at)`,
+        // orders it alone: a write of that value moves the row. One it
+        // does not, `(?t :t/tag* ?at)`, tells rows apart too, so the row
+        // stands once for each.
+        // A name that nothing gives a value, one misspelled, orders nothing.
+        let reads = |key: &str| {
+            let binds = |premise: &&Syntax| {
+                !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">="))
+            };
+            let mut binding = parts[at].premises.iter().filter(binds);
+            binding.any(|premise| names(premise).iter().any(|name| name == key))
+        };
+        let order = match key.as_deref() {
             None => Vec::new(),
-            Some(key) if keyed.as_slice() == [key.to_string()] => keyed.clone(),
-            Some(key) if keyed.is_empty() && attributed(key, &parts[at].premises, &fixed, &own) => {
+            Some(key) if matches!(keyed.as_slice(), [only] if only == key) => keyed.clone(),
+            Some(key) if bare => vec![key.to_string()],
+            Some(key)
+                if !introduces
+                    && reads(key)
+                    && own(&key.to_string())
+                    && !fixed.contains(key)
+                    && !is_entity(&line_reads, key) =>
+            {
                 vec![key.to_string()]
             }
             Some(key) => {
@@ -2674,23 +2982,37 @@ fn assign(
                 ));
             }
         };
-        // Each variable in the order the premises name it that what is
-        // told apart so far does not determine tells rows apart too; the
-        // layer of a read `:in ?layer` of a subject told apart comes
-        // first, since with it the read holds one value and determines it
-        // (one row a layer, its value set in place). A key that is itself
-        // what is gathered, `(distinct ?k)`, tells its rows apart: a member
-        // under two keys has both.
+        // Each of its variables that what is told apart so far does not
+        // determine; the layer of a read `:in ?layer` of a subject told
+        // apart comes first, since with it the read holds one value and
+        // determines it (one row a layer, its value set in place), then
+        // what the row shows, in the order it is written, then what holds
+        // that. An entity goes before a value it may hold.
+        let entity = |name: &String| is_entity(&line_reads, name);
+        let mut pending: Vec<String> = Vec::new();
+        let hidden = given[at]
+            .tells
+            .iter()
+            .filter(|name| !shown[at].contains(*name));
+        for entities in [true, false] {
+            let order = parts[at].holes.iter().chain(&introduced[at]);
+            for name in order.chain(hidden.clone()) {
+                if own(name) && entity(name) == entities && !pending.contains(name) {
+                    pending.push(name.clone());
+                }
+            }
+        }
+        // A key that is itself what is gathered, `(distinct ?k)`, tells its
+        // rows apart: a member under two keys has both.
         let gathers = |name: &String| {
             parts[at].gather.is_some() && matches!(&parts[at].row, Shape::Hole(of) if of == name)
         };
         let mut identity: Vec<String> = Vec::new();
-        let mut known = fixed;
-        let mut pending = ranged;
+        let mut known = fixed.clone();
         loop {
             pending
                 .retain(|name| !known.contains(name) && (!keyed.contains(name) || gathers(name)));
-            let layers = free_layers(&parts[at].premises, &known);
+            let layers = free_layers(&line_reads, &known);
             let next = pending
                 .iter()
                 .find(|name| layers.contains(*name))
@@ -2700,13 +3022,58 @@ fn assign(
                 break;
             };
             known.insert(name.clone());
-            known = determined(&known, &parts[at].premises);
+            known = determined(&known, &line_reads);
             identity.push(name);
         }
+        // One that came first may be determined by one that came after.
+        for name in identity.clone() {
+            let others: BTreeSet<String> = identity
+                .iter()
+                .filter(|other| **other != name)
+                .chain(&fixed)
+                .cloned()
+                .collect();
+            if determined(&others, &line_reads).contains(&name) {
+                identity.retain(|other| *other != name);
+            }
+        }
+        let shown = parts[at].holes.iter().filter(|name| !order.contains(name));
+        parts[at].least = order
+            .iter()
+            .chain(shown.filter(|name| own(name) && !known.contains(*name)))
+            .cloned()
+            .collect();
         parts[at].identity = identity;
         parts[at].order = order;
     }
     Ok(())
+}
+
+/// Whether some read among `premises` types `name` as an entity or is of
+/// it.
+fn is_entity(premises: &[Syntax], name: &str) -> bool {
+    premises.iter().any(|premise| {
+        read_parts(premise).is_some_and(|(_, subject, term)| {
+            matches!(subject, Syntax::Variable(subject) if subject == name)
+                || typed_entity(term, name)
+        })
+    })
+}
+
+/// Whether the read's term `term` types the variable `name` as an entity,
+/// `(:entity ?name)`.
+fn typed_entity(term: &Syntax, name: &str) -> bool {
+    let Syntax::Application(operator, inner) = term else {
+        return false;
+    };
+    let typed = operator.as_label().or_else(|| match &**operator {
+        Syntax::Constant(Value::Entity(label)) => label.as_str().strip_suffix(':'),
+        _ => None,
+    });
+    inner.items.iter().any(|held| match held {
+        Syntax::Variable(held) => typed == Some("entity") && held == name,
+        held => typed_entity(held, name),
+    })
 }
 
 /// Lay the chains from `line`, a chain hanging from `parent` where it
@@ -3129,7 +3496,7 @@ mod tests {
     #[test]
     fn it_gives_each_repeat_the_premises_only_its_row_names() {
         let laid = shaped(
-            "{:name ?bn :lists [... #{{:name ?ln :cards [... #{{:title ?ct}}]}}]}",
+            "{:name ?bn :lists [... (distinct {:name ?ln :cards [... (distinct {:title ?ct})]})]}",
             &[
                 "(board {:of ?b :name (:one ?bn)})",
                 "(list {:of ?l :board (:one ?b)})",
@@ -3156,7 +3523,7 @@ mod tests {
     #[test]
     fn it_tells_rows_apart_by_what_their_variables_do_not_determine() {
         let laid = shaped(
-            "{:titles [... #{?title}]}",
+            "{:titles [... (distinct ?title)]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(todo {:of ?t :board (:one ?b)})",
@@ -3166,7 +3533,7 @@ mod tests {
         .unwrap();
         assert_eq!(laid.parts[1].identity, ["t"]);
         let laid = shaped(
-            "{:titles [... #{?title}]}",
+            "{:titles [... (distinct ?title)]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(todo {:of ?t :board (:one ?b)})",
@@ -3181,7 +3548,7 @@ mod tests {
     #[test]
     fn it_takes_a_formula_of_what_is_told_apart_as_determined() {
         let shaped = shaped(
-            "{:todos [... #{{:done ?d :open ?u}}]}",
+            "{:todos [... (distinct {:done ?d :open ?u})]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(todo {:of ?t :board (:one ?b)})",
@@ -3212,18 +3579,19 @@ mod tests {
     }
 
     #[test]
-    fn it_refuses_rows_two_entries_would_order() {
-        let refused = shaped(
-            "{:items [... #{?title}]}",
-            &[
-                "(board {:of ?b :name (:one _)})",
-                "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
-                "(board {:of ?b :pin (:entry {:of (:one (:entity ?t)) :key ?p})})",
-                "(todo {:of ?t :title (:one ?title)})",
-            ],
-        )
-        .unwrap_err();
+    fn it_refuses_a_keyed_spread_two_entries_would_order() {
+        let entries = [
+            "(board {:of ?b :name (:one _)})",
+            "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
+            "(board {:of ?b :pin (:entry {:of (:one (:entity ?t)) :key ?p})})",
+            "(todo {:of ?t :title (:one ?title)})",
+        ];
+        let refused = shaped("{:items [... {?k ?title}]}", &entries).unwrap_err();
         assert!(matches!(refused, ShapeError::Ordered(_)), "{refused}");
+        // A set promises no order: its rows are the entities both hold.
+        let set = shaped("{:items [... (distinct ?title)]}", &entries).unwrap();
+        assert_eq!(set.parts[1].identity, ["t"]);
+        assert!(set.parts[1].order.is_empty());
     }
 
     /// The root is one row, told apart by its subject: what it shows its
@@ -3240,7 +3608,7 @@ mod tests {
     #[test]
     fn it_lays_a_chain_down_each_first_repeat_and_one_for_each_beside_it() {
         let shaped = shaped(
-            "{:cards [... #{{:title ?ct :items [... #{?it}] :tags [... #{?gt}]}}]}",
+            "{:cards [... (distinct {:title ?ct :items [... (distinct ?it)] :tags [... (distinct ?gt)]})]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(card {:of ?c :board (:one ?b)})",
@@ -3267,27 +3635,28 @@ mod tests {
     }
 
     #[test]
-    fn it_refuses_a_premise_that_joins_two_repeats_beside_each_other() {
-        let refused = shaped(
-            "{:items [... #{?it}] :tags [... #{?gt}]}",
-            &[
-                "(board {:of ?b :name (:one _)})",
-                "(item {:of ?i :text (:one ?it)})",
-                "(tag {:of ?g :text (:one ?gt)})",
-                "(item {:of ?i :tag (:one ?g)})",
-            ],
+    fn it_reads_a_premise_between_two_repeats_beside_each_other_in_each() {
+        let premises = [
+            "(board {:of ?b :name (:one _)})",
+            "(item {:of ?i :text (:one ?it)})",
+            "(tag {:of ?g :text (:one ?gt)})",
+            "(item {:of ?i :tag (:one ?g)})",
+        ];
+        let shaped = shaped(
+            "{:items [... (distinct ?it)] :tags [... (distinct ?gt)]}",
+            &premises,
         )
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Crossed { premise } if premise == "(item {:of ?i :tag (:one ?g)})"),
-            "{refused}"
-        );
+        .unwrap();
+        for part in &shaped.parts[1..] {
+            let read: Vec<String> = part.premises.iter().map(ToString::to_string).collect();
+            assert_eq!(read, premises[1..]);
+        }
     }
 
     #[test]
     fn it_gives_each_of_two_repeats_of_the_same_rows_the_premises_of_both() {
         let shaped = shaped(
-            "{:a [... #{?t}] :b [... #{?t}]}",
+            "{:a [... (distinct ?t)] :b [... (distinct ?t)]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(board {:of ?b :item (:many ?x)})",
@@ -3313,7 +3682,7 @@ mod tests {
     #[test]
     fn it_gives_out_example_i() {
         let shaped = shaped(
-            "{:name ?bn :lists [... #{{:name ?ln :cards [... #{{:title ?ct :items [... #{{:text ?it :done ?id}}] :tags [... #{{:tag ?gt}}]}}]}}]}",
+            "{:name ?bn :lists [... (distinct {:name ?ln :cards [... (distinct {:title ?ct :items [... (distinct {:text ?it :done ?id})] :tags [... (distinct {:tag ?gt})]})]})]}",
             &[
                 "(board {:of ?b :name (:one ?bn)})",
                 "(list {:of ?l :board (:one ?b)})",
@@ -3343,7 +3712,7 @@ mod tests {
     #[test]
     fn it_refuses_a_repeat_no_premise_reads() {
         let refused = shaped(
-            "{:items [... #{?it}]}",
+            "{:items [... (distinct ?it)]}",
             &["(board {:of ?b :name (:one _)})"],
         )
         .unwrap_err();
@@ -3356,7 +3725,7 @@ mod tests {
     #[test]
     fn it_joins_a_repeat_on_a_variable_a_row_above_it_reads() {
         let shaped = shaped(
-            "{:name ?n :items [... #{?it}]}",
+            "{:name ?n :items [... (distinct ?it)]}",
             &[
                 "(board {:of ?b :owner (:one ?o)})",
                 "(user {:of ?o :name (:one ?n)})",
@@ -3388,7 +3757,7 @@ mod tests {
     #[test]
     fn it_gives_a_variable_shared_by_the_root_and_a_repeat_to_the_root() {
         let shaped = shaped(
-            "{:owner ?n :items [... #{?x}]}",
+            "{:owner ?n :items [... (distinct ?x)]}",
             &[
                 "(board {:of ?b :owner (:one ?o)})",
                 "(user {:of ?o :name (:one ?n)})",
@@ -3411,7 +3780,7 @@ mod tests {
     #[test]
     fn it_keeps_a_premise_of_a_row_above_with_it() {
         let shaped = shaped(
-            "{:items [... #{?it}]}",
+            "{:items [... (distinct ?it)]}",
             &[
                 "(board {:of ?b :open (:one true)})",
                 "(item {:of ?i :board (:one ?b)})",
@@ -3450,35 +3819,26 @@ mod tests {
         }
     }
 
-    /// A keyed spread names the key of the entry that introduces its rows;
-    /// any other variable is refused, and so is a key where no entry
-    /// introduces them that is no value the row reads of its own entity
-    /// (the row's entity itself here).
+    /// A keyed spread names the key of the entry that introduces its rows or
+    /// a value they read. The row's entity is neither, whatever introduces
+    /// the rows.
     #[test]
-    fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() {
-        let premises = [
-            "(board {:of ?b :name (:one _)})",
+    fn it_refuses_a_keyed_spread_whose_key_is_an_entity() {
+        for item in [
             "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
-            "(todo {:of ?t :title (:one ?title)})",
-        ];
-        let refused = shaped("{:items [... {?title ?title}]}", &premises).unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "title"),
-            "{refused}"
-        );
-        let refused = shaped(
-            "{:items [... {?t ?title}]}",
-            &[
+            "(todo {:of ?t :board (:one ?b)})",
+        ] {
+            let premises = [
                 "(board {:of ?b :name (:one _)})",
-                "(todo {:of ?t :board (:one ?b)})",
+                item,
                 "(todo {:of ?t :title (:one ?title)})",
-            ],
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "t"),
-            "{refused}"
-        );
+            ];
+            let refused = shaped("{:items [... {?t ?title}]}", &premises).unwrap_err();
+            assert!(
+                matches!(&refused, ShapeError::Unkeyed(_, key) if key == "t"),
+                "{item}: {refused}"
+            );
+        }
     }
 
     /// Where no entry introduces the rows, a keyed spread stands in the
@@ -3501,35 +3861,26 @@ mod tests {
         assert_eq!(shaped.parts[1].order, ["p"]);
     }
 
-    /// A value the row's entity holds several of orders no rows: a
-    /// member would stand at each, so the key is refused as no entry's.
-    /// So is one read of an entity the row does not tell apart by.
+    /// A value the row's entity holds several of orders the rows and tells
+    /// them apart, so a member stands at each. One of a row above orders
+    /// nothing.
     #[test]
-    fn it_refuses_a_keyed_spread_by_a_value_its_row_holds_several_of() {
-        let refused = shaped(
-            "{:items [... {?p ?title}]}",
-            &[
-                "(board {:of ?b :name (:one _)})",
-                "(board {:of ?b :todo (:many (:entity ?t))})",
-                "(todo {:of ?t :tag (:many ?p)})",
-                "(todo {:of ?t :title (:one ?title)})",
-            ],
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "p"),
-            "{refused}"
-        );
-        let refused = shaped(
-            "{:items [... {?p ?title}]}",
-            &[
-                "(board {:of ?b :name (:one _)})",
-                "(board {:of ?b :position (:one ?p)})",
-                "(board {:of ?b :todo (:many (:entity ?t))})",
-                "(todo {:of ?t :title (:one ?title)})",
-            ],
-        )
-        .unwrap_err();
+    fn it_orders_rows_by_a_value_their_entity_holds_several_of() {
+        let rows = |by: &str| {
+            shaped(
+                "{:items [... {?p ?title}]}",
+                &[
+                    "(board {:of ?b :name (:one _)})",
+                    "(board {:of ?b :todo (:many (:entity ?t))})",
+                    by,
+                    "(todo {:of ?t :title (:one ?title)})",
+                ],
+            )
+        };
+        let shaped = rows("(todo {:of ?t :tag (:many ?p)})").unwrap();
+        assert_eq!(shaped.parts[1].identity, ["t", "p"]);
+        assert_eq!(shaped.parts[1].order, ["p"]);
+        let refused = rows("(board {:of ?b :position (:one ?p)})").unwrap_err();
         assert!(
             matches!(&refused, ShapeError::Unkeyed(_, key) if key == "p"),
             "{refused}"
@@ -3542,7 +3893,7 @@ mod tests {
     #[test]
     fn it_orders_a_set_by_identity_and_leaves_the_entrys_key_out_of_it() {
         let shaped = shaped(
-            "{:items [... #{?title}]}",
+            "{:items [... (distinct ?title)]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
@@ -3559,7 +3910,7 @@ mod tests {
     #[test]
     fn it_keeps_a_record_rows_fields_in_the_order_written() {
         let shaped = shaped(
-            "{:items [... #{{:text ?it :done ?id}}]}",
+            "{:items [... (distinct {:text ?it :done ?id})]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(item {:of ?i :board (:one ?b)})",
@@ -3581,7 +3932,7 @@ mod tests {
     #[test]
     fn it_refuses_a_root_hole_no_premise_binds() {
         let refused = shaped(
-            "{:name ?n :items [... #{?it}]}",
+            "{:name ?n :items [... (distinct ?it)]}",
             &["(item {:of ?i :text (:one ?it)})"],
         )
         .unwrap_err();
