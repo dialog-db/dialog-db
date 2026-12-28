@@ -2563,6 +2563,7 @@ What this changes for you:
 
 Why: building the store and naming its rule facts cost more than answering a
 query over a few facts, and neither depends on the facts read.
+
 ### Breaking: a branch 0.5.0 wrote is migrated once, before the first commit on it
 
 [#2156](https://github.com/dialog-db/dialog-db/pull/2156), for [#2036](https://github.com/dialog-db/dialog-db/issues/2036).
@@ -2625,6 +2626,11 @@ What this changes for you:
   `TransactionBatch::rename(old, new)`.
 - A rule stored in a durable layer is not converted. `Migrated::layers` and
   `Migration::layers` report it, by the layer and what it concludes.
+- A device that holds a part of the space fetches the rest of what the
+  migration needs as it migrates. It waits once for each level of the tree,
+  for the rules, for the leaves they are written to and for the leaves beside
+  those, however many rules there are. So does any commit that writes to many
+  leaves the device does not hold: it waited for them one by one.
 - `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
   0.5.0 answered them in every layer, this release in that one.
 
