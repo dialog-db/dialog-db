@@ -74,7 +74,7 @@ use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
 
 use crate::Error;
-use crate::syntax::Syntax;
+use crate::syntax::{Syntax, unspelled};
 use crate::written::{Path, Segment};
 
 use super::resolve::{self, Fit};
@@ -698,6 +698,35 @@ pub(crate) fn used_by(claim: &str) -> &'static str {
     }
 }
 
+/// The first of `members`, a record's that a document declares, that is not
+/// spelled as a declared name is.
+pub(super) fn misspelled<'a>(
+    members: impl IntoIterator<Item = &'a String>,
+) -> Option<(&'a String, Error)> {
+    members.into_iter().find_map(|member| {
+        let why = unspelled(member)?;
+        Some((member, Error::Unspelled(format!(":{member}"), why)))
+    })
+}
+
+/// Why a document may not declare the relation `name`: its spelling
+/// ([`unspelled`](crate::syntax::unspelled)), or an attribute's, where it is
+/// written in full, `demo.grocery/to_do`.
+pub(super) fn misnamed(name: &str) -> Option<Error> {
+    let unstarred = name.trim_end_matches('*');
+    if attribute_shape(unstarred) {
+        return None;
+    }
+    let why = unspelled(unstarred)?;
+    let in_full = unstarred
+        .split_once('/')
+        .is_some_and(|(domain, _)| domain.contains('.'));
+    let refused = in_full
+        .then(|| validate_attribute(unstarred).err())
+        .flatten();
+    Some(refused.unwrap_or_else(|| Error::Unspelled(format!(":{name}"), why)))
+}
+
 impl Claim {
     /// Whether `other` is this claim, whatever a read of either binds
     /// ([`read`](Self::read)), which is found from every definition held
@@ -820,23 +849,54 @@ impl Claim {
     /// A relation named in full in its head, `(:demo.grocery/done
     /// boolean)`, is refused: a claim names a short relation, and keeps
     /// its facts under the attribute `:the` says.
+    ///
+    /// The name, and each member's of the record it holds, is spelled as
+    /// every declared name is ([`unspelled`](crate::syntax::unspelled)).
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
+        let (claim, name_at) = Claim::marked(tree)?;
+        if let Some(error) = misnamed(&claim.name) {
+            return Err((name_at, error));
+        }
+        if let Some((member, error)) = claim.misspelled() {
+            let member = tree
+                .locate(&Syntax::Reference(member.clone()))
+                .or_else(|| tree.locate(&super::keyword(member)));
+            return Err((member.unwrap_or_default(), error));
+        }
+        Ok(claim)
+    }
+
+    /// What is wrong with how the claim's name or a member's is spelled.
+    #[cfg(feature = "repository")]
+    pub(crate) fn unspelled(&self) -> Option<Error> {
+        misnamed(&self.name).or_else(|| Some(self.misspelled()?.1))
+    }
+
+    /// The first member of the claim's record that is misspelled.
+    fn misspelled(&self) -> Option<(&String, Error)> {
+        let Type::Record(members) = &self.value else {
+            return None;
+        };
+        misspelled(members.iter().map(|(member, _)| member))
+    }
+
+    /// [`read`](Self::read), whatever the names are spelled as: of a claim an
+    /// expansion marked, `:grocery/item<2>`, or one stored with a rule, which
+    /// another release may have taken. It means what it says all the same.
+    pub(crate) fn marked(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let (claim, name_at) = Claim::declared(tree)?;
-        if let Some((domain, name)) = claim
-            .name
-            .split_once('/')
-            .filter(|_| attribute_shape(&claim.name))
-        {
+        let bare = claim.name.trim_end_matches('*');
+        if let Some((domain, name)) = bare.split_once('/').filter(|_| attribute_shape(bare)) {
             let short = format!("{}/{name}", domain.rsplit('.').next().unwrap_or(domain));
             return Err((
                 name_at,
                 Error::Refused(format!(
-                    "{} names the relation :{} in full: a claim names a short relation, and puts \
-                     the attribute its facts are kept under in `:the`, `(claim {} :the {} :as {})`",
+                    "{} names the relation :{bare} in full: a claim names a short relation, and \
+                     puts the attribute its facts are kept under in `:the`, `(claim {} :the {} \
+                     :as {})`",
                     spelled(&claim.form),
-                    claim.name,
                     super::keyword(&short),
-                    claim.name,
+                    claim.the,
                     claim.value.form()
                 )),
             ));
@@ -844,7 +904,7 @@ impl Claim {
         if let Some(error) = claim.unstarred_many() {
             return Err((name_at, error));
         }
-        Ok(claim)
+        Ok((claim, name_at))
     }
 
     /// Read a `(claim …)`, its relation named short or in full, and the
@@ -1841,14 +1901,13 @@ pub(crate) fn spelled(form: &Syntax) -> Syntax {
 /// How the claim `tree` is written now, where it is written in an older way
 /// that is still read: its name applied to its type, a star on its name, or a
 /// keyword after `:the`. In a template any part may be a variable. `None` for
-/// any other form. A star stays on a name
-/// that is read as a relation's in full without one, `:app.do/part*`.
+/// any other form, and for a claim refused as it names its relation in full,
+/// `:app.do/part*`.
 pub(crate) fn respelled(tree: &Syntax) -> Option<Syntax> {
     let operand = tree.operand().filter(|_| tree.applies() == Some("claim"))?;
     let (name, parts) = operand.items.split_first()?;
     fn bare(name: &Syntax) -> Option<&str> {
-        let bare = name.as_label()?.strip_suffix('*')?;
-        (!attribute_shape(bare)).then_some(bare)
+        name.as_label()?.strip_suffix('*')
     }
     let keyword = |pair: &[Syntax]| {
         pair[0].as_label() == Some("the") && pair.get(1).is_some_and(|the| the.as_label().is_some())
@@ -1862,6 +1921,13 @@ pub(crate) fn respelled(tree: &Syntax) -> Option<Syntax> {
         None => tree.clone(),
     };
     let items = &mut read.operand_mut()?.items;
+    if let Some(Syntax::Application(name, _)) = items.first()
+        && name
+            .as_label()
+            .is_some_and(|name| attribute_shape(name.trim_end_matches('*')))
+    {
+        return None;
+    }
     if let Some(Syntax::Application(name, _)) = items.first_mut()
         && let Some(plain) = bare(name).map(super::keyword)
     {
