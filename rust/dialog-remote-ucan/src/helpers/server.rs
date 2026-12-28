@@ -64,12 +64,15 @@ struct ServerState {
     fault: Fault,
     /// How many times the fault has been played out.
     faulted: std::sync::atomic::AtomicUsize,
+    /// How many requests reached the endpoint, preflights aside, which a
+    /// `GET` of it answers.
+    asked: std::sync::atomic::AtomicUsize,
 }
 
 /// A failure the service plays out, so a test can see what a client does
 /// when its connection fails the ways real ones do. Each fails the socket
-/// but [`Fault::Unanswered`], which fails the endpoint, and the other
-/// answers as always.
+/// but [`Fault::Unanswered`], [`Fault::Slow`] and [`Fault::Broken`], which
+/// fail the endpoint, and the other answers as always.
 #[derive(Debug, Clone, Default)]
 pub enum Fault {
     /// Nothing fails.
@@ -122,6 +125,10 @@ pub enum Fault {
         /// How long each waits for its answer.
         by: std::time::Duration,
     },
+    /// Every body streamed from the endpoint, a blob's, breaks off after
+    /// its first chunk: a service or a network that went away in the
+    /// middle of an answer.
+    Broken,
 }
 
 impl ServerState {
@@ -211,6 +218,7 @@ impl UcanServer {
             max_body_bytes,
             fault,
             faulted: Default::default(),
+            asked: Default::default(),
         });
 
         let socket_state = state.clone();
@@ -602,6 +610,23 @@ fn streamed(source: BlobReader) -> Body {
     StreamBody::new(chunks).boxed_unsync()
 }
 
+/// A source that breaks off after its first chunk ([`Fault::Broken`]).
+struct BrokenSource(Option<BlobReader>);
+
+#[async_trait::async_trait]
+impl BlobSource for BrokenSource {
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, BlobError> {
+        match self.0.take() {
+            Some(mut source) => source.next().await,
+            None => {
+                // Once the head and the first chunk went out.
+                time::sleep(std::time::Duration::from_millis(200)).await;
+                Err(BlobError::Storage("broken off".into()))
+            }
+        }
+    }
+}
+
 /// A request body as the layer reads it: chunk by chunk, as it arrives.
 struct IncomingSource {
     body: Incoming,
@@ -631,6 +656,16 @@ async fn handle(
     if req.method() == Method::OPTIONS {
         return Ok(respond(StatusCode::NO_CONTENT).body(body("")).unwrap());
     }
+    if req.method() == Method::GET {
+        let asked = state.asked.load(std::sync::atomic::Ordering::SeqCst);
+        return Ok(respond(StatusCode::OK)
+            .header("Cache-Control", "no-store")
+            .body(body(asked.to_string()))
+            .unwrap());
+    }
+    state
+        .asked
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     match state.fault {
         Fault::Unanswered { from, times } if state.numbered(from, times) => {
             return std::future::pending().await;
@@ -695,6 +730,9 @@ async fn serve(
     }
     let content = match response.body {
         Content::Bytes(bytes) => body(bytes),
+        Content::Stream(source) if matches!(state.fault, Fault::Broken) => {
+            streamed(Box::new(BrokenSource(Some(source))))
+        }
         Content::Stream(source) => streamed(source),
     };
     Ok(builder.body(content).unwrap())
