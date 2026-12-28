@@ -576,7 +576,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     let mut left: Vec<Diagnostic> = Vec::new();
     // One the branch stores is not written again: a text that is applied at
     // each start says nothing new, and a write would stand after a
-    // retraction this replica has not heard of.
+    // uninstall this replica has not heard of.
     let stored_already = |of: &Entity| standing.definitions.contains_key(of);
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);

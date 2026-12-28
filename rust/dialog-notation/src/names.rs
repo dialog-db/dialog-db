@@ -424,7 +424,7 @@ async fn beside<S: Read<E>, E: Reader>(
         .filter(|rule| *rule != of && !views.contains_key(*rule))
         .collect();
     let retracts: Vec<String> = (others.iter())
-        .map(|rule| format!("`(retract {rule})`"))
+        .map(|rule| format!("`(uninstall {rule})`"))
         .collect();
     (!others.is_empty()).then(|| {
         format!(
@@ -445,10 +445,7 @@ async fn defined<S: Read<E>, E: Reader>(
     store: &S,
     env: &E,
 ) -> BTreeMap<Entity, Option<String>> {
-    // Which effects a revoke takes is known once it is applied.
-    let revokes = (checked.steps().iter()).any(|step| matches!(step, Step::Revoke { .. }));
     let written: BTreeMap<Entity, Vec<(Relation, Value)>> = (checked.steps().iter())
-        .filter(|step| !(revokes && matches!(step, Step::Induce(_))))
         .flat_map(definitions)
         .filter(|(of, _)| !retracted.contains(of))
         .collect();

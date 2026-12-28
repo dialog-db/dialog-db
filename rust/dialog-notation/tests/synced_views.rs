@@ -863,7 +863,7 @@ async fn it_puts_no_older_view_back_when_its_program_starts_again() -> Result<()
 
     // The program of the older view starts again, on either replica.
     let shown = |tag: &str| format!(r#"(l:1 :list/view {{:html [:{tag} "Groceries"]}})"#);
-    let undo = format!("(retract {new})");
+    let undo = format!("(uninstall {new})");
     for (branch, env) in [(&origin.branch, &origin.writer), (&branch, &env)] {
         let head = branch.revision();
         let mut again = Program::open(branch, env).await?;

@@ -2942,11 +2942,11 @@ async fn it_syncs_an_uninstall_and_keeps_what_another_replica_wrote_again() -> R
 }
 
 /// An app applies its file each time it starts. The file says nothing new
-/// where the branch holds what it defines: the head stays, and a retraction
+/// where the branch holds what it defines: the head stays, and an uninstall
 /// that another replica made meanwhile holds on both.
 #[dialog_common::test]
-async fn it_keeps_a_definition_retracted_that_a_replica_applied_again_before_it_knew() -> Result<()>
-{
+async fn it_keeps_a_definition_uninstalled_that_a_replica_applied_again_before_it_knew()
+-> Result<()> {
     const EFFECT: &str = "(claim :x/toggle :the demo.x/toggle :as {:item entity})
 (claim :x/log :the demo.x/log :as text)
 (effect (_ :x/toggle! {:item ?i}) (assert (?i :x/log \"on\")) @name :demo.x/logs)";
@@ -2954,7 +2954,11 @@ async fn it_keeps_a_definition_retracted_that_a_replica_applied_again_before_it_
 (claim :x/b :the demo.x/b :as text)
 (assert (?i :x/b ?v) (?i :x/a ?v))";
     let greet = format!("{GREETING}\n{GREET}");
-    for text in [EFFECT, RULE, greet.as_str()] {
+    for (text, index) in [
+        (EFFECT, "dialog.rule/on"),
+        (RULE, "dialog.rule/derives"),
+        (greet.as_str(), "dialog.rule/operator"),
+    ] {
         let origin = Origin::new().await?;
         let (alice, theirs) = (&origin.writer, &origin.branch);
         let mut author = Analyzer::new()?;
@@ -2979,13 +2983,13 @@ async fn it_keeps_a_definition_retracted_that_a_replica_applied_again_before_it_
         );
         arrive(&his, &"item:9".parse()?, vec![fact], &bob).await?;
 
-        run(&mut author, theirs, &format!("(retract {rule})"), alice).await?;
+        run(&mut author, theirs, &format!("(uninstall {rule})"), alice).await?;
         (theirs.push().perform(alice).await?).context("push")?;
         his.pull(Download::MinimalRanges).perform(&bob).await?;
         (his.push().perform(&bob).await?).context("push")?;
         theirs.pull(Download::MinimalRanges).perform(alice).await?;
         for (branch, env) in [(theirs, alice), (&his, &bob)] {
-            let stored = held(branch, "dialog.rule/source", env).await?;
+            let stored = held(branch, index, env).await?;
             assert!(
                 !stored.iter().any(|fact| fact.starts_with(rule.as_str())),
                 "{text}: {stored:?}"
@@ -2995,7 +2999,7 @@ async fn it_keeps_a_definition_retracted_that_a_replica_applied_again_before_it_
 
         // Who defines it again after that has it back.
         run(&mut Analyzer::new()?, &his, text, &bob).await?;
-        let stored = held(&his, "dialog.rule/source", &bob).await?;
+        let stored = held(&his, index, &bob).await?;
         assert!(stored.iter().any(|fact| fact.starts_with(rule.as_str())));
     }
     Ok(())
