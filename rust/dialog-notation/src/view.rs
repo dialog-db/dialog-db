@@ -7,7 +7,7 @@
 //! (view/html (?l :todo/list ?html)
 //!   (?l :list/name _)
 //!   (?t :todo/title ?title)
-//!   (?html = [:ul ... #{[:li ?title]}]))
+//!   (?html = [:ul ... (distinct [:li ?title])]))
 //! ```
 //!
 //! The template is Hiccup: an element is `[:tag {attributes} child…]`,
@@ -56,6 +56,8 @@ pub mod policy;
 #[cfg(not(feature = "markup"))]
 pub(crate) mod policy;
 pub mod shape;
+pub(crate) mod stored;
+pub(crate) mod synced;
 
 pub(crate) use markup::shape;
 /// A template's checked tree and the reading of one, for a renderer,

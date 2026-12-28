@@ -12,8 +12,9 @@
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
 //! about syntax.
 //!
-//! A view stores no rule, and nor does a concept with a field that counts or
-//! gathers, so neither has an entity to hold.
+//! A view, and a concept with a field that counts or gathers, are stored as
+//! several rules: `tests/lists.rs` holds that the spelling of one does not
+//! change them.
 //!
 //! This is not every spelling. Left out: arithmetic (an exchanged sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
 //! a constant under a key or in a list, a rule asserting several facts, a
@@ -41,6 +42,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
+    (claim :c/go :the xyz.c/go :as text)
     (claim :c/other :the xyz.c/other :as any)
     (claim :c/s :the xyz.c/s :as text)
     (claim :c/k :the xyz.c/k :as keyword)
@@ -66,7 +68,7 @@ const FORMS: [(&str, &str); 5] = [
     ),
     (
         "effect",
-        "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
+        "(effect (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
     ),
     (
         "induce, core",
@@ -343,11 +345,11 @@ const WHOLE: &[Case] = &[
         "a layer an effect writes in",
         &[
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b :in :session)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in :session)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b :in ?l)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in ?l)))",
                 &["(?t :c/k _)", "(?l = :session)"],
             ),
         ],
@@ -391,16 +393,16 @@ const WHOLE: &[Case] = &[
         "an effect and the map it stands for",
         &[
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* :tui)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* :tui)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?v)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?v)))",
                 &["(?t :c/k _)", "(?v = :tui)"],
             ),
             (
-                "(induce {:when #{%} :assert #{(?t :out/v* ?v)} :on :c/b})",
-                &[B, "(?t :c/k _)", "(:tui = ?v)"],
+                "(induce {:when #{%} :assert #{(?t :out/v* ?v)} :on :c/go!})",
+                &["(?t :c/go! ?b)", "(?t :c/k _)", "(:tui = ?v)"],
             ),
         ],
     ),
@@ -408,11 +410,11 @@ const WHOLE: &[Case] = &[
         "what an effect retracts",
         &[
             (
-                "(effect (?t :c/b ?b) % (retract (?t :c/s \"a\")))",
+                "(effect (?t :c/go! ?b) % (retract (?t :c/s \"a\")))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (retract (?t :c/s ?s)))",
+                "(effect (?t :c/go! ?b) % (retract (?t :c/s ?s)))",
                 &["(?t :c/k _)", "(?s = \"a\")"],
             ),
         ],
@@ -482,11 +484,11 @@ const WHOLE: &[Case] = &[
         "two writes of an effect tied",
         &[
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
                 &["(?t :c/s ?b)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
                 &["(?t :c/s ?s)", "(?b = ?s)"],
             ),
         ],
