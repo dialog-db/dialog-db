@@ -420,6 +420,9 @@ impl Error {
             Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
             Error::OpenMap(premise, instead) => Error::OpenMap(say(&premise), instead),
             Error::OwnFallback(premise, source) => Error::OwnFallback(say(&premise), source),
+            Error::BuiltOfOptional(premise, cell, missing) => {
+                Error::BuiltOfOptional(say(&premise), cell, missing)
+            }
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
@@ -1614,15 +1617,25 @@ pub enum Error {
     #[error("{0} can never be asked under `unless`: {why}", why = open_map(.1.as_deref()))]
     OpenMap(String, Option<String>),
     /// A `coalesce` whose fallback is its own source, by the same variable or
-    /// by one an `=` makes equal: the premise as written, and its source. Where the source has no value the
-    /// fallback has none either, so the row is dropped, and where it has one
-    /// the premise gives nothing new.
+    /// by one an `=` makes equal: the premise as written, and its source. The
+    /// fallback has a value where the source has one and none where it has
+    /// none, so it never stands in for it.
     #[error(
-        "{0} falls back to its own source, the same variable or one an `=` makes equal to it: \
-         where `?{1}` has no value the fallback has none either, and the row is dropped; write a \
-         value as the `:fallback`, or a variable that another premise binds"
+        "{0} has its own source as its fallback, by the same variable or one an `=` makes equal \
+         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:fallback`, or a \
+         variable that another premise binds, or leave the `coalesce` out and use `?{1}`"
     )]
     OwnFallback(String, String),
+    /// A `coalesce` whose source or fallback is a list, a map or a set of a
+    /// variable that may have no value: the premise as written, the cell, and
+    /// the variable. Where it has none the list is not there to be given.
+    #[error(
+        "{0} builds its `:{1}` of `?{2}`, which may have no value, and there is no such value \
+         then: give it one first, by a `coalesce` whose `:source` is `?{2}` alone, and build of \
+         what that gives; or keep only the rows that have one, by a premise of its type, as in \
+         `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
+    )]
+    BuiltOfOptional(String, String, String),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.

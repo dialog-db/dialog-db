@@ -615,7 +615,8 @@ other rule.
 
 `({:source ?a :fallback ?a} coalesce ?b)` was accepted and dropped each row
 whose `?a` has no value, which is what a fallback is there to prevent. The check
-refuses it.
+refuses it, and a source or a fallback built of what may have no value,
+`({:source ?a :fallback [?a 1]} coalesce ?b)`, which dropped the same rows.
 
 What this changes for you:
 
@@ -623,8 +624,12 @@ What this changes for you:
   A fallback that an `=` makes equal to the source, `(?f = ?a)`, is refused too:
   both are read by one name. Write a value as the `:fallback`, or a variable that
   another premise binds.
-  A source that always has a value is refused with it: that `coalesce` gives what
-  it reads, so leave it out.
+  A source that always has a value is refused with it, and so is one under
+  `unless`: a fallback that is the source never stands in for it.
+- `Error::BuiltOfOptional` is new, for a list, a map or a set of a variable that
+  is read by `(option ?a)` and that no other premise keeps the rows of. Give the
+  variable a value first, `({:source ?a :fallback 0} coalesce ?n)`, and write
+  `[?n 1]`.
 - `Error::OpenMap` is new, for an `=` under `unless` with a map on a side, such
   as `(unless ({:k 3} = {:k ?a}))`. It was `Error::BlankInput`, which asked for a
   value in place of a blank that nobody wrote. What is refused is the same.

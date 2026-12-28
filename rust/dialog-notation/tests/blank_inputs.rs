@@ -213,6 +213,145 @@ fn it_says_that_a_map_under_unless_is_open() -> Result<()> {
     Ok(())
 }
 
+/// What a refusal says to write takes a name the form does not have, whichever
+/// premise has it, and says the side whose variables have a value: written so,
+/// the form answers.
+#[dialog_common::test]
+async fn it_says_to_write_a_name_the_form_does_not_have() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:4 :c/v 6 :c/m 8))")
+        .await?;
+    for (beside, premise, instead) in [
+        (
+            "(?e :c/v ?b) (?e :c/m ?m)",
+            "({:k 3} = {:k ?b})",
+            "(?mm = {:k 3}) (unless (?mm = {:k ?b}))",
+        ),
+        (
+            "(?e :c/v ?b) (?e :c/m ?mm) (?e :c/m ?m)",
+            "({:k 3} = {:k ?b})",
+            "(?mmm = {:k 3}) (unless (?mmm = {:k ?b}))",
+        ),
+        (
+            "(?e :c/v ?b) (?e :c/m ?m) (?x = 3)",
+            "({:k ?x} = {:k ?b})",
+            "(?mm = {:k ?x}) (unless (?mm = {:k ?b}))",
+        ),
+    ] {
+        let text = format!("(select {beside} (unless {premise}))");
+        let found = refusals(&text)?;
+        assert!(
+            matches!(&found[..], [(Error::OpenMap(said, Some(write)), _)]
+                if said == premise && write == instead),
+            "{text}: {found:?}"
+        );
+        let rows = notebook
+            .submit(&format!("(select {beside} {instead})"))
+            .await?
+            .0;
+        assert_eq!(rows.len(), 1, "{instead}: {rows:?}");
+        assert!(rows[0].starts_with("(c:4 "), "{instead}: {rows:?}");
+    }
+    // The side of a variable nothing binds has no value to bind outside.
+    let found = refusals("(select (?e :c/v ?b) (unless ({:k ?x} = {:k ?b})))")?;
+    assert!(
+        matches!(&found[..], [(Error::OpenMap(_, Some(write)), _)]
+            if write == "(?m = {:k ?b}) (unless (?m = {:k ?x}))"),
+        "{found:?}"
+    );
+    Ok(())
+}
+
+/// A list, a map or a set built of what may have no value is not there where
+/// it has none, and the row was dropped with nothing said, or the map given
+/// without its entry: it is refused as the source and as the fallback, in
+/// every form and order, asserted and under `unless`, and named as written.
+#[dialog_common::test]
+fn it_refuses_to_build_of_what_may_have_no_value() -> Result<()> {
+    let mut wrong = Vec::new();
+    let read = "(?e :c/m (option ?m))";
+    for composite in [
+        "[?x 1]",
+        "#{?x}",
+        "{:k ?x}",
+        "[1 {:k [?x]}]",
+        "[1 ... ?x]",
+        "[(option ?x) 1]",
+        "#{(option ?x)}",
+    ] {
+        for (cell, other) in [
+            ("source", ":fallback 0"),
+            ("fallback", ":source ?m"),
+            ("fallback", ":source ?a"),
+        ] {
+            for (missing, ties) in [("m", ""), ("f", "(?f = ?m)"), ("f", "(?m = ?g) (?g = ?f)")] {
+                let composite = composite.replace("?x", &format!("?{missing}"));
+                let premise = format!("({{:{cell} {composite} {other}}} coalesce ?b)");
+                for premises in [
+                    format!("{read} {ties} {premise}"),
+                    format!("{premise} {ties} {read}"),
+                    format!("(?e :c/v ?b) (unless {premise}) {ties} {read}"),
+                ] {
+                    for form in FORMS {
+                        let text = form.replace('%', &premises);
+                        let found = refusals(&text)?;
+                        if !matches!(&found[..], [(Error::BuiltOfOptional(said, at_cell, of), at)]
+                            if *said == premise && *at == premise && at_cell == cell && of == missing)
+                        {
+                            wrong.push(format!("{text}: {found:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// What the refusal says to write is taken: a value given first, which keeps
+/// the row, or a premise that keeps only the rows that have one.
+#[dialog_common::test]
+async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
+    let read = "(?e :c/v ?a) (?e :c/m (option ?m))";
+    for (premises, expected) in [
+        (
+            "({:source ?m :fallback 0} coalesce ?n) ({:source ?m :fallback [?n 1]} coalesce ?b)",
+            &["(c:1 :o/r* 7)", "(c:2 :o/r* [0 1])"][..],
+        ),
+        (
+            "({:source ?m :fallback 0} coalesce ?n) ({:source [?n 1] :fallback 0} coalesce ?b)",
+            &["(c:1 :o/r* [7 1])", "(c:2 :o/r* [0 1])"],
+        ),
+        (
+            "(natural ?m) ({:source [?m 1] :fallback 0} coalesce ?b)",
+            &["(c:1 :o/r* [7 1])"],
+        ),
+        (
+            "(?m > 1) ({:source {:k ?m} :fallback 0} coalesce ?b)",
+            &["(c:1 :o/r* {:k 7})"],
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
+            .await?;
+        let selected = notebook
+            .submit(&format!("(select {read} {premises})"))
+            .await?;
+        assert_eq!(selected.0.len(), expected.len(), "{premises}");
+        notebook
+            .submit(&format!("(assert (?e :o/r* ?b) {read} {premises})"))
+            .await?;
+        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        assert_eq!(answered.0, expected, "{premises}");
+    }
+    Ok(())
+}
+
 /// Each premise that is refused is said, whichever is written first, and
 /// also where another part of the form is refused as well.
 #[dialog_common::test]
@@ -322,13 +461,20 @@ fn it_refuses_a_fallback_that_is_its_own_source() -> Result<()> {
         "({:source ?m :fallback ?m} coalesce _)",
         "({:source ?a :fallback ?a} coalesce ?b)",
     ] {
-        for form in FORMS {
-            let text = form.replace('%', &format!("(?e :c/m (option ?m)) {premise}"));
-            let found = refusals(&text)?;
-            if !matches!(&found[..], [(Error::OwnFallback(said, _), at)]
-                if said == premise && at == premise)
-            {
-                wrong.push(format!("{text}: {found:?}"));
+        for written in [
+            premise.to_string(),
+            format!("(?e :c/v ?b) (unless {premise})"),
+        ] {
+            for form in FORMS {
+                let text = form.replace('%', &format!("(?e :c/m (option ?m)) {written}"));
+                let found = refusals(&text)?;
+                // No row need be dropped by it: the source may always have a
+                // value, and under `unless` the row is kept.
+                if !matches!(&found[..], [(error @ Error::OwnFallback(said, _), at)]
+                    if said == premise && at == premise && !error.to_string().contains("dropped"))
+                {
+                    wrong.push(format!("{text}: {found:?}"));
+                }
             }
         }
     }
@@ -353,6 +499,8 @@ fn it_refuses_a_fallback_tied_to_its_source() -> Result<()> {
             for premises in [
                 format!("(?e :c/m (option ?m)) {ties} {premise}"),
                 format!("{premise} {ties} (?e :c/m (option ?m))"),
+                format!("(?e :c/v ?b) (?e :c/m (option ?m)) {ties} (unless {premise})"),
+                format!("(unless {premise}) {ties} (?e :c/m (option ?m)) (?e :c/v ?b)"),
             ] {
                 let text = form.replace('%', &premises);
                 let found = refusals(&text)?;
@@ -465,6 +613,13 @@ async fn it_builds_a_source_or_a_fallback() -> Result<()> {
         (given(":source ?m :fallback {}"), "7", "{}"),
         (given(":source ?m :fallback {:k 1}"), "7", "{:k 1}"),
         (given(":source ?m :fallback {:k ?a}"), "7", "{:k 4}"),
+        // The mark says that the entry may be missing.
+        (given(":source ?m :fallback {:k (option ?m)}"), "7", "{}"),
+        (
+            given(":source {:k (option ?m)} :fallback 1"),
+            "{:k 7}",
+            "{}",
+        ),
         (given(":source ?m :fallback #{1 2}"), "7", "#{1 2}"),
         (given(":source ?m :fallback #{?a}"), "7", "#{4}"),
         (
