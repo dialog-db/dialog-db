@@ -1424,6 +1424,25 @@ impl Type {
         }
     }
 
+    /// The type of what is stored that this one reads: the types of value and
+    /// the number types it reads them through. Whatever else it asks of a
+    /// value is left out, and so is absence.
+    pub(crate) fn stored(&self) -> Self {
+        match self.clone().required() {
+            Type::Refined(primitive, refinement) if !refinement.views.is_empty() => {
+                let views = refinement.views;
+                Type::Refined(
+                    primitive,
+                    Refinement {
+                        views,
+                        ..Refinement::default()
+                    },
+                )
+            }
+            Type::Refined(primitive, _) | Type::Primitive(primitive) => Type::Primitive(primitive),
+        }
+    }
+
     /// This type without any comparison interval: range pushdown for an
     /// interval is decided separately by `ConceptQuery::bounds` (which
     /// checks `pushes_interval`), whereas every other part of the type

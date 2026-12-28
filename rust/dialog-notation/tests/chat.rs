@@ -99,9 +99,16 @@ fn rules(definition: &Definition) -> Result<Vec<Step>> {
 /// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
     if let Some(trigger) = &rule.label().trigger {
-        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+        let relations: Vec<String> = (trigger.relations())
+            .map(|relation| format!(":{relation}"))
+            .collect();
+        let on = match relations.as_slice() {
+            [one] => one.clone(),
+            several => format!("#{{{}}}", several.join(" ")),
+        };
+        let [keyword] = dialog_notation::parse(&on)?
             .try_into()
-            .map_err(|_| anyhow!("one keyword"))?;
+            .map_err(|_| anyhow!("one form"))?;
         shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
