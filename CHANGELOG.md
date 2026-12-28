@@ -291,6 +291,38 @@ What this changes for you:
 
 Why: every other kind of value is drawn as it is written.
 
+### A rule and a select read the search tree
+
+[#2145](https://github.com/dialog-db/dialog-db/pull/2145), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
+
+`tree-node`, `tree-span`, `tree-entry`, `tree-block` and `tree-value` read a node
+of the branch's tree, and `key-part` and `separator-part` the parts of a key or a
+separator. Each is written with the record of the cells it gives:
+
+```clojure
+(assert (?entry :entry/attribute* ?text)
+  (_ :look/open* ?node)
+  (?node tree-entry {:entry ?entry :key ?key})
+  (?key key-part {:kind "attribute" :text ?text}))
+```
+
+What this changes for you:
+
+- These premises were refused in a rule and in a select. Their cells are the
+  engine's, and one it does not give is refused with the list of those it does.
+- A node is read where another premise names it. A tree is not listed: a read
+  whose node nothing binds is refused at the check.
+- A cell that an entry does not have (`:spill` of a value held in its key, `:blob`
+  of a fact) leaves its row out where the rule reads that cell.
+- A cell given a value of another type, `{:kind 1}`, or named twice is refused.
+- A read of a node this replica lacks fetches that node, in one round trip, and none
+  of the nodes it names.
+- A stored rule that reads a node is shown back as `(?node tree-node {:kind ?k})`. It
+  was shown as `({:of ?node} tree-node {:kind ?k})`, which is still read.
+
+Why: a page that shows the tree had to be written against the engine's own form
+of a rule.
+
 ### Breaking: one or every value is said where a relation is used
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

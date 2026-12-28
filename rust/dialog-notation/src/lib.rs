@@ -348,6 +348,8 @@ impl Error {
                     .into_iter()
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
+                    .chain(compile::KEY_FORMULAS)
+                    .chain(phase::primitive::RESOLVERS)
                     .map(|name| format!("`{name}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
