@@ -14,7 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### Another view's markup is refused as an attribute's value
 
 [#2218](https://github.com/dialog-db/dialog-db/pull/2218), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
@@ -33,7 +32,7 @@ What this changes for you:
 
 Why: an attribute takes text and single values, and what a check accepts means
 what its author wrote.
-=======
+
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
@@ -85,7 +84,6 @@ declares nor what it is for. An `assert` stored a fact in one place and held it 
 while in another, and the two kinds of rule had two words that said nothing of what
 they share. Now `assert` always stores, and what a rule concludes says which kind it
 is.
->>>>>>> 531668ffa
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
