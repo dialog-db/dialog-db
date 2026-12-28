@@ -136,6 +136,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod absent_field_tests;
+#[cfg(test)]
 mod asked_cycle_tests;
 #[cfg(test)]
 mod attributes_tests;
@@ -211,6 +213,8 @@ mod laid_conclusion_tests;
 mod laid_refusal_tests;
 #[cfg(test)]
 mod last_across_layers_tests;
+#[cfg(test)]
+mod layer_rules_tests;
 #[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
