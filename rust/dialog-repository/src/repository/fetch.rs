@@ -413,8 +413,8 @@ mod tests {
     use dialog_corpus::tree::CorpusCache;
     use dialog_corpus::tree::CorpusExt as _;
     use dialog_corpus::{
-        ArchiveDelta, Datum, Entity, Fact, Instruction, Key, Preload, PreloadRequest, Speculation,
-        State, Value,
+        ArchiveDelta, Datum, Entity, Fact, Instruction, Key, Preload, PreloadRequest, Selector,
+        Speculation, State, Value,
     };
     use dialog_effects::archive::Get;
     use dialog_effects::archive::prelude::ArchiveScope;
