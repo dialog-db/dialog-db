@@ -331,6 +331,8 @@ mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
 #[cfg(test)]
+mod tied_beyond_floats_tests;
+#[cfg(test)]
 mod twin_tests;
 #[cfg(test)]
 mod typed_read_tests;

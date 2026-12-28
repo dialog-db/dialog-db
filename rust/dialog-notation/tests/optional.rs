@@ -301,7 +301,7 @@ fn blocks(row: &str) -> String {
              (app:main :app/name _)
              (?b :blk/name ?l)
              (?b :blk/tag (option ?t))
-             (?h = [:ul ... #{{{row}}}]))"#
+             (?h = [:ul ... (distinct {row})]))"#
     )
 }
 
