@@ -22,7 +22,7 @@ use super::{compile, members};
 /// premises among its parts, or, in a core form, under `:when`.
 pub(crate) fn premises(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
     let written = written(form);
-    let around = Around::of(form, &written);
+    let around = Around::of(form);
     let mut beside: BTreeMap<usize, Error> = together(&written).into_iter().collect();
     let refused = written
         .iter()
@@ -212,21 +212,14 @@ fn built(given: &Syntax) -> impl Iterator<Item = (&str, &Syntax)> {
 struct Around {
     /// Each variable of the form: a new one is named as none of them.
     used: BTreeSet<String>,
-    /// Those that a premise outside of an `unless` names.
-    bound: BTreeSet<String>,
 }
 
 impl Around {
-    fn of(form: &Syntax, premises: &[(Path, &Syntax, bool)]) -> Self {
+    fn of(form: &Syntax) -> Self {
         let mut used = Vec::new();
         form.variables(&mut used);
-        let mut bound = Vec::new();
-        for (_, item, _) in premises.iter().filter(|(.., negated)| !negated) {
-            item.variables(&mut bound);
-        }
         Around {
             used: used.into_iter().collect(),
-            bound: bound.into_iter().collect(),
         }
     }
 
@@ -281,17 +274,7 @@ fn refusal(item: &Syntax, negated: bool, around: &Around) -> Option<Error> {
     let read = crate::primitive::premise(&engine).ok()?;
     let mut bound = Vec::new();
     item.variables(&mut bound);
-    let bound: BTreeSet<String> = bound.into_iter().collect();
-    let cell = crate::compile::blank_input(&read, bound.clone(), negated)?;
-    // Refused under `unless` alone, it holds no `_` at fault: the maps of it
-    // are open there.
-    if negated
-        && let Premise::Constraint { left, right, .. } = &premise
-        && crate::compile::blank_input(&read, bound, false).is_none()
-    {
-        let instead = instead(left, right, around);
-        return Some(Error::OpenMap(item.to_string(), instead));
-    }
+    let cell = crate::compile::blank_input(&read, bound.into_iter().collect(), negated)?;
     Some(Error::BlankInput(item.to_string(), part(&premise, &cell)))
 }
 
@@ -334,43 +317,6 @@ fn holds_blank(part: &Syntax) -> bool {
             && super::expand::children(part)
                 .into_iter()
                 .any(|(_, part)| holds_blank(part)))
-}
-
-/// What to write in place of `left = right` under `unless`, each side a map or
-/// holding one: nothing where one of them is a `_`.
-fn instead(left: &Syntax, right: &Syntax, around: &Around) -> Option<String> {
-    if [left, right].contains(&&Syntax::Blank) {
-        return None;
-    }
-    // The side that is one value outside the `unless`, which one of variables
-    // that nothing there binds is not.
-    let is_bound = |side: &Syntax| {
-        let mut names = Vec::new();
-        side.variables(&mut names);
-        names.iter().all(|name| around.bound.contains(name))
-    };
-    let first = match (whole(left), whole(right)) {
-        (true, true) => is_bound(left) || !is_bound(right),
-        (first, _) => first,
-    };
-    let (value, other) = match first {
-        true => (left, right),
-        false => (right, left),
-    };
-    let name = around.fresh("m");
-    Some(format!("(?{name} = {value}) (unless (?{name} = {other}))"))
-}
-
-/// Whether `side` says a whole value: it holds no `_`, and no `(option ?a)`.
-fn whole(side: &Syntax) -> bool {
-    match side {
-        Syntax::Blank | Syntax::Application(..) => false,
-        Syntax::Map(entries) => entries
-            .iter()
-            .all(|(key, value)| whole(key) && whole(value)),
-        Syntax::Tuple(items) => items.iter().all(whole),
-        _ => true,
-    }
 }
 
 /// What an author calls the part of `premise` that is Dialog-DB's `cell`.

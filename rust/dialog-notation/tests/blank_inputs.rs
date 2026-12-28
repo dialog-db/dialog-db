@@ -81,34 +81,13 @@ const PATTERNS: [&str; 19] = [
     "({:k 1 ... _} = _)",
 ];
 
-/// An `=` that runs asserted and is refused under `unless`, where a map is
-/// open: it stands for every map that holds its entries. Each with what the
-/// refusal says to write, under `?mm` where `?m` is used. `?m` may have no
-/// value.
-const OPEN: [(&str, &str); 8] = [
-    (
-        "({:k 3} = {:k ?a})",
-        "(?m = {:k 3}) (unless (?m = {:k ?a}))",
-    ),
-    (
-        "({:k ?a} = {:k 3})",
-        "(?m = {:k ?a}) (unless (?m = {:k 3}))",
-    ),
-    (
-        "({:k ?a} = {:k _})",
-        "(?m = {:k ?a}) (unless (?m = {:k _}))",
-    ),
-    (
-        "({:k _} = {:k ?a})",
-        "(?m = {:k ?a}) (unless (?m = {:k _}))",
-    ),
-    (
-        "([{:k 3}] = [{:k ?a}])",
-        "(?m = [{:k 3}]) (unless (?m = [{:k ?a}]))",
-    ),
-    ("({:k ?a} = _)", ""),
-    ("(_ = {:k ?a})", ""),
-    ("({:k (option ?m)} = _)", ""),
+/// Records whose every member has a value, or may have none, are values: an `=`
+/// of one and a blank is taken under `unless` as it is where it must hold.
+const CLOSED: [&str; 4] = [
+    "({:k ?a} = _)",
+    "({:k ?a} = {:k _})",
+    "({:k ?m} = _)",
+    "({:k (option ?m)} = _)",
 ];
 
 /// What `text` is refused for, each with the text it is placed at.
@@ -172,95 +151,6 @@ fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    Ok(())
-}
-
-/// A map under `unless` is no blank its author wrote, so the refusal says what
-/// the map stands for there, and what it says to write is accepted.
-#[dialog_common::test]
-fn it_says_that_a_map_under_unless_is_open() -> Result<()> {
-    let mut wrong = Vec::new();
-    for (premise, instead) in OPEN {
-        for form in FORMS {
-            let beside = match premise.contains("?m") {
-                true => "(?e :c/m (option ?m)) ",
-                false => "",
-            };
-            let text = form.replace('%', &format!("{beside}(unless {premise})"));
-            let found = refusals(&text)?;
-            let any = instead.is_empty();
-            if !matches!(&found[..], [(error @ Error::OpenMap(said, _), at)]
-                if said == premise
-                    && at == premise
-                    && error.to_string().contains("stands for every map that holds its entries")
-                    && error.to_string().contains("and `_` for every value") == any
-                    && error.to_string().contains(instead))
-            {
-                wrong.push(format!("{text}: {found:?}"));
-            }
-            let written = match any {
-                true => format!("{beside}(unless {})", premise.replace('_', "?a")),
-                false => instead.to_string(),
-            };
-            let text = form.replace('%', &written);
-            let found = refusals(&text)?;
-            if !found.is_empty() {
-                wrong.push(format!("instead, {text}: {found:?}"));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    Ok(())
-}
-
-/// What a refusal says to write takes a name the form does not have, whichever
-/// premise has it, and says the side whose variables have a value: written so,
-/// the form answers.
-#[dialog_common::test]
-async fn it_says_to_write_a_name_the_form_does_not_have() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    notebook
-        .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:4 :c/v 6 :c/m 8))")
-        .await?;
-    for (beside, premise, instead) in [
-        (
-            "(?e :c/v ?b) (?e :c/m ?m)",
-            "({:k 3} = {:k ?b})",
-            "(?mm = {:k 3}) (unless (?mm = {:k ?b}))",
-        ),
-        (
-            "(?e :c/v ?b) (?e :c/m ?mm) (?e :c/m ?m)",
-            "({:k 3} = {:k ?b})",
-            "(?mmm = {:k 3}) (unless (?mmm = {:k ?b}))",
-        ),
-        (
-            "(?e :c/v ?b) (?e :c/m ?m) (?x = 3)",
-            "({:k ?x} = {:k ?b})",
-            "(?mm = {:k ?x}) (unless (?mm = {:k ?b}))",
-        ),
-    ] {
-        let text = format!("(select {beside} (unless {premise}))");
-        let found = refusals(&text)?;
-        assert!(
-            matches!(&found[..], [(Error::OpenMap(said, Some(write)), _)]
-                if said == premise && write == instead),
-            "{text}: {found:?}"
-        );
-        let rows = notebook
-            .submit(&format!("(select {beside} {instead})"))
-            .await?
-            .0;
-        assert_eq!(rows.len(), 1, "{instead}: {rows:?}");
-        assert!(rows[0].starts_with("(c:4 "), "{instead}: {rows:?}");
-    }
-    // The side of a variable nothing binds has no value to bind outside.
-    let found = refusals("(select (?e :c/v ?b) (unless ({:k ?x} = {:k ?b})))")?;
-    assert!(
-        matches!(&found[..], [(Error::OpenMap(_, Some(write)), _)]
-            if write == "(?m = {:k ?b}) (unless (?m = {:k ?x}))"),
-        "{found:?}"
-    );
     Ok(())
 }
 
@@ -348,6 +238,20 @@ async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
             .await?;
         let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
         assert_eq!(answered.0, expected, "{premises}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+fn it_takes_an_equality_of_a_record_that_is_a_value_and_a_blank() -> Result<()> {
+    for premise in CLOSED {
+        for premise in [premise.to_string(), format!("(unless {premise})")] {
+            for form in FORMS {
+                let read = format!("(?e :c/m (option ?m)) {premise}");
+                let text = form.replace('%', &read);
+                assert_eq!(refusals(&text)?, Vec::new(), "{text}");
+            }
+        }
     }
     Ok(())
 }
