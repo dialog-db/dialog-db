@@ -109,7 +109,7 @@ pub(crate) struct Untaken<E> {
     pub(crate) error: E,
 }
 
-impl<T, Codec: Clone> Resolve<T, Codec> {
+impl<T: Clone, Codec: Clone> Resolve<T, Codec> {
     /// [`perform`](Resolve::perform), with `read` in place of the codec. What
     /// it refuses is answered with its version, and the cell keeps what it
     /// held.
