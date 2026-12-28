@@ -107,8 +107,10 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
                 let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
                 alone!(branch, &operator, other);
                 if !in_layer {
+                    // The last arrives: a save here of a rule that is set
+                    // aside is refused.
                     for rule in &rules {
-                        stacked!(branch, &operator, change(rule, true));
+                        arrive(&branch, &operator, change(rule, true)).await?;
                     }
                 }
                 point_at(&branch, &operator, OTHER, &stands).await?;
