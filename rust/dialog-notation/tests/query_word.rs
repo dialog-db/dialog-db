@@ -216,7 +216,7 @@ async fn a_later_definition_stands_beside_the_stored_one_until_it_is_retracted()
     let claims = [Syntax::try_from(&read(&many(CARDS))?[0])?];
     let stored = dialog_notation::syntax_rules::stored(&written, &claims)?;
     notebook
-        .submit(&format!("(retract {})", stored.entity()))
+        .submit(&format!("(uninstall {})", stored.entity()))
         .await?;
     notebook
         .submit("(retract (card:a :card/title* \"one\")) (retract (card:a :card/title* \"two\"))")
