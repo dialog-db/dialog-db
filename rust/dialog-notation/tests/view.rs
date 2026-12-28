@@ -1964,10 +1964,10 @@ const CHANNELS: &str = r#"
     (claim :page/room :the xyz.page.room :as {text entity})
     (claim :room/name :the xyz.room/name :as text)
     (claim :room/log :the xyz.room.log :as {text entity})
-    (claim :room/message* :the xyz.room/message :as entity)
+    (claim :room/message :the xyz.room/message :as entity)
     (claim :message/text :the xyz.message/text :as text)
     (claim :message/by :the xyz.message/by :as entity)
-    (claim :message/tag* :the xyz.message/tag :as text)
+    (claim :message/tag :the xyz.message/tag :as text)
     (claim :page/view :the xyz.page/view :as {:html any})"#;
 
 /// A branch with two rooms on a page, the second empty, and the first
