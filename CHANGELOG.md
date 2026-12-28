@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a claim never names its relation in full, with a star or without
+
+[#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+A claim names a short relation and says the attribute it is kept under. One
+that names it in full, `(claim :app.do/part :the app.do.form/part :as any)`, was
+refused, and with a star on the name it was read.
+
+What this changes for you:
+
+- `(claim :app.do/part* …)` is refused with the claim to write,
+  `(claim :do/part :the app.do.form/part :as any)`. Give it any short name and
+  use that name, `:do/part*`, where the relation is read and written.
+- What a release stored does not change: a rule keeps the attribute, not the
+  name. Claims are stored under their names since #1558, which no release has;
+  one such a check stored under a name in full names nothing now.
+
+Why: the star says how many values a use means, and no longer belongs to a
+claim, so it cannot make a name one a claim may have.
+
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
 [#2071](https://github.com/dialog-db/dialog-db/pull/2071), for [#1976](https://github.com/dialog-db/dialog-db/issues/1976).
@@ -58,8 +78,6 @@ What this changes for you:
 
 - `scripts/respell-claims.py` rewrites all three. The claim, its reference and
   what is stored stay the same.
-- A name whose domain has a dot keeps its star, `(claim :app.do/part* …)`: with
-  none it reads as a relation named in full, which a claim refuses.
 - A document that uses one is accepted as before, with one more diagnostic, a
   warning.
 
@@ -3798,6 +3816,37 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### A delegation this replica cannot read costs itself and no other
+
+[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
+
+A peer, or a newer release, can store a fact on a delegation that this replica
+cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
+DID. `Delegations::prove` stopped at the first one it met, though another grant
+proved the claim. It also followed every way through the delegations, so that 64
+sound ones could hold up a refusal for half a minute.
+
+What this changes for you:
+
+- `prove` skips such a delegation as a whole and goes on. With no other grant it
+  answers `AuthorizeError::UnprovenSubject`, where it was `Malformed`.
+- `issued_by` and `issued_to` pass over such a fact, and `retained` finds a
+  certificate behind one.
+- `prove` reads the `dialog.ucan/*` facts of a delegation and nothing else on its
+  entity, and fetches no value too large for its key. Such a value costs no round
+  trip, whether a remote holds it or not.
+- `prove` expands each audience once, the shortest chains first. The verdict is
+  the same. Where several chains prove a claim, the one it returns can be
+  another than before, and with it the time the proof holds for.
+- `prove` looks up all grantors that are as many links away together. A cold
+  proof with up to 16 grantors takes about the round trips of its links alone:
+  with eight grantors and chains of four links 14, where it took 44. It asks for
+  more at once: at most 16 audiences and the facts of 16 delegations, then 16
+  envelopes.
+- A store that does not answer for the tree is an error, as before.
+
+Why: what one peer writes may not take the grants of a holder away, or the time to
+prove them.
 ### Breaking: what a formula makes is compared by its value, and has no operand's size
 
 [#1883](https://github.com/dialog-db/dialog-db/pull/1883), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
