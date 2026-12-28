@@ -10,8 +10,8 @@
 //!
 //! The drawn list moves as tasks are added, moved and removed, down to no
 //! task and back; a button drawn in a row sends the command of that row's
-//! task; the view stores no rule, and defined again it is drawn as the
-//! new definition says.
+//! task; the view is stored as two rules, its rows' and its own, and
+//! defined again it is drawn as the new definition says.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -545,10 +545,11 @@ fn installed(did: &[Vec<Did>]) -> Vec<Vec<Entity>> {
         .collect()
 }
 
-/// The view is one form kept as a shape: it installs no rule, and the
-/// select of it answers the list drawn. Defined again, with its rows and
-/// what is drawn around them both changed, it answers as the new
-/// definition says, and only so.
+/// The view is one form kept as a shape and stored as two rules, its rows
+/// and what is drawn around them, and the select of it answers the list
+/// drawn, by the program that defined it and by another on the branch.
+/// Defined again, with both changed, it answers each as the new definition
+/// says, and only so: the rule it was is taken back.
 async fn keeps_the_view_as_a_shape<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     submit(&mut analyzer, branch, operator, TODO).await?;
@@ -558,9 +559,10 @@ async fn keeps_the_view_as_a_shape<E: Writer>(branch: &Branch, operator: &E) -> 
         .iter()
         .position(|form| form.applies() == Some("view/html"))
         .ok_or_else(|| anyhow!("no view"))?;
+    let first = installed(&did)[at].clone();
     ensure!(
-        installed(&did)[at].is_empty() && matches!(did[at].as_slice(), [Did::Shaped]),
-        "the view installs no rule: {:?}",
+        first.len() == 2 && matches!(did[at].as_slice(), [Did::Shaped, ..]),
+        "the view installs its rows and itself: {:?}",
         did[at]
     );
     let shown = submit(&mut analyzer, branch, operator, SHOWN).await?.0;
@@ -576,7 +578,13 @@ async fn keeps_the_view_as_a_shape<E: Writer>(branch: &Branch, operator: &E) -> 
         .replace("\"Done\"", "\"Finish\"")
         .replace("[:h1 ?name]", "[:h2 ?name]");
     let (_, did) = submit(&mut analyzer, branch, operator, &again).await?;
-    ensure!(installed(&did)[at].is_empty(), "{:?}", did[at]);
+    ensure!(
+        did[at]
+            .iter()
+            .any(|did| matches!(did, Did::Uninstalled(rule) if *rule == first[1])),
+        "{:?}",
+        did[at]
+    );
     let shown = submit(&mut analyzer, branch, operator, SHOWN).await?.0;
     let [drawn] = shown.as_slice() else {
         bail!("one view of list:home: {shown:?}");
@@ -623,10 +631,11 @@ fn identities(text: &str) -> Result<Vec<Entity>> {
     };
     Ok(checked.steps()[before..]
         .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this()),
-            Step::Induce(rule) => Some(rule.this()),
-            _ => None,
+        .flat_map(|step| match step {
+            Step::Deduce(rule) => vec![rule.this()],
+            Step::Induce(rule) => vec![rule.this()],
+            Step::Shaped(shaped) => shaped.stored.iter().map(|rule| rule.this()).collect(),
+            _ => Vec::new(),
         })
         .collect())
 }
@@ -647,19 +656,16 @@ const HAND_WRITTEN: &str = r#"(claim :list/rows :the app.list/rows :as any)
   (?list :list/rows ?rows)
   (?view = [:section [:h1 ?name] [:ul ?rows]]))"#;
 
-/// A view that repeats compiles to no rule, however its variables are
-/// named: it is kept as the shape of its value, and nothing of it is
-/// stored. A list an author folds by hand into a relation of its own is
-/// a rule, as any deduction is; the view reading it, which repeats
-/// nothing, is a shape too and stores no rule.
+/// A view that repeats is stored as a rule folding its rows and one that
+/// reads them, the same two however its variables are named. One reading a
+/// list an author folds by hand into a relation of its own repeats
+/// nothing, and is one rule beside the author's.
 #[dialog_common::test]
-fn it_stores_no_rule_of_a_view_that_repeats() -> Result<()> {
+fn it_stores_the_same_rules_of_a_view_however_its_variables_are_named() -> Result<()> {
     let view = view()?.to_string();
     let claim = "(claim :list/view :the app.list/view :as {:html any})";
-    assert_eq!(
-        identities(&format!("{claim}\n{view}"))?,
-        Vec::<Entity>::new()
-    );
+    let stored = identities(&format!("{claim}\n{view}"))?;
+    assert_eq!(stored.len(), 2, "{stored:?}");
     let respelled = [
         ("?list", "?l"),
         ("?view", "?markup"),
@@ -672,12 +678,9 @@ fn it_stores_no_rule_of_a_view_that_repeats() -> Result<()> {
     .iter()
     .fold(view.clone(), |text, (from, to)| text.replace(from, to));
     ensure!(respelled != view);
-    assert_eq!(
-        identities(&format!("{claim}\n{respelled}"))?,
-        Vec::<Entity>::new()
-    );
+    assert_eq!(identities(&format!("{claim}\n{respelled}"))?, stored);
     let by_hand = identities(HAND_WRITTEN)?;
-    assert_eq!(by_hand.len(), 1, "{by_hand:?}");
+    assert_eq!(by_hand.len(), 2, "{by_hand:?}");
     Ok(())
 }
 
@@ -948,8 +951,6 @@ const BOARD_LISTS: &str = r#"
 /// each by its own variant, and nothing of the document that holds one
 /// is written:
 ///
-/// - a premise that reads a shaped rule's value without placing it, to
-///   filter by: nothing of a shaped rule is stored to read;
 /// - a shaped rule that reads its own value;
 /// - a second shaped rule of a relation in the same document.
 ///
@@ -957,9 +958,6 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let filtered = "(assert (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
-                      (?b :board/name ?bn) (?l :list/board ?b) (?l :list/name ?ln)
-                      (?b :board/lists ?any))";
     let own = "(assert (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
     let page = "(assert (?b :board/page {:lists [... #{{:name ?ln}}]})
@@ -967,15 +965,13 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
     let other = "(assert (?b :board/page {:names [... #{?ln}]})
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
-        _ if text == filtered => matches!(refused,
-            [Error::Shape(ShapeError::Filtered { relation, .. })] if relation == "app.board/lists"),
         _ if text == own => matches!(refused,
             [Error::Shape(ShapeError::Recursive { relation, .. })] if relation == "app.board/page"),
         _ => matches!(refused,
             [Error::Shape(ShapeError::Redefined { relation })] if relation == "app.board/page"),
     };
     let twice = format!("{page}\n{other}");
-    for text in [filtered, own, twice.as_str()] {
+    for text in [own, twice.as_str()] {
         let mut analyzer = Analyzer::new()?;
         let checked = check(&analyzer, &format!("{BOARD_LISTS}\n{text}"));
         analyzer.applied(&checked);

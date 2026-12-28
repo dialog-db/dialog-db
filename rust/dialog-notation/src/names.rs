@@ -528,12 +528,17 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let written = checked
         .steps()
         .iter()
-        .filter_map(|step| match step {
-            Step::Assert(facts) | Step::Retract(facts) => Some(facts.this.clone()),
+        .flat_map(|step| match step {
+            Step::Assert(facts) | Step::Retract(facts) => vec![facts.this.clone()],
             // A rule is looked for where it is stored.
-            Step::Deduce(rule) => Some(rule.this()),
-            Step::Induce(rule) => Some(rule.this()),
-            _ => None,
+            Step::Deduce(rule) => vec![rule.this()],
+            Step::Induce(rule) => vec![rule.this()],
+            Step::Shaped(shaped) => {
+                let replaced = shaped.replaced.as_deref();
+                let rules = shaped.stored.iter().chain(replaced);
+                rules.map(|rule| rule.this()).collect()
+            }
+            _ => Vec::new(),
         })
         .collect();
     let asked = checked.steps().iter().filter_map(|step| match step {
@@ -587,10 +592,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
 /// Whether `step` writes, whatever is said of a claim aside, which is
 /// written only where it does not stand.
 fn writes(step: &Step) -> bool {
-    !matches!(
-        step,
-        Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
-    )
+    !matches!(step, Step::Query(_) | Step::Subscribed(_) | Step::Relate(_))
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each
