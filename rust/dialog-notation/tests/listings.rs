@@ -785,8 +785,9 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
 /// refused, through a concept too, whether a claim is written for it or
 /// not. Read by a claim of the listing over the attribute the value is
 /// read from as well, in the effect or in its concept, it retracts the case
-/// the claim lists when the value is asserted, keeps what is asserted into
-/// the claim later, and leaves the claim alone for another case.
+/// the claim lists when the value is asserted, and leaves the claim alone for
+/// another case. One told to fire on that value alone keeps what is asserted
+/// into the claim later; one that fires on all it reads retracts it too.
 #[dialog_common::test]
 async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let claims =
@@ -797,7 +798,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let program = |concept: Option<&str>, premise: &str| {
         let effect = |on: &str| {
             format!(
-                "(induce {{:on {on} :when #{{(?x {on} ?v) {premise}}}
+                "(induce {{:on {on} :when #{{(?x {on} ?v) {premise} (?x :o/v* _)}}
                           :retract #{{(?x :o/v* ?v)}}}} @name :app/e)"
             )
         };
@@ -840,7 +841,8 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     for effect in [
         program(None, narrower),
         // As the refusal says to read it.
-        "(rule (?x :c/a ([:done] ?v)) @name :app/e (retract (?x :o/v* ?v)))".to_string(),
+        "(rule (?x :c/a ([:done] ?v)) (?x :o/v* _) @name :app/e (retract (?x :o/v* ?v)))"
+            .to_string(),
         program(Some(""), narrower).replace(":k/w*", ":app.k/w"),
         // The claim is the one a refusal without it says to write.
         format!(
@@ -848,9 +850,10 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
             program(Some(narrower), "").replace(":k/w*", ":k/w")
         ),
     ] {
+        let told = effect.contains(":on ");
         for (case, claim_first, left) in [
             (":done", true, &[][..]),
-            (":done", false, kept),
+            (":done", false, if told { kept } else { &[] }),
             (":todo", true, kept),
             (":todo", false, kept),
         ] {

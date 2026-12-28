@@ -211,6 +211,7 @@ mod names;
 mod node;
 pub(crate) use names::is_marked;
 pub(crate) use node::quoted_as_nodes;
+pub(crate) use stored::saved;
 mod reading;
 mod record;
 mod spelling;

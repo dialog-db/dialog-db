@@ -130,12 +130,15 @@ A rule that writes may also read stored relations and no command. It runs when a
 
 (rule (?item :grocery/done true)
   (?item :grocery/shop ?shop)
+  (unless (?item :grocery/last-shop ?shop))
   (assert (?item :grocery/last-shop ?shop)))
 ```
 
-It makes no difference which came first, the tick or the shop.
+It makes no difference which came first, the tick or the shop. The `unless` says when there is nothing left to do: once the shop is written down, the conditions no longer match.
 
-A rule runs while its conditions are met, so one that writes has to bring them to an end, or it would write again at every turn. Reading a command does that, since the command is gone after its turn. Otherwise the rule's own write has to. So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions are met again after each flip:
+A rule runs while its conditions are met, so one that writes has to end each match in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` for what it writes. One that does none of them would write for the same match again at every turn, so the commit fails and the error names the match.
+
+So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions are met again after each flip:
 
 ```clj
 (rule (?item :grocery/done ?done)

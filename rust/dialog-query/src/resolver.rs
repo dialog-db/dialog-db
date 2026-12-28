@@ -79,7 +79,9 @@ use crate::error::EvaluationError;
 use crate::formula::cell::Cells;
 use crate::query::{Application, distinct};
 use crate::selection::{Match, Selection};
-use crate::supplied::{ANALYZE, ANALYZE_CELLS, SyntaxAnalyzeQuery};
+use crate::supplied::{
+    ANALYZE, ANALYZE_CELLS, STORED, STORED_CELLS, SyntaxAnalyzeQuery, SyntaxStoredQuery,
+};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -131,6 +133,10 @@ fn verified(reference: &[u8; 32], block: Buffer) -> Result<Buffer, DialogCorpusE
 /// only the nodes a space has recorded it holds), the fact is asked
 /// first and a node it rules out is never read.
 pub const RESOLVER_COST: usize = 50_000;
+
+/// Cost of `syntax/stored` with no entity bound: it reads every definition
+/// stored, so any join that may bind the entity goes first.
+const STORED_COST: usize = 100 * RESOLVER_COST;
 
 /// Serde default for omitted parameter slots.
 fn blank() -> Term<Any> {
@@ -313,6 +319,10 @@ pub enum ResolverQuery {
     /// ([`crate::supplied`]). No rule may hold it.
     #[serde(rename = "syntax/analyze")]
     SyntaxAnalyze(SyntaxAnalyzeQuery),
+    /// Resolver `syntax/stored`: declared here and supplied by the notation,
+    /// as `syntax/analyze` is. No rule may hold it.
+    #[serde(rename = "syntax/stored")]
+    SyntaxStored(SyntaxStoredQuery),
 }
 
 /// One slot of a row a resolver yields: the term it binds, and its
@@ -321,13 +331,14 @@ pub(crate) type Slot<'a> = (&'a Term<Any>, Option<Value>);
 
 impl ResolverQuery {
     /// The formal name of every resolver.
-    pub const NAMES: [&'static str; 6] = [
+    pub const NAMES: [&'static str; 7] = [
         "tree/node",
         "tree/span",
         "tree/entry",
         "tree/block",
         "tree/value",
         ANALYZE,
+        STORED,
     ];
 
     /// Returns the formal notation name (e.g. `"tree/node"`).
@@ -339,6 +350,7 @@ impl ResolverQuery {
             Self::TreeBlock(_) => "tree/block",
             Self::TreeValue(_) => "tree/value",
             Self::SyntaxAnalyze(_) => ANALYZE,
+            Self::SyntaxStored(_) => STORED,
         }
     }
 
@@ -351,6 +363,7 @@ impl ResolverQuery {
             Self::TreeBlock(_) => &TREE_BLOCK_CELLS,
             Self::TreeValue(_) => &TREE_VALUE_CELLS,
             Self::SyntaxAnalyze(_) => &ANALYZE_CELLS,
+            Self::SyntaxStored(_) => &STORED_CELLS,
         }
     }
 
@@ -368,6 +381,7 @@ impl ResolverQuery {
             Self::TreeBlock(query) => &query.of,
             Self::TreeValue(query) => &query.of,
             Self::SyntaxAnalyze(query) => query.forms(),
+            Self::SyntaxStored(query) => query.of(),
         }
     }
 
@@ -381,7 +395,17 @@ impl ResolverQuery {
     /// fails the handle lookup, so such a query returns empty rather
     /// than erroring.
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        self.of().is_bound(env).then_some(RESOLVER_COST)
+        match self {
+            // What is stored is enumerable: it is asked last where its
+            // entity is not bound yet, so that a join may bind it.
+            Self::SyntaxStored(query)
+                if !query.like().is_blank() && !query.like().is_bound(env) =>
+            {
+                None
+            }
+            Self::SyntaxStored(_) if !self.of().is_bound(env) => Some(STORED_COST),
+            _ => self.of().is_bound(env).then_some(RESOLVER_COST),
+        }
     }
 
     /// Returns the parameters for this resolver application.
@@ -393,6 +417,7 @@ impl ResolverQuery {
             Self::TreeBlock(query) => query.parameters(),
             Self::TreeValue(query) => query.parameters(),
             Self::SyntaxAnalyze(query) => query.terms().clone(),
+            Self::SyntaxStored(query) => query.terms().clone(),
         }
     }
 
@@ -407,6 +432,7 @@ impl ResolverQuery {
             Self::TreeBlock(query) => query.replace(terms),
             Self::TreeValue(query) => query.replace(terms),
             Self::SyntaxAnalyze(query) => query.replace(terms),
+            Self::SyntaxStored(query) => query.replace(terms),
         }
         renamed
     }
@@ -454,6 +480,12 @@ impl ResolverQuery {
             // A declared resolver whose implementation another crate
             // supplies reads no node: it is asked of that implementation.
             if let ResolverQuery::SyntaxAnalyze(query) = &resolver {
+                for await row in query.clone().evaluate(env, selection) {
+                    yield row?;
+                }
+                return;
+            }
+            if let ResolverQuery::SyntaxStored(query) = &resolver {
                 for await row in query.clone().evaluate(env, selection) {
                     yield row?;
                 }
@@ -651,7 +683,7 @@ impl ResolverQuery {
             // Read through the blob store in `evaluate`, not as a node.
             Self::TreeValue(_) => Vec::new(),
             // Asked of its implementation in `evaluate`, never a node.
-            Self::SyntaxAnalyze(_) => Vec::new(),
+            Self::SyntaxAnalyze(_) | Self::SyntaxStored(_) => Vec::new(),
         };
         rows(base, projected)
     }
@@ -760,6 +792,7 @@ impl Application for ResolverQuery {
             Self::TreeBlock(query) => query.binds(),
             Self::TreeValue(query) => query.binds(),
             Self::SyntaxAnalyze(query) => distinct(query.terms().leaves().map(Term::name)),
+            Self::SyntaxStored(query) => distinct(query.terms().leaves().map(Term::name)),
         })
     }
 }
