@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### One `uninstall` takes out a stored body that is no rule
+
+For [#2281](https://github.com/dialog-db/dialog-db/issues/2281).
+
+A peer can store under a rule's entity a body that is no rule of it: one that
+does not decode, say. It answers nothing and is reported under
+`dialog.rule/error`. `(uninstall rule:…)` took out the index a rule is found by
+and left such a body, so the report stayed, and it took a second `uninstall`.
+
+What this changes for you:
+
+- One `(uninstall rule:…)` takes such a body out, whatever index stands beside
+  it, and nothing is said of it after.
+- Where a sound rule is stored under the same entity, it is uninstalled with it,
+  and its own body stays. A body beside it that did not read, or that was
+  another rule's, used to keep it in force although the `uninstall` succeeded.
+- Where that body is a copy of another rule's, the other rule stays installed.
+  It used to lose its body and its index, so a peer's copy could take a rule out
+  that nobody uninstalled.
+- The refusal of a rule that types a relation on a cycle a second way says to
+  `uninstall` the rule in its way. It said to retract it, which is refused.
+
+Why: what a report says to do has to end the report.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
