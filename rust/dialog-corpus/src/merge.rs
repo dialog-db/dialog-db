@@ -562,26 +562,29 @@ where
     use futures_util::future::{Either, ready};
     use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 
-    changes
-        .map(move |change| match change {
-            Ok(Change::Add(entry)) if covers(&entry) => {
-                let local = local.clone();
-                let storage = storage.clone();
-                Either::Right(Box::pin(async move {
-                    screen_record(entry, &local, &storage).await
-                }))
-            }
-            // A history key vanishing from the upstream would mean history
-            // was rewritten; the guarded remove makes it a no-op unless our
-            // copy matches theirs byte for byte.
-            change => Either::Left(ready(change.map(Screened::plain))),
-        })
-        .buffered(SCREEN_LOOKAHEAD)
-        .map_ok({
-            let mut retired = Retired::default();
-            move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
-        })
-        .try_flatten()
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(
+        changes
+            .map(move |change| match change {
+                Ok(Change::Add(entry)) if covers(&entry) => {
+                    let local = local.clone();
+                    let storage = storage.clone();
+                    Either::Right(Box::pin(async move {
+                        screen_record(entry, &local, &storage).await
+                    }))
+                }
+                // A history key vanishing from the upstream would mean history
+                // was rewritten; the guarded remove makes it a no-op unless our
+                // copy matches theirs byte for byte.
+                change => Either::Left(ready(change.map(Screened::plain))),
+            })
+            .buffered(SCREEN_LOOKAHEAD)
+            .map_ok({
+                let mut retired = Retired::default();
+                move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
+            })
+            .try_flatten(),
+    )
 }
 
 /// Whether `entry` is a record that covers claims: one of the history
@@ -769,7 +772,8 @@ where
     C: Differential<Key, State<Datum>> + 'a,
 {
     let context: Arc<Context> = context.into();
-    async_stream::try_stream! {
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(async_stream::try_stream! {
         futures_util::pin_mut!(changes);
         // The remove just read, until the change after it says whether the
         // upstream dropped the entry or changed it.
@@ -813,7 +817,7 @@ where
         if let Some(removed) = held {
             yield Change::Remove(removed);
         }
-    }
+    })
 }
 
 /// What of an entry the upstream holds is news to the receiver.
@@ -902,7 +906,8 @@ where
     C: Differential<Key, State<Datum>> + 'a,
     S: Provider<blob::Load> + ConditionalSync + 'a,
 {
-    async_stream::try_stream! {
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(async_stream::try_stream! {
         futures_util::pin_mut!(changes);
         while let Some(change) = futures_util::StreamExt::next(&mut changes).await {
             let change = change?;
@@ -960,7 +965,7 @@ where
             }
             yield change;
         }
-    }
+    })
 }
 
 /// Which source a key span of a three-way merge is taken from.

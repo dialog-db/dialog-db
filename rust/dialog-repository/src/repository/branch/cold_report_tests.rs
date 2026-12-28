@@ -121,7 +121,7 @@ fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
     }))?;
     effect
         .labeled(Label {
-            trigger: Some(name("base")),
+            trigger: Some(name("base").into()),
         })?
         .assert(changes);
 

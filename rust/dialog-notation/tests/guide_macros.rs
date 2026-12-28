@@ -320,12 +320,13 @@ async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()>
     );
 
     // A command without its `!` passes the rules, and the effect it comes to
-    // reads two stored relations and no command.
+    // reads two stored relations and no command, and writes one of them.
     let plain = "(app/toggle :grocery/toggle-weekly :grocery/weekly)";
-    let (refused, _) = said(&format!("{rules} {plain}")).await?;
+    let (refused, warned) = said(&format!("{rules} {plain}")).await?;
+    assert_eq!(refused, Vec::new());
     assert!(
-        matches!(refused.as_slice(), [Error::SeveralTriggers(read)] if read.len() == 2),
-        "{refused:?}"
+        matches!(warned.as_slice(), [said] if said.contains(dialog_notation::REFIRES)),
+        "{warned:?}"
     );
     Ok(())
 }

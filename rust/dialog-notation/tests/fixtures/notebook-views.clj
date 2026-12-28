@@ -6,7 +6,7 @@
 
 ; CHANGED: each view was a query whose answer is markup, and a view
 ; placed another's markup by collecting it. A view is now a `view` of a claim of `{:html any}`, and one
-; placing another's markup reads it and repeats it, `... #{?row}`.
+; placing another's markup reads it and repeats it, `... (distinct ?row)`.
 
 ; The notebook's order: an entry for each block at a position. Its rows
 ; are the notebook's positional entries, so the page's order stands in the
@@ -54,7 +54,7 @@
                             :style "display: block;"}
              [:div {:class "notebook-data" :hidden true}
                ?order
-               [:div {:class "notebook-block-rows"} ... #{?row}]]]]))
+               [:div {:class "notebook-block-rows"} ... (distinct ?row)]]]]))
 
 ; YAML 343-356.
 
@@ -72,7 +72,7 @@
 
 (view/html (tonk:notebook/directory :notebook/directory ?directory)
   (?n :notebook/index-item {:html ?item})
-  (?directory = [:div {:class "notebook-index"} ... #{?item}]))
+  (?directory = [:div {:class "notebook-index"} ... (distinct ?item)]))
 
 ; GAP: read from another branch and space, `with="{branch}@{repo}"` on the
 ; nested display. A view placed reads this branch. YAML 434.
@@ -116,4 +116,4 @@
                                 :style "display: block;"}
                  [:div {:class "notebook-data" :hidden true}
                    ?order
-                   [:div {:class "notebook-block-rows"} ... #{?row}]]]]]))
+                   [:div {:class "notebook-block-rows"} ... (distinct ?row)]]]]]))
