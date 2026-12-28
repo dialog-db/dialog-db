@@ -107,6 +107,8 @@ mod set_upstream;
 pub use set_upstream::*;
 
 pub(crate) mod transaction;
+
+mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -140,6 +142,8 @@ mod read_amplification;
 mod repeated_term_tests;
 #[cfg(test)]
 mod rewritten_fact_tests;
+#[cfg(test)]
+mod twin_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

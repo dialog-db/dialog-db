@@ -14,6 +14,42 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a pull between two copies of one folder is refused at any edition
+
+Takes the first part of [#1847](https://github.com/dialog-db/dialog-db/pull/1847), for [#1832](https://github.com/dialog-db/dialog-db/issues/1832).
+
+Two copies of one peer's folder, a backup restored on a second machine and its
+original, say, write with one key, so they give commits of their own the same
+versions. A pull between them was refused only where both stood at one version.
+Otherwise each took the other's commits for its own, and the commits of the
+copy that had fewer were lost on both and on the remote, while every pull and
+push answered that it had succeeded. A pull now compares the commits both claim
+to have, and refuses when they are not the same.
+
+What this changes for you:
+
+- A pull that would have lost commits this way answers
+  `PullError::WriterRacedItself`, and changes nothing. Its two heads may be of
+  different versions now, and `theirs` may be the head of another writer that
+  merged the other copy's commits.
+- To go on, use one of the two copies, and start the other as a new peer. Read
+  what the other wrote since they parted, and write that again.
+- A backup that has written nothing since it was made is no second writer: it
+  pulls and goes on.
+- A pull or push that is not refused takes no round trip more.
+- Somebody who may write to the space can falsely claim to have seen commits of
+  yours, and your pull is then refused until that claim is taken back. On 0.5.0
+  such a claim is not refused, and can drop commits you have not pushed.
+- Not covered: a third peer that takes the commits of the two copies from two
+  different remotes. As before, it can take the one's for the other's.
+
+Why: a pull that cannot keep what both sides wrote has to say so.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A copy that still runs 0.5.0 goes on losing
+  commits as before, so upgrade both. Commits lost already do not come back.
+
 ### Breaking: a peer whose directory was moved or copied opens its own spaces
 
 [#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).

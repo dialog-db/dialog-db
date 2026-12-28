@@ -31,6 +31,7 @@ use super::context::{full_context, head_observes, held, own_count, published_con
 use super::fetch::fetch_one;
 use super::migrate::aligned;
 use super::resolve::resolve;
+use super::twin::{self, Side, Twins};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
@@ -546,11 +547,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         if let Some(current) = branch.revision()
             && rival(&current, &upstream_revision)
         {
-            return Err(PullError::WriterRacedItself {
-                branch: branch.name().to_string(),
-                ours: Box::new(current),
-                theirs: Box::new(upstream_revision),
-            });
+            return Err(raced(branch, &current, &upstream_revision));
         }
 
         // `base` is the upstream tree at our last sync point with this
@@ -698,7 +695,8 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         // would change nothing. Keep the head and advance only the sync
         // base, so future diffs start from the upstream's current tree.
         // Decided from our own context and the head's version, at zero
-        // reads, whatever shape the upstream's head is.
+        // reads, whatever shape the upstream's head is, and then held
+        // against what its tree holds.
         // Two heads of one origin answer it from their editions alone, since
         // an origin's revisions form one chain; across origins it is one
         // entry of our own context (`head_observes`): the memo, or one point
@@ -724,6 +722,25 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         if let Some(current) = &local_revision
             && seen
         {
+            // Its version is all that says it is held, and another replica
+            // writing with the same key can have minted that too (see
+            // `twin`). What tells is read from its tree. A head this replica
+            // wrote is in its own store, so the question costs a round trip
+            // only where the head is another's. One of another writer is not
+            // asked about: where this replica took it in by another remote,
+            // its tree was never read, and that would cost each such pull.
+            if current.tree != upstream_revision.tree
+                && twin::is_own(branch, &upstream_revision, env).await?
+                && let Some(theirs) =
+                    twin::context_of(&upstream_revision, &upstream_tree, store).await?
+            {
+                let twins = Twins {
+                    ours: Side::new(current, local_context().await?, &local_index),
+                    theirs: Side::new(&upstream_revision, Arc::new(theirs), &upstream_tree),
+                    base: base.as_ref().map(|_| (base_tree.clone(), base_version)),
+                };
+                Box::pin(twins.refuse(branch, store, env)).await?;
+            }
             return Ok(PreparedPull::Merged(Box::new(Merged {
                 branch,
                 head,
@@ -790,6 +807,24 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         let upstream_context = upstream_context().await?;
         let local_context = local_context().await?;
 
+        // Two writers under one key: commits both heads claim under one
+        // version that are not the same commits. The merges below would take
+        // each side's as held by the other, so each is refused on them before
+        // it moves or remembers anything (see `twin`). A merge asks once it
+        // has integrated: what tells is among what it read by then, so the
+        // question adds no round trip.
+        let twins =
+            local_revision
+                .as_ref()
+                .zip(upstream_context.as_ref())
+                .map(|(local, theirs)| {
+                    Box::new(Twins {
+                        ours: Side::new(local, local_context.clone(), &local_index),
+                        theirs: Side::new(&upstream_revision, theirs.clone(), &upstream_tree),
+                        base: base.as_ref().map(|_| (base_tree.clone(), base_version)),
+                    })
+                });
+
         // The merges below run three ways from the sync base: they take
         // everything the base holds as already in our head, and anything
         // the base holds that the upstream lacks as removed upstream. Both
@@ -836,6 +871,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             if let (Some(local), Some(theirs)) = (&local_revision, upstream_context.as_deref())
                 && theirs.observes(&local.version())
             {
+                if let Some(twins) = &twins {
+                    Box::pin(twins.refuse(branch, store, env)).await?;
+                }
                 return Ok(PreparedPull::Merged(Box::new(Merged {
                     branch,
                     head,
@@ -889,6 +927,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             )
             .await?
         {
+            if let Some(twins) = &twins {
+                Box::pin(twins.refuse(branch, store, env)).await?;
+            }
             let new_revision = if upstream_revision.version() > local.version() {
                 upstream_revision.clone()
             } else {
@@ -1105,6 +1146,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 let mut merged = stitched.persist(delta.nodes())?;
                 let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
+                if let Some(twins) = &twins {
+                    Box::pin(twins.refuse(branch, store, env)).await?;
+                }
                 // Head selection mirrors the other merge paths, so
                 // mutual pulls quiesce.
                 if merged_tree == upstream_revision.tree {
@@ -1272,6 +1316,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     .persist(delta.nodes())?;
                 let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
+                if let Some(twins) = &twins {
+                    Box::pin(twins.refuse(branch, store, env)).await?;
+                }
                 // The replay can degenerate, and the head selection must
                 // mirror the screened path's arms or mutual pulls mint
                 // merge revisions forever instead of quiescing. Nothing
@@ -1468,6 +1515,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             context
         };
 
+        if let Some(twins) = &twins {
+            Box::pin(twins.refuse(branch, store, env)).await?;
+        }
         let had_local_head = local_revision.is_some();
         let new_revision = match local_revision {
             // Merging produced the upstream tree verbatim (fast-forward):
@@ -1646,6 +1696,16 @@ type CoveredBy<'a> = Pin<
         dyn ConditionalSendFuture<Output = Result<Vec<merge::Covered>, DialogSearchTreeError>> + 'a,
     >,
 >;
+
+/// The refusal of a pull of `theirs` into `branch` at `ours`, which hold
+/// different commits under one version.
+pub(super) fn raced(branch: &Branch, ours: &Revision, theirs: &Revision) -> PullError {
+    PullError::WriterRacedItself {
+        branch: branch.name().to_string(),
+        ours: Box::new(ours.clone()),
+        theirs: Box::new(theirs.clone()),
+    }
+}
 
 /// Whether the local head and the upstream head are rival merges of one
 /// history: each is the one revision the other side has not seen, and
