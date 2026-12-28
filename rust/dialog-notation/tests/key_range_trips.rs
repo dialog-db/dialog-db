@@ -39,14 +39,14 @@ const LOGS: usize = 2;
 const WINDOW: usize = 50;
 
 const CLAIMS: &str = "
-(claim :l/log :the eg.l.log :as {text entity})
-(claim :l/name :the eg.l/name :as text)
-(claim :p/log :the eg.p/log :as entity)
-(claim :q/log :the eg.q/log :as entity)
-(claim :p/from :the eg.p/from :as text)
-(claim :p/to :the eg.p/to :as text)
-(claim :p/at :the eg.p/at :as natural)
-(claim :m/text :the eg.m/text :as text)
+(concept :l/log :the eg.l.log :as {text entity})
+(concept :l/name :the eg.l/name :as text)
+(concept :p/log :the eg.p/log :as entity)
+(concept :q/log :the eg.q/log :as entity)
+(concept :p/from :the eg.p/from :as text)
+(concept :p/to :the eg.p/to :as text)
+(concept :p/at :the eg.p/at :as natural)
+(concept :m/text :the eg.m/text :as text)
 ";
 
 /// A window of a log written out, and by the same bounds held as facts and
@@ -148,10 +148,10 @@ fn rule(at: usize, reversed: bool) -> [String; 2] {
     // stored of it in another leaf, one block more to read.
     [
         format!(
-            "(claim :q/{name}{turned} :the concept.q/{name}{turned} :as {{:k text :x text}})\n"
+            "(concept :q/{name}{turned} :the concept.q/{name}{turned} :as {{:k text :x text}})\n"
         ),
         format!(
-            "(assert (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
+            "(rule (deduce (?m :q/{name}{turned}* {{:k ?k :x ?x}})) {})\n",
             premises.join(" ")
         ),
     ]

@@ -26,16 +26,16 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 type Operator = Peer<VolatileSpace, Session>;
 
 const CLAIMS: &str = "
-(claim :m/f :the xyz.m.f :as {keyword any})
-(claim :m/n :the xyz.m.f :as {keyword natural})
-(claim :m/t :the xyz.m.f :as {keyword text})
-(claim :m/w :the xyz.m.f :as {text any})
-(claim :m/key :the xyz.m/key :as text)
-(claim :m/from :the xyz.m/from :as any)
-(claim :m/k0 :the xyz.m.f/k0 :as natural)
-(claim :m/k1 :the xyz.m.f/k1 :as natural)
-(claim :m/k2 :the xyz.m.f/k2 :as natural)
-(claim :m/none :the xyz.m.f/none :as natural)
+(concept :m/f :the xyz.m.f :as {keyword any})
+(concept :m/n :the xyz.m.f :as {keyword natural})
+(concept :m/t :the xyz.m.f :as {keyword text})
+(concept :m/w :the xyz.m.f :as {text any})
+(concept :m/key :the xyz.m/key :as text)
+(concept :m/from :the xyz.m/from :as any)
+(concept :m/k0 :the xyz.m.f/k0 :as natural)
+(concept :m/k1 :the xyz.m.f/k1 :as natural)
+(concept :m/k2 :the xyz.m.f/k2 :as natural)
+(concept :m/none :the xyz.m.f/none :as natural)
 ";
 
 /// Rules that conclude entries: at a key written out, and at any key.
