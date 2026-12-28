@@ -4,16 +4,18 @@
 //! is still open, or asks.
 
 use std::future::Future;
+use std::mem::replace;
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Selector, Value};
-use dialog_credentials::Credential;
+use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::provider::{FileSystem, Volatile};
 use dialog_storage::resource::Resource as _;
 use futures_util::TryStreamExt as _;
@@ -127,8 +129,8 @@ async fn count<S: PeerSpace>(branch: &Branch, env: &Counting<Peer<S, Session>>) 
 /// A repository and the remotes it is pushed to, written by one peer.
 struct Origin {
     seed: Seed,
-    operator: Counting<Peer<dialog_storage::provider::storage::VolatileSpace, Session>>,
-    repository: Repository<dialog_credentials::SignerCredential>,
+    operator: Counting<Peer<VolatileSpace, Session>>,
+    repository: Repository<SignerCredential>,
     upstream: Branch,
     addresses: Vec<SiteAddress>,
 }
@@ -262,7 +264,7 @@ async fn scenario<S: PeerSpace>(
     if second == Second::Outlives {
         // The one opened last connects and pulls, the first stays.
         let kept = other.take().context("a second was opened")?;
-        other = Some(std::mem::replace(&mut first, kept));
+        other = Some(replace(&mut first, kept));
     }
 
     let tracked = main_of(&remotes[0], &env).await?;
