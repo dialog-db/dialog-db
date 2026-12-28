@@ -1254,6 +1254,9 @@ pub enum Fault {
     /// No store holds the block: the local archive and the remote both
     /// answer that they do not have it.
     Absent,
+    /// The local archive does not hold the block, and a read that may fetch
+    /// it is answered as the wrapped env answers it.
+    Unheld,
     /// The local archive does not hold the block and the remote does not
     /// answer.
     Away,
@@ -1427,7 +1430,8 @@ where
                     .lock()
                     .get(&read.name)
                     .map(|fault| (*fault, read.local, read.name.clone()))
-            });
+            })
+            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
         if let Some((fault, local, name)) = hit {
             use dialog_storage::DialogStorageError;
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
@@ -1439,7 +1443,9 @@ where
             let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
-                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Absent | Fault::Unheld, _) | (Fault::Away | Fault::Tampered, true) => {
+                    Ok(None)
+                }
                 (Fault::Away, false) => storage(DialogStorageError::Rejected(unanswered(&name))),
             };
             let answer: Box<dyn Any> = Box::new(answer);
@@ -1454,7 +1460,8 @@ where
             .and_then(|load| {
                 let fault = self.nodes.lock().get(&load.digest).copied()?;
                 Some((fault, load.local, load.digest.clone()))
-            });
+            })
+            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
         if let Some((fault, local, name)) = hit {
             let storage = |text: String| Err(ArchiveError::Storage(text));
             let answer: Result<Option<Buffer>, ArchiveError> = match (fault, local) {
@@ -1462,7 +1469,9 @@ where
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => {
                     storage("Retrieved bytes did not match the provided hash".into())
                 }
-                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Absent | Fault::Unheld, _) | (Fault::Away | Fault::Tampered, true) => {
+                    Ok(None)
+                }
                 (Fault::Away, false) => Err(ArchiveError::Rejected(unanswered(&name))),
             };
             let answer: Box<dyn Any> = Box::new(answer);
