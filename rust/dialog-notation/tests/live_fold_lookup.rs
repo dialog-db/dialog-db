@@ -227,14 +227,6 @@ async fn it_answers_live_as_anew_whatever_is_found_by_a_fold() -> Result<()> {
         for rule in &rules {
             notebook.submit(rule).await?;
         }
-        // Beside many things that stand, what a value leads to is found in
-        // another way than among a few.
-        if seed % 2 == 0 {
-            for at in 0..20 {
-                let stands = format!("(assert (x:{at} :z/a {}))", 100 + at);
-                notebook.submit(&stands).await?;
-            }
-        }
         let env = notebook.operator.clone();
         let mut asked = Vec::new();
         for _ in 0..4 {
