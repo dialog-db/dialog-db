@@ -14,10 +14,10 @@ use dialog_notation::live::Live;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/n :the mx.c/n :as integer) (claim :k/r :the mx.k/r :as integer)
-(claim :o/m :the mx.o/m :as integer) (claim :o/none :the mx.o/none :as entity)";
+const CLAIMS: &str = "(concept :c/n :the mx.c/n :as integer) (concept :k/r :the mx.k/r :as integer)
+(concept :o/m :the mx.o/m :as integer) (concept :o/none :the mx.o/none :as entity)";
 
-const RULE: &str = "(assert (?x :k/r* ?v) (?x :c/n* ?v))";
+const RULE: &str = "(rule (deduce (?x :k/r* ?v)) (?x :c/n* ?v))";
 
 /// Every order of three values.
 const ORDERS: [[i64; 3]; 6] = [
@@ -33,20 +33,20 @@ const ORDERS: [[i64; 3]; 6] = [
 fn readers(pick: &str) -> [(String, &'static str); 3] {
     [
         (
-            format!("(assert (?x :o/m* ?v) (?x :k/r* ({pick} ?v)))"),
+            format!("(rule (deduce (?x :o/m* ?v)) (?x :k/r* ({pick} ?v)))"),
             "(select (?x :o/m* ?v))",
         ),
         (
             format!(
-                "(claim :o/c :the mx.o/c :as {{:at integer}})
-                     (assert (?x :o/c {{:at ?v}}) (?x :k/r* ({pick} ?v)))"
+                "(concept :o/c :the mx.o/c :as {{:at integer}})
+                     (rule (deduce (?x :o/c {{:at ?v}})) (?x :k/r* ({pick} ?v)))"
             ),
             "(select (?x :o/c {:at ?v}))",
         ),
         (
             format!(
-                "(claim :o/c :the mx.o/c :as {{:at any}})
-                     (assert (?x :o/c {{:at ({pick} ?v)}}) (?x :k/r* ?v))"
+                "(concept :o/c :the mx.o/c :as {{:at any}})
+                     (rule (deduce (?x :o/c {{:at ({pick} ?v)}})) (?x :k/r* ?v))"
             ),
             "(select (?x :o/c {:at ?v}))",
         ),
@@ -120,7 +120,7 @@ async fn it_ranks_the_values_of_the_layers_a_read_names() -> Result<()> {
                     notebook
                         .submit(&format!(
                             "{CLAIMS} {rule}
-                             (assert (?x :o/m* ?v) (?x :k/r* ({pick} ?v){layer}))"
+                             (rule (deduce (?x :o/m* ?v)) (?x :k/r* ({pick} ?v){layer}))"
                         ))
                         .await?;
                     for (values, layer) in [(branch, ""), (session, " :in :session")] {
@@ -183,7 +183,7 @@ async fn it_ranks_the_values_of_a_merge() -> Result<()> {
 async fn follows<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
     let program = format!(
         "{CLAIMS} {RULE} {}
-         (assert (?x :o/none ?x) (?x :c/n* _) (unless (?x :o/m* 5)))",
+         (rule (deduce (?x :o/none ?x)) (?x :c/n* _) (unless (?x :o/m* 5)))",
         readers("max")[0].0
     );
     notebook.submit(&program).await?;

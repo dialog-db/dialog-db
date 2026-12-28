@@ -557,7 +557,7 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(claim :t/name :the xyz.t/name :as text)
+            "(concept :t/name :the xyz.t/name :as text)
              (select (?x :t/name ?n))",
         )?
         .iter()
@@ -593,8 +593,8 @@ mod tests {
             Ok(said(
                 &analyzer,
                 &[
-                    value("(claim :t/name :the xyz.t/name :as text)")?,
-                    value("(claim :t/loud :the xyz.t/loud :as text)")?,
+                    value("(concept :t/name :the xyz.t/name :as text)")?,
+                    value("(concept :t/loud :the xyz.t/loud :as text)")?,
                     value(text)?,
                 ],
             )
@@ -615,7 +615,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            rows("(assert (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            rows("(rule (deduce (?t :t/loud ?x)) (?t :t/name ?x @name :a/b))")?.as_slice(),
             [(Value::String(code), _)] if code == "misplaced-said"
         ));
 

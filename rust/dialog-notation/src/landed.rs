@@ -3080,7 +3080,7 @@ mod tests {
     fn claimed(names: impl IntoIterator<Item = String>) -> String {
         let claims = names
             .into_iter()
-            .map(|name| format!("(claim :{name} :the app.{name} :as any)"));
+            .map(|name| format!("(concept :{name} :the app.{name} :as any)"));
         claims.collect::<Vec<_>>().join("\n")
     }
 
@@ -3093,7 +3093,10 @@ mod tests {
         for length in [2, 10, 30] {
             let mut chain = vec![claimed((0..length).map(|at| format!("x/c{at}")))];
             for at in 1..length {
-                chain.push(format!("(assert (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
+                chain.push(format!(
+                    "(rule (deduce (?t :x/c{at} ?n)) (?t :x/c{} ?n))",
+                    at - 1
+                ));
             }
             chain.reverse();
             assert_eq!(rounds(&chain)?, (2, 0), "{length} documents");
@@ -3108,15 +3111,15 @@ mod tests {
     async fn it_reads_a_document_again_only_for_what_it_reads() -> anyhow::Result<()> {
         let mut texts = vec![
             claimed((0..30).map(|at| format!("x/c{at}"))),
-            "(claim :x/said :the app.x/said :as text)".to_string(),
-            r#"(assert (?form :syntax-expansion* `(assert (?t :x/said "it")))
+            "(concept :x/said :the app.x/said :as text)".to_string(),
+            r#"(rule (deduce (?form :syntax-expansion* `(assert (?t :x/said "it"))))
                 (?form :syntax-form `(app/say ?t)))"#
                 .to_string(),
         ];
         for at in 1..30 {
             let said = if at % 2 == 0 { "(app/say :me/it)" } else { "" };
             texts.push(format!(
-                "(assert (?t :x/c{at} ?n) (?t :x/c{} ?n)) {said}",
+                "(rule (deduce (?t :x/c{at} ?n)) (?t :x/c{} ?n)) {said}",
                 at - 1
             ));
         }
@@ -3149,13 +3152,13 @@ mod tests {
     /// another by a plain value comes to rest, and every form is in force.
     #[dialog_common::test]
     fn it_comes_to_rest_where_a_concept_reads_itself_in_a_record() -> Result<(), Error> {
-        let nested = "(assert (?t :x/a {:left ?n}) (?t :x/a ?n))";
+        let nested = "(rule (deduce (?t :x/a {:left ?n})) (?t :x/a ?n))";
         let texts = [
             nested,
-            "(assert (?t :x/b ?n) (?t :x/a ?n))\n(assert (?t :x/a {:left ?n}) (?t :x/b ?n))",
-            "(assert (?t :x/a ?n) (?t :x/z ?n))",
-            "(claim :x/z :the app.x/z :as integer) (claim :x/a :the app.x/a :as any)
-             (claim :x/b :the app.x/b :as any)",
+            "(rule (deduce (?t :x/b ?n)) (?t :x/a ?n))\n(rule (deduce (?t :x/a {:left ?n})) (?t :x/b ?n))",
+            "(rule (deduce (?t :x/a ?n)) (?t :x/z ?n))",
+            "(concept :x/z :the app.x/z :as integer) (concept :x/a :the app.x/a :as any)
+             (concept :x/b :the app.x/b :as any)",
         ];
         let (rounds, refused) = rounds(&texts.map(String::from))?;
         assert_eq!(refused, 0);
@@ -3196,8 +3199,8 @@ mod tests {
     #[dialog_common::test]
     fn it_names_the_clash_that_a_form_set_aside_begins_with() -> Result<(), Error> {
         let mut texts = vec![
-            "(claim :both/n :the app.one/n :as text)".to_string(),
-            "(claim :both/n :the app.two/n :as text)".to_string(),
+            "(concept :both/n :the app.one/n :as text)".to_string(),
+            "(concept :both/n :the app.two/n :as text)".to_string(),
             claimed(
                 (1..10)
                     .map(|at| format!("x/c{at}"))
@@ -3206,9 +3209,12 @@ mod tests {
             "(view/html (?t :x/c0 [:p ?n]) (?t :both/n ?n))".to_string(),
         ];
         for at in 1..10 {
-            texts.push(format!("(assert (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
+            texts.push(format!(
+                "(rule (deduce (?t :x/c{at} ?n)) (?t :x/c{} ?n))",
+                at - 1
+            ));
         }
-        texts.push("(assert (?t :x/other ?n) (?t :x/nowhere ?n))".to_string());
+        texts.push("(rule (deduce (?t :x/other ?n)) (?t :x/nowhere ?n))".to_string());
         for _ in 0..2 {
             let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
             let before = Analyzer::new()?;
@@ -3252,14 +3258,14 @@ mod tests {
     #[dialog_common::test]
     async fn it_reads_a_concept_beside_the_claim_written_for_it() -> anyhow::Result<()> {
         let texts = [
-            "(claim :x/n :the app.x/n :as text)
-             (claim :x/z :the app.x/z :as text)
-             (claim :x/out :the app.x/out :as text)
-             (claim :x/c :the app.x/c :as text)
-             (assert (?t :x/out ?v) (?t :x/n ?v))",
-            "(assert (?t :x/c ?v) (?t :x/n ?v))",
-            "(assert (?t :x/n ?v) (?t :x/z ?v))",
-            "(assert (?t :x/n ?v) (?t :x/c ?v))",
+            "(concept :x/n :the app.x/n :as text)
+             (concept :x/z :the app.x/z :as text)
+             (concept :x/out :the app.x/out :as text)
+             (concept :x/c :the app.x/c :as text)
+             (rule (deduce (?t :x/out ?v)) (?t :x/n ?v))",
+            "(rule (deduce (?t :x/c ?v)) (?t :x/n ?v))",
+            "(rule (deduce (?t :x/n ?v)) (?t :x/z ?v))",
+            "(rule (deduce (?t :x/n ?v)) (?t :x/c ?v))",
         ];
         for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]] {
             let texts = order.map(|at| texts[at]);
@@ -3281,18 +3287,18 @@ mod tests {
             let (one, two) = (TYPES[rng(3)], ["one", "two"][rng(2)]);
             text += &match rng(if macros { 11 } else { 8 }) {
                 0..=2 => format!(
-                    "(claim :{name} :the app.{two}/{} :as {one})",
+                    "(concept :{name} :the app.{two}/{} :as {one})",
                     name.replace(['/', '*'], "")
                 ),
-                3 | 4 => format!("(assert (?t :{name} ?n) (?t :{other} ?n))"),
-                5 => format!("(assert (?t :{name} {{:left ?n}}) (?t :{other} ?n))"),
-                6 => format!("(assert (?t :{name} ?n) (?t :{other} ({one} ?n)))"),
+                3 | 4 => format!("(rule (deduce (?t :{name} ?n)) (?t :{other} ?n))"),
+                5 => format!("(rule (deduce (?t :{name} {{:left ?n}})) (?t :{other} ?n))"),
+                6 => format!("(rule (deduce (?t :{name} ?n)) (?t :{other} ({one} ?n)))"),
                 7 => format!("(select (?t :{name} ?n))"),
                 8 => format!(
-                    "(assert (?form :syntax-expansion* `(assert (?t :{name} ?n) (?t :{other} ?n))) (?form :syntax-form `(app/both ?t ?n)))"
+                    "(rule (deduce (?form :syntax-expansion* `(rule (deduce (?t :{name} ?n)) (?t :{other} ?n)))) (?form :syntax-form `(app/both ?t ?n)))"
                 ),
                 9 => format!(
-                    "(claim :app/v :the app.app/v :as {{:html any}})\n(view/html (?t :app/v [:p ?n]) (?t :{name} ?n))"
+                    "(concept :app/v :the app.app/v :as {{:html any}})\n(view/html (?t :app/v [:p ?n]) (?t :{name} ?n))"
                 ),
                 _ => "(app/both ?t ?n)".to_string(),
             };

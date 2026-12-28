@@ -20,26 +20,26 @@ use dialog_query::rule::statement::{RuleFact, source_attr};
 use dialog_repository::helpers::{Counting, arrive};
 use dialog_repository::{Branch, CommitError, HeldCaches, RuleError};
 
-const CLAIMS: &str = "(claim :task/name :the app.task/name :as text)
-(claim :task/done :the app.task/done :as boolean)
-(claim :task/flag :the app.task/flag :as boolean)
-(claim :task/one :the app.task/one :as text)
-(claim :task/two :the app.task/two :as text)
-(claim :task/three :the app.task/three :as text)
-(claim :task/four :the app.task/four :as text)
-(claim :task/six :the app.task/six :as text)";
+const CLAIMS: &str = "(concept :task/name :the app.task/name :as text)
+(concept :task/done :the app.task/done :as boolean)
+(concept :task/flag :the app.task/flag :as boolean)
+(concept :task/one :the app.task/one :as text)
+(concept :task/two :the app.task/two :as text)
+(concept :task/three :the app.task/three :as text)
+(concept :task/four :the app.task/four :as text)
+(concept :task/six :the app.task/six :as text)";
 
 /// Two documents that claim one name for attributes of their own, each
 /// using it, and two that only use it.
-const FIRST: &str = "(claim :task/both :the app.first/both :as text)
-(assert (?t :task/one ?n) (?t :task/both ?n))";
-const SECOND: &str = "(claim :task/both :the app.second/both :as text)
-(assert (?t :task/two ?n) (?t :task/both ?n))";
-const USER_OF_NAME: &str = "(assert (?t :task/four ?n) (?t :task/name ?n))";
-const USER: &str = "(assert (?t :task/three ?n) (?t :task/both ?n))
-(assert (?t :task/four ?n) (?t :task/name ?n))";
-const BOTH: &str = "(assert (?t :app.task/five ?n) (?t :task/both ?n))
-(assert (?t :task/six ?n) (?t :task/name ?n))";
+const FIRST: &str = "(concept :task/both :the app.first/both :as text)
+(rule (deduce (?t :task/one ?n)) (?t :task/both ?n))";
+const SECOND: &str = "(concept :task/both :the app.second/both :as text)
+(rule (deduce (?t :task/two ?n)) (?t :task/both ?n))";
+const USER_OF_NAME: &str = "(rule (deduce (?t :task/four ?n)) (?t :task/name ?n))";
+const USER: &str = "(rule (deduce (?t :task/three ?n)) (?t :task/both ?n))
+(rule (deduce (?t :task/four ?n)) (?t :task/name ?n))";
+const BOTH: &str = "(rule (deduce (?t :app.task/five ?n)) (?t :task/both ?n))
+(rule (deduce (?t :task/six ?n)) (?t :task/name ?n))";
 
 fn refusals(checked: &Checked) -> Vec<Error> {
     checked
@@ -119,71 +119,71 @@ async fn rows<E: Reader>(
 async fn it_tells_forms_that_may_come_to_each_others_rules_together() -> Result<()> {
     const FORMS: [(&str, &[&str], &[&str]); 5] = [
         (
-            "(claim :n/a :the zz.mine/a :as text) (claim :n/b :the zz.mine/b :as text)
-             (claim :u/r :the zz.mine/r :as text) (claim :u/s :the zz.mine/s :as text)",
+            "(concept :n/a :the zz.mine/a :as text) (concept :n/b :the zz.mine/b :as text)
+             (concept :u/r :the zz.mine/r :as text) (concept :u/s :the zz.mine/s :as text)",
             &[
-                "(assert (?t :u/r ?p) (?t :n/a ?p))",
-                "(assert (?t :u/r ?p) (?t :n/b ?p))",
-                "(assert (?t :u/s ?p) (?t :u/r ?p))",
+                "(rule (deduce (?t :u/r ?p)) (?t :n/a ?p))",
+                "(rule (deduce (?t :u/r ?p)) (?t :n/b ?p))",
+                "(rule (deduce (?t :u/s ?p)) (?t :u/r ?p))",
             ],
             &[
-                "(claim :n/a :the zz.mine/b :as text)",
-                "(claim :n/b :the zz.mine/a :as text)",
-            ],
-        ),
-        (
-            "(claim :n/a :the zz.mine/a :as text) (claim :n/b :the zz.mine/b :as text)
-             (claim :u/r* :the zz.mine/r :as text) (claim :u/s :the zz.mine/s :as entity)",
-            &[
-                "(assert (?t :u/r* ?p) (?t :n/a ?p))",
-                "(assert (?t :u/r* ?p) (?t :n/b ?p))",
-                "(assert (?t :u/s ?t) (?t :u/r* ?p))",
-            ],
-            &[
-                "(claim :n/a :the zz.mine/b :as text)",
-                "(claim :n/b :the zz.mine/a :as text)",
+                "(concept :n/a :the zz.mine/b :as text)",
+                "(concept :n/b :the zz.mine/a :as text)",
             ],
         ),
         (
-            "(claim :n/a :the zz.mine/a :as natural) (claim :n/b :the zz.mine/b :as natural)
-             (claim :u/r :the zz.mine/r :as {:m natural}) (claim :u/s :the zz.mine/s :as natural)",
+            "(concept :n/a :the zz.mine/a :as text) (concept :n/b :the zz.mine/b :as text)
+             (concept :u/r :the zz.mine/r :as text) (concept :u/s :the zz.mine/s :as entity)",
             &[
-                "(assert (?t :u/r {:m ?p}) (?t :n/a ?p))",
-                "(assert (?t :u/r {:m ?p}) (?t :n/b ?p))",
-                "(assert (?t :u/s ?p) (?t :u/r {:m ?p}))",
+                "(rule (deduce (?t :u/r* ?p)) (?t :n/a ?p))",
+                "(rule (deduce (?t :u/r* ?p)) (?t :n/b ?p))",
+                "(rule (deduce (?t :u/s ?t)) (?t :u/r* ?p))",
             ],
             &[
-                "(claim :n/a :the zz.mine/b :as natural)",
-                "(claim :n/b :the zz.mine/a :as natural)",
-            ],
-        ),
-        (
-            "(claim :n/a :the zz.mine/a :as text) (claim :n/b :the zz.mine/b :as text)
-             (claim :n/c :the zz.mine/c :as text)
-             (claim :u/r :the zz.mine/r :as text) (claim :u/s :the zz.mine/s :as text)",
-            &[
-                "(assert (?t :u/r ?p) (?t :n/a ?p))",
-                "(assert (?t :u/r ?p) (?t :n/b ?p))",
-                "(assert (?t :u/r ?p) (?t :n/c ?p))",
-                "(assert (?t :u/s ?p) (?t :u/r ?p))",
-            ],
-            &[
-                "(claim :n/a :the zz.mine/b :as text)",
-                "(claim :n/b :the zz.mine/c :as text)",
-                "(claim :n/c :the zz.mine/a :as text)",
+                "(concept :n/a :the zz.mine/b :as text)",
+                "(concept :n/b :the zz.mine/a :as text)",
             ],
         ),
         (
-            "(claim :n/a :the zz.mine/a :as text) (claim :n/b :the zz.mine/b :as natural)
-             (claim :u/r :the zz.mine/r :as any) (claim :u/s :the zz.mine/s :as entity)",
+            "(concept :n/a :the zz.mine/a :as natural) (concept :n/b :the zz.mine/b :as natural)
+             (concept :u/r :the zz.mine/r :as {:m natural}) (concept :u/s :the zz.mine/s :as natural)",
             &[
-                "(assert (?t :u/r ?p) (?t :n/a ?p))",
-                "(assert (?t :u/r ?p) (?t :n/b ?p))",
-                "(assert (?t :u/s ?t) (?t :u/r ?p))",
+                "(rule (deduce (?t :u/r {:m ?p})) (?t :n/a ?p))",
+                "(rule (deduce (?t :u/r {:m ?p})) (?t :n/b ?p))",
+                "(rule (deduce (?t :u/s ?p)) (?t :u/r {:m ?p}))",
             ],
             &[
-                "(claim :n/a :the zz.mine/b :as natural)",
-                "(claim :n/b :the zz.mine/a :as text)",
+                "(concept :n/a :the zz.mine/b :as natural)",
+                "(concept :n/b :the zz.mine/a :as natural)",
+            ],
+        ),
+        (
+            "(concept :n/a :the zz.mine/a :as text) (concept :n/b :the zz.mine/b :as text)
+             (concept :n/c :the zz.mine/c :as text)
+             (concept :u/r :the zz.mine/r :as text) (concept :u/s :the zz.mine/s :as text)",
+            &[
+                "(rule (deduce (?t :u/r ?p)) (?t :n/a ?p))",
+                "(rule (deduce (?t :u/r ?p)) (?t :n/b ?p))",
+                "(rule (deduce (?t :u/r ?p)) (?t :n/c ?p))",
+                "(rule (deduce (?t :u/s ?p)) (?t :u/r ?p))",
+            ],
+            &[
+                "(concept :n/a :the zz.mine/b :as text)",
+                "(concept :n/b :the zz.mine/c :as text)",
+                "(concept :n/c :the zz.mine/a :as text)",
+            ],
+        ),
+        (
+            "(concept :n/a :the zz.mine/a :as text) (concept :n/b :the zz.mine/b :as natural)
+             (concept :u/r :the zz.mine/r :as any) (concept :u/s :the zz.mine/s :as entity)",
+            &[
+                "(rule (deduce (?t :u/r ?p)) (?t :n/a ?p))",
+                "(rule (deduce (?t :u/r ?p)) (?t :n/b ?p))",
+                "(rule (deduce (?t :u/s ?t)) (?t :u/r ?p))",
+            ],
+            &[
+                "(concept :n/a :the zz.mine/b :as natural)",
+                "(concept :n/b :the zz.mine/a :as text)",
             ],
         ),
     ];
@@ -199,7 +199,7 @@ async fn it_tells_forms_that_may_come_to_each_others_rules_together() -> Result<
             let peers: Vec<String> = crosswise
                 .iter()
                 .map(ToString::to_string)
-                .chain((0..more).map(|at| format!("(claim :n/a :the zz.peer/x{at} :as text)")))
+                .chain((0..more).map(|at| format!("(concept :n/a :the zz.peer/x{at} :as text)")))
                 .collect();
             let peers: Vec<&str> = peers.iter().map(String::as_str).collect();
             land(&branch, &[&mine], &operator).await?;
@@ -337,7 +337,7 @@ async fn it_ends_the_same_in_every_order() -> Result<()> {
         // An author who writes a claim knowing the others is refused.
         let third = refusals(&check(
             &analyzer,
-            "(claim :task/both :the app.third/both :as text)",
+            "(concept :task/both :the app.third/both :as text)",
         ));
         assert!(
             matches!(third.as_slice(), [Error::Supplants(..)]),
@@ -353,14 +353,14 @@ async fn it_ends_the_same_in_every_order() -> Result<()> {
 /// read by its own name.
 #[dialog_common::test]
 async fn it_keeps_definitions_that_clash() -> Result<()> {
-    let one = "(claim :a/tag :the app.shared/tag :as text)
-(claim :a/x :the app.shared/x :as text)
-(claim :app/pair* :the app.shared/pair :as {:left text})
-(assert (?t :app/pair* {:left ?x}) (?t :a/x ?x))";
-    let other = "(claim :b/tag* :the app.shared/tag :as text)
-(claim :b/x :the app.shared/x :as text)
-(claim :app/pair* :the app.shared/pair :as {:right text})
-(assert (?t :app/pair* {:right ?x}) (?t :b/x ?x))";
+    let one = "(concept :a/tag :the app.shared/tag :as text)
+(concept :a/x :the app.shared/x :as text)
+(concept :app/pair :the app.shared/pair :as {:left text})
+(rule (deduce (?t :app/pair* {:left ?x})) (?t :a/x ?x))";
+    let other = "(concept :b/tag :the app.shared/tag :as text)
+(concept :b/x :the app.shared/x :as text)
+(concept :app/pair :the app.shared/pair :as {:right text})
+(rule (deduce (?t :app/pair* {:right ?x})) (?t :b/x ?x))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
@@ -423,13 +423,13 @@ async fn it_keeps_definitions_that_clash() -> Result<()> {
 /// one before it, and so on.
 #[dialog_common::test]
 async fn it_follows_a_chain_told_backwards() -> Result<()> {
-    let claims = (0..9).map(|at| format!("(claim :chain/c{at} :the app.chain/c{at} :as text)"));
+    let claims = (0..9).map(|at| format!("(concept :chain/c{at} :the app.chain/c{at} :as text)"));
     let claims: Vec<String> = claims.chain([CLAIMS.to_string()]).collect();
     let mut chain = vec![claims.join("\n")];
-    chain.push("(assert (?t :chain/c0 ?n) (?t :task/name ?n))".into());
+    chain.push("(rule (deduce (?t :chain/c0 ?n)) (?t :task/name ?n))".into());
     for at in 1..9 {
         chain.push(format!(
-            "(assert (?t :chain/c{at} ?n) (?t :chain/c{} ?n))",
+            "(rule (deduce (?t :chain/c{at} ?n)) (?t :chain/c{} ?n))",
             at - 1
         ));
     }
@@ -452,8 +452,8 @@ async fn it_follows_a_chain_told_backwards() -> Result<()> {
 /// the texts are told in.
 #[dialog_common::test]
 async fn it_takes_from_the_branch_which_rules_stand() -> Result<()> {
-    let again = "(assert (?t :app.task/again ?n) (?t :task/name ?n))";
-    let gone = "(assert (?t :app.task/gone ?n) (?t :task/name ?n) (?t :task/done true))";
+    let again = "(rule (deduce (?t :app.task/again ?n)) (?t :task/name ?n))";
+    let gone = "(rule (deduce (?t :app.task/gone ?n)) (?t :task/name ?n) (?t :task/done true))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
@@ -551,7 +551,7 @@ fn in_format_4(rule: &DeductiveRule) -> Result<Vec<u8>> {
 /// `Branch::upgrade_rules` the same document is in force.
 #[dialog_common::test]
 async fn it_takes_a_rule_an_earlier_release_stored_once_upgraded() -> Result<()> {
-    let concept = "(assert (?t :app.task/open ?n) (?t :task/name ?n) (?t :task/done false))";
+    let concept = "(rule (deduce (?t :app.task/open ?n)) (?t :task/name ?n) (?t :task/done false))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
@@ -614,7 +614,7 @@ async fn it_asks_for_the_rules_told_and_no_other() -> Result<()> {
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     let concepts: Vec<String> = (0..400)
-        .map(|at| format!("(assert (?t :app.many/c{at} ?n) (?t :task/name ?n))"))
+        .map(|at| format!("(rule (deduce (?t :app.many/c{at} ?n)) (?t :task/name ?n))"))
         .collect();
     land(&branch, &[&[CLAIMS, &concepts.join("\n")]], &env).await?;
     for told in [0, 1, 10, 100] {
@@ -642,12 +642,12 @@ async fn it_asks_for_the_names_of_effects_beside_their_rules() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
-    let claims = "(claim :task/end :the app.task/end :as {:item entity})
-(claim :task/name :the app.task/name :as text) (claim :task/done :the app.task/done :as boolean)";
+    let claims = "(concept :task/end :the app.task/end :as {:item entity})
+(concept :task/name :the app.task/name :as text) (concept :task/done :the app.task/done :as boolean)";
     let effects: Vec<String> = (0..100)
         .map(|at| {
             format!(
-                "(effect (?c :task/end! {{:item ?t}}) @name :app.e/e{at} (?t :task/name \"{at}\")
+                "(rule (?c :task/end! {{:item ?t}}) @name :app.e/e{at} (?t :task/name \"{at}\")
                  (assert (?t :task/done true)))"
             )
         })
@@ -674,14 +674,14 @@ async fn it_asks_for_the_names_of_effects_beside_their_rules() -> Result<()> {
 /// view is stored as.
 #[dialog_common::test]
 async fn it_keeps_a_view_another_document_reads_as_stored() -> Result<()> {
-    let claims = "(claim :task/name :the app.task/name :as text)
-(claim :task/flag :the app.task/flag :as boolean)
-(claim :task/page :the app.task/page :as {:html any})
-(claim :task/one :the app.task/one :as text) (claim :task/two :the app.task/two :as text)";
-    let reads = "(assert (?t :task/flag true) (?t :task/page ?v))
-(assert (?t :task/one ?n) (?t :task/name ?n))";
+    let claims = "(concept :task/name :the app.task/name :as text)
+(concept :task/flag :the app.task/flag :as boolean)
+(concept :task/page :the app.task/page :as {:html any})
+(concept :task/one :the app.task/one :as text) (concept :task/two :the app.task/two :as text)";
+    let reads = "(rule (deduce (?t :task/flag true)) (?t :task/page ?v))
+(rule (deduce (?t :task/one ?n)) (?t :task/name ?n))";
     let view = "(view/html (?t :task/page ?h) (?t :task/name ?n) (?h = [:p ?n]))
-(assert (?t :task/two ?n) (?t :task/name ?n))";
+(rule (deduce (?t :task/two ?n)) (?t :task/name ?n))";
     let analyzer =
         || -> Result<Analyzer> { Ok(Analyzer::new()?.with_policies(dialog_html::policies())) };
     let (env, peer) = test_session_with_peer().await;
@@ -724,10 +724,10 @@ async fn it_keeps_a_view_another_document_reads_as_stored() -> Result<()> {
 /// second's.
 #[dialog_common::test]
 async fn it_keeps_the_view_the_branch_holds_of_two_in_any_order() -> Result<()> {
-    let claims = "(claim :task/name :the app.task/name :as text)
-(claim :task/page :the app.task/page :as {:html any}) (claim :task/one :the app.task/one :as text)";
+    let claims = "(concept :task/name :the app.task/name :as text)
+(concept :task/page :the app.task/page :as {:html any}) (concept :task/one :the app.task/one :as text)";
     let first = "(view/html (?t :task/page [:p ?n]) (?t :task/name ?n))
-(assert (?t :task/one ?n) (?t :task/name ?n))";
+(rule (deduce (?t :task/one ?n)) (?t :task/name ?n))";
     let second = "(view/html (?t :task/page [:h1 ?n]) (?t :task/name ?n))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
@@ -870,30 +870,30 @@ async fn it_reads_an_authors_documents_as_they_were_written() -> Result<()> {
     let repo = test_repo(&env, &peer).await;
     for (at, texts) in [
         &[
-            "(claim :k/n :the app.k/n :as integer) (claim :k/u :the app.k/u :as any)",
-            "(assert (?t :k/u ?n) (?t :k/n ?n))",
-            "(claim :k/n :the app.k/n :as text)",
+            "(concept :k/n :the app.k/n :as integer) (concept :k/u :the app.k/u :as any)",
+            "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
+            "(concept :k/n :the app.k/n :as text)",
             "(assert (t:1 :k/n 1))",
         ][..],
         &[
-            "(claim :k/s :the app.k/s :as text) (claim :k/u :the app.k/u :as any)
-             (claim :k/n :the app.k/n :as {:left text})",
-            "(assert (?t :k/n {:left ?n}) (?t :k/s ?n))",
-            "(assert (?t :k/u ?n) (?t :k/n {:left ?n}))",
-            "(claim :k/n :the app.k/n :as text)",
+            "(concept :k/s :the app.k/s :as text) (concept :k/u :the app.k/u :as any)
+             (concept :k/n :the app.k/n :as {:left text})",
+            "(rule (deduce (?t :k/n {:left ?n})) (?t :k/s ?n))",
+            "(rule (deduce (?t :k/u ?n)) (?t :k/n {:left ?n}))",
+            "(concept :k/n :the app.k/n :as text)",
         ],
         // The rule the concept would come to read by the second claim is held
         // too, of the `deduce`.
         &[
-            "(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as any)",
-            "(assert (?t :k/u ?n) (?t :k/n ?n))",
-            "(claim :k/n :the app.k/n :as any)",
-            "(assert (?t :k/u ?n) (?t :k/n (any ?n)))",
+            "(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as any)",
+            "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
+            "(concept :k/n :the app.k/n :as any)",
+            "(rule (deduce (?t :k/u ?n)) (?t :k/n (any ?n)))",
         ],
         &[
-            "(claim :k/s :the app.k/s :as text) (claim :k/n :the app.k/n :as any)",
-            "(assert (?t :k/n {:left ?n}) (?t :k/s ?n))",
-            "(assert (?t :k/n ?n) (?t :k/s ?n))",
+            "(concept :k/s :the app.k/s :as text) (concept :k/n :the app.k/n :as any)",
+            "(rule (deduce (?t :k/n {:left ?n})) (?t :k/s ?n))",
+            "(rule (deduce (?t :k/n ?n)) (?t :k/s ?n))",
         ],
     ]
     .into_iter()
@@ -919,7 +919,7 @@ async fn it_reads_an_authors_documents_as_they_were_written() -> Result<()> {
             "(select (?t :k/n ?n))",
             "(select (?t :k/n (text ?n)))",
             "(select (?t :k/n {:left ?n}))",
-            "(claim :k/n :the app.other/n :as text)",
+            "(concept :k/n :the app.other/n :as text)",
         ]
         .map(String::from)
         .to_vec();
@@ -937,11 +937,11 @@ async fn it_keeps_a_definition_whatever_a_peer_claims_of_what_is_said_of_it() ->
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
-    let first = "(claim :my/tag :the app.first/tag :as text)
-(claim :task/name :the app.task/name :as text)
-(claim :task/named :the app.task/named :as text)
-(assert (?t :task/named ?n) (?t :task/name ?n) @my/tag \"mine\" @name :task/named)";
-    let second = "(claim :my/tag :the app.second/tag :as text)";
+    let first = "(concept :my/tag :the app.first/tag :as text)
+(concept :task/name :the app.task/name :as text)
+(concept :task/named :the app.task/named :as text)
+(rule (deduce (?t :task/named ?n)) (?t :task/name ?n) @my/tag \"mine\" @name :task/named)";
+    let second = "(concept :my/tag :the app.second/tag :as text)";
     land(&branch, &[&[first], &[second]], &env).await?;
     for order in [[first, second], [second, first]] {
         let mut told = Analyzer::new()?;
@@ -968,7 +968,7 @@ async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<(
                 format!("(select (?t :{name} ?n))"),
                 format!("(select (?t :{name} (text ?n)))"),
                 format!("(select (?t :{name} {{:left ?n}}))"),
-                format!("(assert (?t :q/new ?n) (?t :{name} ?n))"),
+                format!("(rule (deduce (?t :q/new ?n)) (?t :{name} ?n))"),
             ]
         })
         .collect();
@@ -987,12 +987,12 @@ async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<(
             let kind = TYPES[dice.roll(3)];
             let text = match dice.roll(8) {
                 0..=2 => format!(
-                    "(claim :{name} :the app.k/{} :as {kind})",
+                    "(concept :{name} :the app.k/{} :as {kind})",
                     name.replace(['/', '*'], "")
                 ),
-                3 | 4 => format!("(assert (?t :{name} ?n) (?t :{other} ?n))"),
-                5 => format!("(assert (?t :{name} {{:left ?n}}) (?t :{other} ?n))"),
-                6 => format!("(assert (?t :{name} ?n) (?t :{other} ({kind} ?n)))"),
+                3 | 4 => format!("(rule (deduce (?t :{name} ?n)) (?t :{other} ?n))"),
+                5 => format!("(rule (deduce (?t :{name} {{:left ?n}})) (?t :{other} ?n))"),
+                6 => format!("(rule (deduce (?t :{name} ?n)) (?t :{other} ({kind} ?n)))"),
                 _ => format!("(select (?t :{name} ?n))"),
             };
             if let Ok(checked) = taken(check(&open, &text))
@@ -1025,17 +1025,17 @@ async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
-    let links = (0..LENGTH).map(|at| format!("(claim :x/c{at} :the app.x/c{at} :as text)"));
+    let links = (0..LENGTH).map(|at| format!("(concept :x/c{at} :the app.x/c{at} :as text)"));
     let mut texts = vec![links.collect::<Vec<_>>().join("\n")];
     for at in 1..LENGTH {
-        texts.push(format!("(claim :y/n{at} :the app.y/n{at} :as integer)"));
+        texts.push(format!("(concept :y/n{at} :the app.y/n{at} :as integer)"));
         texts.push(format!(
-            "(assert (?t :x/c{at} ?n) (?t :x/c{} ?n) (?t :y/n{at} ?m))",
+            "(rule (deduce (?t :x/c{at} ?n)) (?t :x/c{} ?n) (?t :y/n{at} ?m))",
             at - 1
         ));
     }
     for at in 1..LENGTH {
-        texts.push(format!("(claim :y/n{at} :the app.y/n{at} :as text)"));
+        texts.push(format!("(concept :y/n{at} :the app.y/n{at} :as text)"));
     }
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     land(&branch, &[&texts], &env).await?;
@@ -1065,9 +1065,9 @@ async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
 /// text and whatever type another replica claims the name with.
 #[dialog_common::test]
 async fn it_reads_a_name_by_the_claim_beside_it() -> Result<()> {
-    let own = "(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as text)
-(assert (?t :k/u ?n) (?t :k/n ?n))";
-    let other = "(claim :k/n :the app.other/n :as integer)";
+    let own = "(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
+(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))";
+    let other = "(concept :k/n :the app.other/n :as integer)";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
@@ -1091,10 +1091,10 @@ async fn it_reads_a_name_by_the_claim_beside_it() -> Result<()> {
 /// attribute after them, stays in force as each wrote it.
 #[dialog_common::test]
 async fn it_keeps_a_concept_written_again_whose_name_is_claimed_since() -> Result<()> {
-    let claim = "(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as {:left text})";
-    let concept = "(assert (?t :k/u {:left ?n}) (?t :k/n ?n))";
-    let again = "(assert (?t :k/u {:left ?m}) (?t :k/n ?m))";
-    let since = "(claim :k/u :the app.k/u :as text)";
+    let claim = "(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as {:left text})";
+    let concept = "(rule (deduce (?t :k/u {:left ?n})) (?t :k/n ?n))";
+    let again = "(rule (deduce (?t :k/u {:left ?m})) (?t :k/n ?m))";
+    let since = "(concept :k/u :the app.k/u :as text)";
     for written in [
         vec![concept],
         vec![concept, concept],
@@ -1127,11 +1127,11 @@ async fn it_keeps_a_concept_written_again_whose_name_is_claimed_since() -> Resul
 /// called nothing.
 #[dialog_common::test]
 async fn it_knows_what_the_effects_of_the_branch_are_called() -> Result<()> {
-    let claims = "(claim :task/done :the app.task/done :as boolean)
-(claim :task/end :the app.task/end :as {:item entity})";
+    let claims = "(concept :task/done :the app.task/done :as boolean)
+(concept :task/end :the app.task/end :as {:item entity})";
     let effect = |name: &str, done: bool| {
         format!(
-            "(effect (?c :task/end! {{:item ?t}}) @name :app.e/{name} (assert (?t :task/done {done})))"
+            "(rule (?c :task/end! {{:item ?t}}) @name :app.e/{name} (assert (?t :task/done {done})))"
         )
     };
     let (first, second) = (effect("first", true), effect("second", false));
@@ -1190,43 +1190,43 @@ async fn it_knows_what_the_effects_of_the_branch_are_called() -> Result<()> {
 async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
     let programs: [&[&[&str]]; 5] = [
         &[&[
-            "(claim :b/x :the app.one/bx :as any)
-(assert (?t :b/x ?n) (?t :a/x ?n))
-(claim :a/x :the app.one/ax :as any)",
-            "(claim :a/x :the app.two/ax :as text)",
+            "(concept :b/x :the app.one/bx :as any)
+(rule (deduce (?t :b/x ?n)) (?t :a/x ?n))
+(concept :a/x :the app.one/ax :as any)",
+            "(concept :a/x :the app.two/ax :as text)",
         ]],
         // An effect whose relation is a concept's since.
         &[&[
-            "(claim :a/x :the app.one/ax :as text)",
-            "(claim :a/y :the app.one/ay :as any) (claim :b/z :the app.one/bz :as any)",
-            "(assert (?t :b/z ?n) (?t :a/x ?n))",
-            r#"(effect (?t :b/z _) @name :app.e/bz (assert (?t :a/y "e")))"#,
-            "(assert (?t :a/y ?n) (?t :b/z {:left ?n}))",
+            "(concept :a/x :the app.one/ax :as text)",
+            "(concept :a/y :the app.one/ay :as any) (concept :b/z :the app.one/bz :as any)",
+            "(rule (deduce (?t :b/z ?n)) (?t :a/x ?n))",
+            r#"(rule (?t :b/z _) @name :app.e/bz (assert (?t :a/y "e")))"#,
+            "(rule (deduce (?t :a/y ?n)) (?t :b/z {:left ?n}))",
         ]],
         &[
             &[
-                "(claim :a/y :the app.one/ay :as text) (claim :b/x :the app.one/bx :as any)
-(claim :b/z :the app.one/bz :as any)
-(assert (?t :b/x ?n) (?t :a/y ?n))",
-                "(claim :a/y :the app.two/ay :as any)",
-                "(assert (?t :b/z ?n) (?t :b/x ?n))",
+                "(concept :a/y :the app.one/ay :as text) (concept :b/x :the app.one/bx :as any)
+(concept :b/z :the app.one/bz :as any)
+(rule (deduce (?t :b/x ?n)) (?t :a/y ?n))",
+                "(concept :a/y :the app.two/ay :as any)",
+                "(rule (deduce (?t :b/z ?n)) (?t :b/x ?n))",
             ],
-            &["(claim :b/x :the app.two/bx :as any)"],
+            &["(concept :b/x :the app.two/bx :as any)"],
         ],
         // A name read by another claim than the one beside it.
         &[&[
-            "(claim :b/x :the app.one/bx :as any) (claim :a/x :the app.one/ax :as any)",
-            "(claim :b/x :the app.one/bx :as integer)
-(assert (?t :a/x ?n) (?t :b/x {:left ?n}))",
+            "(concept :b/x :the app.one/bx :as any) (concept :a/x :the app.one/ax :as any)",
+            "(concept :b/x :the app.one/bx :as integer)
+(rule (deduce (?t :a/x ?n)) (?t :b/x {:left ?n}))",
         ]],
         // Both authors write one form, each over claims of their own.
         &[
-            &["(claim :a/x :the app.one/ax :as any) (claim :a/y :the app.one/ay :as any)
-(assert (?t :a/y ?n) (?t :a/x {:left ?n}))"],
+            &["(concept :a/x :the app.one/ax :as any) (concept :a/y :the app.one/ay :as any)
+(rule (deduce (?t :a/y ?n)) (?t :a/x {:left ?n}))"],
             &[
-                "(claim :a/y :the app.two/ay :as text) (claim :a/x :the app.two/ax :as {:left text})
-(assert (?t :a/x {:left ?n}) (?t :a/y ?n))",
-                "(assert (?t :a/y ?n) (?t :a/x {:left ?n}))",
+                "(concept :a/y :the app.two/ay :as text) (concept :a/x :the app.two/ax :as {:left text})
+(rule (deduce (?t :a/x {:left ?n})) (?t :a/y ?n))",
+                "(rule (deduce (?t :a/y ?n)) (?t :a/x {:left ?n}))",
             ],
         ],
     ];
@@ -1273,120 +1273,120 @@ async fn it_keeps_a_form_however_often_a_peer_claims_its_names() -> Result<()> {
         (
             "one name",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as text)
-(claim :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
-                "(assert (?t :k/u ?n) (?t :k/n ?n))",
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
+(concept :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
+                "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
             ],
             |_| String::new(),
         ),
         (
             "two names",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/m :the app.k/m :as text)
-(claim :k/u :the app.k/u :as text) (claim :k/v :the app.k/v :as text)
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/m :the app.k/m :as text)
+(concept :k/u :the app.k/u :as text) (concept :k/v :the app.k/v :as text)
 (assert (t:1 :k/n "a")) (assert (t:1 :k/m "a"))"#,
-                "(assert (?t :k/u ?n) (?t :k/n ?n) (?t :k/m ?n))",
+                "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n) (?t :k/m ?n))",
             ],
-            |by| format!("(claim :k/m :the {by}/m :as TYPE)"),
+            |by| format!("(concept :k/m :the {by}/m :as TYPE)"),
         ),
         (
             "the name it concludes",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as text)
-(claim :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
-                "(assert (?t :k/u ?n) (?t :k/n ?n))",
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
+(concept :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
+                "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
             ],
-            |by| format!("(claim :k/u :the {by}/u :as TYPE)"),
+            |by| format!("(concept :k/u :the {by}/u :as TYPE)"),
         ),
         (
             "rules that read each",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as text)
-(claim :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
-                "(assert (?t :k/u ?n) (?t :k/n ?n))",
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
+(concept :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
+                "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
             ],
-            |by| format!("(assert (?t :{by}/c ?n) (?t :k/n ?n))"),
+            |by| format!("(rule (deduce (?t :{by}/c ?n)) (?t :k/n ?n))"),
         ),
         (
             "concepts of the name it concludes",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as text)
-(claim :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
-                "(assert (?t :k/u ?n) (?t :k/n ?n))",
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
+(concept :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
+                "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
             ],
             |by| {
                 let own = by.replace('.', "/");
                 format!(
-                    "(claim :{own} :the {by}/own :as TYPE) (claim :k/u :the {by}/u :as TYPE) (assert (?t :k/u ?n) (?t :{own} ?n))"
+                    "(concept :{own} :the {by}/own :as TYPE) (concept :k/u :the {by}/u :as TYPE) (rule (deduce (?t :k/u ?n)) (?t :{own} ?n))"
                 )
             },
         ),
         (
             "an entry of a collection",
             &[
-                r#"(claim :k/n :the app.k.n :as {text text}) (claim :k/u :the app.k/u :as text) (assert (t:1 :k/n {"a" "a"}))"#,
-                r#"(assert (?t :k/u ?n) (?t :k/n {"a" ?n}))"#,
+                r#"(concept :k/n :the app.k.n :as {text text}) (concept :k/u :the app.k/u :as text) (assert (t:1 :k/n {"a" "a"}))"#,
+                r#"(rule (deduce (?t :k/u ?n)) (?t :k/n {"a" ?n}))"#,
             ],
             |_| String::new(),
         ),
         (
             "a chain",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as text)
-(claim :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
-                "(assert (?t :k/v ?n) (?t :k/n ?n))",
-                "(assert (?t :k/u ?n) (?t :k/v ?n))",
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
+(concept :k/v :the app.k/v :as text) (assert (t:1 :k/n "a"))"#,
+                "(rule (deduce (?t :k/v ?n)) (?t :k/n ?n))",
+                "(rule (deduce (?t :k/u ?n)) (?t :k/v ?n))",
             ],
-            |by| format!("(claim :k/v :the {by}/v :as TYPE)"),
+            |by| format!("(concept :k/v :the {by}/v :as TYPE)"),
         ),
         (
             "two forms of one document, each by a claim of its own",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/m :the app.k/m :as text)
-(claim :k/u :the app.k/u :as text) (claim :k/v :the app.k/v :as text)
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/m :the app.k/m :as text)
+(concept :k/u :the app.k/u :as text) (concept :k/v :the app.k/v :as text)
 (assert (t:1 :k/n "a")) (assert (t:1 :k/m "a"))"#,
-                "(assert (?t :k/v ?n) (?t :k/n ?n)) (assert (?t :k/u ?n) (?t :k/m ?n))",
+                "(rule (deduce (?t :k/v ?n)) (?t :k/n ?n)) (rule (deduce (?t :k/u ?n)) (?t :k/m ?n))",
             ],
-            |by| format!("(claim :k/m :the {by}/m :as TYPE)"),
+            |by| format!("(concept :k/m :the {by}/m :as TYPE)"),
         ),
         (
             "an effect",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/u :the app.k/u :as text)
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
 (assert (t:1 :k/u "a"))"#,
-                r#"(effect (?t :k/n _) @name :app.e/n (assert (?t :k/u "b")))"#,
+                r#"(rule (?t :k/n _) @name :app.e/n (assert (?t :k/u "b")))"#,
             ],
-            |by| format!("(claim :k/u :the {by}/u :as TYPE)"),
+            |by| format!("(concept :k/u :the {by}/u :as TYPE)"),
         ),
         (
             "a record elected by its greatest field",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/i :the app.k/i :as natural)
-(claim :k/u :the app.k/u :as {:top natural :n text})
-(claim :k/m :the app.k/m :as text) (claim :k/o :the app.k/o :as text)
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/i :the app.k/i :as natural)
+(concept :k/u :the app.k/u :as {:top natural :n text})
+(concept :k/m :the app.k/m :as text) (concept :k/o :the app.k/o :as text)
 (assert (t:1 :k/n "a" :k/i 1 :k/m "b" :k/o "c"))"#,
-                "(assert (?t :k/u {:top (max ?i) :n ?n}) (?t :k/i ?i) (?t :k/n ?n) (?t :k/m _) (?t :k/o _))",
+                "(rule (deduce (?t :k/u {:top (max ?i) :n ?n})) (?t :k/i ?i) (?t :k/n ?n) (?t :k/m _) (?t :k/o _))",
             ],
             |by| {
                 format!(
-                    "(claim :k/i :the {by}/i :as natural) (claim :k/m :the {by}/m :as TYPE) (claim :k/o :the {by}/o :as TYPE)"
+                    "(concept :k/i :the {by}/i :as natural) (concept :k/m :the {by}/m :as TYPE) (concept :k/o :the {by}/o :as TYPE)"
                 )
             },
         ),
         (
             "a record elected by its least field, a peer electing under the name too",
             &[
-                r#"(claim :k/n :the app.k/n :as text) (claim :k/i :the app.k/i :as natural)
-(claim :k/u :the app.k/u :as {:top natural :n text})
+                r#"(concept :k/n :the app.k/n :as text) (concept :k/i :the app.k/i :as natural)
+(concept :k/u :the app.k/u :as {:top natural :n text})
 (assert (t:1 :k/n "a" :k/i 1))"#,
-                "(assert (?t :k/u {:top (min ?i) :n ?n}) (?t :k/i ?i) (?t :k/n ?n))",
+                "(rule (deduce (?t :k/u {:top (min ?i) :n ?n})) (?t :k/i ?i) (?t :k/n ?n))",
             ],
             |by| {
                 let own = by.replace('.', "/");
                 format!(
-                    "(claim :k/i :the {by}/i :as natural) (claim :{own} :the {by}/own :as natural) \
-                     (claim :k/u :the {by}/u :as {{:top natural}}) \
-                     (assert (?t :k/u {{:top (min ?i)}}) (?t :{own} ?i))"
+                    "(concept :k/i :the {by}/i :as natural) (concept :{own} :the {by}/own :as natural) \
+                     (concept :k/u :the {by}/u :as {{:top natural}}) \
+                     (rule (deduce (?t :k/u {{:top (min ?i)}})) (?t :{own} ?i))"
                 )
             },
         ),
@@ -1409,7 +1409,7 @@ async fn it_keeps_a_form_however_often_a_peer_claims_its_names() -> Result<()> {
                     let by = format!("app.{}{at}", ["a", "x"][at % 2]);
                     let kind = TYPES[at % 3];
                     format!(
-                        "(claim :k/n :the {by}/n :as {kind}) {}",
+                        "(concept :k/n :the {by}/n :as {kind}) {}",
                         more(&by).replace("TYPE", kind)
                     )
                 })
@@ -1469,14 +1469,14 @@ async fn it_keeps_a_form_however_often_a_peer_claims_its_names() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_view_by_the_claim_its_author_knew() -> Result<()> {
     const VIEWS: [&str; 3] = [
-        "(assert (?t :v/sum {:sum (count ?p)}) (?t :v/name ?n) (?t :n/a ?p))",
+        "(rule (deduce (?t :v/sum {:sum (count ?p)})) (?t :v/name ?n) (?t :n/a ?p))",
         "(view/html (?t :v/r [:p ?p]) (?t :n/a ?p))",
         "(view/html (?t :v/r [:ul ... (distinct [:li ?p])]) (?t :v/name ?n) (?t :n/a ?p))",
     ];
-    const BESIDE: &str = "(claim :v/r :the app.v/r :as {:html any})
-(claim :v/sum :the app.v/sum :as {:sum natural})
-(claim :v/name :the app.v/name :as text) (claim :v/other :the app.v/other :as text)
-(assert (?t :v/other ?p) (?t :n/b ?p))";
+    const BESIDE: &str = "(concept :v/r :the app.v/r :as {:html any})
+(concept :v/sum :the app.v/sum :as {:sum natural})
+(concept :v/name :the app.v/name :as text) (concept :v/other :the app.v/other :as text)
+(rule (deduce (?t :v/other ?p)) (?t :n/b ?p))";
     let mut wrong = Vec::new();
     for mine in ["zz.mine", "aa.mine"] {
         for (peers, view) in [1, 2, 5]
@@ -1487,11 +1487,11 @@ async fn it_reads_a_view_by_the_claim_its_author_knew() -> Result<()> {
                 ("alone", String::new()),
                 (
                     "beside its claim",
-                    format!("(claim :n/a :the {mine}/a :as text)"),
+                    format!("(concept :n/a :the {mine}/a :as text)"),
                 ),
                 (
                     "beside a concept that reads it",
-                    "(claim :v/too :the app.v/too :as text) (assert (?t :v/too ?p) (?t :n/a ?p))"
+                    "(concept :v/too :the app.v/too :as text) (rule (deduce (?t :v/too ?p)) (?t :n/a ?p))"
                         .to_string(),
                 ),
             ] {
@@ -1501,11 +1501,11 @@ async fn it_reads_a_view_by_the_claim_its_author_knew() -> Result<()> {
                 let form = view;
                 let view = format!("{BESIDE} {view} {beside}");
                 let claims = format!(
-                    "(claim :n/a :the {mine}/a :as text) (claim :n/b :the {mine}/b :as text)"
+                    "(concept :n/a :the {mine}/a :as text) (concept :n/b :the {mine}/b :as text)"
                 );
                 let theirs: Vec<String> = (0..peers)
                     .map(|at| {
-                        format!("(claim :n/a :the app.p{at}/a :as text) (claim :n/b :the app.p{at}/b :as text)")
+                        format!("(concept :n/a :the app.p{at}/a :as text) (concept :n/b :the app.p{at}/b :as text)")
                     })
                     .collect();
                 let mut author = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -1557,7 +1557,7 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
     const READS: &str = "(?t :n/a ?a) (?t :n/b ?b) (?t :n/c ?c)";
     let names = |by: &str| {
         let claims =
-            ["a", "b", "c"].map(|name| format!("(claim :n/{name} :the {by}/{name} :as text)"));
+            ["a", "b", "c"].map(|name| format!("(concept :n/{name} :the {by}/{name} :as text)"));
         claims.join(" ")
     };
     let mut wrong = Vec::new();
@@ -1565,12 +1565,12 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
         for (case, form, stands) in [
             (
                 "concept",
-                "(assert (?t :o/r {:a ?a :b ?b :c ?c}) READS)",
+                "(rule (deduce (?t :o/r {:a ?a :b ?b :c ?c})) READS)",
                 true,
             ),
             (
                 "effect",
-                "(effect (?t :n/a ?a) @name :app.e/one READS (assert (?t :n/d true)))",
+                "(rule (?t :n/a ?a) @name :app.e/one READS (assert (?t :n/d true)))",
                 true,
             ),
             ("view", "(view/html (?t :v/r [:p ?a ?b ?c]) READS)", true),
@@ -1586,7 +1586,7 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
             ),
             (
                 "count",
-                "(assert (?t :o/r {:sum (count ?a) :b ?b}) READS)",
+                "(rule (deduce (?t :o/r {:sum (count ?a) :b ?b})) READS)",
                 false,
             ),
             (
@@ -1596,7 +1596,7 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
             ),
             (
                 "count beside its claims",
-                "CLAIMS (assert (?t :o/r {:sum (count ?a) :b ?b}) READS)",
+                "CLAIMS (rule (deduce (?t :o/r {:sum (count ?a) :b ?b})) READS)",
                 true,
             ),
         ] {
@@ -1604,9 +1604,9 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
             let repo = test_repo(&env, &peer).await;
             let branch = repo.branch("main").open().perform(&env).await?;
             let claims = format!(
-                "{} (claim :n/d :the app.n/d :as boolean) (claim :v/r :the app.v/r :as {{:html any}}) \
-                 (claim :v/n :the app.v/n :as text) \
-                 (claim :o/r :the app.o/r :as {})",
+                "{} (concept :n/d :the app.n/d :as boolean) (concept :v/r :the app.v/r :as {{:html any}}) \
+                 (concept :v/n :the app.v/n :as text) \
+                 (concept :o/r :the app.o/r :as {})",
                 names(mine),
                 match form.contains("count") {
                     true => "{:sum natural :b text}",
@@ -1712,29 +1712,29 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
 
     // No other test counts the requests of this one as its own.
     let _uncounted = simulation::uncounted().await;
-    const NAMES: &str = "(claim :k/n :the BY/n :as text) (claim :k/i :the BY/i :as natural) \
-                         (claim :k/end :the BY/end :as {:item entity})";
+    const NAMES: &str = "(concept :k/n :the BY/n :as text) (concept :k/i :the BY/i :as natural) \
+                         (concept :k/end :the BY/end :as {:item entity})";
     const TREES: usize = 3;
     const GONE: &str = "a concept of no rule";
     const MINE: [(&str, &str); 6] = [
-        (GONE, "(assert (?t :app.o/gone ?n) (?t :k/n ?n))"),
-        ("concept", "(assert (?t :app.o/c ?n) (?t :k/n ?n))"),
+        (GONE, "(rule (deduce (?t :app.o/gone ?n)) (?t :k/n ?n))"),
+        ("concept", "(rule (deduce (?t :app.o/c ?n)) (?t :k/n ?n))"),
         (
             "elected record",
-            "(assert (?t :app.o/m {:top (max ?i)}) (?t :k/i ?i))",
+            "(rule (deduce (?t :app.o/m {:top (max ?i)})) (?t :k/i ?i))",
         ),
         (
             "effect on a command",
-            r#"(effect (?c :k/end! {:item ?t}) @name :app.e/one (?t :k/n "a") (assert (?t :k/d true)))"#,
+            r#"(rule (?c :k/end! {:item ?t}) @name :app.e/one (?t :k/n "a") (assert (?t :k/d true)))"#,
         ),
         (
             "effect on a fact",
-            "(effect (?t :k/n _) @name :app.e/two (assert (?t :k/d true)))",
+            "(rule (?t :k/n _) @name :app.e/two (assert (?t :k/d true)))",
         ),
         (
             "chain",
-            "(assert (?t :app.o/x ?n) (?t :k/n ?n)) (assert (?t :app.o/y ?n) (?t :app.o/x ?n))
-             (assert (?t :app.o/z ?n) (?t :app.o/y ?n))",
+            "(rule (deduce (?t :app.o/x ?n)) (?t :k/n ?n)) (rule (deduce (?t :app.o/y ?n)) (?t :app.o/x ?n))
+             (rule (deduce (?t :app.o/z ?n)) (?t :app.o/y ?n))",
         ),
     ];
     let every: Vec<&str> = MINE[1..].iter().map(|(_, text)| *text).collect();
@@ -1771,7 +1771,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             main.set_upstream(served).perform(&owner).await?;
 
             let claims = format!(
-                "{} (claim :k/d :the app.k/d :as boolean)",
+                "{} (concept :k/d :the app.k/d :as boolean)",
                 NAMES.replace("BY", "app.k")
             );
             match case {
@@ -1780,9 +1780,12 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             };
             // Enough beside it for a tree of more than one level.
             let beside: Vec<String> = (0..400)
-                .map(|at| format!("(assert (?t :app.o/beside{at} ?n) (?t :o/n ?n))"))
+                .map(|at| format!("(rule (deduce (?t :app.o/beside{at} ?n)) (?t :o/n ?n))"))
                 .collect();
-            let beside = format!("(claim :o/n :the app.o/n :as text)\n{}", beside.join("\n"));
+            let beside = format!(
+                "(concept :o/n :the app.o/n :as text)\n{}",
+                beside.join("\n")
+            );
             land(&main, &[&[&beside]], &owner).await?;
             let theirs: Vec<String> = (0..peers)
                 .map(|at| NAMES.replace("BY", &format!("app.{}{at}", ["a", "x"][at % 2])))
@@ -1900,16 +1903,20 @@ async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<
                     0 => {
                         let kind = ["text", "any", "integer"][dice.roll(3)];
                         format!(
-                            "(claim :{name} :the app.{}/{own} :as {kind})",
+                            "(concept :{name} :the app.{}/{own} :as {kind})",
                             ["one", "two"][who]
                         )
                     }
                     1 | 2 => format!(
-                        r#"(effect (?t :{read} _) @name :app.e/{own} (assert (?t :{name} "e")))"#
+                        r#"(rule (?t :{read} _) @name :app.e/{own} (assert (?t :{name} "e")))"#
                     ),
                     _ => {
                         let mut value = || ["?n", "?n", "{:left ?n}"][dice.roll(3)];
-                        format!("(assert (?t :{name} {}) (?t :{read} {}))", value(), value())
+                        format!(
+                            "(rule (deduce (?t :{name} {})) (?t :{read} {}))",
+                            value(),
+                            value()
+                        )
                     }
                 };
                 forms.push(form);
@@ -1967,17 +1974,17 @@ fn claimed_over(mine: usize, theirs: usize) -> (Vec<String>, Vec<String>) {
     let attributes = mine.max(theirs + 1);
     let own = (0..mine).flat_map(|at| {
         [
-            format!("(claim :n/a{at} :the zz.mine/a{at} :as text)"),
-            format!("(assert (?t :u/r ?p) (?t :n/a{at} ?p))"),
+            format!("(concept :n/a{at} :the zz.mine/a{at} :as text)"),
+            format!("(rule (deduce (?t :u/r ?p)) (?t :n/a{at} ?p))"),
         ]
     });
     let peer = (0..mine).flat_map(|at| {
         (1..=theirs).map(move |by| {
             let other = (at + by) % attributes;
-            format!("(claim :n/a{at} :the zz.mine/a{other} :as text)")
+            format!("(concept :n/a{at} :the zz.mine/a{other} :as text)")
         })
     });
-    let concluded = "(claim :u/r :the zz.mine/r :as text)".to_string();
+    let concluded = "(concept :u/r :the zz.mine/r :as text)".to_string();
     ([concluded].into_iter().chain(own).collect(), peer.collect())
 }
 
@@ -2031,7 +2038,7 @@ async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
         "(select (?t :u/r ?p))",
         "(select (?t :u/s ?p))",
         r#"(assert (t:1 :u/r "a"))"#,
-        "(assert (?t :w/w ?p) (?t :u/r ?p))",
+        "(rule (deduce (?t :w/w ?p)) (?t :u/r ?p))",
     ];
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     let (mut shared, mut differing) = (0, Vec::new());
@@ -2041,17 +2048,17 @@ async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let mine = 4 + dice.roll(3);
         let concluded = ["u/r", "u/s", "u/t", "w/w"]
-            .map(|name| format!("(claim :{name} :the zz.out/{} :as any)", &name[2..]));
+            .map(|name| format!("(concept :{name} :the zz.out/{} :as any)", &name[2..]));
         let mut own = vec![concluded.join("\n")];
         for at in 0..mine {
             let kind = ["text", "integer"][dice.roll(8) / 7];
-            own.push(format!("(claim :n/a{at} :the zz.mine/a{at} :as {kind})"));
-            let mut concept = format!("(assert {} (?t :n/a{at} ?p))", HEADS[dice.roll(5)]);
+            own.push(format!("(concept :n/a{at} :the zz.mine/a{at} :as {kind})"));
+            let mut concept = format!("(rule (deduce {}) (?t :n/a{at} ?p))", HEADS[dice.roll(5)]);
             if dice.roll(6) == 0 {
-                concept += "\n(assert (?t :zz.mine/out ?p) (?t :u/r ?p))";
+                concept += "\n(rule (deduce (?t :zz.mine/out ?p)) (?t :u/r ?p))";
             }
             if dice.roll(6) == 0 {
-                concept += &format!("\n(assert (?t :u/t ?p) (?t :n/a{at} ?p) (?t :u/s _))");
+                concept += &format!("\n(rule (deduce (?t :u/t ?p)) (?t :n/a{at} ?p) (?t :u/s _))");
             }
             own.push(concept);
         }
@@ -2070,7 +2077,9 @@ async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
             for _ in 0..2 + dice.roll(4) {
                 let kind = ["text", "text", "text", "text", "integer", "any"][dice.roll(6)];
                 let other = dice.roll(mine);
-                texts.push(format!("(claim :n/a{at} :the zz.mine/a{other} :as {kind})"));
+                texts.push(format!(
+                    "(concept :n/a{at} :the zz.mine/a{other} :as {kind})"
+                ));
             }
         }
         for at in (1..texts.len()).rev() {
@@ -2109,15 +2118,15 @@ async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
 /// rule it is stored as, and never as the other.
 #[dialog_common::test]
 async fn it_reads_a_form_by_the_type_its_author_claimed() -> Result<()> {
-    let claims = "(claim :n/a :the zz.mine/a :as integer) (claim :n/b :the zz.mine/b :as text)
-(claim :u/r :the zz.mine/r :as any)";
+    let claims = "(concept :n/a :the zz.mine/a :as integer) (concept :n/b :the zz.mine/b :as text)
+(concept :u/r :the zz.mine/r :as any)";
     let mine = [
         claims,
-        "(assert (?t :u/r ?p) (?t :n/a ?p))",
-        "(assert (?t :u/r ?p) (?t :n/b ?p))",
+        "(rule (deduce (?t :u/r ?p)) (?t :n/a ?p))",
+        "(rule (deduce (?t :u/r ?p)) (?t :n/b ?p))",
     ];
-    let theirs = "(claim :n/a :the zz.mine/a :as text)";
-    let other = "(claim :n/a :the zz.mine/b :as text)";
+    let theirs = "(concept :n/a :the zz.mine/a :as text)";
+    let other = "(concept :n/a :the zz.mine/b :as text)";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
@@ -2149,12 +2158,13 @@ async fn it_reads_a_form_by_the_type_its_author_claimed() -> Result<()> {
 /// author knew, and a new use of the name is told of both.
 #[dialog_common::test]
 async fn it_reads_the_two_names_of_a_relation_as_one() -> Result<()> {
-    let mine = "(claim :a/x :the app.one/x :as text) (claim :u/r :the app.one/r :as text)";
-    let last = "(assert (?t :u/r ?p) (?t :a/x ?p))";
-    let every = "(assert (?t :u/s* ?p) (?t :a/x* ?p))";
+    let mine = "(concept :a/x :the app.one/x :as text) (concept :u/r :the app.one/r :as text)";
+    let last = "(rule (deduce (?t :u/r ?p)) (?t :a/x ?p))";
+    let every = "(rule (deduce (?t :u/s* ?p)) (?t :a/x* ?p))";
     for (attribute, one) in [("app.one/x", true), ("app.two/x", false)] {
-        let theirs =
-            format!("(claim :a/x* :the {attribute} :as text) (claim :u/s :the app.two/s :as text)");
+        let theirs = format!(
+            "(concept :a/x :the {attribute} :as text) (concept :u/s :the app.two/s :as text)"
+        );
         let (env, peer) = test_session_with_peer().await;
         let repo = test_repo(&env, &peer).await;
         let branch = repo.branch("main").open().perform(&env).await?;
@@ -2225,7 +2235,7 @@ const SHAPES: [Shape; 16] = [
                 0 => format!("(?t :{name} ?n)"),
                 _ => format!("(?t :{name} _)"),
             });
-            format!("(assert (?t :m/out ?n) {reads})")
+            format!("(rule (deduce (?t :m/out ?n)) {reads})")
         },
     },
     Shape {
@@ -2234,7 +2244,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m/out :as text",
         form: |names| {
             let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
-            format!("(assert (?t :m/out ?n0) {reads})")
+            format!("(rule (deduce (?t :m/out ?n0)) {reads})")
         },
     },
     Shape {
@@ -2243,7 +2253,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m/out :as text",
         form: |names| {
             let reads = each(names, |_, name| format!("(?t :{name} ?n)"));
-            format!("(assert (?t :m/out ?n) {reads})")
+            format!("(rule (deduce (?t :m/out ?n)) {reads})")
         },
     },
     Shape {
@@ -2252,7 +2262,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m/out :as integer",
         form: |names| {
             let reads = each(names, |_, name| format!("(?t :{name} ?n)"));
-            format!("(assert (?t :m/out ?n) {reads})")
+            format!("(rule (deduce (?t :m/out ?n)) {reads})")
         },
     },
     Shape {
@@ -2263,7 +2273,7 @@ const SHAPES: [Shape; 16] = [
             let reads = each(names, |at, name| {
                 format!("(?t :{name} ?n{at}) (?n{at} > {at})")
             });
-            format!("(assert (?t :m/out ?n0) {reads})")
+            format!("(rule (deduce (?t :m/out ?n0)) {reads})")
         },
     },
     Shape {
@@ -2272,7 +2282,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m/out :as boolean",
         form: |names| {
             let reads = each(names, |at, name| format!("(?t :{name} {at})"));
-            format!("(assert (?t :m/out true) {reads})")
+            format!("(rule (deduce (?t :m/out true)) {reads})")
         },
     },
     Shape {
@@ -2281,7 +2291,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m/out :as boolean",
         form: |names| {
             let reads = each(names, |at, name| format!("(unless (?t :{name} \"{at}\"))"));
-            format!("(assert (?t :m/out true) (?t :m/is _) {reads})")
+            format!("(rule (deduce (?t :m/out true)) (?t :m/is _) {reads})")
         },
     },
     Shape {
@@ -2290,7 +2300,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m/out :as text",
         form: |names| {
             let reads = each(names, |at, name| format!("(?t :{name} {{:x ?n{at}}})"));
-            format!("(assert (?t :m/out ?n0) {reads})")
+            format!("(rule (deduce (?t :m/out ?n0)) {reads})")
         },
     },
     Shape {
@@ -2300,7 +2310,7 @@ const SHAPES: [Shape; 16] = [
         form: |names| {
             let reads = each(&names[1..], |at, name| format!("(?t :{name} ?n{at})"));
             let on = &names[0];
-            format!("(effect (?t :{on} ?n) @name :app.e/one {reads} (assert (?t :m/out ?n)))")
+            format!("(rule (?t :{on} ?n) @name :app.e/one {reads} (assert (?t :m/out ?n)))")
         },
     },
     Shape {
@@ -2309,7 +2319,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m/out :as text",
         form: |names| {
             let writes = each(names, |at, name| format!("(assert (?t :{name} {at}))"));
-            format!("(effect (?t :m/out _) @name :app.e/one {writes})")
+            format!("(rule (?t :m/out _) @name :app.e/one {writes})")
         },
     },
     Shape {
@@ -2318,7 +2328,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m.out :as {text text}",
         form: |names| {
             let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
-            format!("(assert (?t :m/out {{?n0 ?n1}}) {reads})")
+            format!("(rule (deduce (?t :m/out {{?n0 ?n1}})) {reads})")
         },
     },
     Shape {
@@ -2327,7 +2337,7 @@ const SHAPES: [Shape; 16] = [
         out: "zz.m.out :as {text text}",
         form: |names| {
             let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
-            format!("(assert (?t :m/out {{\"mine\" ?n0}}) {reads})")
+            format!("(rule (deduce (?t :m/out {{\"mine\" ?n0}})) {reads})")
         },
     },
     Shape {
@@ -2385,24 +2395,24 @@ async fn it_tells_the_claim_of_each_of_many_names_by_itself() -> Result<()> {
     type Peer = fn(usize, usize, &str) -> Vec<String>;
     let peers: [(&str, Peer); 5] = [
         ("any", |at, _, _| {
-            vec![format!("(claim :m/a{at} :the zz.m/a{at} :as any)")]
+            vec![format!("(concept :m/a{at} :the zz.m/a{at} :as any)")]
         }),
         ("ten types", |at, _, _| {
             let ten = "any text integer natural8 float boolean entity keyword integer16 bytes";
             ten.split(' ')
-                .map(|kind| format!("(claim :m/a{at} :the zz.m/a{at} :as {kind})"))
+                .map(|kind| format!("(concept :m/a{at} :the zz.m/a{at} :as {kind})"))
                 .collect()
         }),
         ("the next one's attribute", |at, many, mine| {
             let next = (at + 1) % many;
-            vec![format!("(claim :m/a{at} :the zz.m/a{next} :as {mine})")]
+            vec![format!("(concept :m/a{at} :the zz.m/a{next} :as {mine})")]
         }),
         ("the first one's attribute", |at, _, _| {
-            vec![format!("(claim :m/a{at} :the zz.m/a0 :as any)")]
+            vec![format!("(concept :m/a{at} :the zz.m/a0 :as any)")]
         }),
         ("every attribute of mine", |at, many, mine| {
             let others = (0..many).filter(|other| *other != at);
-            let others = others.map(|to| format!("(claim :m/a{at} :the zz.m/a{to} :as {mine})"));
+            let others = others.map(|to| format!("(concept :m/a{at} :the zz.m/a{to} :as {mine})"));
             others.take(12).collect()
         }),
     ];
@@ -2414,11 +2424,11 @@ async fn it_tells_the_claim_of_each_of_many_names_by_itself() -> Result<()> {
                 let names: Vec<String> = (0..many).map(|at| format!("m/a{at}")).collect();
                 let Shape { mine, out, .. } = shape;
                 let claims = each(&names, |at, name| {
-                    format!("(claim :{name} :the zz.m/a{at} :as {mine})")
+                    format!("(concept :{name} :the zz.m/a{at} :as {mine})")
                 });
                 let claims = format!(
-                    "{claims} (claim :m/out :the {out}) \
-                     (claim :m/is :the zz.m/is :as text)"
+                    "{claims} (concept :m/out :the {out}) \
+                     (concept :m/is :the zz.m/is :as text)"
                 );
                 let form = (shape.form)(&names);
                 let (env, profile) = test_session_with_peer().await;
@@ -2490,16 +2500,16 @@ async fn it_tells_the_claims_by_the_own_body_of_the_rule() -> Result<()> {
     let names: Vec<String> = (0..10).map(|at| format!("m/a{at}")).collect();
     // The first two are of one attribute, of a type each.
     let mine = each(&names, |at, name| match at {
-        0 => format!("(claim :{name} :the zz.m/a1 :as any)"),
-        _ => format!("(claim :{name} :the zz.m/a{at} :as text)"),
+        0 => format!("(concept :{name} :the zz.m/a1 :as any)"),
+        _ => format!("(concept :{name} :the zz.m/a{at} :as text)"),
     });
-    let mine = format!("{mine} (claim :m/out :the zz.m/out :as text)");
+    let mine = format!("{mine} (concept :m/out :the zz.m/out :as text)");
     let theirs = each(&names, |at, name| match at {
-        0 => format!("(claim :{name} :the zz.m/a1 :as text)"),
-        _ => format!("(claim :{name} :the zz.m/a{at} :as any)"),
+        0 => format!("(concept :{name} :the zz.m/a1 :as text)"),
+        _ => format!("(concept :{name} :the zz.m/a{at} :as any)"),
     });
     let reads = each(&names, |at, name| format!("(?t :{name} ?n{at})"));
-    let form = format!("(assert (?t :m/out ?n1) {reads})");
+    let form = format!("(rule (deduce (?t :m/out ?n1)) {reads})");
     for junk in [false, true] {
         let (env, peer) = test_session_with_peer().await;
         let repo = test_repo(&env, &peer).await;
@@ -2553,8 +2563,8 @@ async fn it_reads_a_name_that_another_document_told_claims() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
-    let claims = "(claim :m/in :the zz.m/in :as text) (claim :m/out :the zz.m/out :as text)";
-    let form = "(assert (?t :m/out ?n) (?t :m/in ?n))";
+    let claims = "(concept :m/in :the zz.m/in :as text) (concept :m/out :the zz.m/out :as text)";
+    let form = "(rule (deduce (?t :m/out ?n)) (?t :m/in ?n))";
     let mut author = Analyzer::new()?;
     let checked = taken(check(&author, claims))?;
     apply(&mut author, &branch, &checked, &env).await?;
@@ -2589,13 +2599,13 @@ async fn it_sets_aside_a_claim_whose_name_is_no_longer_taken_and_reads_the_rest(
     let branch = repo.branch("main").open().perform(&env).await?;
     // The name is no part of what is stored, so the text with a name that is
     // taken stores what the old one did.
-    let old = "(claim :t/Todo :the zz.t/todo :as text) (claim :t/done :the zz.t/done :as text)
-               (assert (?t :t/done ?n) (?t :t/Todo ?n)) (assert (t:1 :t/Todo \"one\"))";
+    let old = "(concept :t/Todo :the zz.t/todo :as text) (concept :t/done :the zz.t/done :as text)
+               (rule (deduce (?t :t/done ?n)) (?t :t/Todo ?n)) (assert (t:1 :t/Todo \"one\"))";
     let renamed = old.replace(":t/Todo", ":t/todo");
-    let other = "(claim :o/in :the zz.o/in :as text) (claim :o/out :the zz.o/out :as text)
-                 (assert (?t :o/out ?n) (?t :o/in ?n)) (assert (o:1 :o/in \"two\"))";
-    let anew = "(claim :n/todo :the zz.t/todo :as text) (claim :n/out :the zz.n/out :as text)
-                (assert (?t :n/out ?n) (?t :n/todo ?n))";
+    let other = "(concept :o/in :the zz.o/in :as text) (concept :o/out :the zz.o/out :as text)
+                 (rule (deduce (?t :o/out ?n)) (?t :o/in ?n)) (assert (o:1 :o/in \"two\"))";
+    let anew = "(concept :n/todo :the zz.t/todo :as text) (concept :n/out :the zz.n/out :as text)
+                (rule (deduce (?t :n/out ?n)) (?t :n/todo ?n))";
     let mut meant = Vec::new();
     for text in [renamed.as_str(), other, anew] {
         let mut author = Analyzer::new()?;
@@ -2639,11 +2649,11 @@ async fn it_reads_no_rule_of_a_peer_once_for_each_claim() -> Result<()> {
     const RULES: usize = 12;
     let names: Vec<String> = (0..4).map(|at| format!("m/a{at}")).collect();
     let mine = each(&names, |at, name| {
-        format!("(claim :{name} :the zz.m/a{at} :as text)")
+        format!("(concept :{name} :the zz.m/a{at} :as text)")
     });
-    let mine = format!("{mine} (claim :m/out :the zz.m/out :as text)");
+    let mine = format!("{mine} (concept :m/out :the zz.m/out :as text)");
     let reads = each(&names, |at, name| format!("(?t :{name} ?n{at})"));
-    let form = format!("(assert (?t :m/out ?n0) {reads})");
+    let form = format!("(rule (deduce (?t :m/out ?n0)) {reads})");
     let kinds = "any integer natural8 float boolean entity keyword integer16 bytes natural16";
     let mut took = Vec::new();
     for claims in [1, 10] {
@@ -2660,7 +2670,7 @@ async fn it_reads_no_rule_of_a_peer_once_for_each_claim() -> Result<()> {
         // Rules that conclude what mine does, of documents no one is told.
         for at in 0..RULES {
             let mut author = Analyzer::new()?;
-            let rule = format!("{mine} (assert (?t :m/out ?n0) {reads} (?n1 < \"{at}\"))");
+            let rule = format!("{mine} (rule (deduce (?t :m/out ?n0)) {reads} (?n1 < \"{at}\"))");
             let checked = taken(check(&author, &rule))?;
             apply(&mut author, &branch, &checked, &env).await?;
         }
@@ -2669,7 +2679,7 @@ async fn it_reads_no_rule_of_a_peer_once_for_each_claim() -> Result<()> {
             .take(claims)
             .map(|kind| {
                 each(&names, |at, name| {
-                    format!("(claim :{name} :the zz.m/a{at} :as {kind})")
+                    format!("(concept :{name} :the zz.m/a{at} :as {kind})")
                 })
             })
             .collect();

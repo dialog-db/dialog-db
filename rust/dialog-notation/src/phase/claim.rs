@@ -4,7 +4,7 @@
 //! kept under (`:the`), and its value's type (`:as`):
 //!
 //! ```clj
-//! (claim :grocery/done :the demo.grocery/done :as boolean)
+//! (concept :grocery/done :the demo.grocery/done :as boolean)
 //! ```
 //!
 //! What follows the name may be said in any order. The attribute may be
@@ -667,7 +667,7 @@ pub struct Claim {
     /// Whether a `concept` declared it.
     pub concept: bool,
     /// What a read of a concept binds, where `value` does not say: a
-    /// variable its head concludes, `(assert (?x :k/w ?v) …)`, and a
+    /// variable its head concludes, `(rule (deduce (?x :k/w ?v)) …)`, and a
     /// record's member read from one, which `value` types as the record of
     /// no members. Only the warning on a write asks ([`reads`](Self::reads)):
     /// a concept can gain a definition of another type later, so what is
@@ -681,14 +681,14 @@ pub struct Claim {
 
 /// The claim to write for the relation `name` of the type `kind`. A name
 /// written in full is the attribute itself, and a claim gives it a short
-/// one: `(claim :k/w :the demo.k/w :as text)`. A star is of the use it was
+/// one: `(concept :k/w :the demo.k/w :as text)`. A star is of the use it was
 /// written at, and no claim has one.
 pub(crate) fn to_declare(name: &str, kind: &str) -> String {
     let name = name.trim_end_matches('*');
     let (domain, own) = name.split_once('/').unwrap_or(("", name));
     match domain.rsplit_once('.') {
-        Some((_, last)) => format!("(claim :{last}/{own} :the {domain}/{own} :as {kind})"),
-        None => format!("(claim :{name} :the domain.name/{own} :as {kind})"),
+        Some((_, last)) => format!("(concept :{last}/{own} :the {domain}/{own} :as {kind})"),
+        None => format!("(concept :{name} :the domain.name/{own} :as {kind})"),
     }
 }
 
@@ -766,7 +766,7 @@ impl Claim {
     }
 
     /// The claim to write for a concept none is written for, typed as its
-    /// definitions known here bind it, `(claim :k/r :the domain.name/r :as
+    /// definitions known here bind it, `(concept :k/r :the domain.name/r :as
     /// {:a [:done :todo]})`; what they do not say is `any`.
     pub(crate) fn to_write(&self) -> String {
         fn said(kind: &Type) -> Type {
@@ -817,7 +817,7 @@ impl Claim {
         }
     }
 
-    /// The claim as a document writes it, on one line: `(claim :todo/title
+    /// The claim as a document writes it, on one line: `(concept :todo/title
     /// :the app.todo/title :as text)`, its name with no star, whichever of
     /// its names this is of.
     pub(crate) fn line(&self) -> String {
@@ -849,7 +849,7 @@ impl Claim {
         }
     }
 
-    /// Read a `(claim …)` a document declares, written or expanded from
+    /// Read a `(concept …)` a document declares, written or expanded from
     /// a rule about syntax: its head `(:grocery/done
     /// boolean)`.
     ///
@@ -899,7 +899,7 @@ impl Claim {
                 name_at,
                 Error::Refused(format!(
                     "{} names the relation :{bare} in full: a claim names a short relation, and \
-                     puts the attribute its facts are kept under in `:the`, `(claim {} :the {} \
+                     puts the attribute its facts are kept under in `:the`, `(concept {} :the {} \
                      :as {})`",
                     spelled(&claim.form),
                     super::keyword(&short),
@@ -914,7 +914,7 @@ impl Claim {
         Ok((claim, name_at))
     }
 
-    /// Read a `(claim …)`, its relation named short or in full, and the
+    /// Read a `(concept …)`, its relation named short or in full, and the
     /// way to the name as written.
     ///
     /// After the older head a claim says its attribute, `:the`, as a bare
@@ -946,7 +946,7 @@ impl Claim {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
             format!(
-                "{tree} is no claim: a claim is `(claim :name :the domain.name/name :as type)`, \
+                "{tree} is no claim: a claim is `(concept :name :the domain.name/name :as type)`, \
                  its short name, the attribute its facts are kept under and its value's type; a \
                  command is a claim, sent as `(:name! {{…}})`"
             )
@@ -1037,8 +1037,8 @@ impl Claim {
                     at(&[Segment::Operator]),
                     format!(
                         "{tree} is of {operator}: a claim says its short name, its attribute and \
-                         its value's type, `(claim :todo/title :the app.todo/title :as text)`; a \
-                         command is a claim, `(claim :todo/create :the app.todo/create :as \
+                         its value's type, `(concept :todo/title :the app.todo/title :as text)`; a \
+                         command is a claim, `(concept :todo/create :the app.todo/create :as \
                          {{…}})`, sent as `(:todo/create! {{…}})`"
                     ),
                 ));
@@ -1329,7 +1329,7 @@ impl Claim {
         head.operand()?.items.last()
     }
 
-    /// The claim as an author writes it, its parts named: `(claim :a/b :the
+    /// The claim as an author writes it, its parts named: `(concept :a/b :the
     /// x.a/b :as text)`. Its [`form`](Self::form) is what it is known by.
     pub fn spelled(&self) -> Syntax {
         spelled(&self.form)
@@ -1719,7 +1719,7 @@ pub(crate) fn refines(typed: &Type, other: &Type) -> bool {
     }
 }
 
-/// Where the parts of a claim that names them, `(claim :a/b :the x.a/b :as
+/// Where the parts of a claim that names them, `(concept :a/b :the x.a/b :as
 /// text)`, were written, for what is refused of the claim it is read as
 /// ([`named_parts`]).
 struct Places {
@@ -1767,7 +1767,7 @@ impl Places {
 }
 
 /// The claim `tree` with its name applied to its type, `(claim (:a/b text)
-/// {:the :x.a/b})`, where it names its parts, `(claim :a/b :the x.a/b :as
+/// {:the :x.a/b})`, where it names its parts, `(concept :a/b :the x.a/b :as
 /// text)`, and where each was written. `None` for one written in the head's
 /// form already, and for what is no claim.
 fn named_parts(tree: &Syntax) -> Result<Option<(Syntax, Places)>, Refusal> {
@@ -1838,7 +1838,7 @@ fn named_parts_where(
                     vec![Segment::Item(at)],
                     format!(
                         "{tree} says {key}: a claim says `:the`, the attribute its facts are \
-                         kept under, and `:as`, its value's type, `(claim :todo/title :the \
+                         kept under, and `:as`, its value's type, `(concept :todo/title :the \
                          app.todo/title :as text)`"
                     ),
                 );
@@ -1849,7 +1849,7 @@ fn named_parts_where(
         return refused(
             Path::new(),
             format!(
-                "{tree} says no `:as`: the type of its value, `(claim {name} :the \
+                "{tree} says no `:as`: the type of its value, `(concept {name} :the \
                  domain.name/name :as text)`"
             ),
         );
@@ -1912,7 +1912,7 @@ pub(crate) fn claimed(tree: &Syntax) -> Option<&str> {
     }
 }
 
-/// A claim's form as it is shown to an author, its parts named: `(claim
+/// A claim's form as it is shown to an author, its parts named: `(concept
 /// :a/b :the x.a/b :as text)` for `(claim (:a/b text) {:the :x.a/b})`.
 /// Anything else is shown as it is.
 pub(crate) fn spelled(form: &Syntax) -> Syntax {
@@ -2289,7 +2289,7 @@ fn approval(name: &str) -> &'static [Claim] {
         return &[];
     }
     CLAIM.get_or_init(|| {
-        let written = format!("(claim :{APPROVED} :the {APPROVED_WITH} :as entity)");
+        let written = format!("(concept :{APPROVED} :the {APPROVED_WITH} :as entity)");
         crate::read(&written)
             .ok()
             .and_then(|forms| Syntax::try_from(forms.first()?).ok())

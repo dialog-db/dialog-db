@@ -12,16 +12,17 @@ use dialog_notation::{Analyzer, Checked, Error, answer, apply, check, landed, to
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
-const CLAIMS: &str = "(claim :task/name :the app.task/name :as text)
-(claim :task/note :the app.task/note :as text)
-(claim :task/title :the app.task/title :as text)
-(claim :task/shown :the app.task/shown :as text)
-(claim :task/also :the app.task/also :as text)
-(claim :task/other :the app.task/other :as text)
-(claim :task/peers :the app.task/peers :as text)";
+const CLAIMS: &str = "(concept :task/name :the app.task/name :as text)
+(concept :task/note :the app.task/note :as text)
+(concept :task/title :the app.task/title :as text)
+(concept :task/shown :the app.task/shown :as text)
+(concept :task/also :the app.task/also :as text)
+(concept :task/other :the app.task/other :as text)
+(concept :task/peers :the app.task/peers :as text)";
 
 /// A word for a concept that reads another relation as it is.
-const SAME: &str = "(assert (?form :syntax-expansion* `(assert (?t ?as ?n) (?t ?of ?n)))
+const SAME: &str =
+    "(rule (deduce (?form :syntax-expansion* `(rule (deduce (?t ?as ?n)) (?t ?of ?n))))
   (?form :syntax-form `(app/same ?as ?of)))";
 
 const FACTS: &str = r#"(assert (t:1 :task/name "a")) (assert (t:1 :task/note "b"))"#;
@@ -94,7 +95,7 @@ async fn it_reads_a_form_by_the_rules_of_the_branch() -> Result<()> {
     let branch = test_repo(&env, &peer).await;
     let branch = branch.branch("main").open().perform(&env).await?;
     let used = "(app/same :task/title :task/name)";
-    let reads = "(assert (?t :task/shown ?n) (?t :task/title ?n))";
+    let reads = "(rule (deduce (?t :task/shown ?n)) (?t :task/title ?n))";
     let mut author = Analyzer::new()?;
     for text in [CLAIMS, SAME, used, reads, FACTS] {
         lands(&mut author, &branch, text, &env).await?;
@@ -174,7 +175,7 @@ async fn it_says_what_is_set_aside_where_it_was_written() -> Result<()> {
         lands(&mut author, &branch, text, &env).await?;
     }
     // Never applied: the branch holds no rule of it.
-    let never = "(claim :task/due :the app.task/due :as text)\n(app/same :task/title :task/name)";
+    let never = "(concept :task/due :the app.task/due :as text)\n(app/same :task/title :task/name)";
     let mut opened = Analyzer::new()?;
     let documents = landed(&mut opened, &branch, &[CLAIMS, SAME, never], &env).await?;
     let said: Vec<_> = documents[2].refusals().collect();
@@ -194,7 +195,7 @@ async fn it_says_what_is_set_aside_where_it_was_written() -> Result<()> {
 }
 
 /// A concept over what a word made.
-const SHOWN: &str = "(assert (?t :task/shown ?n) (?t :task/title ?n))";
+const SHOWN: &str = "(rule (deduce (?t :task/shown ?n)) (?t :task/title ?n))";
 const USED: &str = "(app/same :task/title :task/name)";
 
 /// An analyzer that reads a view of a page.
@@ -255,7 +256,7 @@ async fn it_says_of_a_form_that_a_peer_has_its_word_refuse_it() -> Result<()> {
             "(deduce {{:when #{{(?f :syntax-form `(app/same ?a ?b))}} :assert #{{{concludes}}}}})"
         );
         // A word of one rule, and one that makes two concepts by two.
-        let more = makes("(assert (?t :task/also ?n) (?t ?a ?n))");
+        let more = makes("(rule (deduce (?t :task/also ?n)) (?t ?a ?n))");
         for more in [None, Some(more.as_str())] {
             let texts = [CLAIMS, SAME].into_iter().chain(more).chain([USED, SHOWN]);
             branch!(env, branch, texts, [], &peers);
@@ -293,12 +294,12 @@ async fn it_says_of_a_form_that_a_peer_has_its_word_refuse_it() -> Result<()> {
 /// several rules and lost one.
 #[dialog_common::test]
 async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> {
-    let concept = makes("(assert (?t ?a ?n) (?t ?b ?n))");
-    let also = makes("(assert (?t :task/also ?n) (?t ?a ?n))");
+    let concept = makes("(rule (deduce (?t ?a ?n)) (?t ?b ?n))");
+    let also = makes("(rule (deduce (?t :task/also ?n)) (?t ?a ?n))");
     let fact = makes("(assert (t:9 :task/note \"x\"))");
     let view = |tag: &str| makes(&format!("(view/html (?t ?a [:{tag} ?n]) (?t ?b ?n))"));
     let (small, bold) = (view("p"), view("b"));
-    let title = "(assert (?v1 :task/title ?v2) (?v1 :task/name ?v2))";
+    let title = "(rule (deduce (?v1 :task/title ?v2)) (?v1 :task/name ?v2))";
     for (rules, lost, since, was) in [
         (vec![&concept], &concept, Some(&fact), title),
         (vec![&concept], &concept, Some(&also), title),
@@ -308,11 +309,11 @@ async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> 
             vec![&concept, &also],
             &also,
             None,
-            "(assert (?v1 :task/also ?v2) (?v1 :task/title ?v2))",
+            "(rule (deduce (?v1 :task/also ?v2)) (?v1 :task/title ?v2))",
         ),
     ] {
         // Of a view its author claims nothing: it infers its claim.
-        let unclaimed = CLAIMS.replace("(claim :task/title :the app.task/title :as text)", "");
+        let unclaimed = CLAIMS.replace("(concept :task/title :the app.task/title :as text)", "");
         assert_ne!(unclaimed, CLAIMS);
         let claims = match *lost == small {
             true => unclaimed.as_str(),
@@ -348,11 +349,11 @@ async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> 
 /// form its word's new rule alone takes.
 #[dialog_common::test]
 async fn it_warns_of_no_form_that_defines_what_it_did() -> Result<()> {
-    let more = "(assert (?form :syntax-expansion*
-        `(assert (?t ?as ?n) (?t ?of ?n) (?t ?beside _)))
+    let more = "(rule (deduce (?form :syntax-expansion*
+        `(rule (deduce (?t ?as ?n)) (?t ?of ?n) (?t ?beside _))))
       (?form :syntax-form `(app/same ?as ?of ?beside)))";
     let longer = "(app/same :task/other :task/name :task/note)";
-    let again = makes("(assert (?t ?a ?n) (?t ?b ?n))");
+    let again = makes("(rule (deduce (?t ?a ?n)) (?t ?b ?n))");
     branch!(env, branch, [CLAIMS, SAME], [SAME], more);
     let mut later = analyzer()?;
     for text in [CLAIMS, longer] {
@@ -377,7 +378,7 @@ async fn it_warns_of_no_form_that_defines_what_it_did() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_no_document_more_for_each_rule_of_a_peer() -> Result<()> {
     const FORMS: usize = 6;
-    let claim = |name: &str, whose: &str| format!("(claim :{name} :the {whose}.{name} :as text)");
+    let claim = |name: &str, whose: &str| format!("(concept :{name} :the {whose}.{name} :as text)");
     for (uses, doubted) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut took = Vec::new();
         for rules in [2, 12] {
@@ -390,7 +391,9 @@ async fn it_reads_no_document_more_for_each_rule_of_a_peer() -> Result<()> {
             let own = format!("{CLAIMS}\n{}", own.join("\n"));
             let peers: Vec<String> = (0..rules)
                 .map(|at| {
-                    let makes = makes(&format!("(assert (?t :task/more-{at} ?n) (?t ?a ?n))"));
+                    let makes = makes(&format!(
+                        "(rule (deduce (?t :task/more-{at} ?n)) (?t ?a ?n))"
+                    ));
                     format!("{}\n{makes}", claim(&format!("task/more-{at}"), "app"))
                 })
                 .collect();
