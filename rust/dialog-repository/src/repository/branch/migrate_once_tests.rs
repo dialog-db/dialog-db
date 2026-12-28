@@ -10,7 +10,7 @@
 
 use anyhow::Result;
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Fact, Instruction, Selector, Update as _, Value,
+    Cardinality, Changes, Composite, Entity, Fact, Instruction, Selector, Update as _, Value,
 };
 use dialog_credentials::Credential;
 use dialog_peer::{Peer, Session};
@@ -42,6 +42,7 @@ mod joined;
 pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
 const COUNTED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-counted.json.zst");
+const RETURNED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-returned.json.zst");
 
 /// A replica 0.5.0 wrote, open here.
 pub(super) struct Store {
@@ -1082,5 +1083,73 @@ async fn it_carries_no_reference_over_an_edit_that_came() -> Result<()> {
             assert_eq!(read, mine, "{edits} edits");
         }
     }
+    Ok(())
+}
+
+/// 0.5.0 opened a replica again that this release had migrated and written a
+/// rule, a list and a map into, and added a rule and a name. It is told not to
+/// be, but its head says nothing of what is in it. The next migration converts
+/// the one rule that came, leaves all else as it is, and the replica saves and
+/// syncs.
+///
+/// 0.5.0 cannot read the rules of this release and marks what it commits as run
+/// over by all, so they do not fire for the name it wrote.
+#[dialog_common::test]
+async fn it_migrates_what_was_added_by_the_release_before_to_a_migrated_store() -> Result<()> {
+    let store = Store::open(RETURNED).await?;
+    let main = store.branch("main").await?;
+    assert!(main.needs_migration(&store.session).await?);
+    let head = main.revision();
+    let refused = store.writes(&main, "a/b", "id:one", "c").await;
+    assert!(
+        matches!(refused, Err(CommitError::NeedsMigration(_))),
+        "{refused:?}"
+    );
+    main.refresh(&store.session).await?;
+    assert_eq!(main.revision(), head, "nothing is written");
+
+    let list = Composite::list([text("a"), text("b")])?;
+    let map = Composite::map([(text("k"), text("v"))])?;
+    let kept = [("app.kept/list", list), ("app.kept/map", map)];
+    let stored = store.stored(&main).await?;
+    let migrated = store.migrate(&main).await?;
+    let [(older, newer)] = &migrated.rules.reinstalled[..] else {
+        panic!("one rule came: {:?}", migrated.rules);
+    };
+    let mut expected: Vec<Entity> = stored.into_iter().filter(|rule| rule != older).collect();
+    expected.push(newer.clone());
+    expected.sort();
+    assert_eq!(store.stored(&main).await?, expected, "the others are left");
+    assert!(migrated.rules.rewritten.is_empty(), "{:?}", migrated.rules);
+    for (the, is) in kept {
+        let held = store.values(&main, the, "id:one").await?;
+        assert_eq!(held, [Value::Composite(is)], "{the}");
+    }
+    let cells: [(&str, &str, &[&str]); 6] = [
+        ("app.out/label", "user:ann", &["Ann"]),
+        ("app.out/label", "user:bob", &[]),
+        ("app.out/later", "user:ann", &["Ann"]),
+        ("app.out/later", "user:bob", &[]),
+        ("app.out/noted", "user:ann", &["Ann"]),
+        ("app.out/noted", "user:bob", &["Bob"]),
+    ];
+    store.holds(&main, &cells, "migrated again").await?;
+    let again = store.migrate(&main).await?;
+    assert!(again.is_empty(), "{again:?}");
+
+    // Every rule fires for what is saved now, and it reaches another branch.
+    store
+        .writes(&main, "app.user/name", "user:cat", "Cat")
+        .await?;
+    let shared = store.branch("shared").await?;
+    main.push().to(&shared).perform(&store.session).await?;
+    let joined = store.branch("joined").await?;
+    store.pull(&joined, &shared).await?;
+    let cells = ["label", "later", "noted"].map(|name| format!("app.out/{name}"));
+    let cells = cells
+        .each_ref()
+        .map(|the| (&the[..], "user:cat", &["Cat"][..]));
+    store.holds(&joined, &cells, "synced").await?;
+    assert!(!joined.needs_migration(&store.session).await?);
     Ok(())
 }

@@ -558,6 +558,18 @@ One branch for each device of a space. Each step is a commit or a pull.
 4. `apart` tags `user:bob` `gold`, and `main` pulls it. No rule of `main` ran
    over it.
 
+## `v0.5.0-returned.json.zst`
+
+The one store that `v0.5.0` wrote, this release migrated, and `v0.5.0` opened and
+wrote again. All on `main`:
+
+1. 0.5.0 writes a note, installs `labels` and `alias`, and names `user:ann`
+   `Ann`.
+2. This release, as #2156 leaves it, migrates the branch, installs `later`,
+   and writes `app.kept/list` `["a", "b"]` and `app.kept/map` `{"k": "v"}` of
+   `id:one`.
+3. 0.5.0 installs `noted`, which fires for Ann, and names `user:bob` `Bob`.
+
 ## `v0.5.0-shared-20.json.zst` and `v0.5.0-shared-1000.json.zst`
 
 The directory a space is shared in, as `v0.5.0` pushed to it

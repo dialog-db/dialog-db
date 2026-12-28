@@ -8830,7 +8830,10 @@ manifest showed with `value_encoding`.
   that branch until a plain pull or a fetch has asked the remote once.
 - Do not open the storage of an upgraded replica with 0.5.0 again: it checks
   a head it takes from a remote, not the one in its own storage. The release
-  cut from `release/0.5` refuses to open such a branch.
+  cut from `release/0.5` refuses to open such a branch. Where 0.5.0 did open it
+  and wrote, the branch has to be migrated again. That converts the rules 0.5.0
+  added and leaves the rest, and no rule fires for what 0.5.0 wrote but those it
+  could read.
 - Trees are laid out as before: a revision record encodes and is
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
