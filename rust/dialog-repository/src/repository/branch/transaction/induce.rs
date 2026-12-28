@@ -404,7 +404,8 @@ where
         later: said,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
-        upgraded(view, reads, changes, &mut arrivals, env).await?;
+        // Boxed, so that a commit nothing was upgraded before does not carry it.
+        Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
         arrivals
     };
     if let Some((branch, head)) = view.branch().zip(view.revision()) {
@@ -546,7 +547,11 @@ where
     // revision something arrived by.
     let mut carried = Carried::default();
     let revisions = OnceLock::new();
-    let history = History::new(ArchiveScope::new(view.subject()), crate::erased(env));
+    // Boxed, as every commit carries it and few ask it.
+    let history = Box::new(History::new(
+        ArchiveScope::new(view.subject()),
+        crate::erased(env),
+    ));
     while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
@@ -3243,14 +3248,13 @@ async fn emit_matches<'a>(
         None => vec![None; heads.len()],
     };
     if let Some(order) = emits.order {
-        for (head, cause) in heads.iter().zip(&causes) {
-            let asserts = |(polarity, ..): &WrittenCell| *polarity == Polarity::Assert;
-            if let (Ok(cells), Some(cause)) = (head, cause)
-                && cells.iter().any(asserts)
-            {
-                order.learn(cause).await?;
-            }
-        }
+        let asserts = |(polarity, ..): &WrittenCell| *polarity == Polarity::Assert;
+        let asked = heads.iter().zip(&causes).filter_map(|(head, cause)| {
+            let cells = head.as_ref().ok()?;
+            cause.as_ref().filter(|_| cells.iter().any(asserts))
+        });
+        // Boxed, so a firing nothing asks for does not carry the read.
+        Box::pin(order.learn(asked.collect())).await?;
         for (head, cause) in heads.iter_mut().zip(&causes) {
             if let (Ok(cells), Some(cause)) = (head, cause) {
                 cells.retain(|(polarity, of, the, is, _, _, layer)| {

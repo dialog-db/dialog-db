@@ -597,12 +597,19 @@ impl Order<'_> {
     }
 
     /// Read the history that was left unread where it may say that something
-    /// was done after `cause`.
+    /// was done after one of `causes`.
     ///
     /// The primary's failing to read fails the commit, as reading the facts
     /// that arrived does. A layer's is for its peers to break, so nothing is
     /// written for a fact of it that something may have been done after.
-    pub(super) async fn learn(&self, cause: &Cause) -> Result<(), CommitError> {
+    pub(super) async fn learn(&self, causes: Vec<&Cause>) -> Result<(), CommitError> {
+        for cause in causes {
+            self.learn_of(cause).await?;
+        }
+        Ok(())
+    }
+
+    async fn learn_of(&self, cause: &Cause) -> Result<(), CommitError> {
         let History {
             archive,
             store,
