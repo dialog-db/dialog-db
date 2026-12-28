@@ -111,6 +111,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
 use super::Erased;
+use super::moves::Moves;
 use super::session::{Composite, QueryEnv, QueryLayer, layer_unread, refuse_laid, refused_laid};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
@@ -537,6 +538,9 @@ pub use dialog_query::query::Delta;
 pub struct Subscription<Q: Application> {
     branch: Arc<Branch>,
     query: Q,
+    /// What changed between the last heads, shared with every live query of
+    /// the branch.
+    moves: Arc<Moves>,
     /// The revision the retained results were evaluated at. `None`
     /// until the first poll.
     revision: Option<Revision>,
@@ -636,8 +640,10 @@ impl<Q: Application> Subscription<Q> {
     /// A standing query over `branch`, read through `stack` when there
     /// is one.
     fn over(branch: impl Into<Arc<Branch>>, stack: Option<Stack>, query: Q) -> Self {
+        let branch = branch.into();
         Subscription {
-            branch: branch.into(),
+            moves: branch.moves(),
+            branch,
             query,
             revision: None,
             overlay_sequence: 0,
@@ -1342,6 +1348,7 @@ where
                             self.maintain(env, &reading, &subjects, &asserted, &retracted);
                         if let Some(delta) = maintained.await? {
                             self.maintenances += 1;
+                            self.moves.read(&self.demand.snapshot().0);
                             self.revision = current;
                             self.overlay_sequence = sequence;
                             self.memory_sequences = sequences;
@@ -1386,6 +1393,7 @@ where
         fixpoint.settle();
         self.report = report;
         self.demand = demand;
+        self.moves.read(&self.demand.snapshot().0);
         self.revision = current;
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
@@ -1676,6 +1684,16 @@ where
         };
         let previous = index_at(pinned);
         let next = index_at(target);
+
+        // What another live query already found of these heads may say that
+        // nothing in the cover changed.
+        let heads = (pinned, target);
+        let moved = (self.moves).between(heads, &all, previous.clone(), next.clone(), store);
+        if let Some(moved) = moved.await
+            && !moved.iter().any(|key| all.contains(key.as_ref()))
+        {
+            return Ok(Touched::Nothing);
+        }
 
         let changes = previous.differentiate_covered(&next, &cover, &storage, &storage);
         let mut changes = Box::pin(changes);

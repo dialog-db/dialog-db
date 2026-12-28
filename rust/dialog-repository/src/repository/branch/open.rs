@@ -75,6 +75,7 @@ impl OpenBranch {
             cache_limits: caches.limits,
             rule_cache: caches.rules,
             plan_cache: caches.plans,
+            moves: caches.moves,
             causality_cache: caches.causality,
             context_cache: caches.contexts,
             record_cache: caches.records,

@@ -57,6 +57,7 @@ use crate::repository::branch::BranchMetadata;
 use crate::repository::branch::LayerMetadataMemo;
 use crate::repository::branch::dropped::Dropped;
 use crate::repository::branch::induction::Clear;
+use crate::repository::branch::moves::MovesSlot;
 use crate::repository::caches::CacheBudget;
 use crate::rules::{RuleCache, RuleContent, SharedRuleCache};
 use crate::schema::Replica;
@@ -655,6 +656,9 @@ pub(crate) struct Caches {
     /// The merges the branch dropped, for the next revisions of its line,
     /// and of its durable layers' lines, to carry the records of.
     pub(crate) dropped: Dropped,
+    /// What changed between the last heads, held by the branch's live queries
+    /// and not here.
+    pub(crate) moves: MovesSlot,
     /// How large the caches of a set derived from this one (a transaction
     /// batch's) may grow.
     pub(crate) limits: CacheBudget,
@@ -679,6 +683,7 @@ impl Caches {
             metadata: LayerMetadataMemo::default(),
             owed: Clear::default(),
             dropped: Dropped::default(),
+            moves: MovesSlot::default(),
             limits,
         }
     }

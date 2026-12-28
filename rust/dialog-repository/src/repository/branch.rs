@@ -76,6 +76,8 @@ pub use registry::{OpenRegistry, RegistryReference};
 pub(crate) mod resolve;
 pub use resolve::ResolveEnv;
 
+pub(crate) mod moves;
+
 mod open;
 pub use open::*;
 
@@ -227,6 +229,8 @@ mod many_negated_tests;
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
+#[cfg(test)]
+mod moves_tests;
 #[cfg(test)]
 mod named_layer_tests;
 #[cfg(test)]
@@ -431,6 +435,9 @@ pub struct Branch {
     /// plans an earlier query computed. Content-addressed keys make it
     /// safe across revisions, like `node_cache`.
     plan_cache: PlanCache,
+    /// What changed between the last heads, held by the live queries of every
+    /// open handle.
+    moves: moves::MovesSlot,
     /// Shared memo of causal verdicts — claim causality and common
     /// ancestors — resolved against this branch's history. A verdict
     /// between fixed claims or revisions is immutable (append-only
@@ -1092,6 +1099,7 @@ impl Branch {
             metadata: self.layer_metadata_cache.clone(),
             owed: self.owed.clear(),
             dropped: self.dropped.clone(),
+            moves: self.moves.clone(),
             limits: self.cache_limits,
         }
     }
@@ -1119,6 +1127,12 @@ impl Branch {
 
     pub(crate) fn rule_cache(&self) -> SharedRuleCache {
         self.rule_cache.clone()
+    }
+
+    /// What changed between the last heads of this branch, shared by its live
+    /// queries.
+    pub(crate) fn moves(&self) -> Arc<moves::Moves> {
+        self.moves.shared()
     }
 
     /// A shared handle to this branch's deductive-rule plan cache.
