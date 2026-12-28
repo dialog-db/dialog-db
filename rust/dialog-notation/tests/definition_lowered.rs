@@ -134,18 +134,24 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
     let claims = "(claim :c/any :the xyz.c/any :as any) (claim :c/i :the xyz.c/i :as integer)
          (claim :c/f :the xyz.c/f :as float) (claim :c/out :the xyz.c/out :as any)
          (claim :c/outi :the xyz.c/outi :as integer)";
-    for body in [
-        "(?p :c/out ?n) (?p :c/any ?n) (?n = 1.5)",
-        "(?p :c/out ?n) (?p :c/any ?n) (?n = 1)",
-        "(?p :c/out ?n) (?p :c/any ?n) (?n = -1)",
-        "(?p :c/out ?n) (?p :c/i ?n) (?n = 1)",
-        "(?p :c/out ?n) (?p :c/f ?n) (?n = 1)",
-        "(?p :c/outi ?n) (?p :c/i ?n) (?n = 1)",
-        "(?p :c/out ?n) (?p :c/any ?m) (?n = ?m) (?m = 1)",
-        "(?p :c/out ?n) (?p :c/any ?n) (unless (?p :c/i ?n)) (?n = 1)",
+    for (head, body) in [
+        ("(?p :c/out ?n)", "(?p :c/any ?n) (?n = 1.5)"),
+        ("(?p :c/out ?n)", "(?p :c/any ?n) (?n = 1)"),
+        ("(?p :c/out ?n)", "(?p :c/any ?n) (?n = -1)"),
+        ("(?p :c/out ?n)", "(?p :c/i ?n) (?n = 1)"),
+        ("(?p :c/out ?n)", "(?p :c/f ?n) (?n = 1)"),
+        ("(?p :c/outi ?n)", "(?p :c/i ?n) (?n = 1)"),
+        ("(?p :c/out ?n)", "(?p :c/any ?m) (?n = ?m) (?m = 1)"),
+        (
+            "(?p :c/out ?n)",
+            "(?p :c/any ?n) (unless (?p :c/i ?n)) (?n = 1)",
+        ),
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");
-        let checked = check(&analyzer, &format!("{claims} (deduce {body})"));
+        let checked = check(
+            &analyzer,
+            &format!("{claims} (deduce {{:when #{{{body}}} :assert #{{{head}}}}})"),
+        );
         let rule = checked.steps().iter().find_map(|step| match step {
             Step::Deduce(rule) => Some(rule.as_ref().clone()),
             _ => None,
@@ -175,7 +181,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
          (claim :c/r :the xyz.c/r :as {:k natural :m (option text)}) (claim :c/out :the xyz.c/out :as any)
          (claim :c/outs* :the xyz.c/outs :as any)
          (claim :c/n8 :the xyz.c/n8 :as natural8) (claim :c/i8 :the xyz.c/i8 :as integer8)
-         (claim :c/out8 :the xyz.c/out8 :as integer8)";
+         (claim :c/out8 :the xyz.c/out8 :as integer8) (claim :c/outn :the xyz.c/outn :as natural)";
     let mut moved = Vec::new();
     for body in [
         "(assert (?p :c/out ?n) (?p :c/n ?n))",
@@ -198,6 +204,12 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(assert (?p :c/out8 ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))",
         "(assert (?p :c/out8 ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))",
         "(assert (?p :c/out (count ?n)) (?p :c/many* ?n))",
+        "(assert (?p :c/out (max ?n)) (?p :c/many* ?n))",
+        "(assert (?p :c/out (min ?n)) (?p :c/many* ?n))",
+        "(assert (?p :c/out (max ?t :by ?n)) (?p :c/many* ?n) (?p :c/t ?t))",
+        "(assert (?p :c/out8 (max ?n)) (?p :c/many* ?n))",
+        "(assert (?p :c/outn (max ?n)) (?p :c/many* ?n))",
+        "(assert (?p :c/outn (count ?n)) (?p :c/many* ?n))",
         "(assert (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");

@@ -118,20 +118,22 @@ const PREMISES: &[&str] = &[
     "({:of ?n :by 2} math-quotient ?m)",
     "({:of 6 :by ?n} math-quotient ?m)",
     "({:source ?n :fallback 4} coalesce ?m)",
-    "({:source ?n :fallback _} coalesce ?m)",
     "(unless (?p :c/i 3))",
     "(unless (?p :c/t _))",
     "(unless (?n = 4))",
     "(unless (?p :c/a (text _)))",
     "(unless (?p :c/e* {:d 3}))",
     "(unless (?p :c/e* {_ 3}))",
-    "(unless ({:source ?n :fallback _} coalesce 4))",
+    "(unless ({:source ?n :fallback 3} coalesce 4))",
 ];
 
 /// Rules with each kind of head, `%` standing for their premises.
 const RULES: &[&str] = &[
     "(assert (?p :out/n ?n) (?p :c/n ?n) %)",
     "(assert (?p :out/ns* (count ?n)) (?p :c/n ?n) %)",
+    "(assert (?p :out/n (max ?n)) (?p :c/n ?n) %)",
+    "(assert (?p :out/a (min ?n)) (?p :c/n ?n) %)",
+    "(assert (?p :out/a (max ?w :by ?n)) (?p :c/n ?n) (?p :c/i ?w) %)",
     "(assert (?p :out/r {:n ?n :l [?n 1]}) (?p :c/n ?n) %)",
     "(assert (?p :c/e* {:d ?n}) (?p :c/n ?n) %)",
     "(assert (?p :c/e* {:q ?n}) (?p :c/n ?n) %)",

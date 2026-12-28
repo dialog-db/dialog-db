@@ -1434,6 +1434,13 @@ impl Body {
             Fold::Count(of) => (Aggregator::Count, of, None, cardinality),
             Fold::Distinct(of) => (Aggregator::Distinct, of, None, Cardinality::Many),
             Fold::List { of, by } => (Aggregator::List, of, Some(by), cardinality),
+            Fold::Pick { greatest, of, by } => {
+                let apply = match greatest {
+                    true => Aggregator::Max,
+                    false => Aggregator::Min,
+                };
+                (apply, of, by.as_ref(), cardinality)
+            }
         };
         let mut variable = |term: &Term| match term {
             Term::Variable { .. } => self.term(term),
