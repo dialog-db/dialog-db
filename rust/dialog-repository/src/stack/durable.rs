@@ -687,6 +687,69 @@ fn links_and_values(node: &CorpusNode) -> Names {
     names
 }
 
+/// The block of `tree`, a tree of `subject`, that `text`, the text of a failed
+/// read, says could not be read ([`Durables::missing_block`]).
+pub(crate) async fn missing_block(
+    subject: &Subject,
+    tree: &TreeReference,
+    text: &str,
+    store: &dyn TreeEnv,
+) -> Option<NodeHash> {
+    finds(subject, tree, text, store, links).await
+}
+
+/// The name `text` holds that is the root of `tree`, or one `named_in` answers
+/// for a node of it this replica holds.
+async fn finds(
+    subject: &Subject,
+    tree: &TreeReference,
+    text: &str,
+    store: &dyn TreeEnv,
+    named_in: fn(&CorpusNode) -> Names,
+) -> Option<NodeHash> {
+    let missing: Vec<&str> = text
+        .split("blake3#")
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find(|character: char| !character.is_ascii_alphanumeric())
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .filter(|name| !name.is_empty())
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let named = |hash: &NodeHash| {
+        let name = hash.to_string();
+        missing.iter().any(|missing| name.ends_with(missing))
+    };
+    let local = Local(store);
+    let root = NodeHash::from(*tree.hash());
+    if named(&root) {
+        return Some(root);
+    }
+    let mut seen = HashSet::new();
+    let mut frontier = vec![root];
+    while let Some(hash) = frontier.pop() {
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+        let read = nodes::Read::new(subject.clone(), hash);
+        let Ok(Some(node)) = Provider::<nodes::Read<CorpusNode>>::execute(&local, read).await
+        else {
+            continue;
+        };
+        let Names { links, values } = named_in(&node);
+        if let Some(found) = links.iter().chain(&values).find(|hash| named(hash)) {
+            return Some(found.clone());
+        }
+        frontier.extend(links);
+    }
+    None
+}
+
 /// A store answering from the local archive alone: every node read, block
 /// load and blob load it performs is local, so a block this replica does
 /// not hold reads as absent instead of being fetched, and nothing is
@@ -1638,47 +1701,7 @@ impl Durables {
         store: &dyn TreeEnv,
         named_in: fn(&CorpusNode) -> Names,
     ) -> Option<NodeHash> {
-        let missing: Vec<&str> = text
-            .split("blake3#")
-            .skip(1)
-            .map(|rest| {
-                let end = rest
-                    .find(|character: char| !character.is_ascii_alphanumeric())
-                    .unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .filter(|name| !name.is_empty())
-            .collect();
-        if missing.is_empty() {
-            return None;
-        }
-        let named = |hash: &NodeHash| {
-            let name = hash.to_string();
-            missing.iter().any(|missing| name.ends_with(missing))
-        };
-        let local = Local(store);
-        let root = NodeHash::from(*tree.hash());
-        if named(&root) {
-            return Some(root);
-        }
-        let mut seen = HashSet::new();
-        let mut frontier = vec![root];
-        while let Some(hash) = frontier.pop() {
-            if !seen.insert(hash.clone()) {
-                continue;
-            }
-            let read = nodes::Read::new(self.subject.clone(), hash);
-            let Ok(Some(node)) = Provider::<nodes::Read<CorpusNode>>::execute(&local, read).await
-            else {
-                continue;
-            };
-            let Names { links, values } = named_in(&node);
-            if let Some(found) = links.iter().chain(&values).find(|hash| named(hash)) {
-                return Some(found.clone());
-            }
-            frontier.extend(links);
-        }
-        None
+        finds(&self.subject, tree, text, store, named_in).await
     }
 
     /// Whether the local store holds what `missing` names. A read that fails

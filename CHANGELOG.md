@@ -6864,6 +6864,9 @@ What this changes for you:
   effect withdrawn, uninstalled or replaced while it waits, here or by a peer, is
   not listed any more, and nothing asks for what it lacked. Written again it is a
   new effect, and runs once over what is stored.
+  Where a peer took one of the facts an effect is found by, and the leaf that
+  tells whether it holds another is not here, the save lands and the effect waits
+  until a sync has fetched that leaf.
 - New: `Stack::waiting` lists the effects that wait, each with the layer that
   holds it and the layers it waits for, also in a stack opened again.
 - A read of a large value that no store holds says which:

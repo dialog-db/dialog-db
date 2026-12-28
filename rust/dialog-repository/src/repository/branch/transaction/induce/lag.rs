@@ -45,15 +45,15 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
-    Asleep, Behind, Debt, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
+    Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
 };
 use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
 use crate::stack::durable::{
-    Here, Local, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge,
-    on_entity, read_claim, read_failure, tree_named, unreadable_claim,
+    Here, Local, Noting, Pointed, Unread, cell, claims as indexed, corrupt, first_standing, judge,
+    missing_block, on_entity, read_claim, read_failure, tree_named, unreadable_claim,
 };
 use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
 
@@ -91,8 +91,11 @@ impl Arrivals<'_> {
     /// left owed. Those of a layer are told by what it holds ([`lag`]).
     ///
     /// An effect leaves with its body, and with the last fact it is found by,
-    /// which `head` tells where one of them left: it is read where the walk of
-    /// what arrived was.
+    /// which `head` tells where one of them left. That is read where the walk of
+    /// what arrived was, but another such fact may lie in a leaf that did not
+    /// change and is not held here. No remote is asked for it: the effect waits
+    /// for that leaf ([`Behind::leaving`]), which a sync fetches, and does not
+    /// run before it is known to be installed.
     async fn leave(
         &mut self,
         head: &Revision,
@@ -115,12 +118,25 @@ impl Arrivals<'_> {
         let mut gone = withdrawn_rules(written(source));
         let on = on_attr();
         let unfiled = unfiled_effects(written(on.clone())).into_keys();
-        let unfiled = unfiled.filter(|effect| !gone.contains(effect));
-        let unfiled = try_join_all(unfiled.map(async |effect| {
-            let held = on_entity(archive, &head.tree, &on, &effect, store).await?;
-            Ok::<_, CommitError>(held.is_empty().then_some(effect))
-        }));
-        gone.extend(unfiled.await?.into_iter().flatten());
+        let unfiled = unfiled.chain(self.owing.leaving());
+        let unfiled: BTreeSet<Entity> = unfiled.filter(|it| !gone.contains(it)).collect();
+        let local = Local(store);
+        let held = unfiled.into_iter().map(async |effect| {
+            let held = on_entity(archive, &head.tree, &on, &effect, &local).await;
+            (effect, held)
+        });
+        for (effect, held) in join_all(held).await {
+            match held.map_err(CommitError::from) {
+                Ok(held) if held.is_empty() => {
+                    gone.insert(effect);
+                }
+                Ok(_) => self.owing.may_leave(&effect, false),
+                Err(error) if unreadable_claim(&error) && !corrupt(&error) => {
+                    Box::pin(self.unsure(&effect, &error, head, archive, store)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
         if gone.is_empty() {
             return Ok(());
         }
@@ -132,6 +148,60 @@ impl Arrivals<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Leave `effect` where it stood, if it is behind the others, until what
+    /// `error` says of the primary at `head` reads.
+    async fn unsure(
+        &mut self,
+        effect: &Entity,
+        error: &CommitError,
+        head: &Revision,
+        archive: &ArchiveScope,
+        store: &dyn TreeEnv,
+    ) {
+        let own = memory_layer();
+        let mut left = self.owing.mark_of(effect).map(|mark| {
+            let moved = mark.moved.contains(effect);
+            (mark.stand.clone(), moved, mark.lacks.clone())
+        });
+        for turn in &mut self.turns {
+            let rules = turn.own.rules.as_mut();
+            if let Some(rules) = rules.filter(|_| turn.own.layer == own)
+                && rules.remove(effect)
+            {
+                left = Some((turn.stand.clone(), turn.moved.contains(effect), None));
+            }
+        }
+        // One that runs with the others is found, or not, as they are.
+        let Some((stand, moved, lacks)) = left else {
+            return;
+        };
+        let text = read_failure(error);
+        let block = missing_block(
+            &Subject::from(archive.subject().clone()),
+            &head.tree,
+            &text,
+            store,
+        )
+        .await;
+        let missing = block.map(|block| Missing {
+            layer: own.clone(),
+            block,
+            value: false,
+        });
+        let mut lack = lacks.map(|lack| *lack).unwrap_or_else(|| Lack {
+            blocks: Vec::new(),
+            reads: BTreeSet::new(),
+            again: false,
+        });
+        let known = |missing: &Missing| lack.blocks.contains(missing);
+        let missing = missing.filter(|missing| !known(missing));
+        lack.blocks.extend(missing);
+        let lacks = (!lack.blocks.is_empty()).then(|| Box::new(lack));
+        let moved = BTreeSet::from_iter(moved.then(|| effect.clone()));
+        self.owing.postpone(&own, effect, &stand, &moved, &lacks);
+        self.owing.may_leave(effect, true);
     }
 
     /// Read each layer of `beside` at those lines too.
