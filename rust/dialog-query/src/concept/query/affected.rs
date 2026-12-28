@@ -61,7 +61,7 @@ use crate::concept::query::fixpoint::bind_changed;
 use crate::corpus::{CorpusRelation, Fact};
 use crate::error::EvaluationError;
 use crate::negation::Negation;
-use crate::planner::{Conjunction, Planner};
+use crate::planner::{Conjunction, Planner, apply_types};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::query::{Body, about_head};
@@ -410,12 +410,14 @@ where
         at: usize,
         moved_heads: &Heads,
     ) -> Result<Option<Vec<Join>>, EvaluationError> {
-        let premise = &body.premises()[at];
         let entity = Term::<Any>::var(moved(at));
-        let Some(read) = asserted_of(premise, Term::var(moved(at))) else {
+        let Some(read) = asserted_of(&body.premises()[at], Term::var(moved(at))) else {
             return Ok(None);
         };
-        let slots: Vec<Term<Any>> = match (attribute_premise(premise), concept_premise(premise)) {
+        // The values are read as they are, whatever number type the body
+        // reads its variables through, and bound through that type.
+        let typed = apply_types(read.clone(), body.types());
+        let slots: Vec<Term<Any>> = match (attribute_premise(&typed), concept_premise(&typed)) {
             (Some(slots), _) => vec![slots.the.into(), slots.is.clone()],
             (_, Some((query, _))) => (query.terms.iter())
                 .filter(|(operand, _)| *operand != "this")
@@ -425,7 +427,7 @@ where
         };
         let mut scope = Environment::new();
         scope.add(moved(at));
-        let Ok(plan) = Planner::with_types(vec![read], body.types().clone()).plan(&scope) else {
+        let Ok(plan) = Planner::from(vec![read]).plan(&scope) else {
             return Ok(None);
         };
         let read = async |side: Side, entities: &BTreeSet<Entity>| {
@@ -1708,11 +1710,13 @@ mod tests {
     use crate::concept::descriptor::ConceptFieldDescriptor;
     use crate::constraint::{Coalesce, Constraint, LessThan};
     use crate::parameters::Parameters;
+    use crate::rule::types::TypeEnv;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::the;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use std::slice;
+    use std::sync::Arc;
 
     fn concept(field: &str, the: &str, kind: Type) -> ConceptDescriptor {
         ConceptDescriptor::try_from(vec![(
@@ -1949,13 +1953,19 @@ mod tests {
     /// A derived row found by its value alone, its entity named nowhere else,
     /// reaches the heads that hold the values it moved between and none of
     /// the others, however many (#2233): read or negated, by its relation or
-    /// by its concept. Where few heads stand, those are reached instead.
+    /// by its concept, a text or a number, in a rule and in a body asked with
+    /// none. Where few heads stand, those are reached instead.
     #[dialog_common::test]
     async fn it_reaches_by_value_what_a_nameless_derived_row_moves() -> anyhow::Result<()> {
-        let prized = concept("at", "prize/at", Type::String);
-        let scored = concept("score", "game/score", Type::String);
-        let resulted = concept("result", "game/result", Type::String);
-        let won = concept("at", "prize/won", Type::String);
+        reaches_by_value(Type::String, |at| Value::String(at.to_string())).await?;
+        reaches_by_value(Type::UnsignedInt, |at| Value::UnsignedInt(at as u128)).await
+    }
+
+    async fn reaches_by_value(kind: Type, value: fn(usize) -> Value) -> anyhow::Result<()> {
+        let prized = concept("at", "prize/at", kind);
+        let scored = concept("score", "game/score", kind);
+        let resulted = concept("result", "game/result", kind);
+        let won = concept("at", "prize/won", kind);
         let result = DeductiveRule::new(
             resulted.clone(),
             vec![premise(&scored, &[("this", "this"), ("score", "result")])],
@@ -1979,11 +1989,18 @@ mod tests {
                 .map(|_| Entity::new())
                 .collect::<Result<Vec<_>, _>>()?;
             for (branch, score) in [(&before, 0), (&after, 1)] {
-                let mut write = branch
-                    .transaction()
-                    .assert(the!("game/score").of(game.clone()).is(score.to_string()));
+                let mut write = branch.transaction();
+                let score_of = the!("game/score").of(game.clone());
+                write = match value(score) {
+                    Value::String(score) => write.assert(score_of.is(score)),
+                    _ => write.assert(score_of.is(score as u64)),
+                };
                 for (at, prize) in prizes.iter().enumerate() {
-                    write = write.assert(the!("prize/at").of(prize.clone()).is(at.to_string()));
+                    let prize_at = the!("prize/at").of(prize.clone());
+                    write = match value(at) {
+                        Value::String(at) => write.assert(prize_at.is(at)),
+                        _ => write.assert(prize_at.is(at as u64)),
+                    };
                 }
                 write.commit().publish().perform(&operator).await?;
             }
@@ -1991,8 +2008,15 @@ mod tests {
             registry.register(result.clone())?;
             let before = TestEnv::new(&before, &operator, registry.clone());
             let after = TestEnv::new(&after, &operator, registry);
-            let asserted = [fact("game/score", &game, "1")?];
-            let retracted = [fact("game/score", &game, "0")?];
+            let moved_to = |score| {
+                anyhow::Ok(Fact {
+                    the: "game/score".parse()?,
+                    of: game.clone(),
+                    is: value(score),
+                })
+            };
+            let asserted = [moved_to(1)?];
+            let retracted = [moved_to(0)?];
             let moved = BTreeSet::from([prizes[0].clone(), prizes[1].clone()]);
             let every = BTreeSet::from_iter(prizes.iter().cloned());
             for read in [&by_relation, &by_concept] {
@@ -2000,24 +2024,23 @@ mod tests {
                     Premise::Assert(read.clone()),
                     Premise::Unless(Negation(read.clone())),
                 ] {
-                    let rule = DeductiveRule::new(
-                        won.clone(),
-                        vec![
-                            premise(&prized, &[("this", "this"), ("at", "at")]),
-                            premise_read.clone(),
-                        ],
-                    )?;
+                    let premises = vec![
+                        premise(&prized, &[("this", "this"), ("at", "at")]),
+                        premise_read.clone(),
+                    ];
+                    let types = Arc::new(TypeEnv::infer(&premises)?);
+                    let rule = DeductiveRule::new(won.clone(), premises.clone())?;
                     let stand_few = others < FEW && matches!(premise_read, Premise::Unless(_));
                     let reached = if stand_few { &every } else { &moved };
-                    let found =
-                        affected_by_body(Body::of(&rule), &asserted, &retracted, &after, || {
-                            Some(&before)
-                        });
-                    assert_eq!(
-                        found.await?,
-                        Some(reached.clone()),
-                        "beside {others} others, {premise_read:?}"
-                    );
+                    for body in [Body::of(&rule), Body::new(&premises, &types, "this")] {
+                        let found =
+                            affected_by_body(body, &asserted, &retracted, &after, || Some(&before));
+                        assert_eq!(
+                            found.await?,
+                            Some(reached.clone()),
+                            "beside {others} others, {premise_read:?}"
+                        );
+                    }
                 }
             }
         }
