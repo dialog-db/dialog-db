@@ -2267,3 +2267,380 @@ async fn it_writes_a_layer_beside_a_claim_its_stack_did_not_see_on_the_filesyste
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+/// Claims of `replica`'s layer that its context has not seen, and whether
+/// the context is one the head publishes.
+async fn zz_unseen<S: PeerSpace>(
+    replica: &Replica,
+    operator: &Peer<S, Session>,
+) -> Result<(usize, bool)> {
+    use dialog_corpus::State;
+    use dialog_corpus::merge;
+    use dialog_search_tree::{Change, Prefetch, Wanted};
+    use futures_util::TryStreamExt as _;
+    let Some(stands) = replica.stack.pointed(&notes()) else {
+        return Ok((0, true));
+    };
+    let subject = replica.stack.primary().subject();
+    let store = crate::erased(operator);
+    let known = crate::stack::durable::context_of(
+        &stands,
+        &dialog_corpus::history::ContextCache::default(),
+        &subject,
+        store,
+    )
+    .await?;
+    let tree = Index::at(subject.clone(), NodeHash::from(*stands.tree.hash()));
+    let empty = Index::empty_in(subject);
+    let scope = merge::data_scope();
+    let changes = empty.compare_within(
+        &tree,
+        &scope,
+        &store,
+        &store,
+        Prefetch::Eager,
+        Wanted::Difference,
+    );
+    futures_util::pin_mut!(changes);
+    let mut unseen = BTreeSet::new();
+    while let Some(change) = changes.try_next().await? {
+        if let Change::Add(entry) = change
+            && let State::Added(datum) = &entry.value
+        {
+            unseen.extend(
+                datum
+                    .versions()
+                    .filter(|version| !known.context.observes(version))
+                    .copied(),
+            );
+        }
+    }
+    Ok((unseen.len(), known.sound))
+}
+
+/// One random schedule; `kind` 0 damages nothing, 1 puts an entry no head
+/// writes in a layer's context, 2 also hides a writer there.
+async fn zz_schedule<S: PeerSpace>(
+    seed: &Seed,
+    kind: usize,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<(Vec<String>, usize, bool)> {
+    let mut choices = Choices(seed.value());
+    let repository = repository(seed, operator, profile).await?;
+    let mut replicas = replicas(operator, &repository, 3).await?;
+    let (mut written, mut retracted) = (BTreeSet::new(), BTreeSet::new());
+    let mut steps: Vec<String> = Vec::new();
+    let mut damages = 0;
+    for step in 0..30 {
+        let at = choices.below(3);
+        let name = replicas[at].name.clone();
+        let roll = choices.below(14);
+        let other = (at + 1 + choices.below(2)) % 3;
+        let outcome = match roll {
+            0..=2 => {
+                let id = format!("{name}{step}");
+                steps.push(format!("+{id}"));
+                written.insert(id.clone());
+                replicas[at].write(operator, &id).await
+            }
+            3 | 4 => {
+                let held = replicas[at].read(operator).await?;
+                if held.is_empty() {
+                    continue;
+                }
+                let id = held[choices.below(held.len())].clone();
+                steps.push(format!("{name}-{id}"));
+                retracted.insert(id.clone());
+                replicas[at].retract(operator, &id).await
+            }
+            5..=7 => {
+                steps.push(format!("{name} deliver"));
+                replicas[at].deliver(operator).await
+            }
+            8..=10 => {
+                steps.push(format!("{name} sync"));
+                replicas[at].sync(operator).await
+            }
+            11 | 12 if kind > 0 && damages < 3 => {
+                let Some(_) = replicas[at].stack.pointed(&notes()) else {
+                    continue;
+                };
+                let hidden = match (kind, replicas[other].stack.pointed(&notes())) {
+                    (2, Some(stands)) => Some(stands.origin()),
+                    (2, None) => continue,
+                    _ => None,
+                };
+                damages += 1;
+                steps.push(format!(
+                    "{name} DAMAGED {}",
+                    if hidden.is_some() {
+                        replicas[other].name.as_str()
+                    } else {
+                        ""
+                    }
+                ));
+                malform_layer(&replicas[at], operator, hidden).await
+            }
+            11..=13 => {
+                steps.push(format!("{name} reopen"));
+                let branch = repository
+                    .branch(name.as_str())
+                    .open()
+                    .perform(operator)
+                    .await?;
+                replicas[at].stack = branch.stack().perform(operator).await?;
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = outcome {
+            return Ok((
+                vec![format!("{}: FAILS {error:#}", steps.join("; "))],
+                damages,
+                false,
+            ));
+        }
+        if std::env::var("ZTRACE").is_ok() {
+            if let Some(stands) = replicas[at].stack.pointed(&notes()) {
+                let store = crate::erased(operator);
+                let subject = replicas[at].stack.primary().subject();
+                let known = crate::stack::durable::context_of(
+                    &stands,
+                    &dialog_corpus::history::ContextCache::default(),
+                    &subject,
+                    store,
+                )
+                .await?;
+                let short = |origin: &Origin| {
+                    format!("{origin:?}")
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .skip(6)
+                        .take(4)
+                        .collect::<String>()
+                };
+                let mut all: Vec<String> = known
+                    .context
+                    .iter()
+                    .map(|(o, w)| format!("{}@{:?}", short(o), w.edition))
+                    .collect();
+                all.sort();
+                println!(
+                    "ZS {} | {}{:?} sound {} {{{}}} reads {:?}",
+                    steps.last().unwrap(),
+                    short(&stands.origin()),
+                    stands.version().edition,
+                    known.sound,
+                    all.join(" "),
+                    replicas[at].read(operator).await?
+                );
+            }
+        }
+    }
+    for replica in &mut replicas {
+        let branch = repository
+            .branch(replica.name.as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        replica.stack = branch.stack().perform(operator).await?;
+    }
+    if let Err(error) = quiesce(&replicas, operator).await {
+        return Ok((
+            vec![format!("{}: QUIESCE {error:#}", steps.join("; "))],
+            damages,
+            false,
+        ));
+    }
+    let expected: Vec<String> = written.difference(&retracted).cloned().collect();
+    let mut wrong = misreads(&replicas, &repository, operator, &expected).await?;
+    let mut hides = false;
+    for replica in &replicas {
+        let (unseen, sound) = zz_unseen(replica, operator).await?;
+        if unseen > 0 && sound {
+            hides = true;
+        }
+    }
+    wrong.truncate(2);
+    Ok((
+        wrong
+            .into_iter()
+            .map(|w| format!("{w} expected {expected:?} ({})", steps.join("; ")))
+            .collect(),
+        damages,
+        hides,
+    ))
+}
+
+/// A writer's notes, seen by all; each of the others then retracts some of
+/// them, writes, and may hide the writer; then random steps of them alone,
+/// the writer's own, and random steps of all.
+async fn zz_hidden<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<(Vec<String>, usize, bool)> {
+    let mut choices = Choices(seed.value());
+    let repository = repository(seed, operator, profile).await?;
+    let mut replicas = replicas(operator, &repository, 3).await?;
+    let (mut written, mut retracted) = (BTreeSet::new(), BTreeSet::new());
+    let mut steps: Vec<String> = Vec::new();
+    for at in 0..2 + choices.below(2) {
+        let id = format!("c-{at}");
+        written.insert(id.clone());
+        replicas[2].write(operator, &id).await?;
+    }
+    let writer = replicas[2]
+        .stack
+        .pointed(&notes())
+        .expect("the layer stands")
+        .origin();
+    for at in 0..2 {
+        if choices.below(3) > 0 {
+            let id = format!("{}0", replicas[at].name);
+            steps.push(format!("+{id}"));
+            written.insert(id.clone());
+            replicas[at].write(operator, &id).await?;
+        }
+    }
+    quiesce(&replicas, operator).await?;
+    let mut damages = 0;
+    let common: Vec<String> = replicas[0]
+        .read(operator)
+        .await?
+        .into_iter()
+        .filter(|id| id.starts_with("c-"))
+        .collect();
+    for at in 0..2 {
+        for id in &common {
+            if choices.below(2) == 0 {
+                steps.push(format!("{}-{id}", replicas[at].name));
+                retracted.insert(id.clone());
+                replicas[at].retract(operator, id).await?;
+            }
+        }
+        let id = format!("{}1", replicas[at].name);
+        steps.push(format!("+{id}"));
+        written.insert(id.clone());
+        replicas[at].write(operator, &id).await?;
+        if choices.below(5) > 0 {
+            steps.push(format!("{} HIDES c", replicas[at].name));
+            damages += 1;
+            malform_layer(&replicas[at], operator, Some(writer)).await?;
+        }
+        let branch = repository
+            .branch(replicas[at].name.as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        replicas[at].stack = branch.stack().perform(operator).await?;
+    }
+    if std::env::var("ZTRACE").is_ok() {
+        println!("ZR start {}", steps.join("; "));
+    }
+    let mut hides = false;
+    for (phase, count, moves) in [(0, 2, 8), (1, 3, 14)] {
+        if phase == 1 {
+            steps.push("+c1".into());
+            written.insert("c1".into());
+            replicas[2].write(operator, "c1").await?;
+        }
+        for step in 0..moves {
+            let at = choices.below(count);
+            let name = replicas[at].name.clone();
+            match choices.below(8) {
+                0 => {
+                    let id = format!("{name}{phase}x{step}");
+                    steps.push(format!("+{id}"));
+                    written.insert(id.clone());
+                    replicas[at].write(operator, &id).await?;
+                }
+                1..=3 => {
+                    steps.push(format!("{name} deliver"));
+                    replicas[at].deliver(operator).await?;
+                }
+                4..=6 => {
+                    steps.push(format!("{name} sync"));
+                    if let Err(error) = replicas[at].sync(operator).await {
+                        return Ok((
+                            vec![format!("{}: FAILS {error:#}", steps.join("; "))],
+                            damages,
+                            hides,
+                        ));
+                    }
+                    if std::env::var("ZTRACE").is_ok() {
+                        println!("ZR {name} synced: {:?}", replicas[at].read(operator).await?);
+                    }
+                    let (unseen, sound) = zz_unseen(&replicas[at], operator).await?;
+                    if unseen > 0 && sound && !hides {
+                        hides = true;
+                        steps.push(format!("({name} SOUND, {unseen} UNSEEN)"));
+                    }
+                }
+                _ => {
+                    let branch = repository
+                        .branch(name.as_str())
+                        .open()
+                        .perform(operator)
+                        .await?;
+                    replicas[at].stack = branch.stack().perform(operator).await?;
+                }
+            }
+        }
+    }
+    quiesce(&replicas, operator).await?;
+    let expected: Vec<String> = written.difference(&retracted).cloned().collect();
+    let mut wrong = misreads(&replicas, &repository, operator, &expected).await?;
+    wrong.truncate(1);
+    Ok((
+        wrong
+            .into_iter()
+            .map(|w| format!("{w} expected {expected:?} ({})", steps.join("; ")))
+            .collect(),
+        damages,
+        hides,
+    ))
+}
+
+#[tokio::test]
+async fn zz_damaged_schedules() -> Result<()> {
+    let turns: u64 = std::env::var("ZTURNS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(150);
+    let from: u64 = std::env::var("ZSEED")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(70_000);
+    let way = std::env::var("ZWAY").unwrap_or_default();
+    for kind in std::env::var("ZKIND")
+        .ok()
+        .and_then(|k| k.parse().ok())
+        .map_or(0..4, |k: usize| k..k + 1)
+    {
+        let (mut bad, mut damaged, mut hiding) = (Vec::new(), 0, 0);
+        for value in from..from + turns {
+            let seed = Seed::new(value);
+            let _entropy = seed.entropy();
+            let (operator, profile) = seed.session_with_peer().await;
+            let (wrong, damages, hides) = match kind {
+                3 => zz_hidden(&seed, &operator, &profile).await?,
+                _ => zz_schedule(&seed, kind, &operator, &profile).await?,
+            };
+            damaged += usize::from(damages > 0);
+            hiding += usize::from(hides);
+            if !wrong.is_empty() {
+                bad.push(value);
+                if bad.len() <= 3 {
+                    println!("ZM {way} kind {kind} seed {value}: {}", wrong[0]);
+                }
+            }
+        }
+        println!(
+            "ZT way {way:?} kind {kind}: {turns} schedules, {damaged} damaged, {} wrong {bad:?}, {hiding} sound with a claim unseen",
+            bad.len()
+        );
+    }
+    Ok(())
+}
