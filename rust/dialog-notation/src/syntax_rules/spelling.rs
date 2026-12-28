@@ -40,7 +40,7 @@ impl Kept {
     pub(super) fn of<'a>(forms: impl IntoIterator<Item = &'a Syntax>) -> Kept {
         let mut claimed: BTreeMap<String, BTreeSet<Under>> = BTreeMap::new();
         for form in forms {
-            if form.applies() != Some("claim") {
+            if form.applies() != Some("concept") {
                 continue;
             }
             // A use names it with a star or without, whichever the claim is
@@ -348,7 +348,7 @@ mod tests {
         let kept = Kept::of(&forms);
         let rule = forms
             .iter()
-            .find(|form| matches!(form.bare().applies(), Some("assert" | "deduce")))
+            .find(|form| matches!(form.bare().applies(), Some("rule" | "deduce")))
             .expect("a rule is written");
         read(rule, &phase::Words::new())?.canonical(&kept)
     }
@@ -466,8 +466,9 @@ mod tests {
     #[dialog_common::test]
     fn a_relation_is_spelled_by_its_attribute() -> Result<(), Error> {
         let reading = |name: &str, the: &str| {
+            let bare = name.trim_end_matches('*');
             spelled(&format!(
-                "(concept :{name} :the {the} :as any)
+                "(concept :{bare} :the {the} :as any)
                  (rule (deduce (?f :syntax-warning* \"W\")) (?f :syntax-form `(a/b ?t)) (?t :{name} ?z))"
             ))
         };
@@ -476,8 +477,9 @@ mod tests {
         assert_eq!(reading("app/n*", "demo.app/one")?, one);
         // Inside a backtick a name is syntax, and stands as written.
         let made = |name: &str| {
+            let bare = name.trim_end_matches('*');
             spelled(&format!(
-                "(concept :{name} :the demo.app/one :as any)
+                "(concept :{bare} :the demo.app/one :as any)
                  (rule (deduce (?f :syntax-expansion* `(?t :{name} 1))) (?f :syntax-form `(a/b ?t)))"
             ))
         };

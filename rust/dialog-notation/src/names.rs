@@ -115,7 +115,9 @@ where
     &'a S: Into<StoredRules<'a>>,
     E: Reader,
 {
-    let trees = parse_document(text).trees;
+    let mut parsed = parse_document(text);
+    let read = crate::rule::take(&mut parsed);
+    let trees = parsed.trees;
     let rules: StoredRules<'a> = store.into();
     let mut wanted = wanted(&trees);
     let (held, ..) = join3(
@@ -157,6 +159,7 @@ where
     }
     for aside in held.set_aside.iter().take(WARNED) {
         let at = wanted.get(&aside.name).copied().flatten();
+        let at = at.map(|at| read.form(at));
         let path = at.map(Segment::Item).into_iter().collect();
         let mut warning = Diagnostic::warned(None, path, aside.to_string());
         warning.span = warning.place(&checked.written);
@@ -164,7 +167,7 @@ where
     }
     if let Some(more @ 1..) = held.set_aside.len().checked_sub(WARNED) {
         let message = format!(
-            "{more} more names in the database that name no claim this document could use are set \
+            "{more} more names in the database that name no concept this document could use are set \
              aside"
         );
         checked
@@ -285,7 +288,7 @@ async fn ahead<S: Read<E>, E: Reader>(
             Syntax::Said(form, _) => form,
             form => form,
         };
-        let claim = (form.applies() == Some("claim")).then(|| Claim::read(form).ok());
+        let claim = (form.applies() == Some("concept")).then(|| Claim::read(form).ok());
         let stored = claim
             .flatten()
             .and_then(|claim| claimed::StoredClaim::of(&claim).ok());
@@ -784,7 +787,7 @@ fn claimed_by<'a>(trees: impl IntoIterator<Item = &'a Syntax>) -> BTreeSet<Strin
             Syntax::Said(form, _) => form,
             form => form,
         };
-        let claims = form.applies() == Some("claim");
+        let claims = form.applies() == Some("concept");
         let name = claims.then(|| crate::phase::claim::claimed(form))??;
         Some(bare(name).to_string())
     });

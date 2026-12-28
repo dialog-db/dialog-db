@@ -169,7 +169,7 @@ them". It concludes one of these:
 
 - `(?f :syntax-expansion* E)` says that the form becomes `E`, a form that is
   compiled in its place.
-- `(?f :syntax-claim* C)`, `(?f :syntax-deduction* D)` and
+- `(?f :syntax-concept* C)`, `(?f :syntax-deduction* D)` and
   `(?f :syntax-induction* I)` say what the form compiles to: `C`, `D` or `I`
   is a core form of that kind.
 - A relation of the author's own, such as `(?f :app.do/assert* ?fact)`, which
