@@ -276,6 +276,8 @@ mod live_equal_rows;
 mod live_fold_lookup;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "live_nameless_trips.rs"]
+mod live_nameless_trips;
 #[path = "live_recursion_in_layers.rs"]
 mod live_recursion_in_layers;
 #[path = "lone_of_member.rs"]

@@ -47,7 +47,6 @@ use std::slice;
 
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::encode_value_owned;
 use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
 
@@ -56,9 +55,8 @@ use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::concept::query::fixpoint::bind_changed;
-use crate::corpus::{CorpusRelation, Fact, Type};
+use crate::corpus::{CorpusRelation, Fact};
 use crate::error::EvaluationError;
-use crate::formula::number::Numeric;
 use crate::negation::Negation;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
@@ -572,18 +570,7 @@ fn names(premise: &Premise) -> Vec<String> {
 /// number is held by its value, whatever type it was written as. `None`
 /// where some place holds nothing.
 fn held(row: &Match, places: &BTreeSet<String>) -> Option<Vec<Vec<u8>>> {
-    let value = |place: &String| {
-        let value = row.get(place)?.as_value()?;
-        let number = Numeric::try_from(value.clone()).ok();
-        let exact = number.and_then(|number| {
-            [Type::UnsignedInt, Type::SignedInt, Type::Float]
-                .into_iter()
-                .find_map(|kind| number.instantiate(kind))
-        });
-        Some(encode_value_owned(
-            &exact.map_or_else(|| value.clone(), Value::from),
-        ))
-    };
+    let value = |place: &String| Some(row.get(place)?.as_value()?.identity_key());
     places.iter().map(value).collect()
 }
 
