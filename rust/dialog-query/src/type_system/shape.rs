@@ -8,7 +8,7 @@
 
 use crate::corpus::{Type as ValueType, Value};
 use crate::matching::reads_several;
-use crate::pattern::Pattern;
+use crate::pattern::{MapPattern, MapPatternError, Pattern};
 use crate::selection::Match;
 use crate::term::Term;
 use crate::type_system::{Primitive, Type};
@@ -25,6 +25,9 @@ use std::sync::OnceLock;
 /// whether two of them are one, is no part of it.
 pub struct ValueShape {
     blanks: Pattern,
+    /// The members a type states a record of, a key and the type of what
+    /// stands under it; empty for a shape that a rule's premises say.
+    stated: Vec<(Value, Type)>,
     /// What tells this shape from another, made when it is first asked. A
     /// blank's type may hold a shape itself, so one shape can stand in many
     /// places of another: it is told by this wherever it stands, and not by
@@ -62,9 +65,43 @@ impl ValueShape {
                     None => Term::blank(),
                 }
             }),
+            stated: Vec::new(),
             digest: OnceLock::new(),
             checks: checks.get(),
         }
+    }
+
+    /// The maps that hold, under each key of `members`, a value of its type,
+    /// or no entry where that type admits absence. Other entries are let
+    /// through. A member is read as a pattern's variable reads it.
+    ///
+    /// Unlike the shape a rule's premises say, this one is part of the type
+    /// as it is written and stored.
+    pub(crate) fn record(
+        members: impl IntoIterator<Item = (Value, Type)>,
+    ) -> Result<Self, MapPatternError> {
+        let pattern = MapPattern::new(members.into_iter().map(|(key, kind)| {
+            // Named, as a variable written there would be: a blank takes a
+            // number that its type reads as another.
+            let member = Term::<Any>::typed_var("member", kind.without_interval());
+            (key, Pattern::Term(member))
+        }))?;
+        let stated = pattern
+            .entries()
+            .iter()
+            .filter_map(|(key, member)| match member {
+                Pattern::Term(member) => Some((key.clone(), member.kind()?)),
+                _ => None,
+            })
+            .collect();
+        let shape = Self::of(&Pattern::Map(pattern.with_rest(Term::blank())));
+        Ok(Self { stated, ..shape })
+    }
+
+    /// The members of the record a type states, in the order a map holds
+    /// their keys; empty for a shape that a rule's premises say.
+    pub(crate) fn stated(&self) -> &[(Value, Type)] {
+        &self.stated
     }
 
     /// [`Self::of`], or where that takes more than `most` checks, the shape
@@ -105,8 +142,13 @@ impl ValueShape {
     }
 
     fn digest(&self) -> &Reference {
-        self.digest
-            .get_or_init(|| Value::String(format!("{:?}", self.blanks)).reference())
+        self.digest.get_or_init(|| {
+            let stated = match self.stated.is_empty() {
+                true => "",
+                false => "stated ",
+            };
+            Value::String(format!("{stated}{:?}", self.blanks)).reference()
+        })
     }
 }
 
@@ -209,6 +251,35 @@ mod tests {
         assert!(shape.admits(&tuple([number(4), number(5)])?));
         assert!(!shape.admits(&tuple([number(4), Value::Float(4.3)])?));
         assert!(!shape.admits(&tuple([number(4), text("a")])?));
+        Ok(())
+    }
+
+    /// A record's type takes the maps that hold a value of each member's
+    /// type, whatever else they hold, and an optional member may be missing.
+    #[dialog_common::test]
+    fn it_takes_the_records_a_type_states() -> anyhow::Result<()> {
+        let map = |entries: &[(&str, Value)]| -> anyhow::Result<Value> {
+            let entries = entries.iter().map(|(key, held)| (text(key), held.clone()));
+            Ok(Value::Composite(Composite::map(entries)?))
+        };
+        let record = ValueShape::record([
+            (text("y"), Type::from(ValueType::UnsignedInt).optional()),
+            (text("x"), Type::from(ValueType::String)),
+        ])?;
+        for (value, held) in [
+            (map(&[("x", text("a"))])?, true),
+            (map(&[("x", text("a")), ("y", number(1))])?, true),
+            (map(&[("x", text("a")), ("z", number(1))])?, true),
+            (map(&[("x", text("a")), ("y", text("b"))])?, false),
+            (map(&[("x", text("a")), ("y", Value::Float(4.3))])?, false),
+            (map(&[("x", number(1))])?, false),
+            (map(&[("y", number(1))])?, false),
+            (map(&[])?, false),
+            (tuple([number(1), number(2)])?, false),
+            (number(7), false),
+        ] {
+            assert_eq!(record.admits(&value), held, "{value:?}");
+        }
         Ok(())
     }
 
