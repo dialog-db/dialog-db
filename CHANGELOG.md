@@ -6283,7 +6283,7 @@ What this changes for you:
   stored one: `CommitError::InvalidRule` with the new `RuleError::Unkept`, and
   nothing is written. The message names the relation, what is asked of it and the
   cycle. Read the relation without asking, or break the cycle. Where a stored rule
-  asks, `by` lists what it is stored under: retract that, and the cycle is
+  asks, `by` lists what it is stored under: uninstall that, and the cycle is
   accepted.
 - Where a peer sent one of them, the last written of the cycle is set aside and
   reported in `dialog.rule/error`, as `unkept`, and reads answer without it, where

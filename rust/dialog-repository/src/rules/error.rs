@@ -749,9 +749,9 @@ impl Display for RuleError {
                      answer: read {relation} without asking, or "
                 )?;
                 if !by.is_empty() {
-                    f.write_str("withdraw the rule that asks,")?;
+                    f.write_str("uninstall the rule that asks,")?;
                     for held in by {
-                        write!(f, " (retract {held})")?;
+                        write!(f, " (uninstall {held})")?;
                     }
                     f.write_str(", or ")?;
                 }
