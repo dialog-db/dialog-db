@@ -460,7 +460,7 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
          (concept :c/reader :the xyz.c/reader :as natural)
          (concept :c/two :the xyz.c/two :as natural)
          (deduce {:when #{(?f :syntax-form `(app/mk ?a))}
-                  :assert #{(?f :syntax-expansion* `(claim (:k/made natural) :xyz.k/made))
+                  :assert #{(?f :syntax-expansion* `(concept :k/made :the xyz.k/made :as natural))
                             (?f :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/base ?y)))}})
          (rule (deduce (?f :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t ?b ?y) (?t :k/told ?y))))
                   (?f :syntax-form `(app/rd ?a ?b)))";

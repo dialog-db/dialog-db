@@ -320,7 +320,7 @@ impl std::fmt::Display for Unmarked {
         } = self;
         write!(
             f,
-            "{premise} reads {relation} as if it always had a value, and its claim types it \
+            "{premise} reads {relation} as if it always had a value, and its concept types it \
              `{claim}`: write `(option {value})`, which gives a row with the value or with none"
         )?;
         match kind {

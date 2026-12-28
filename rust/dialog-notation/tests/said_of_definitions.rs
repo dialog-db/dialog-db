@@ -147,7 +147,7 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     let concluded = rule.conclusion().this().to_string();
     assert_eq!(of, [concluded, rule.this().to_string()]);
     assert_eq!(
-        count("(claim (:todo/due text) :xyz.todo/due @name :todo/due)")?,
+        count("(concept :todo/due :the xyz.todo/due :as text @name :todo/due)")?,
         1
     );
     Ok(())
@@ -301,7 +301,7 @@ fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
     ));
     // A form refused for what is said of it defines nothing for the
     // others, before it and after it, as one refused for itself.
-    let claim = "(claim (:q/a text) :xyz.q/a @my/unclaimed 1)";
+    let claim = "(concept :q/a :the xyz.q/a :as text @my/unclaimed 1)";
     let assert = "(assert (x:1 :q/a \"s\"))";
     for text in [format!("{claim} {assert}"), format!("{assert} {claim}")] {
         let mut analyzer = analyzer()?;
@@ -411,11 +411,11 @@ async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
 /// to where the first is refused for what is said of it: every one is
 /// refused. Each read refuses one, so the reads are as many as the claims.
 fn refuses_a_chain(length: usize) -> Result<()> {
-    let mut text = String::from("(claim (:c/n0 text) :xyz.c/n0 @name 3)");
+    let mut text = String::from("(concept :c/n0 :the xyz.c/n0 :as text @name 3)");
     for at in 1..length {
         let before = at - 1;
         text.push_str(&format!(
-            "\n(claim (:c/n{at} text) :xyz.c/n{at} @c/n{before} \"v\")"
+            "\n(concept :c/n{at} :the xyz.c/n{at} :as text @c/n{before} \"v\")"
         ));
     }
     let checked = check_forms(&analyzer()?, &text);
