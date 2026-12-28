@@ -3657,6 +3657,59 @@ What this changes for you:
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
 
+### A select answers alike whichever fact it shows, and says so where it begins with none
+
+[#1896](https://github.com/dialog-db/dialog-db/pull/1896), for [#1869](https://github.com/dialog-db/dialog-db/issues/1869), [#1888](https://github.com/dialog-db/dialog-db/issues/1888) and item 2 of [#1042](https://github.com/dialog-db/dialog-db/issues/1042).
+
+A select shows the fact it begins with. Which fact that was could decide whether
+it was answered: beginning with `(?p :a/n (option ?v))` beside `(?p :a/b (option
+?v))`, two reads that share no type, it passed the check and failed as it was
+asked. It answers now where both are missing, as it did in another order. A
+record tied by `=`, `(?h = {:a 1})`, is taken as a tuple is.
+
+What this changes for you:
+
+- **A record on a side of `=` in a select is the record it says and no more**, as
+  in a `deduce` and a concept. `(?h = {:m 1})` answered `{:m 1 :n 2}` too. Write
+  `(?h = {:m 1 ... _})` for every record holding `:m 1`.
+- A select that begins with a premise that is no fact, an `=`, a comparison, a
+  type, a formula or an `unless`, is refused with the new `Error::Unshown`, which
+  names the fact to write first. It was `Error::Unknown`.
+- So it is under `unless`, in every form: `(unless (?h = {:m 1}))` keeps
+  `{:m 1 :n 2}`, which was neither equal nor unequal.
+- A rule concluding an optional field its body always leaves absent concludes
+  nothing for it (`DeductiveRule::heads`). Every read of that field's relation
+  failed before, whoever wrote the rule.
+- So does one concluding an optional field no premise names, as in 0.5. Since
+  then every read of a relation it concludes failed.
+- A deduction one of whose relations cannot be made of it by itself, as one that
+  concludes `-4` for a natural, is refused as it compiles, and at the commit. It
+  was taken, and every read of that relation then failed.
+- A rule that writes a fact of an entity, or an entry under a key, bound where it
+  may be missing and tied by an `=`, is taken as one that writes such a value is.
+  By itself it was refused, and beside another write it was taken and failed
+  every read of what it concludes. It concludes of the rows that hold it.
+- A read leaves out a rule that it cannot make its relation of, and its report
+  names the rule. The read failed.
+- A rule keeps its answer when another rule derives a relation or a collection it
+  reads where it may be missing. Beside an integer and a natural read of the same
+  variable it could begin to answer rows it had not, with the value left out, or
+  fail every read of what it concludes.
+
+Why: which fact is written first says what a select shows, and never whether it
+is answered.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule, or a peer's, of a field always absent made
+  reads of a relation fail, and is read now.
+- One that concludes a number its relation does not hold is set aside, and
+  `dialog.rule/error` says why. What it concludes for its other relations it
+  never answered.
+- A rule with a record on a side of `=` under `unless` has another identity where
+  it is written again. One stored before means what it meant, any record holding
+  what is written: retract it and write it again, or write `... _`.
+
 ### Two writes through one stack land in its memory layers in the order they land in the branch
 
 [#2038](https://github.com/dialog-db/dialog-db/pull/2038), for [#1971](https://github.com/dialog-db/dialog-db/issues/1971) and [#1972](https://github.com/dialog-db/dialog-db/issues/1972).
@@ -3781,59 +3834,6 @@ too.
 
 - Nothing stored or synced changes, no rule's identity moves, and there is
   nothing to run.
-
-### A select answers alike whichever fact it shows, and says so where it begins with none
-
-[#1896](https://github.com/dialog-db/dialog-db/pull/1896), for [#1869](https://github.com/dialog-db/dialog-db/issues/1869), [#1888](https://github.com/dialog-db/dialog-db/issues/1888) and item 2 of [#1042](https://github.com/dialog-db/dialog-db/issues/1042).
-
-A select shows the fact it begins with. Which fact that was could decide whether
-it was answered: beginning with `(?p :a/n (option ?v))` beside `(?p :a/b (option
-?v))`, two reads that share no type, it passed the check and failed as it was
-asked. It answers now where both are missing, as it did in another order. A
-record tied by `=`, `(?h = {:a 1})`, is taken as a tuple is.
-
-What this changes for you:
-
-- **A record on a side of `=` in a select is the record it says and no more**, as
-  in a `deduce` and a concept. `(?h = {:m 1})` answered `{:m 1 :n 2}` too. Write
-  `(?h = {:m 1 ... _})` for every record holding `:m 1`.
-- A select that begins with a premise that is no fact, an `=`, a comparison, a
-  type, a formula or an `unless`, is refused with the new `Error::Unshown`, which
-  names the fact to write first. It was `Error::Unknown`.
-- So it is under `unless`, in every form: `(unless (?h = {:m 1}))` keeps
-  `{:m 1 :n 2}`, which was neither equal nor unequal.
-- A rule concluding an optional field its body always leaves absent concludes
-  nothing for it (`DeductiveRule::heads`). Every read of that field's relation
-  failed before, whoever wrote the rule.
-- So does one concluding an optional field no premise names, as in 0.5. Since
-  then every read of a relation it concludes failed.
-- A deduction one of whose relations cannot be made of it by itself, as one that
-  concludes `-4` for a natural, is refused as it compiles, and at the commit. It
-  was taken, and every read of that relation then failed.
-- A rule that writes a fact of an entity, or an entry under a key, bound where it
-  may be missing and tied by an `=`, is taken as one that writes such a value is.
-  By itself it was refused, and beside another write it was taken and failed
-  every read of what it concludes. It concludes of the rows that hold it.
-- A read leaves out a rule that it cannot make its relation of, and its report
-  names the rule. The read failed.
-- A rule keeps its answer when another rule derives a relation or a collection it
-  reads where it may be missing. Beside an integer and a natural read of the same
-  variable it could begin to answer rows it had not, with the value left out, or
-  fail every read of what it concludes.
-
-Why: which fact is written first says what a select shows, and never whether it
-is answered.
-
-#### Compatibility and migration
-
-- Nothing is rewritten. A stored rule, or a peer's, of a field always absent made
-  reads of a relation fail, and is read now.
-- One that concludes a number its relation does not hold is set aside, and
-  `dialog.rule/error` says why. What it concludes for its other relations it
-  never answered.
-- A rule with a record on a side of `=` under `unless` has another identity where
-  it is written again. One stored before means what it meant, any record holding
-  what is written: retract it and write it again, or write `... _`.
 
 ### A window over a keyed list reads the entries of the window, however it is written
 
