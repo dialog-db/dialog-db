@@ -1552,6 +1552,14 @@ async fn difference(
                 dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
                 continue;
             }
+            // One that left, and whose value is held nowhere: it was read
+            // by nothing here, so nothing it held is to be taken back. What
+            // the head does not name is not on the list of what is set
+            // aside, so this is said as a value that is missing.
+            Err(DialogCorpusError::InvalidValue(reason)) if !arriving => {
+                dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                continue;
+            }
             Err(error) => {
                 return Err(CommitError::Fact(error));
             }

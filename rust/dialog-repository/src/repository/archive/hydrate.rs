@@ -282,7 +282,16 @@ where
     Env: Provider<Hydrate> + Holds + ConditionalSync + ?Sized,
 {
     let registry = Routes::of(env);
-    let routes = registry.to(catalog.subject());
+    let mut routes = registry.to(catalog.subject());
+    // A value that was set aside is asked for by a pull (see `unheld`), and
+    // not by each read of it: a read asks only what the pull did not.
+    let lacking = match lane {
+        HydrationLane::Blob => registry.lacking(catalog.subject(), &hash),
+        HydrationLane::Block => None,
+    };
+    if let Some(lacking) = &lacking {
+        routes.retain(|route| !lacking.contains(route));
+    }
     let mut unavailable = None;
     let mut unanswered = None;
     let mut failure = None;
@@ -347,7 +356,10 @@ where
              {reason}"
         )));
     }
-    Ok(None)
+    match lacking {
+        Some(_) => Err(ArchiveError::Unheld(hash)),
+        None => Ok(None),
+    }
 }
 
 /// Fetch one block from the tracked remote and write it back into the
@@ -466,8 +478,14 @@ where
         .perform(env)
         .await;
     let bytes = match remote_blob {
-        Ok(reader) => read_all(reader).await.map_err(archive_error)?,
-        Err(BlobError::NotFound(_)) => {
+        Ok(reader) => Some(read_all(reader).await.map_err(archive_error)?),
+        Err(BlobError::NotFound(_)) => None,
+        Err(error) => return Err(archive_error(error)),
+    };
+    // One that serves other bytes than the address names does not hold it.
+    let bytes = match bytes.filter(|bytes| digest.matches(bytes)) {
+        Some(bytes) => bytes,
+        None => {
             match subject
                 .reader()
                 .archive()
@@ -476,12 +494,12 @@ where
                 .fork(&address)
                 .perform(env)
                 .await?
+                .filter(|bytes| digest.matches(bytes))
             {
                 Some(bytes) => bytes,
                 None => return Ok(None),
             }
         }
-        Err(error) => return Err(archive_error(error)),
     };
 
     tracing::debug!(

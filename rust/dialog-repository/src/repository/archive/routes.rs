@@ -25,6 +25,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use dialog_capability::{Did, Subject};
+use dialog_common::Blake3Hash;
 use dialog_effects::memory::Version;
 pub use dialog_network::{Loan, Route as HydrationRoute, Routes, Routing, Served};
 
@@ -108,14 +109,21 @@ impl Routing for Registered {
                 .any(|route| matches!(route, HydrationRoute::Remote { .. }))
         })
     }
+
+    fn lacks(&self, block: &Blake3Hash) -> bool {
+        let writer = self.open.upgrade();
+        writer.is_some_and(|writer| writer.held_nowhere().lacks(block))
+    }
 }
 
 /// Register `branch` on `routes`: while a handle of it is open, a local
 /// miss of its subject's blocks hydrates from what it tracks. Registering a
-/// branch again (another handle of it, opened again) keeps its place.
+/// branch again (another handle of it, opened again) keeps its place. Another
+/// session of the same peer has a writer of its own and these same routes: its
+/// registration stands beside this one, and ends without it.
 pub(crate) fn register(routes: &Routes, branch: &Branch, writer: &Arc<Writer>) {
     let subject = branch.of().clone();
-    let key = format!("{subject}:{}", branch.name());
+    let key = format!("{subject}:{}:{:p}", branch.name(), Arc::as_ptr(writer));
     routes.register(
         key,
         Arc::new(Registered {

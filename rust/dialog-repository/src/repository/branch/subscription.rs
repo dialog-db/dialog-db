@@ -81,6 +81,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::held_nowhere::Listed;
 use crate::placement::{branch_revision_attr, branch_tree_attr, is_discovery, layer_type_attr};
 use crate::repository::fetch::Driven;
 use dialog_capability::{Fork, Provider};
@@ -588,6 +589,9 @@ pub struct Subscription<Q: Application> {
     /// Whether something was laid after an evaluation: what is retained
     /// was evaluated without it, so the next poll evaluates afresh.
     relaid: bool,
+    /// What was held nowhere when the retained results were evaluated: they
+    /// were evaluated without it (see [`Branch::held_nowhere`]).
+    lacking: Arc<Listed>,
     /// What the retained results left out: what the last full evaluation
     /// reported, and every poll maintained since added to it. A full
     /// evaluation begins a new one, so a rule left out that is gone since
@@ -655,6 +659,7 @@ impl<Q: Application> Subscription<Q> {
             window: MAINTAIN_WINDOW,
             laid: Changes::new(),
             relaid: false,
+            lacking: Arc::default(),
             report: Report::default(),
         }
     }
@@ -1082,6 +1087,8 @@ pub struct ReadStamp {
     overlay: u64,
     memories: Vec<u64>,
     durables: Vec<Option<Revision>>,
+    /// What is held nowhere, and so left out of what is read.
+    lacking: Arc<Listed>,
 }
 
 /// The index root a revision pins — `None` for an unborn branch,
@@ -1290,9 +1297,19 @@ where
                 self.demand.pointers.store(0, Ordering::Relaxed);
             }
         }
+        // What was set aside and is not any more is here since, or left with
+        // the head that named it. No diff of two trees says the first, and
+        // the tree that held the second reads no more: evaluate afresh.
+        let lacking = self.branch.writer().held_nowhere();
+        let arrived = self.initialized && !lacking.covers(&self.lacking);
         // Rows that say which layers they leave out stand while those do.
         let unread_moved = self.initialized && self.unread_moved(env, current.as_ref()).await?;
-        if self.initialized && !self.relaid && !unread_moved && generation == self.generation {
+        if self.initialized
+            && !self.relaid
+            && !unread_moved
+            && !arrived
+            && generation == self.generation
+        {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
@@ -1325,6 +1342,7 @@ where
                 }
                 match touched {
                     Touched::Nothing => {
+                        self.lacking = lacking;
                         self.revision = current;
                         self.overlay_sequence = sequence;
                         self.memory_sequences = sequences;
@@ -1342,6 +1360,7 @@ where
                             self.maintain(env, &reading, &subjects, &asserted, &retracted);
                         if let Some(delta) = maintained.await? {
                             self.maintenances += 1;
+                            self.lacking = lacking;
                             self.revision = current;
                             self.overlay_sequence = sequence;
                             self.memory_sequences = sequences;
@@ -1390,6 +1409,7 @@ where
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
         self.generation = generation;
+        self.lacking = lacking;
         self.initialized = true;
         self.relaid = false;
         Ok(Some(delta))
@@ -1407,6 +1427,7 @@ where
             overlay: self.branch.overlay().revision().sequence,
             memories: self.memory_sequences_now(),
             durables: self.durable_heads_now(),
+            lacking: self.branch.writer().held_nowhere(),
         }
     }
 

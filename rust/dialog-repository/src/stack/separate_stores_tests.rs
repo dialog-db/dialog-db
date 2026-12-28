@@ -175,7 +175,7 @@ impl<S: PeerSpace> Apart<S> {
         if let Some(revision) = self.stack.pointed(&notes()) {
             primary
                 .download(Download::Everything)
-                .tree(revision.tree, None)
+                .tree(notes(), revision.tree, None)
                 .perform(&self.operator)
                 .await
                 .map_err(|error| anyhow!("{} downloads its layer: {error}", self.name))?;

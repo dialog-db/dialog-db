@@ -1475,9 +1475,14 @@ pub enum DownloadError {
     #[error("Download could not follow the tree: {0}")]
     Tree(DialogSearchTreeError),
 
-    /// The revision to download is one this release does not read.
+    /// The revision to download is one this release does not read, or what
+    /// the branch keeps for itself did not resolve.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+
+    /// What was found held nowhere could not be recorded.
+    #[error("Failed to record what is held nowhere: {0}")]
+    Publish(#[from] PublishError),
 }
 
 /// Errors from snapshot export and import.
