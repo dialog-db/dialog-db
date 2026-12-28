@@ -11,7 +11,9 @@
 //!   has probed and not fetched since. A tree of any depth is walked, since
 //!   each step of a walk asks for another node.
 //! - A chain in which no provider of the host's takes part is
-//!   [`MAX_STEPS`] steps at most.
+//!   [`MAX_STEPS`] steps at most, and rules may invoke [`MAX_COMMANDS`]
+//!   commands in one that no provider of the host's claims. The first command
+//!   to ask for a node is not counted, so a walk may be of any size.
 //!
 //! A command the host invokes begins a chain of its own, which remembers
 //! nothing of the ones before it.
@@ -29,6 +31,12 @@ use dialog_corpus::Entity;
 /// each level of the tree, so no tree is too large for it. One that goes from
 /// node to node, a step for each, is cut short after this many.
 pub const MAX_STEPS: u32 = 1024;
+
+/// The most commands rules invoke in one chain that no provider of the host's
+/// claims, the first to ask for each node aside. A rule that answers each
+/// command with two makes twice as many at each step, and a few steps of those
+/// are more than any host can perform.
+pub const MAX_COMMANDS: usize = 4_096;
 
 /// What a command Dialog answers asks for: a node, to be told whether it is
 /// held or to have it brought here.
@@ -71,6 +79,38 @@ pub(crate) struct Chain {
     told: BTreeSet<Ask>,
     /// The steps run since a provider of the host's claimed a command.
     steps: u32,
+    /// Whether a step ran: the commands of the first are the host's own.
+    begun: bool,
+    /// The commands counted against [`MAX_COMMANDS`].
+    commands: usize,
+    /// The commands the last step had Dialog's own providers answer.
+    answered: BTreeSet<Entity>,
+}
+
+/// What one step of a chain did.
+#[derive(Debug, Default)]
+pub(crate) struct Step {
+    /// What was asked of Dialog's own providers and performed.
+    pub(crate) performed: Vec<Ask>,
+    /// What a command was told is known already.
+    pub(crate) told: Vec<Ask>,
+    /// The commands Dialog's own providers answered.
+    pub(crate) answered: Vec<Entity>,
+    /// Whether a provider of the host's claimed a command.
+    pub(crate) hosted: bool,
+    /// The commands it counts ([`Chain::counted`]).
+    pub(crate) counted: usize,
+}
+
+/// Who a command is for, as a chain counts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// A provider of the host's claims it.
+    Host,
+    /// Dialog's own provider does, for this.
+    Asks(Ask),
+    /// Nobody does. Whether its rows are all of an answer of Dialog's.
+    Nobody { answer: bool },
 }
 
 impl Chain {
@@ -83,15 +123,60 @@ impl Chain {
         }
     }
 
-    /// Whether another step may run.
-    pub(crate) fn is_spent(&self) -> bool {
-        self.steps >= MAX_STEPS
+    /// How many of the commands of the next step, each with who it is for,
+    /// count against [`MAX_COMMANDS`]. Not counted are the ones of the first
+    /// step, which the host invoked; the ones the host claims; the first to
+    /// ask for a node the chain has not asked for, since rules make no nodes;
+    /// and the rows the last step answered a command with, where nothing
+    /// was added to them.
+    pub(crate) fn counted<'c>(&self, claims: impl Iterator<Item = (&'c Entity, Claim)>) -> usize {
+        if !self.begun {
+            return 0;
+        }
+        let mut asked = BTreeSet::new();
+        claims
+            .filter(|(entity, claim)| match claim {
+                Claim::Host => false,
+                Claim::Asks(ask) => {
+                    let opens = ask.node.node_hash().is_some()
+                        && self.standing(ask) == Standing::Open
+                        && asked.insert(ask.clone());
+                    !opens
+                }
+                Claim::Nobody { answer } => !(*answer && self.answered.contains(*entity)),
+            })
+            .count()
     }
 
-    /// The chain after a step that performed `performed`, told `told` that
-    /// their answer is known, and in which a provider of the host's claimed a
-    /// command if `hosted`.
-    pub(crate) fn after(mut self, performed: Vec<Ask>, told: Vec<Ask>, hosted: bool) -> Self {
+    /// Why a step that counts `counted` commands may not run, if it may not.
+    pub(crate) fn spent(&self, counted: usize) -> Option<String> {
+        if self.steps >= MAX_STEPS {
+            Some(format!(
+                "its chain of effects ran {MAX_STEPS} steps that no provider of the host's took \
+                 part in"
+            ))
+        } else if self.commands + counted > MAX_COMMANDS {
+            Some(format!(
+                "rules invoked more than {MAX_COMMANDS} commands in its chain of effects that no \
+                 provider of the host's claims"
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// The chain after `step`.
+    pub(crate) fn after(mut self, step: Step) -> Self {
+        let Step {
+            performed,
+            told,
+            answered,
+            hosted,
+            counted,
+        } = step;
+        self.begun = true;
+        self.commands += counted;
+        self.answered = answered.into_iter().collect();
         self.told.extend(told);
         let fetched: Vec<Ask> = performed
             .iter()

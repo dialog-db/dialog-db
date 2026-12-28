@@ -111,6 +111,11 @@ fn named<'r>(rows: &'r [Fact], the: &str) -> Option<&'r Value> {
         .map(|row| &row.is)
 }
 
+/// Whether `row` is of an attribute the providers here answer with.
+pub(crate) fn is_answer(row: &Fact) -> bool {
+    [PROBED, PROBED_LOCAL, FETCHED, FETCHED_LOCAL].contains(&row.the.as_str())
+}
+
 /// What the command of `rows` asks for under `the`.
 fn ask(rows: &[Fact], the: &str) -> Option<Ask> {
     match named(rows, the)? {
@@ -143,13 +148,22 @@ where
         return Err(Failure::new(format!("{node} is not a node")));
     };
 
-    let read = nodes::Read::<CorpusNode>::new(subject, Blake3Hash::from(hash));
-    let read = if fetching { read } else { read.locally() };
-    let local = read
-        .perform(&env)
-        .await
-        .map_err(|error| Failure::new(format!("reading {node}: {error}")))?
-        .is_some();
+    // One read answers every command of a step that asks for the node.
+    let found = command.found().lock().clone();
+    let local = match found {
+        Some(found) => found?,
+        None => {
+            let read = nodes::Read::<CorpusNode>::new(subject, Blake3Hash::from(hash));
+            let read = if fetching { read } else { read.locally() };
+            let found = read
+                .perform(&env)
+                .await
+                .map(|held| held.is_some())
+                .map_err(|error| Failure::new(format!("reading {node}: {error}")));
+            *command.found().lock() = Some(found.clone());
+            found?
+        }
+    };
 
     let (about, held) = if fetching {
         (FETCHED, FETCHED_LOCAL)

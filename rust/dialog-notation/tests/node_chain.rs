@@ -36,6 +36,7 @@ fn invokes(the: &str, heard: &str) -> Result<InductiveRule> {
 #[tokio::test(start_paused = true)]
 async fn it_sends_the_requests_of_one_fetch() -> Result<()> {
     let mut sent = Vec::new();
+    let mut together = 0;
     let chains: [&[(&str, &str)]; 4] = [
         &[],
         &[(FETCH, FETCHED)],
@@ -84,11 +85,27 @@ async fn it_sends_the_requests_of_one_fetch() -> Result<()> {
             steps += 1;
         }
         sent.push(simulation::get_ledger().requests() - before);
+
+        // Three commands that ask in one step for a node nobody holds either.
+        if chain.is_empty() {
+            let before = simulation::get_ledger().requests();
+            let node = Entity::from_node(&[8u8; 32])?;
+            let report = stack
+                .invoke(look("cmd:2", node.clone())?)
+                .invoke(look("cmd:3", node.clone())?)
+                .invoke(look("cmd:4", node)?)
+                .perform(&reader)
+                .await?;
+            let effect = report.effect().perform(&reader).await?;
+            assert_eq!(effect.answered().len(), 3, "each is answered");
+            together = simulation::get_ledger().requests() - before;
+        }
     }
     let [fetch, again, turns, probe] = sent.as_slice() else {
         unreachable!("one count a chain")
     };
     assert!(*fetch > 0, "a fetch asks the remote");
+    assert_eq!(together, *fetch, "three that ask in one step");
     assert_eq!(again, fetch, "a fetch answered with a fetch");
     assert_eq!(turns, fetch, "a fetch and a probe that answer each other");
     assert_eq!(*probe, 0, "a probe asks nobody");

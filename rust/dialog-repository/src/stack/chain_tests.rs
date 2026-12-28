@@ -16,7 +16,8 @@ use serde_json::{Value as Json, json};
 use crate::helpers::test_repo;
 use crate::holdings::{FETCH, FETCHED, FETCHED_LOCAL, PROBE, PROBED, PROBED_LOCAL, provide};
 use crate::{
-    Branch, EffectReport, Failure, InvocationReport, MAX_STEPS, Provider, Stack, channel_layer,
+    Branch, EffectReport, Failure, InvocationReport, MAX_COMMANDS, MAX_STEPS, Provider, Stack,
+    channel_layer,
 };
 
 type Env = Peer<VolatileSpace, Session>;
@@ -366,7 +367,7 @@ async fn it_follows_a_chain_of_nodes_to_its_end() -> Result<()> {
 
 /// A walk that asks for all the children of a node together takes a step for
 /// each level: it reaches every node of a tree that holds more of them than a
-/// chain may take steps.
+/// chain may take steps, and counts none of them.
 #[dialog_common::test]
 async fn it_walks_a_tree_of_more_nodes_than_a_chain_has_steps() -> Result<()> {
     // Of each node, the place its parent and itself are told at.
@@ -408,6 +409,67 @@ async fn it_walks_a_tree_of_more_nodes_than_a_chain_has_steps() -> Result<()> {
     assert_eq!(fetched.len(), nodes as usize, "in {} steps", steps.len());
     assert!(steps.len() <= 7, "{} steps", steps.len());
     assert!(failed(&steps).is_empty());
+    Ok(())
+}
+
+/// The rule that answers `premises` with `(?each the ?is)`, `?each` an entity
+/// of its own for each `?this`, told apart by `name`.
+fn sends(the: &str, name: &str, premises: &[Json]) -> Result<InductiveRule> {
+    let mut premises = premises.to_vec();
+    let var = |name: &str| json!({ "?": { "name": name } });
+    premises.push(json!({
+        "assert": "entity/derive",
+        "where": { "of": name, "with": var("asker"), "is": var("this") }
+    }));
+    invokes(the, &premises)
+}
+
+/// Rules that answer one command with two make twice as many at each step. The
+/// chain ends once they invoked [`MAX_COMMANDS`]: of commands nobody claims,
+/// and of commands that ask, two at a time, for one node after another.
+#[dialog_common::test]
+async fn it_ends_a_chain_that_doubles_at_each_step() -> Result<()> {
+    let nobody = [
+        when("dialog.command/unhandled", "Boolean", "asker", "told"),
+        when("xyz.wants/node", "Entity", "any", "is"),
+    ];
+    let next = [
+        when(FETCHED, "Entity", "asker", "from"),
+        when("xyz.leads/to", "Entity", "from", "is"),
+    ];
+    let cases = [
+        ("xyz.nobody/hears", "xyz.nobody/hears", &nobody),
+        (FETCH, FETCH, &next),
+    ];
+    for (begins, the, premises) in cases {
+        let held = Held::new(vec![
+            sends(the, "one", premises)?,
+            sends(the, "two", premises)?,
+        ])
+        .await?;
+        let nodes: Vec<Entity> = (1..=40).map(nowhere).collect::<Result<_>>()?;
+        let wanted = Value::Entity(nodes[0].clone());
+        let mut facts = (held.stack).assert(fact("xyz.wants/node", "doc:1", wanted)?);
+        for pair in nodes.windows(2) {
+            let to = Value::Entity(pair[1].clone());
+            facts = facts.assert(fact("xyz.leads/to", pair[0].as_str(), to)?);
+        }
+        facts.perform(&held.env).await?;
+        let steps = held.chain(&[(begins, "cmd:1", &nodes[0])]).await?;
+        // 2, 4, 8, … are 4,094 after 11 steps past the first, and 4,096 more
+        // are not run.
+        assert_eq!(steps.len(), 13, "{the}");
+        let left: Vec<&String> = (steps[12].failed().iter())
+            .map(|(_, reason)| reason)
+            .filter(|reason| reason.contains(the))
+            .collect();
+        assert_eq!(left.len(), 4096, "{the}");
+        assert!(
+            left[0].contains(&format!("{MAX_COMMANDS} commands")),
+            "{the}: {}",
+            left[0]
+        );
+    }
     Ok(())
 }
 

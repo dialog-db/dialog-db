@@ -33,17 +33,21 @@ What this changes for you:
   `dialog.command/failed` row, and `EffectReport::failed` names it. Where a
   command of an earlier step was told that already, only the report names it.
 - Commands that ask for one node in the same step are all answered, as before,
-  and a command invoked anew begins a chain that remembers nothing.
+  now by one read, which sends the requests of one. A command invoked anew
+  begins a chain that remembers nothing.
 - A chain in which no provider of the host's claims a command is `MAX_STEPS`
-  steps at most, 1,024. The commands left are in `EffectReport::failed`, and
-  nothing is written for them.
+  steps at most, 1,024. Rules may invoke `MAX_COMMANDS` commands in a chain,
+  4,096, that no provider of the host's claims, the first to ask for each node
+  not counted. The commands left are in `EffectReport::failed`, and nothing is
+  written for them.
 - So a rule that goes over a tree from node to node, a step for each, is cut
   short after 1,024 of them. Ask for all the children of a node together: that
   takes a step for each level, whatever the tree holds. The report names the
   command that was left and, in its reason, the relations it was invoked with:
   look for the rule whose head writes them.
 - A host's own providers are not bounded: give a loop over `remaining` that
-  runs any a bound of its own, as the examples do now.
+  runs any a bound of its own, on the commands (`Effect::commands`), as the
+  examples do now.
 
 Why: no rule a peer can write may loop.
 
