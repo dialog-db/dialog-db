@@ -600,7 +600,7 @@ async fn it_says_a_refusal_of_a_word_as_a_row() -> Result<()> {
     let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
     assert!(
         matches!(&phase, Err((path, Error::Retired(form, why)))
-            if path.is_empty() && form == "`(deduce {:when #{premise…} :assert #{HEAD…}})`" && why.contains("(assert (?i ")),
+            if path.is_empty() && form == "`(deduce {:when #{premise…} :assert #{HEAD…}})`" && why.contains("(rule (deduce (?i ")),
         "{phase:?}"
     );
     let fact = "(assert (item:1 :grocery/done false))";

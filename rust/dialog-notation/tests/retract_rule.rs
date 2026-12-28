@@ -628,6 +628,13 @@ async fn it_uninstalls_a_rule_of_a_newer_release_and_leaves_its_body() -> Result
     dialog_repository::helpers::arrive(&branch, &operator, changes).await?;
     branch.refresh(&operator).await?;
     submit(&mut analyzer, &branch, &operator, "(uninstall rule:newer)").await?;
+    out_of_force(&mut analyzer, &branch, &operator, "rule:newer").await?;
+    let again = submit(&mut analyzer, &branch, &operator, "(uninstall rule:newer)").await;
+    assert!(
+        matches!(&again, Err(ApplyError::Refused(found))
+            if matches!(&found.refusal, Some(Error::NotInstalled(gone)) if gone == "rule:newer")),
+        "{again:?}"
+    );
     out_of_force(&mut analyzer, &branch, &operator, "rule:newer").await
 }
 
@@ -775,10 +782,7 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
     .await?;
     here.push().perform(&writer).await?;
     pull().await?;
-    assert_eq!(
-        stored(&mut theirs, &there, &reader, &rule).await?,
-        Vec::<String>::new()
-    );
+    out_of_force(&mut theirs, &there, &reader, &rule).await?;
     assert_eq!(
         loud(&mut theirs, &there, &reader).await?,
         Vec::<String>::new(),

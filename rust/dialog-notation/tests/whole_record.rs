@@ -247,7 +247,7 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             panic!("{program}: {said}");
         };
         let (claim, beside): (Vec<&str>, Vec<&str>) =
-            more.iter().partition(|part| part.starts_with("(claim"));
+            more.iter().partition(|part| part.starts_with("(concept"));
         let mut by_name = concluded(
             &format!(
                 "{definitions} (rule (deduce (?x :{out} {as_written})) {} {})",
@@ -430,7 +430,7 @@ async fn it_judges_the_rest_of_a_pattern() -> Result<()> {
 /// the result as one that does; and so is a member of a record written out.
 #[dialog_common::test]
 async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
-    let record = "(assert (?t :out/r* ?v) (?t :in/may* (option ?u)) (?t :in/any* ?f)
+    let record = "(rule (deduce (?t :out/r* ?v)) (?t :in/may* (option ?u)) (?t :in/any* ?f)
                     (?t :in/more* {:b ?b ... ?s})";
     for fallback in ["\"none\"", "?f", "?s"] {
         // The source may lack the member, whatever the fallback is.
@@ -439,7 +439,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
         ))
         .await?;
     }
-    let same = "(assert (?t :out/r* ?v) (?t :in/same* (option ?u)) (?t :in/more* ?m)";
+    let same = "(rule (deduce (?t :out/r* ?v)) (?t :in/same* (option ?u)) (?t :in/more* ?m)";
     for rest in [
         "({:source ?u :fallback \"none\"} coalesce ?v)",
         "({:source ?u :fallback ?m} coalesce ?v)",
@@ -641,10 +641,13 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
         format!("{{{}}}", members.join(" "))
     };
     let judged = |sources: &[[Written; 2]], target: &[Written; 2]| -> Result<()> {
-        let mut text = format!("(claim (:out/z* {}) :xyz.out/z)", form(target));
+        let mut text = format!("(concept :out/z :the xyz.out/z :as {})", form(target));
         let mut premises = String::new();
         for (at, source) in sources.iter().enumerate() {
-            text += &format!(" (claim (:in/z{at}* {}) :xyz.in/z{at})", form(source));
+            text += &format!(
+                " (concept :in/z{at} :the xyz.in/z{at} :as {})",
+                form(source)
+            );
             premises += &format!(" (?t :in/z{at}* ?v)");
         }
         text += &format!(" (deduce {{:when #{{{premises}}} :assert #{{(?t :out/z* ?v)}}}})");

@@ -14,6 +14,169 @@ says how to cut a release.
 
 ## Unreleased
 
+### The definitions a database stores can be asked for by their form
+
+[#2166](https://github.com/dialog-db/dialog-db/pull/2166), for [#2147](https://github.com/dialog-db/dialog-db/issues/2147).
+
+```clj
+(select (?def :syntax `(rule (_ :grocery/toggle! _) ... _)))
+```
+
+Finds each rule that fires on `:grocery/toggle!`, and gives its entity and its form as
+an author writes it. The entity is what `(uninstall rule:…)` takes, so an edit is
+two steps: find the definition, then uninstall it and write the new one in one
+document.
+
+What this changes for you:
+
+- `(?def :syntax ?form)` in a `select` gives every rule, macro, view and concept
+  the database holds. It joins with other premises, such as a definition's name.
+- A form after a backtick is a pattern, as in `:syntax-form`: `_` and `... _`
+  take anything and a variable takes what stands there. The parts of a rule
+  and the premises of a rule fit in any order, since a stored body keeps an
+  order of its own, so one that needs two commands is found by either.
+  A rule with several `deduce`s is stored as one rule for each, so a pattern
+  names one of them.
+- `'_` and `'...` in a pattern are a `_` and a `...` of the form itself. A
+  macro's `:syntax-form` reads them so too. There, `'_` fitted any form after a
+  quote, and `'... _` any quoted list.
+- A pattern is matched against the definition in full, so it is found as its
+  author wrote it: by either name of a relation, with a type written or left
+  out, and with a value tied by `=` or put in place. What no definition is
+  stored as, a use of a macro or an `@name`, is refused with the reason.
+- A form given back, written in a document, is saved as the same definition.
+  Its variables are named anew, `?0`, since a stored rule keeps no names. A rule
+  that concludes several relations, or reads one the database holds no concept of,
+  is given as its primitive `deduce` or `induce`.
+- A few definitions no document says again, such as one whose head writes `5.0`.
+  Each is given as `(refusal "this is what is stored, and it can't be saved as
+  shown" (deduce …))`, and a pattern finds it like any other.
+- What is said of a definition, `@name` and `@description`, is stored beside it
+  and is not in its form. An edit reads it by the entity, and writes it on the
+  new one.
+- A view, and a rule stored as several rules because it counts or lists, is one
+  answer: the form its author wrote. The rules it is stored as beside its own
+  are not given. A view is given as `(view/html (?i :item/row [:li ?t]) …)`, and
+  a pattern finds it by that word or as the `rule` it is.
+- A definition that is uninstalled is left out. Its body is still read as
+  `dialog.rule/source`.
+- What a peer stored that is no definition or no concept is given as
+  `(refusal "why")`, and the others are given as before.
+- A definition that fits a pattern in more ways than a search goes through is
+  left out, and the select's report names it. The others are answered.
+- `:syntax` in a rule or a write is refused, and so is a layer on it.
+- A `select` that asks `syntax-read`, `syntax-expand` or `:syntax` reports each
+  row once. It gave one for each way its premises held.
+- New in `dialog_query::supplied`: `STORED`, the trait `SyntaxStored`,
+  `supply_stored` and `SyntaxStoredQuery`; `ResolverQuery` has the variant
+  `SyntaxStored`. `Facts` has the method `pass_over`, `Entry` the variant
+  `PassedOver`, and an environment of a query provides
+  `dialog_query::source::PassedOver`. An embedder that applies documents with
+  `dialog_notation::apply` or reads with `live` supplies nothing.
+
+Why: a definition is stored under a name made from its content, which says
+nothing to a person or an assistant who wants to change it. What they know is
+what it does.
+
+### A missing value in a row is answered alike by every program
+
+[#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2273](https://github.com/dialog-db/dialog-db/issues/2273).
+
+A rule whose value holds rows, over an optional read that finds nothing for one
+of them, was answered with a `_` in that place by the program that wrote it, and
+without by one that read the stored rule.
+
+What this changes for you:
+
+- The program that wrote it answers as every other. A row that needs a value it
+  has none of is not in its list, `[... (distinct ?o)]`, and a record,
+  `{:note ?o}`, is held without that member, as a plain rule holds it.
+- A value of such a rule that needs one outside its rows is no answer, where it
+  had a `_` in it.
+- What a view draws does not change: its element stands, with nothing where the
+  value would be.
+
+Why: what a rule answers does not depend on which program wrote it.
+
+### Breaking: a view with no concept of its own is asked for by its name on every device
+
+[#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2267](https://github.com/dialog-db/dialog-db/issues/2267).
+
+A view needs no concept in the text that defines it. A program that pulled such a
+view was refused when it asked for it, `(select (i:1 :item/page {:html ?page}))`,
+since no stored concept said what `:item/page` means.
+
+What this changes for you:
+
+- A view of a name that no concept declares stores the one it brings, of the
+  relation `concept.item/page` for `:item/page`. A program that holds the branch
+  and none of its text asks for the view by its name, in no trip more.
+- A concept an author writes of the name later is what the name means from then on,
+  whichever program reads it, wherever it holds the value asked for.
+- `(assert (i:2 :item/page {:html "x"}))` is refused by such a program too, as by
+  the one that wrote the view: `Error::Derived`.
+- `Checked::declarations` has that concept too, with `claim.concept` set.
+
+Why: what a branch holds can be asked for by whoever holds the branch.
+
+#### Compatibility and migration
+
+- A view of a name no concept declares is stored with one more concept. An
+  unreleased build of 0.6 that stored one without it stores the concept when the
+  view's text is applied again. Nothing is rewritten.
+
+### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
+
+For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
+[#2247](https://github.com/dialog-db/dialog-db/issues/2247).
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/seen :the app.todo/seen :as boolean)
+(concept :todo/new :the app.todo/new :as text)
+(concept :todo/see :the app.todo/see :as {:item entity})
+
+(rule (deduce (?item :todo/new ?title))
+  (?item :todo/title ?title)
+  (unless (?item :todo/seen true)))
+
+(rule (_ :todo/see! {:item ?item})
+  (?item :todo/title _)
+  (assert (?item :todo/seen true)))
+```
+
+A `concept` declares a relation: its short name, the attribute its facts are kept
+under and the type of its value. A `rule` has conditions. With a `deduce` it
+concludes a fact while they hold; with an `assert` or a `retract` it writes when they
+come to hold. Its parts stand in any order.
+
+What this changes for you:
+
+- **Refused**, as any word that is none: `(claim …)`, `(effect …)`, and
+  `(concept (?t :a/b ?x) premise…)`.
+- **Refused**, showing the rule it was: `(assert HEAD premise…)`, which is
+  `(rule (deduce HEAD) premise…)`. `(assert FACT)` stores the fact, wherever it is.
+- A rule may hold several `deduce`s, and is then as many rules, one a conclusion. One
+  that has a `deduce` beside an `assert` or a `retract` is refused, and so is one with
+  no condition: `(assert FACT)` stores what always holds.
+- **Refused** as well are the older spellings of a claim: its name applied to its
+  type, `(claim (:todo/title text) :app.todo/title)`, a star on its name, and a
+  keyword after `:the`. A use still says the star, `:todo/tag*`.
+- A macro gives a concept with `:syntax-concept*`, before `:syntax-claim*`.
+- The codes `claim-layer` and `bang-claim` are `concept-layer` and `bang-concept`,
+  and `claimless-concept` is `undeclared-conclusion`.
+- `python3 scripts/rename-words.py PATH…` rewrites documents, and the notation in
+  programs and in Markdown. It rewrites the older spellings too and lists what it
+  leaves. It may be run again.
+- `claim-one`, `claim-many`, `claim-max` and `claim-min` stay, and so do the names
+  of the Rust API.
+
+Why: "concept" was the word for two things, and "claim" named neither what it
+declares nor what it is for. An `assert` stored a fact in one place and held it for a
+while in another, and the two kinds of rule had two words that said nothing of what
+they share. Now `assert` always stores, and what a rule concludes says which kind it
+is.
+
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
 [#2208](https://github.com/dialog-db/dialog-db/pull/2208), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
@@ -846,6 +1009,9 @@ retraction that named another was the one use that did not.
 
 #### Compatibility and migration
 
+- Asking for definitions by `:syntax` stores nothing and rewrites nothing. It
+  reads the bodies and the claims a replica holds, those 0.5 stored among them;
+  a body this release does not read is given as a refusal.
 - An `effect` whose first part is its command, or that reads one relation
   alone, keeps its identity (#2132). One written with a stored read first and
   its command second has a new one: it was stored as fired by that read. So may
@@ -3490,6 +3656,59 @@ What this changes for you:
 - `Rules::expand_once` still takes one step of the form as a whole. The
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
+
+### A select answers alike whichever fact it shows, and says so where it begins with none
+
+[#1896](https://github.com/dialog-db/dialog-db/pull/1896), for [#1869](https://github.com/dialog-db/dialog-db/issues/1869), [#1888](https://github.com/dialog-db/dialog-db/issues/1888) and item 2 of [#1042](https://github.com/dialog-db/dialog-db/issues/1042).
+
+A select shows the fact it begins with. Which fact that was could decide whether
+it was answered: beginning with `(?p :a/n (option ?v))` beside `(?p :a/b (option
+?v))`, two reads that share no type, it passed the check and failed as it was
+asked. It answers now where both are missing, as it did in another order. A
+record tied by `=`, `(?h = {:a 1})`, is taken as a tuple is.
+
+What this changes for you:
+
+- **A record on a side of `=` in a select is the record it says and no more**, as
+  in a `deduce` and a concept. `(?h = {:m 1})` answered `{:m 1 :n 2}` too. Write
+  `(?h = {:m 1 ... _})` for every record holding `:m 1`.
+- A select that begins with a premise that is no fact, an `=`, a comparison, a
+  type, a formula or an `unless`, is refused with the new `Error::Unshown`, which
+  names the fact to write first. It was `Error::Unknown`.
+- So it is under `unless`, in every form: `(unless (?h = {:m 1}))` keeps
+  `{:m 1 :n 2}`, which was neither equal nor unequal.
+- A rule concluding an optional field its body always leaves absent concludes
+  nothing for it (`DeductiveRule::heads`). Every read of that field's relation
+  failed before, whoever wrote the rule.
+- So does one concluding an optional field no premise names, as in 0.5. Since
+  then every read of a relation it concludes failed.
+- A deduction one of whose relations cannot be made of it by itself, as one that
+  concludes `-4` for a natural, is refused as it compiles, and at the commit. It
+  was taken, and every read of that relation then failed.
+- A rule that writes a fact of an entity, or an entry under a key, bound where it
+  may be missing and tied by an `=`, is taken as one that writes such a value is.
+  By itself it was refused, and beside another write it was taken and failed
+  every read of what it concludes. It concludes of the rows that hold it.
+- A read leaves out a rule that it cannot make its relation of, and its report
+  names the rule. The read failed.
+- A rule keeps its answer when another rule derives a relation or a collection it
+  reads where it may be missing. Beside an integer and a natural read of the same
+  variable it could begin to answer rows it had not, with the value left out, or
+  fail every read of what it concludes.
+
+Why: which fact is written first says what a select shows, and never whether it
+is answered.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule, or a peer's, of a field always absent made
+  reads of a relation fail, and is read now.
+- One that concludes a number its relation does not hold is set aside, and
+  `dialog.rule/error` says why. What it concludes for its other relations it
+  never answered.
+- A rule with a record on a side of `=` under `unless` has another identity where
+  it is written again. One stored before means what it meant, any record holding
+  what is written: retract it and write it again, or write `... _`.
 
 ### Two writes through one stack land in its memory layers in the order they land in the branch
 
@@ -6409,59 +6628,6 @@ What this changes for you:
 
 Why: the identity search is run for every rule compiled, including every
 stored rule hydrated, so its cost has to stay in proportion to the rule.
-
-### A select answers alike whichever fact it shows, and says so where it begins with none
-
-[#1896](https://github.com/dialog-db/dialog-db/pull/1896), for [#1869](https://github.com/dialog-db/dialog-db/issues/1869), [#1888](https://github.com/dialog-db/dialog-db/issues/1888) and item 2 of [#1042](https://github.com/dialog-db/dialog-db/issues/1042).
-
-A select shows the fact it begins with. Which fact that was could decide whether
-it was answered: beginning with `(?p :a/n (option ?v))` beside `(?p :a/b (option
-?v))`, two reads that share no type, it passed the check and failed as it was
-asked. It answers now where both are missing, as it did in another order. A
-record tied by `=`, `(?h = {:a 1})`, is taken as a tuple is.
-
-What this changes for you:
-
-- **A record on a side of `=` in a select is the record it says and no more**, as
-  in a `deduce` and a concept. `(?h = {:m 1})` answered `{:m 1 :n 2}` too. Write
-  `(?h = {:m 1 ... _})` for every record holding `:m 1`.
-- A select that begins with a premise that is no fact, an `=`, a comparison, a
-  type, a formula or an `unless`, is refused with the new `Error::Unshown`, which
-  names the fact to write first. It was `Error::Unknown`.
-- So it is under `unless`, in every form: `(unless (?h = {:m 1}))` keeps
-  `{:m 1 :n 2}`, which was neither equal nor unequal.
-- A rule concluding an optional field its body always leaves absent concludes
-  nothing for it (`DeductiveRule::heads`). Every read of that field's relation
-  failed before, whoever wrote the rule.
-- So does one concluding an optional field no premise names, as in 0.5. Since
-  then every read of a relation it concludes failed.
-- A deduction one of whose relations cannot be made of it by itself, as one that
-  concludes `-4` for a natural, is refused as it compiles, and at the commit. It
-  was taken, and every read of that relation then failed.
-- A rule that writes a fact of an entity, or an entry under a key, bound where it
-  may be missing and tied by an `=`, is taken as one that writes such a value is.
-  By itself it was refused, and beside another write it was taken and failed
-  every read of what it concludes. It concludes of the rows that hold it.
-- A read leaves out a rule that it cannot make its relation of, and its report
-  names the rule. The read failed.
-- A rule keeps its answer when another rule derives a relation or a collection it
-  reads where it may be missing. Beside an integer and a natural read of the same
-  variable it could begin to answer rows it had not, with the value left out, or
-  fail every read of what it concludes.
-
-Why: which fact is written first says what a select shows, and never whether it
-is answered.
-
-#### Compatibility and migration
-
-- Nothing is rewritten. A stored rule, or a peer's, of a field always absent made
-  reads of a relation fail, and is read now.
-- One that concludes a number its relation does not hold is set aside, and
-  `dialog.rule/error` says why. What it concludes for its other relations it
-  never answered.
-- A rule with a record on a side of `=` under `unless` has another identity where
-  it is written again. One stored before means what it meant, any record holding
-  what is written: retract it and write it again, or write `... _`.
 
 ### Breaking: which facts a read by key or pattern asks for, and the layer a conformed concept is read in, are part of a rule's identity
 
@@ -21092,6 +21258,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
+  stored go on working: none holds the word. A macro keeps its template as it was
+  written. One that writes an older word is refused where it is used, and one that
+  gave a claim gives nothing: define it again, and retract the old one. Short names
+  are kept under `dialog.concept/value` and no longer `dialog.claim/value`, so apply
+  a document that declares them again. No release has stored either, and nothing is
+  rewritten.
 - **A record with a member such as `Bad` or `tags*`** that an older release or
   a peer stored is kept and read as before; nothing is rewritten. No claim of
   this release can declare the member, so it is read through a claim typed

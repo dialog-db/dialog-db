@@ -699,15 +699,15 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
                 // A claim goes whole: under every name it is stored under,
-                // with what was said of it.
+                // with what was said of it. It is one by what is stored of it:
+                // a concept declared in Rust is an entity of the same scheme.
                 let claimed = claims.rows.into_iter().filter(|claim| {
                     crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
                 });
                 let claimed: Vec<_> = claimed.collect();
                 // One that no commit has stored yet is in force as well.
                 let owes = owed.claims.iter().any(|claim| claim.this == *rule);
-                let stored = !(facts.is_empty() && claimed.is_empty());
-                if crate::claimed::is_claim(rule) && (stored || owes) {
+                if !claimed.is_empty() || owes {
                     for claim in claimed.into_iter().chain(facts) {
                         transaction = withdraw(transaction, &claim);
                     }
@@ -729,8 +729,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     found.clear();
                 }
                 // A body that is no rule of the entity, a peer's, is found by
-                // nothing and reported. It goes whole.
-                if bodied && found.is_empty() && !facts.iter().any(|claim| is_rule(rule, claim)) {
+                // nothing and reported. It goes whole. One of a newer release
+                // is a definition this one cannot read, out of force already.
+                let known = |claim| is_rule(rule, claim) || is_newer(claim);
+                if bodied && found.is_empty() && !facts.iter().any(known) {
                     let stored = |claim: &&dialog_query::Claim| {
                         claim.the().to_string().starts_with(RULE_FACTS)
                     };
@@ -739,6 +741,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 // A view the document writes anew took its place, and what it
                 // was stored as went with it.
                 if found.is_empty() && replaced.contains(rule) {
+                    did.push(Did::Uninstalled(rule.clone()));
                     break 'step transaction;
                 }
                 if found.is_empty() {
@@ -824,6 +827,12 @@ const RULE_FACTS: &str = "dialog.rule/";
 fn goes_with_rule(the: &str) -> bool {
     (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
         || the.starts_with(dialog_corpus::tree::META)
+}
+
+/// Whether `claim` is a body of a format a newer release writes.
+fn is_newer(claim: &dialog_query::Claim) -> bool {
+    use dialog_query::rule::body::{FORMAT, format_of};
+    matches!(&claim.is, Value::Bytes(body) if format_of(body).is_some_and(|of| of > FORMAT))
 }
 
 /// Whether `claim` is the body of the rule `entity`.
@@ -1144,14 +1153,11 @@ async fn rows<S: Read<E>, E: Reader>(
     env: &E,
 ) -> Result<Rows<Syntax>, LiveError> {
     if let Some(asked) = &query.asked {
+        crate::supplied::supply_stored(env);
         let found: Rows<dialog_query::query::PremiseRow> =
             store.read(asked.query.clone(), &[], env).await?;
         return Ok(Rows {
-            rows: found
-                .rows
-                .iter()
-                .map(|row| query.asked_row(row))
-                .collect::<Result<_, Error>>()?,
+            rows: query.asked_rows(&found.rows)?,
             left_out: found.left_out,
         });
     }
@@ -1268,7 +1274,7 @@ pub async fn apply<E: Writer>(
             None,
             Vec::new(),
             format!(
-                "the claims of this text hold for this session and are not saved yet: {error}. \
+                "the concepts of this text hold for this session and are not saved yet: {error}. \
                  They are saved with the next text that writes something. If the session ends \
                  before that, evaluate this text again"
             ),
