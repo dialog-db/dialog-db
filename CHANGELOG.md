@@ -373,7 +373,7 @@ value is read or on what else reads it.
 
 ### An open page follows its view as it follows a fact
 
-[#2148](https://github.com/dialog-db/dialog-db/issues/2148).
+[#2280](https://github.com/dialog-db/dialog-db/pull/2280), [#2148](https://github.com/dialog-db/dialog-db/issues/2148).
 
 `Live::follow(&analyzer, text, &env)` keeps a select of a view on a page by the
 view the branch holds now. One that another device stores is drawn when it syncs
