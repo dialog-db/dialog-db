@@ -1964,13 +1964,14 @@ fn reached_by_search<N, S>(walk: &Walk<'_, N, S>, level: usize, at: usize) -> bo
 /// tells apart, the rest fall into branches, the variables any atom
 /// joins; two branches whose variables take the same colours, each
 /// colour once, may swap, the variables of one colour for each other.
-/// The swap of the first of them with each other one is a symmetry when
-/// the whole spells alike under some naming and under that naming
-/// swapped, and the swap of two others is then one too, the first
-/// swapped with each in turn. So the first and the others it swaps with
-/// are kept as one clique, any two of which swap, rather than as each
-/// swap: `n` alike branches are `n * n / 2` swaps, and the orbits they
-/// make are those of joining each branch to the first (see [`orbit`]).
+/// A permutation of them is a symmetry when the whole spells alike under
+/// some naming and under that naming permuted. The swap of the first two
+/// and the round of them all, each taken to the next, make every order of
+/// them, so two spellings show that any two swap, where one for each
+/// branch cost a rule of `n` of them `n` spellings of the whole. They are
+/// kept as one clique rather than as each swap: `n` alike branches are
+/// `n * n / 2` swaps, and the orbits they make are those of joining each
+/// branch to the first (see [`orbit`]).
 ///
 /// Without these, the search finds a swap of two branches only at a leaf
 /// below the second, and so descends once per level to find what it
@@ -2022,54 +2023,74 @@ where
             branches.entry(at).or_default().push(place);
         }
     }
-    // Branches alike: the same colours, each once.
-    let mut groups: BTreeMap<Vec<&Colour>, Vec<Vec<usize>>> = BTreeMap::new();
-    for members in branches.into_values() {
-        let mut signature: Vec<&Colour> = members.iter().map(|&at| &colours[at]).collect();
-        signature.sort_unstable();
-        if signature.windows(2).any(|pair| pair[0] == pair[1]) {
+    // The atoms of each branch: an atom joins the variables it holds that are
+    // not told apart, so it is of one branch at most.
+    let mut held: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, places) in walk.occurrences.places.iter().enumerate() {
+        let tied = places.iter().flatten().find(|&&place| !alone[place]);
+        if let Some(&place) = tied {
+            let at = root(&mut joined, place);
+            held.entry(at).or_default().push(index);
+        }
+    }
+    // Branches alike: the same colours, each once, in the same atoms.
+    let mut groups: BTreeMap<_, Vec<Branch<'_>>> = BTreeMap::new();
+    for (at, members) in branches {
+        let count = members.len();
+        let branch: Branch<'_> = members.iter().map(|&at| (&colours[at], at)).collect();
+        if branch.len() < count {
             continue;
         }
-        groups.entry(signature).or_default().push(members);
+        let signature: Vec<&Colour> = branch.keys().copied().collect();
+        let atoms = held.get(&at).map(Vec::as_slice).unwrap_or_default();
+        let within = within(walk.occurrences, atoms, colours, &alone);
+        groups.entry((signature, within)).or_default().push(branch);
     }
     groups.retain(|_, alike| alike.len() > 1);
     if groups.is_empty() {
         return Ok(());
     }
-    let alone: Vec<Vec<String>> = walk
-        .locals
-        .iter()
-        .map(|local| vec![local.clone()])
-        .collect();
-    let given = (walk.name)(&alone)?;
-    let spelled = (walk.spell)(&given)?;
-    let by_colour = |branch: &[usize]| -> BTreeMap<&Colour, usize> {
-        branch.iter().map(|&at| (&colours[at], at)).collect()
+    let in_order = |order: &[usize]| -> Vec<Vec<String>> {
+        order
+            .iter()
+            .map(|&at| vec![walk.locals[at].clone()])
+            .collect()
     };
-    for alike in groups.values() {
-        let first = by_colour(&alike[0]);
-        let mut swapping: Vec<BTreeMap<&Colour, usize>> = Vec::new();
-        for other in &alike[1..] {
-            let other = by_colour(other);
-            let swap = swapped(colours.len(), &first, &other);
-            // Named in the given order swapped: each variable takes the
-            // name the one it swaps with had.
-            let order: Vec<Vec<String>> = swap
-                .iter()
-                .map(|&at| vec![walk.locals[at].clone()])
-                .collect();
-            let renamed = (walk.name)(&order)?;
-            if (walk.spell)(&renamed)? == spelled {
-                swapping.push(other);
+    let given: Vec<usize> = (0..colours.len()).collect();
+    let given = (walk.name)(&in_order(&given))?;
+    let spelled = (walk.spell)(&given)?;
+    // Named in the given order permuted: each variable takes the name the one
+    // it is taken to had.
+    let mut symmetric = |permuted: &[usize]| -> Result<bool, E> {
+        let renamed = (walk.name)(&in_order(permuted))?;
+        Ok((walk.spell)(&renamed)? == spelled)
+    };
+    for alike in groups.into_values() {
+        // The swap of the first two and the round of them all make every
+        // order of the branches, so where both are symmetries any two swap.
+        let all = symmetric(&round(colours.len(), &alike[..2]))?
+            && (alike.len() == 2 || symmetric(&round(colours.len(), &alike))?);
+        let clique = if all {
+            alike
+        } else {
+            // The atoms do not say what tells some of them apart, so each is
+            // asked for.
+            let mut others = alike.into_iter();
+            let mut swapping: Vec<Branch<'_>> = others.next().into_iter().collect();
+            for other in others {
+                let pair = [swapping[0].clone(), other];
+                if symmetric(&round(colours.len(), &pair))? {
+                    let [_, other] = pair;
+                    swapping.push(other);
+                }
             }
-        }
-        // The first swaps with each of these, and so any two of them
-        // swap: one clique, each branch its places in colour order.
-        if !swapping.is_empty() {
+            swapping
+        };
+        // Each branch is its places in colour order.
+        if clique.len() > 1 {
             walk.cliques.push(
-                [first]
+                clique
                     .into_iter()
-                    .chain(swapping)
                     .map(|branch| branch.into_values().collect())
                     .collect(),
             );
@@ -2078,21 +2099,65 @@ where
     Ok(())
 }
 
-/// The permutation of `count` places that swaps the places of `one` and
-/// `other` of each colour and fixes every other place.
-fn swapped(
-    count: usize,
-    one: &BTreeMap<&Colour, usize>,
-    other: &BTreeMap<&Colour, usize>,
-) -> Vec<usize> {
-    let mut swap: Vec<usize> = (0..count).collect();
-    for (colour, &at) in one {
-        if let Some(&to) = other.get(colour) {
-            swap[at] = to;
-            swap[to] = at;
+/// A branch of a rule: the places of its variables, by their colours.
+type Branch<'a> = BTreeMap<&'a Colour, usize>;
+
+/// What a slot of an atom of a branch holds: a variable of the branch, which
+/// its colour alone tells from the others of it, or what no branch shares.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Beside<'a> {
+    Branch(&'a Colour),
+    Alone(usize),
+    Fixed(&'a str),
+}
+
+/// The atoms at `indexes`, those of one branch, whatever its variables are
+/// called and in whatever order they stand. Two branches that swap have the
+/// same.
+fn within<'a>(
+    occurrences: &'a Occurrences<'a>,
+    indexes: &[usize],
+    colours: &'a [Colour],
+    alone: &[bool],
+) -> Vec<(&'a [u8], Vec<(&'a str, Beside<'a>)>)> {
+    let mut atoms: Vec<_> = indexes
+        .iter()
+        .map(|&index| {
+            let atom = &occurrences.atoms[index];
+            let places = &occurrences.places[index];
+            let mut slots: Vec<(&str, Beside<'_>)> = atom
+                .slots
+                .iter()
+                .zip(places)
+                .map(|((key, name), place)| {
+                    let beside = match place {
+                        Some(place) if alone[*place] => Beside::Alone(*place),
+                        Some(place) => Beside::Branch(&colours[*place]),
+                        None => Beside::Fixed(name),
+                    };
+                    (key.as_str(), beside)
+                })
+                .collect();
+            slots.sort();
+            (atom.shape.as_slice(), slots)
+        })
+        .collect();
+    atoms.sort();
+    atoms
+}
+
+/// The permutation of `count` places that takes each of `branches` to the next
+/// and the last to the first, colour by colour, and fixes every other place. Of
+/// two branches it is their swap.
+fn round(count: usize, branches: &[Branch<'_>]) -> Vec<usize> {
+    let mut permuted: Vec<usize> = (0..count).collect();
+    let next = branches.iter().cycle().skip(1);
+    for (branch, next) in branches.iter().zip(next) {
+        for (&at, &to) in branch.values().zip(next.values()) {
+            permuted[at] = to;
         }
     }
-    swap
+    permuted
 }
 
 /// The permutation of the places of `locals` that takes each variable to

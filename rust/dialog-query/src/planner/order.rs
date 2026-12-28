@@ -14,7 +14,7 @@ use std::mem::replace;
 
 use super::feasibility::Needs;
 use super::{Planner, RelativeBound, compares_key_with};
-use super::{Waits, awaits_relative_bound, enabled_filters};
+use super::{Waits, awaits_relative_bound, compared};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
 use crate::rule::canonical;
@@ -192,6 +192,8 @@ pub(super) struct Order<'a> {
     /// What is bound before the first of them.
     scope: &'a Environment,
     needs: Vec<Needs>,
+    /// The premises that hold each variable, in the order they are listed.
+    holders: HashMap<String, Vec<usize>>,
     /// The reads a range moves ([`Costs::ranges`]). Where there is one, what
     /// is bound may move the cost of any premise, one that holds nothing of
     /// it too.
@@ -201,8 +203,6 @@ pub(super) struct Order<'a> {
     /// with none pays for none.
     shapes: OnceCell<Vec<OnceCell<Vec<u8>>>>,
     places: OnceCell<Vec<Place>>,
-    /// The variables more than one premise holds, read where a tie asks.
-    shared: OnceCell<HashSet<String>>,
     /// How many premises the ties may still look at ([`ALTOGETHER`]).
     left: Cell<usize>,
     /// Go on from every premise tied and to the end of the body, with
@@ -214,14 +214,28 @@ pub(super) struct Order<'a> {
 impl<'a> Order<'a> {
     /// The ordering of `costs`' premises where `scope` is bound.
     pub fn new(costs: Costs<'a>, scope: &'a Environment) -> Self {
+        let needs: Vec<Needs> = costs.premises.iter().map(Needs::of).collect();
+        let mut holders: HashMap<String, Vec<usize>> = HashMap::new();
+        for (at, needs) in needs.iter().enumerate() {
+            needs.any(|name| {
+                match holders.get_mut(name) {
+                    Some(held) if held.last() == Some(&at) => {}
+                    Some(held) => held.push(at),
+                    None => {
+                        holders.insert(name.to_string(), vec![at]);
+                    }
+                }
+                false
+            });
+        }
         Order {
-            needs: costs.premises.iter().map(Needs::of).collect(),
+            needs,
+            holders,
             ranges: costs.ranges(),
             costs,
             scope,
             shapes: OnceCell::new(),
             places: OnceCell::new(),
-            shared: OnceCell::new(),
             left: Cell::new(ALTOGETHER),
             #[cfg(test)]
             exhaustive: exhaustive::on(),
@@ -242,7 +256,7 @@ impl<'a> Order<'a> {
             bound: self.scope.clone(),
             turn: 0,
         };
-        self.ask(&mut way, |_| true);
+        self.ask(&mut way, 0..self.needs.len());
         let mut order = Vec::with_capacity(self.needs.len());
         while let Some((index, price)) = self.next(&way) {
             let scope = way.bound.clone();
@@ -299,7 +313,7 @@ impl<'a> Order<'a> {
             });
         }
         keep_least(&mut tied, |at| {
-            usize::MAX - enabled_filters(self.costs.premises, at, &way.bound, &self.binds(way, at))
+            usize::MAX - self.enabled(way, at)
         });
         if self.exhaustive() {
             keep_least(&mut tied, |at| self.rest(way, at, usize::MAX));
@@ -318,6 +332,33 @@ impl<'a> Order<'a> {
             }
         }
         Some((self.first(way, tied.into_iter())?, cost))
+    }
+
+    /// How many comparisons, other than the premise at `index`, cannot run
+    /// where `way` has come to and can once that premise is taken. Each holds
+    /// a variable the premise binds, so only the holders of those are looked
+    /// at, and not the whole body for each premise tied at each step.
+    fn enabled(&self, way: &Way, index: usize) -> usize {
+        let Offer::Costs(_, binds) = &way.offers[index].offer else {
+            return 0;
+        };
+        let held = binds.iter().filter_map(|name| self.holders.get(name));
+        let enabled: HashSet<usize> = held
+            .flatten()
+            .copied()
+            .filter(|at| *at != index)
+            .filter(|at| {
+                // A comparison runs once both its sides are bound.
+                let sides = compared(&self.costs.premises[*at]);
+                sides.is_some_and(|sides| {
+                    let mut names = sides.iter().flatten();
+                    let mut open = names.clone().filter(|name| !way.bound.contains(name));
+                    open.next().is_some()
+                        && names.all(|name| way.bound.contains(name) || binds.contains(name))
+                })
+            })
+            .collect();
+        enabled.len()
     }
 
     /// The first of `tied` ([`compare`](Self::compare)).
@@ -382,7 +423,7 @@ impl<'a> Order<'a> {
         for at in tied.iter().copied() {
             let mut shared = Environment::new();
             for name in self.binds(way, at).iter() {
-                if self.shared().contains(name) {
+                if self.is_shared(name) {
                     shared.add(name);
                 }
             }
@@ -404,27 +445,9 @@ impl<'a> Order<'a> {
         *tied = groups.into_iter().map(|(_, kept, _)| kept).collect();
     }
 
-    /// The variables more than one premise holds.
-    fn shared(&self) -> &HashSet<String> {
-        self.shared.get_or_init(|| {
-            let mut once: HashMap<String, usize> = HashMap::new();
-            let mut shared = HashSet::new();
-            for (at, needs) in self.needs.iter().enumerate() {
-                needs.any(|name| {
-                    match once.get(name) {
-                        Some(holder) if *holder != at => {
-                            shared.insert(name.to_string());
-                        }
-                        Some(_) => {}
-                        None => {
-                            once.insert(name.to_string(), at);
-                        }
-                    }
-                    false
-                });
-            }
-            shared
-        })
+    /// Whether more than one premise holds the variable `name`.
+    fn is_shared(&self, name: &str) -> bool {
+        self.holders.get(name).is_some_and(|held| held.len() > 1)
     }
 
     fn exhaustive(&self) -> bool {
@@ -440,7 +463,7 @@ impl<'a> Order<'a> {
         let reach = self.ranging() || self.exhaustive();
         tied.all(|at| match &way.offers[at].offer {
             Offer::Costs(_, binds) if reach => binds.is_empty(),
-            Offer::Costs(_, binds) => !binds.iter().any(|name| self.shared().contains(name)),
+            Offer::Costs(_, binds) => !binds.iter().any(|name| self.is_shared(name)),
             Offer::Taken | Offer::Waiting => true,
         })
     }
@@ -637,21 +660,26 @@ impl<'a> Order<'a> {
             return binds;
         }
         way.bound.absorb(&binds);
-        for (needs, offered) in self.needs.iter().zip(&mut way.offers) {
-            if needs.holds(&binds) {
-                offered.since = way.turn;
-            }
+        let held = binds.iter().filter_map(|name| self.holders.get(name));
+        let mut held: Vec<usize> = held.flatten().copied().collect();
+        held.sort_unstable();
+        held.dedup();
+        for at in &held {
+            way.offers[*at].since = way.turn;
         }
-        self.ask(way, |needs| self.ranging() || needs.holds(&binds));
+        match self.ranging() {
+            true => self.ask(way, 0..self.needs.len()),
+            false => self.ask(way, held.into_iter()),
+        }
         binds
     }
 
-    /// Ask again what each premise still to plan that `moved` says costs
-    /// where `way` has come to.
-    fn ask(&self, way: &mut Way, moved: impl Fn(&Needs) -> bool) {
-        let open = |way: &Way, at: usize| {
-            !matches!(way.offers[at].offer, Offer::Taken) && moved(&self.needs[at])
-        };
+    /// Ask again what each of `moved` still to plan costs where `way` has
+    /// come to.
+    fn ask(&self, way: &mut Way, moved: impl Iterator<Item = usize>) {
+        let open: Vec<usize> = moved
+            .filter(|at| !matches!(way.offers[*at].offer, Offer::Taken))
+            .collect();
         let Costs {
             premises,
             proved,
@@ -661,17 +689,12 @@ impl<'a> Order<'a> {
         // Where a range is, every premise still to plan is asked.
         let waits = self
             .ranging()
-            .then(|| {
-                let open: Vec<usize> = (0..premises.len()).filter(|at| open(way, *at)).collect();
-                Waits::of(premises, &self.needs, &open, &way.bound, proved, relative)
-            })
+            .then(|| Waits::of(premises, &self.needs, &open, &way.bound, proved, relative))
             .flatten();
-        for at in 0..premises.len() {
-            if open(way, at) {
-                way.offers[at].offer =
-                    self.costs
-                        .of(at, &self.needs[at], &way.bound, waits.as_ref());
-            }
+        for at in open {
+            way.offers[at].offer =
+                self.costs
+                    .of(at, &self.needs[at], &way.bound, waits.as_ref());
         }
     }
 }

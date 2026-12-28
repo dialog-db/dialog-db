@@ -14,6 +14,7 @@ use crate::type_system::Primitive;
 use crate::type_system::Type as StaticType;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::mem::take;
 
 /// A unique identifier for a type variable within a unification
 /// context.
@@ -88,11 +89,24 @@ pub struct Context {
     /// Lexically-scoped name → `VarId` map; ensures that the same
     /// name within a scope refers to the same variable.
     names: HashMap<String, VarId>,
+    /// The name of each variable that has one.
+    called: HashMap<VarId, String>,
+    /// What moved since it was last taken ([`Self::moved`]).
+    moved: Moved,
     /// Counter for fresh `VarId` allocation within this context.
     next_id: u32,
     /// Whether the unification under way meets number types as sets of
     /// values ([`Self::unify_values`]) rather than as disjoint types.
     by_value: bool,
+}
+
+/// The variables whose type may have moved.
+#[derive(Debug, Clone, Default)]
+struct Moved {
+    vars: Vec<VarId>,
+    /// Whether a variable was linked to another, so that what moves one moves
+    /// the other.
+    linked: bool,
 }
 
 impl Context {
@@ -128,7 +142,43 @@ impl Context {
         }
         let id = self.fresh(Primitive::ANY);
         self.names.insert(name.to_string(), id);
+        self.called.insert(id, name.to_string());
+        self.moved.vars.push(id);
         id
+    }
+
+    /// The named variables whose type may have moved since this was last
+    /// asked, in the order of their names. Asked after each premise of a rule,
+    /// it is as long as what the premise says and not as the rule. Once a
+    /// variable is linked to another it is every one of them.
+    pub(crate) fn moved(&mut self) -> Vec<(String, VarId)> {
+        let vars = take(&mut self.moved.vars);
+        let mut moved: Vec<(String, VarId)> = if self.moved.linked {
+            let named = self.names.iter();
+            named.map(|(name, var)| (name.clone(), *var)).collect()
+        } else {
+            vars.into_iter()
+                .filter_map(|var| Some((self.called.get(&var)?.clone(), var)))
+                .collect()
+        };
+        moved.sort_by(|one, other| one.0.cmp(&other.0));
+        moved.dedup_by(|one, other| one.1 == other.1);
+        moved
+    }
+
+    /// Say what `var`, which stands for itself, resolves to.
+    fn substitute(&mut self, var: VarId, ty: Type) -> Option<Type> {
+        match &ty {
+            Type::Variable(_) => self.moved.linked = true,
+            Type::Static(_) => self.moved.vars.push(var),
+        }
+        self.substitution.insert(var, ty)
+    }
+
+    /// Say what `var`, which stands for itself, may be.
+    fn constrain(&mut self, var: VarId, constraint: Primitive) {
+        self.moved.vars.push(var);
+        self.constraints.insert(var, constraint);
     }
 
     /// Iterate over `(name, VarId)` pairs for every named variable
@@ -232,9 +282,9 @@ impl Context {
     /// and says whether that is another type than it was of.
     pub fn narrow(&mut self, var: VarId, ty: StaticType) -> bool {
         let root = self.root(var);
-        self.constraints.insert(root, ty.primitive_part());
+        self.constrain(root, ty.primitive_part());
         let ty = Type::Static(ty);
-        self.substitution.insert(root, ty.clone()) != Some(ty)
+        self.substitute(root, ty.clone()) != Some(ty)
     }
 
     fn unify_inner(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
@@ -272,10 +322,10 @@ impl Context {
                             right: self.constraint(y),
                         },
                     )?;
-                    self.constraints.insert(x, merged);
-                    self.constraints.insert(y, merged);
-                    self.substitution.insert(x, resolved.clone());
-                    self.substitution.insert(y, Type::Variable(x));
+                    self.constrain(x, merged);
+                    self.constrain(y, merged);
+                    self.substitute(x, resolved.clone());
+                    self.substitute(y, Type::Variable(x));
                     return Ok(resolved);
                 }
                 let cx = self.constraint(x);
@@ -284,9 +334,9 @@ impl Context {
                     left: cx,
                     right: cy,
                 })?;
-                self.constraints.insert(x, merged);
-                self.constraints.insert(y, merged);
-                self.substitution.insert(y, Type::Variable(x));
+                self.constrain(x, merged);
+                self.constrain(y, merged);
+                self.substitute(y, Type::Variable(x));
                 Ok(Type::Variable(x))
             }
             (Type::Variable(x), Type::Static(s)) | (Type::Static(s), Type::Variable(x)) => {
@@ -313,11 +363,11 @@ impl Context {
                 let merged = self
                     .meet(cx, p)
                     .ok_or(UnifyError::ConstraintConflict { left: cx, right: p })?;
-                self.constraints.insert(x, merged);
+                self.constrain(x, merged);
                 // Rebuild around the merged membership without
                 // shedding the static's refinement structure.
                 let resolved = narrowed_static.with_primitive_part(merged);
-                self.substitution.insert(x, Type::Static(resolved.clone()));
+                self.substitute(x, Type::Static(resolved.clone()));
                 Ok(Type::Static(resolved))
             }
             (Type::Static(a), Type::Static(b)) => self

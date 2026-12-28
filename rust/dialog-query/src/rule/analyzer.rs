@@ -174,16 +174,18 @@ impl DependencyGraph {
 
         // For each premise i, find every other premise j (j != i)
         // that binds something i needs.
-        let mut requires = vec![BTreeSet::new(); usage.len()];
-        for (i, vars) in usage.iter().enumerate() {
-            for need in &vars.needs {
-                for (j, other) in usage.iter().enumerate() {
-                    if j != i && other.binds.contains(need) {
-                        requires[i].insert(j);
-                    }
-                }
+        let needed: BTreeSet<&String> = usage.iter().flat_map(|vars| &vars.needs).collect();
+        let mut binding: BTreeMap<&String, Vec<usize>> = BTreeMap::new();
+        for (j, vars) in usage.iter().enumerate() {
+            for bind in vars.binds.iter().filter(|bind| needed.contains(bind)) {
+                binding.entry(bind).or_default().push(j);
             }
         }
+        let requires = usage.iter().enumerate().map(|(i, vars)| {
+            let binding = vars.needs.iter().filter_map(|need| binding.get(need));
+            binding.flatten().copied().filter(|j| *j != i).collect()
+        });
+        let requires = requires.collect();
 
         Self { usage, requires }
     }
