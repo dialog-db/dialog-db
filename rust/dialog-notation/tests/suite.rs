@@ -350,6 +350,8 @@ mod optional_layer_live;
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "optional_written.rs"]
+mod optional_written;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]

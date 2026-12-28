@@ -2216,6 +2216,7 @@ mod tests {
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
+            Error::WritesUnmarked(_) => "writes-unmarked",
             Error::OnlyOptional(..) => "only-optional",
             Error::SharedOptional(..) => "shared-optional",
             Error::WritesOptional(..) => "writes-optional",
