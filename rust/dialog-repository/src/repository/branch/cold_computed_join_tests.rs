@@ -39,13 +39,19 @@ fn var(name: &str) -> Json {
 }
 
 /// A rule that concludes `r{at}/v` from `reads` of one thing, each binding a
-/// number by the name of its relation, and what it computes.
+/// number by the name of its relation, and what it computes. One named with a
+/// `?` is optional.
 fn rule(at: usize, reads: &[&str], computes: &[Json], unless: &[Json]) -> Result<DeduceDescriptor> {
     let read = |the: &&str| {
-        json!({
-            "assert": { "the": { "symbol:": format!("t/{the}") }, "cardinality": "one" },
-            "where": { "of": var("this"), "is": var(the) }
-        })
+        let name = the.trim_end_matches('?');
+        let mut read = json!({
+            "assert": { "the": { "symbol:": format!("t/{name}") }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var(name) }
+        });
+        if name.len() < the.len() {
+            read["assert"]["optional"] = json!(true);
+        }
+        read
     };
     let when: Vec<Json> = reads
         .iter()
@@ -238,10 +244,12 @@ async fn zz_compare() -> Result<()> {
         rules.push(rule(7, &["b", "d", "a"], &[], &[])?);
         rules.push(rule(8, &["b", "d", "a"], &[below("b", 4000)], &[])?);
         let typed = |at: usize, computes: &[Json]| -> Result<DeduceDescriptor> {
-            let read = |the: &str| json!({
-                "assert": { "with": { "x": { "the": format!("t/{the}"), "as": "UnsignedInteger", "cardinality": "one" } } },
-                "where": { "this": var("this"), "x": var(the) }
-            });
+            let read = |the: &str| {
+                json!({
+                    "assert": { "with": { "x": { "the": format!("t/{the}"), "as": "UnsignedInteger", "cardinality": "one" } } },
+                    "where": { "this": var("this"), "x": var(the) }
+                })
+            };
             let mut rule = serde_json::to_value(rule(at, &["b", "d"], &[], &[])?)?;
             let mut when = vec![read("b"), read("d")];
             when.extend(computes.iter().cloned());
@@ -253,10 +261,35 @@ async fn zz_compare() -> Result<()> {
         rules.push(typed(11, &[sum(var("b"), var("d"), var("s"))])?);
         rules.push(typed(12, &[below("b", 5)])?);
         for ahead in [false, true] {
-            for (at, (r, n)) in rounds(things, 5000, ahead, &rules).await?.into_iter().enumerate() {
-                println!("ZC {things} {ahead} {at} {}/{} rows {n} {r:?}", r.len(), r.iter().sum::<usize>());
+            for (at, (r, n)) in rounds(things, 5000, ahead, &rules)
+                .await?
+                .into_iter()
+                .enumerate()
+            {
+                println!(
+                    "ZC {things} {ahead} {at} {}/{} rows {n} {r:?}",
+                    r.len(),
+                    r.iter().sum::<usize>()
+                );
             }
         }
+    }
+    Ok(())
+}
+
+/// What an optional relation holds is estimated in the round trip that
+/// estimates the others: a rule that computes waits for its choice no longer
+/// than it does for its first read.
+#[dialog_common::test]
+async fn it_weighs_an_optional_relation_beside_the_others() -> Result<()> {
+    let twice = sum(var("b"), var("b"), var("s"));
+    let rules = [
+        rule(0, &["b", "d?", "c", "e?"], &[twice.clone()], &[])?,
+        rule(1, &["b", "d?", "c"], &[twice], &[])?,
+    ];
+    for (found, rows) in rounds(2_000, 40, false, &rules).await? {
+        assert_eq!(rows, 40);
+        assert!(found.len() <= 12, "{found:?}");
     }
     Ok(())
 }

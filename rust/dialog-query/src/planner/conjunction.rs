@@ -1,7 +1,7 @@
-use super::{Plan, proved_ranges};
 use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
+use super::{Plan, proved_ranges};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -799,10 +799,11 @@ impl Conjunction {
         // derives. A plan that computes, or that reads an optional field in a
         // layer it names, is not merged over a derived relation: how much of
         // it a merge would read for a scan that gives a few is not known.
-        let reads_more = weighs || self.steps.iter().any(|step| match step {
-            Plan::OptionalScan(_, optional) => optional.query().layer().is_constant(),
-            _ => false,
-        });
+        let reads_more = weighs
+            || self.steps.iter().any(|step| match step {
+                Plan::OptionalScan(_, optional) => optional.query().layer().is_constant(),
+                _ => false,
+            });
         let mut asking = pin!(self.may_be_derived(weighs, env).shared());
         let known = asking.as_mut().now_or_never();
         if known == Some(true) && reads_more {
@@ -830,9 +831,11 @@ impl Conjunction {
             .collect();
         let (queries, selectors): (Vec<_>, Vec<_>) = selectors.into_iter().unzip();
         // One required scan is balanced with itself, so the optional fields
-        // are weighed whatever it holds, and are estimated beside it.
-        let alone = selectors.len() == 1;
-        let (beside, after) = match alone {
+        // are weighed whatever it holds, and are estimated beside it. So are
+        // those of a plan that computes, which would loop at once if it were
+        // not weighed: estimated after, they would be a round trip more.
+        let at_once = selectors.len() == 1 || self.steps.iter().any(is_computed);
+        let (beside, after) = match at_once {
             true => (optional, Vec::new()),
             false => (Vec::new(), optional),
         };
@@ -1021,9 +1024,8 @@ impl Conjunction {
                         reading = None;
                         // Of a relation read whole that says nothing of the
                         // range the loop drives from.
-                        narrow = merged.is_none()
-                            && found < READ_ON
-                            && (found <= LOOKED_AT || !number);
+                        narrow =
+                            merged.is_none() && found < READ_ON && (found <= LOOKED_AT || !number);
                     }
                     if narrow {
                         let rows = stream::iter(rows.iter().cloned().map(Ok).collect::<Vec<_>>());
@@ -2239,11 +2241,19 @@ mod tests {
         // A broad value merges, a unique one folds: the runs below are
         // decided differently.
         assert!(plan.scans_balanced_for(None, &pinned("even")?, &env).await);
-        assert!(!plan.scans_balanced_for(None, &pinned("solo-7")?, &env).await);
+        assert!(
+            !plan
+                .scans_balanced_for(None, &pinned("solo-7")?, &env)
+                .await
+        );
         // A planner that is not told puts the names first. The loop would read
         // every one, and a merge ends with the only role.
         let untold = Planner::from(premises).plan(&Environment::new())?;
-        assert!(untold.scans_balanced_for(None, &pinned("solo-7")?, &env).await);
+        assert!(
+            untold
+                .scans_balanced_for(None, &pinned("solo-7")?, &env)
+                .await
+        );
 
         let rows = vec![
             pinned("even")?,
