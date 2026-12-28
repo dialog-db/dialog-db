@@ -132,8 +132,8 @@ fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
         "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick (max {:v ?p} :by ?n))}})",
         "(assert (?t :o/ranked {:rank (max ?n) :v ?p}) (?t :t/size* ?n) (?t :t/level* ?p))",
         // By a number, into a claim that lists its cases.
-        "(assert (?t :o/case (max ?p :by ?n)) (?t :t/any* ?p) (?t :t/size* ?n))",
-        "(assert (?t :o/cased {:n (max ?n) :v ?p}) (?t :t/any* ?p) (?t :t/size* ?n))",
+        "(assert (?t :o/case (max ?p :by ?n)) (?t :t/any* ([:low :mid] ?p)) (?t :t/size* ?n))",
+        "(assert (?t :o/cased {:n (max ?n) :v ?p}) (?t :t/any* ([:low :mid] ?p)) (?t :t/size* ?n))",
         "(assert (?t :o/any* 1) (?t :t/size* ?n) (unless (?t :t/size* (max ?n))))",
         // A case is only what the `unless` reads, and what is elected is any
         // entity.
