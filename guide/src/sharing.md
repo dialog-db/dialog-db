@@ -64,12 +64,12 @@ A pull brings the repository's facts. The groceries are facts, so they arrive. S
 | | On Alice's laptop after the pull |
 |---|---|
 | The items and the shops | there: they are stored facts |
-| The claims, which give the relations their short names | there: a claim is stored under each name it gives |
+| The concepts, which give the relations their short names | there: a concept is stored under each name it gives |
 | The rule that derives a line of the list | there: a rule is stored as facts, in the same tree |
-| The effects that receive toggle, add, rename and clear | there, for the same reason |
+| The rules that receive toggle, add, rename and clear | there, for the same reason |
 | The views that draw a row, a shop's list and the page | there: a view is stored as rules too |
 
-Her laptop was never given the claims, the rule, the effects or the views as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
+Her laptop was never given the concepts, the rules or the views as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
 
 ```clj
 (select (?item :grocery/item ?line))
@@ -86,7 +86,7 @@ Alice has the rye bread at home after all, and ticks it:
 (:grocery/toggle! {:item item:3})
 ```
 
-The command was invoked on her laptop, and the effect that received it is the one Bob wrote on his phone. The bread is done.
+The command was invoked on her laptop, and the rule that received it is the one Bob wrote on his phone. The bread is done.
 
 Bob did not ship Alice a program and then some data for it to open. What the list *does* came with what the list *holds*. When Bob adds a rule tomorrow, Alice's next pull brings it, and her list answers as his does.
 
@@ -155,7 +155,7 @@ Two things went right.
 
 **There is one butter.** Two people added the same thing without knowing of each other, which with most lists means two lines to tidy up. Here each `add` made its item's entity from the command's relation and value (see [Adding an item](./commands.md#adding-an-item)). Same command, same entity, on any device. The two replicas each wrote the same three facts about the same item, and a merge of a fact with itself is that fact.
 
-This was decided when the `add` effect was written, with nobody thinking about sync. An app whose replicas merge has no place to put a fix afterwards, since no server sees both writes and picks. Whether two people's changes come out as one sensible list is decided by what the facts are.
+This was decided when the rule for `add` was written, with nobody thinking about sync. An app whose replicas merge has no place to put a fix afterwards, since no server sees both writes and picks. Whether two people's changes come out as one sensible list is decided by what the facts are.
 
 Butter was easy, because both said the same thing. Two people can also say different things about the same item, and [a later chapter](./converging.md) is about that.
 
