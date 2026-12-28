@@ -604,7 +604,7 @@
   "name": "only_a_core_form_is_looked_into#3",
   "rules": "(assert (?f :syntax-expansion* `(?t :todo/done false)) @name :app/open (?f :syntax-form `(app/open ?t)))",
   "forms": [
-   "(retract (effect :todo/toggle! :name :app.todo/flip))"
+   "(uninstall (effect :todo/toggle! :name :app.todo/flip))"
   ]
  },
  {
