@@ -996,8 +996,8 @@ async fn it_reads_the_cases_of_a_concept_claimed_as_any() -> Result<()> {
         ),
     ] {
         let claim = format!(
-            "(claim ({}) :xyz.k/w)",
-            head[4..head.len() - 1].replace("?v", "any")
+            "(concept :k/w :the xyz.k/w :as {})",
+            head["(?t :k/w* ".len()..head.len() - 1].replace("?v", "any")
         );
         let first = format!("{claim} (rule (deduce {head}) (?t :c/entity* ?v))");
         let listed = read.replace("TYPE", "[:done :todo]");
