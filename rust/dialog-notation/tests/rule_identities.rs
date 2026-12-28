@@ -78,6 +78,8 @@
 //! The deductions of a concept, and what reads one, were recorded again when
 //! a concept came to need a claim (#1848): the relation is the one its claim
 //! says, where it was one of the domain `concept.` before.
+//! The one deduction here that reads a listing whole was recorded again when
+//! such a read came to say the cases its concept lists (#1891).
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

@@ -14,6 +14,54 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a record or a listing read whole is of the type its concept says
+
+[#0000](https://github.com/dialog-db/dialog-db/pull/0000), for
+[#1891](https://github.com/dialog-db/dialog-db/issues/1891),
+[#1576](https://github.com/dialog-db/dialog-db/issues/1576) and
+[#2159](https://github.com/dialog-db/dialog-db/issues/2159).
+
+A concept may say that its value is a record, `:as {:rank natural :state [:a :b]}`,
+or one of some cases, `:as [:a :b]`. Read whole, `(?s :s/pick ?v)`, it answered
+anything stored there: a record of other types, or a value that is no record.
+Now it answers what is of the type its concept says, as a read by the members does.
+
+```clj
+(concept :s/pick :the x.s/pick :as {:rank natural})
+(concept :s/any :the x.s/pick :as any)
+(assert (s:1 :s/any {:rank "first"}))
+(select (?s :s/pick ?v))   ; nothing: it was {:rank "first"}
+(select (?s :s/any ?v))    ; (s:1 :s/any {:rank "first"})
+```
+
+What this changes for you:
+
+- A value of another type is no match, in a rule, a view, a `select`, a
+  subscription and under `unless`. Where a concept holds one value, one of its type is
+  chosen among those stored. To see everything stored, read the relation through a
+  concept of `any`.
+- A record with more members than the concept names is still a match.
+- A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
+  judged by no concept, as before. What it concludes of another type no longer
+  reaches a reader of the concept.
+- A listed member read by its name, `{:state ?c}`, answers a case that is not
+  listed, as before. Read whole, the record is no match.
+- You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
+  as you can a word or a listing. In a head or a write it types nothing, and is
+  refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
+  is read as".
+- A record a rule writes whole narrows what it is read from, where that is read as
+  `any`. `(rule (deduce (?x :out/r* ?v)) (?x :in/any* ?v))` into `{:a text}` was
+  refused and is now the rule with `({:a text} ?v)` on its read. The same goes
+  through `=` and for the source of a `coalesce`. A fallback read as `any`, and a
+  record that is retracted, are still refused.
+- In a stored rule and in the primitive form such a read is
+  `({:rank natural :state [:a :b]} ?0)`. In the Rust API
+  `dialog_query::definition::Kind` has a new variant, `Record`, with `RecordMember`.
+
+Why: a rule that reads a record whole passed on what its concept rules out, and a
+page drew it.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
@@ -6418,8 +6466,8 @@ What this changes for you:
   text and a natural, is refused at the check, `Error::Mistyped`, as it is for
   a value read alone. Such a rule stored what one of the two claims does not
   hold.
-- A record written whole, `(?x :any/v* ?v)` into `{:v text}`, is not narrowed:
-  [#1576](https://github.com/dialog-db/dialog-db/issues/1576).
+- A record written whole, `(?x :any/v* ?v)` into `{:v text}`, is narrowed too,
+  by [#1576](https://github.com/dialog-db/dialog-db/issues/1576).
 
 Why: inference narrows `any` to the type it is sent to, whatever takes the
 value out.
@@ -10658,10 +10706,9 @@ What this changes for you:
   what each of them says, so one that shows the fit is enough. What a pattern
   leaves, `{:a ?a ... ?v}`, is a record of the members it does not name, and
   what a `coalesce` gives is its source or its fallback, so both have to fit.
-- For now, a member claimed `any` goes whole into `any` alone, and a value
-  claimed `any` into no claim of a record. Write such a member by name with its
-  type, `{:a (text ?a)}`, which reads what is of that type alone. A record
-  written whole is not narrowed so yet ([#1576](https://github.com/dialog-db/dialog-db/issues/1576)).
+- A member claimed `any`, or a value claimed `any`, is narrowed to the claim it is
+  written into, as one written by its name is
+  ([#1576](https://github.com/dialog-db/dialog-db/issues/1576)).
 - A record read whole through a concept with no written claim is refused, as
   nothing says which members it has.
 - A required member given by a variable read under `option` alone is refused,
@@ -21439,6 +21486,12 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A record or a listing read whole** (#0000). A rule that reads one whole through a
+  concept is stored with the type the concept says, so written again it is another
+  rule. One stored before keeps its identity and goes on reading any value: retract it
+  and apply its document again. 0.5.0 reads no rule stored so. It sets it aside, and
+  the rest goes on working. A value stored of another type stays stored, and a
+  rule takes it back by reading it through a concept of `any`. Nothing is rewritten.
 - **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
   stored go on working: none holds the word. A macro keeps its template as it was
   written. One that writes an older word is refused where it is used, and one that
