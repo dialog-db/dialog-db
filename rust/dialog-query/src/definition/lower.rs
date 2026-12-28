@@ -44,7 +44,7 @@ use crate::pattern::{ListPattern, MapPattern, MapPatternError, Pattern};
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Read, Selected, Shaped};
 use crate::resolver::ResolverQuery;
-use crate::rule::canonical::Label;
+use crate::rule::canonical::{Label, Trigger};
 use crate::rule::write;
 use crate::rule::{DeduceDescriptor, DeductiveRule, InduceDescriptor, InductiveRule, TypeEnv};
 use crate::selective::{Ranking, Selective};
@@ -436,7 +436,7 @@ impl Induce {
                 retract,
                 needs,
                 label: Label {
-                    trigger: self.on.as_ref().map(ToString::to_string),
+                    trigger: Trigger::new(self.on.iter().map(ToString::to_string)),
                 },
             },
         }

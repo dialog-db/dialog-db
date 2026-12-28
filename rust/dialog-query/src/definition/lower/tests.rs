@@ -63,22 +63,18 @@ fn spelled(when: Json, unless: Json) -> DeductiveRule {
     descriptor.compile().expect("a rule that plans")
 }
 
-/// The guide's effect is the rule the engine's own spelling of it is.
+/// The guide's effect is the rule the engine's own spelling of it is,
+/// whether it fires on one relation or on several.
 #[dialog_common::test]
 fn it_lowers_the_effect_of_the_guide() {
-    let form = definition(
-        "(induce
+    const FORM: &str = "(induce
            {:when   #{(:channel dialog/claim-one
                         {:the :demo.grocery/toggle :of _ :is {:item (entity ?0) ... _}})
                       (:memory dialog/claim-one
                         {:the :demo.grocery/done :of ?0 :is (boolean ?1)})
                       (?1 dialog/boolean-not ?2)}
             :assert #{(:memory dialog/claim-one {:the :demo.grocery/done :of ?0 :is ?2})}
-            :on     :demo.grocery/toggle})",
-    );
-    let Ok(Lowered::Induce(rule)) = form.lower() else {
-        panic!("an induction: {:?}", form.lower());
-    };
+            :on     ON})";
     let of = |name: &str, kind: ValueType| {
         serde_json::to_value(EngineTerm::<Any>::typed_var(name, Kind::from(kind))).expect("a term")
     };
@@ -98,8 +94,19 @@ fn it_lowers_the_effect_of_the_guide() {
         ],
     }))
     .expect("a rule");
-    descriptor.induce.label.trigger = Some("demo.grocery/toggle".into());
-    assert_eq!(rule.this(), descriptor.compile().expect("a rule").this());
+    let (toggle, done) = ("demo.grocery/toggle", "demo.grocery/done");
+    for (on, relations) in [
+        (format!(":{toggle}"), vec![toggle]),
+        (format!("#{{:{done} :{toggle}}}"), vec![toggle, done]),
+    ] {
+        let form = definition(&FORM.replace("ON", &on));
+        let Ok(Lowered::Induce(rule)) = form.lower() else {
+            panic!("an induction: {:?}", form.lower());
+        };
+        descriptor.induce.label.trigger = Trigger::new(relations.into_iter().map(String::from));
+        let expected = descriptor.clone().compile().expect("a rule");
+        assert_eq!(rule.this(), expected.this(), "{on}");
+    }
 }
 
 /// Each kind of premise is the engine's own.
