@@ -1280,6 +1280,28 @@ too many to learn.
   used, with the message above, and nothing else is affected. Define it again to
   replace it.
 
+### A live query over the search tree costs a change what an answer afresh does
+
+[#2217](https://github.com/dialog-db/dialog-db/pull/2217), for [#2172](https://github.com/dialog-db/dialog-db/issues/2172).
+
+A live query is asked again for each thing a change reaches. Where only
+`tree-entry`, `key-part` or another part of the engine that computes gives the
+thing, it cannot be asked for one: each asking computed every row. A change that
+brought 3,600 rows took 93 seconds, where the same query asked afresh took 65 ms.
+
+What this changes for you:
+
+- A change that reaches more than one such thing is answered afresh, and the
+  rows that came and went are delivered as before.
+- Where one rule computes and another reads facts, the first asking counts what
+  it read, and the rest are given up once they would read more than an answer
+  afresh costs.
+- `Subscription::recomputes` counts these answers.
+- What `Subscription::rows_read` counts now includes the entries of each node of
+  the search tree that a query reads.
+
+Why: the time went with the rows that came times the rows there are.
+
 ### A rule about syntax may say `:in :memory`
 
 [#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).

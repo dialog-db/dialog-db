@@ -41,6 +41,10 @@
 //! caller must fall back to full re-evaluation, which is always
 //! sound.
 
+mod found;
+
+pub use found::{Found, found_by_body, found_by_concept};
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::pin::pin;

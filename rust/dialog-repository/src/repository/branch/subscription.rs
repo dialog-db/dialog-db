@@ -54,7 +54,9 @@
 //! session overlay rewound to the pinned sequence
 //! ([`Branch::view`], [`rewound`]). Recursion and shapes the
 //! discovery does not handle fall back to a full recompute, which is
-//! always sound.
+//! always sound. So does a change that reaches several entities where a
+//! resolver or a formula gives them, once asking for each costs more:
+//! asking for one computes them all ([`Found`]).
 //! [`recomputes`](Subscription::recomputes) and
 //! [`maintenances`](Subscription::maintenances) expose which path
 //! each poll took.
@@ -97,7 +99,8 @@ use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
 use dialog_query::concept::query::affected::{
-    Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
+    Elected, Found, affected_by_body, affected_entities, elected_attributes,
+    elected_attributes_of_body, found_by_body, found_by_concept,
 };
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
@@ -126,6 +129,17 @@ use kept::Kept;
 /// window of 16 comes within 2% of the best modeled time on mobile,
 /// and a wider one holds more reads open for little gain.
 const MAINTAIN_WINDOW: usize = 16;
+
+/// What a kept row costs in a whole answer, in rows that asking for one
+/// entity reads. Where a rule computes its entities, each asking reads all
+/// that the rule reads, so a change is answered afresh once its askings read
+/// more than this many rows for each row kept.
+///
+/// Measured in a release build with a rule that reads the tree beside one
+/// that reads facts, 133 to 3,845 entries beside 100 to 10,000 facts: a row
+/// read costs about 2.4 us and a row kept 5.5 to 8 us. From 2 to 256 entities
+/// a poll takes at most about twice what the better of the two ways does.
+const KEPT_ROW_COST: usize = 2;
 
 /// The demand cover of one evaluation: every index key range the
 /// evaluation's selects read, recorded at the `Select` boundary.
@@ -1826,6 +1840,7 @@ where
             //
             // The discovery evaluates against the demand-recording
             // environment, so the reads it depends on join the cover.
+            let mut found = Found::Read;
             let entities: BTreeSet<Entity> = if let Some(concept) = self.query.concept() {
                 // Typed with the *named* env lifetime (owned branch
                 // clone, no generator-local borrows) so the poll
@@ -1931,7 +1946,12 @@ where
                 })
                 .await?
                 {
-                    Some(entities) => entities,
+                    Some(entities) => {
+                        if entities.len() > 1 {
+                            found = found_by_concept(&read.predicate, &query_env).await?;
+                        }
+                        entities
+                    }
                     None => return Ok(None),
                 }
             } else if let Some(body) = self.query.body() {
@@ -1958,12 +1978,22 @@ where
                 })
                 .await?
                 {
-                    Some(entities) => entities,
+                    Some(entities) => {
+                        if entities.len() > 1 {
+                            found = found_by_body(body, &query_env).await?;
+                        }
+                        entities
+                    }
                     None => return Ok(None),
                 }
             } else {
                 subjects.clone()
             };
+
+            // Asking for one entity computes the whole answer.
+            if found == Found::Computed {
+                return Ok(None);
+            }
 
             // Each touched entity is re-derived by its own goal-directed
             // evaluation, recording into the existing cover (the
@@ -1986,18 +2016,41 @@ where
                     Restriction::Unsupported => return Ok(None),
                 }
             }
+            // Where some rows are computed, the first asking counts what it
+            // reads, and the others stop once it says that they cost more
+            // than the whole answer.
             let demand = self.demand.clone();
+            let read = Arc::new(AtomicUsize::new(0));
+            let counted = Demand {
+                rows: Some(read.clone()),
+                ..demand.clone()
+            };
             let this = &*self;
             let mut evaluations = Vec::with_capacity(scoped.len());
-            for (_, query) in &scoped {
+            for (at, (_, query)) in scoped.iter().enumerate() {
                 let fixpoint = Continuation::new(self.fixpoint.clone());
                 let report = &this.report;
-                evaluations.push(this.evaluate(env, reading, &demand, query, report, fixpoint));
+                let demand = match found {
+                    Found::Partly if at == 0 => &counted,
+                    _ => &demand,
+                };
+                evaluations.push(this.evaluate(env, reading, demand, query, report, fixpoint));
             }
-            let derived: Vec<Vec<Q::Conclusion>> = stream::iter(evaluations)
-                .buffered(self.window)
-                .try_collect()
-                .await?;
+            let mut evaluating = stream::iter(evaluations).buffered(self.window);
+            let mut derived: Vec<Vec<Q::Conclusion>> = Vec::with_capacity(scoped.len());
+            while let Some(rows) = evaluating.try_next().await? {
+                derived.push(rows);
+                if found == Found::Partly && derived.len() == 1 {
+                    let read = read.load(Ordering::Relaxed);
+                    if let Some(rows) = self.demand.counter() {
+                        rows.fetch_add(read, Ordering::Relaxed);
+                    }
+                    if scoped.len() * read > KEPT_ROW_COST * self.results.len() {
+                        return Ok(None);
+                    }
+                }
+            }
+            drop(evaluating);
             let mut rederived = Vec::with_capacity(derived.len());
             for ((entity, _), rows) in scoped.iter().zip(derived) {
                 let rows = rows

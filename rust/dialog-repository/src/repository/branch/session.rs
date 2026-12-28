@@ -18,7 +18,7 @@ use dialog_corpus::{
     LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
     PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
-use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
+use dialog_corpus::{Relation as CorpusRelation, Standing, Value, inspect};
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::authority::{Identify, Operator, OperatorExt as _};
 use dialog_effects::memory::Resolve;
@@ -2987,11 +2987,35 @@ impl<'a> Provider<ArchiveLoad> for QueryEnv<'a> {
 // holds for the line's repository, its store, or a hydration, so a resolver
 // join that re-resolves the same reference once per outer row reads the
 // node once. A read of one subject's node is that subject's.
-/// A node is its hash, whichever line holds it, so the lines the env
-/// answers at once are taken first and the rest waited on only when none
-/// of those had it.
 impl<'a> Provider<nodes::Read<CorpusNode>> for QueryEnv<'a> {
     fn execute(
+        &self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'_, Result<Option<CorpusNode>, DialogSearchTreeError>> {
+        let answer = self.node(read);
+        // What a resolver reads of a node is each of its entries, so a
+        // subscription that counts rows counts them.
+        let Some(rows) = self.demand.as_ref().and_then(crate::Demand::counter) else {
+            return answer;
+        };
+        let rows = rows.clone();
+        answer.map(move |answer| {
+            if let Ok(Some(node)) = &answer
+                && let Ok(summary) = inspect::summary(node)
+            {
+                let entries = (summary.count + summary.novelty) as usize;
+                rows.fetch_add(entries, AtomicOrdering::Relaxed);
+            }
+            answer
+        })
+    }
+}
+
+impl QueryEnv<'_> {
+    /// A node is its hash, whichever line holds it, so the lines the env
+    /// answers at once are taken first and the rest waited on only when none
+    /// of those had it.
+    fn node(
         &self,
         read: nodes::Read<CorpusNode>,
     ) -> Resume<'_, Result<Option<CorpusNode>, DialogSearchTreeError>> {
