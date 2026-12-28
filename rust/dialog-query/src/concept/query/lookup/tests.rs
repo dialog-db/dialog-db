@@ -7,6 +7,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use super::tally;
 use crate::query::{Application as _, Output as _};
+use crate::recall::BodyMemo as _;
 use crate::rule::DeduceDescriptor;
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
@@ -292,6 +293,62 @@ async fn it_finds_a_number_as_the_variable_reads_it() -> anyhow::Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Reads of one query by variables of several types share the rows that left a
+/// recursion, and each finds them as its own type reads them, whichever asks
+/// first: a whole variable reads 1.5 as 1, and one of any type does not.
+#[dialog_common::test]
+async fn it_finds_rows_kept_for_a_query_as_each_of_its_variables_reads_them() -> anyhow::Result<()>
+{
+    let numbers = [
+        Value::UnsignedInt(1),
+        Value::Float(1.0),
+        Value::Float(1.5),
+        Value::SignedInt(-1),
+        Value::String("1".into()),
+    ];
+    let types = [None, Some(Type::UnsignedInt), Some(Type::Float)];
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut changes = Changes::new();
+    for (at, number) in numbers.iter().enumerate() {
+        let Value::Entity(of) = thing(at) else {
+            unreachable!("a thing is an entity")
+        };
+        changes.associate("v/raw".parse()?, of, number.clone(), Cardinality::Many);
+    }
+    arrive(&branch, &operator, changes).await?;
+    let mut registry = RuleRegistry::new();
+    let [_, _, (_, recursion)] = given(None, "many");
+    for rule in recursion {
+        let rule = serde_json::from_value::<DeduceDescriptor>(rule)?;
+        registry.register(rule.compile()?)?;
+    }
+    for first in 0..types.len() {
+        let source = TestEnv::new(&branch, &operator, registry.clone());
+        for at in 0..types.len() {
+            let of = types[(first + at) % types.len()];
+            let query = asking(None, "many", of)?;
+            let whole = query.clone().evaluate(Match::new().seed(), &source);
+            let whole = whole.try_vec().await?;
+            let callers = &numbers[..2];
+            let mut rows = Vec::new();
+            for (at, value) in callers.iter().enumerate() {
+                let mut row = Match::new();
+                row.bind(&Term::<Any>::var("asker"), thing(at))?;
+                row.bind(&Term::<Any>::var("v"), value.clone())?;
+                rows.push(Ok(row));
+            }
+            let found = query.clone().evaluate(stream::iter(rows), &source);
+            let found = said(&found.try_vec().await?)?;
+            assert_eq!(found, joined(&whole, &query, callers)?, "{first}, {of:?}");
+        }
+        let memo = source.memo().expect("a memo");
+        assert_eq!(memo.exits(), [numbers.len()], "one list for them all");
     }
     Ok(())
 }
