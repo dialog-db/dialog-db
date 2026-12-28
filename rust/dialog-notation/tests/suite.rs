@@ -68,6 +68,8 @@ mod commands;
 mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
+#[path = "concepts_of_two_types.rs"]
+mod concepts_of_two_types;
 #[path = "conformance.rs"]
 mod conformance;
 #[path = "core_form.rs"]
