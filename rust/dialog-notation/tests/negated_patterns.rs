@@ -1,0 +1,130 @@
+//! A rule takes no value apart under `unless`. It is refused where it says
+//! so, with what to write in its place, and that is taken and answers.
+
+use anyhow::Result;
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const CONCEPTS: &str = r#"(concept :n/name :the xyz.n/name :as text)
+(concept :n/shop :the xyz.n/shop :as {:name text})
+(concept :n/any :the xyz.n/any :as any)
+(concept :n/new :the xyz.n/new :as boolean)"#;
+
+/// Each way a rule is written, with its premise under `unless` at `%`.
+const RULES: &[&str] = &[
+    "(rule (deduce (?i :n/new true)) (?i :n/name ?n) %)",
+    "(rule (?i :n/name ?n) % (assert (?i :n/new true)))",
+    "(deduce {:when #{(?i :n/name ?n) %} :assert #{(?i :n/new true)}})",
+];
+
+/// A premise, the fact in it that is refused, and what to write in its place;
+/// nothing where it takes a rule of its own.
+const REFUSED: &[(&str, &str, Option<&str>)] = &[
+    (
+        r#"(unless (?i :n/shop {:name "Corner"}))"#,
+        r#"(?i :n/shop {:name "Corner"})"#,
+        Some(r#"(?shop = {:name "Corner"}) (unless (?i :n/shop ?shop))"#),
+    ),
+    (
+        "(unless (?i :n/shop {:name ?n}))",
+        "(?i :n/shop {:name ?n})",
+        Some("(?shop = {:name ?n}) (unless (?i :n/shop ?shop))"),
+    ),
+    (
+        "(unless (?i :n/any [1 ?n]))",
+        "(?i :n/any [1 ?n])",
+        Some("(?any = [1 ?n]) (unless (?i :n/any ?any))"),
+    ),
+    (
+        "(unless (?i :n/shop {:name _}))",
+        "(?i :n/shop {:name _})",
+        None,
+    ),
+    ("(unless (?i :n/any [1 _]))", "(?i :n/any [1 _])", None),
+    ("(unless (?i :n/any [1 ?m]))", "(?i :n/any [1 ?m])", None),
+];
+
+/// What a document of `text` is refused for, each with the text it is at.
+fn refusals(text: &str) -> Result<Vec<(Error, String)>> {
+    let mut analyzer = Analyzer::new()?;
+    let concepts = check(&analyzer, CONCEPTS);
+    assert_eq!(concepts.refusals().next(), None);
+    analyzer.applied(&concepts);
+    let checked = check(&analyzer, text);
+    let refusals = checked.refusals().filter_map(|diagnostic| {
+        let span = diagnostic.span?;
+        let at = text.get(span.start.column as usize..span.end.column as usize)?;
+        Some((diagnostic.refusal.clone()?, at.to_string()))
+    });
+    Ok(refusals.collect())
+}
+
+#[dialog_common::test]
+fn it_refuses_a_pattern_under_unless_by_what_was_written() -> Result<()> {
+    let mut wrong = Vec::new();
+    for rule in RULES {
+        for (premise, fact, instead) in REFUSED {
+            let text = rule.replace('%', premise);
+            let found = refusals(&text)?;
+            let says = |said: &str| match instead {
+                Some(instead) => said.contains(&format!("`{instead}`")),
+                None => said.contains("a rule of its own"),
+            };
+            if !matches!(&found[..], [(Error::NegatedPattern(shown, said), at)]
+                if shown == premise && at == fact && says(said))
+            {
+                wrong.push(format!("{text}: {found:?}"));
+            }
+            if let Some(instead) = instead {
+                let text = rule.replace('%', instead);
+                let found = refusals(&text)?;
+                if !found.is_empty() {
+                    wrong.push(format!("{text}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Both ways the refusal names answer: the value named first, and a rule of
+/// its own.
+#[dialog_common::test]
+async fn it_answers_what_the_refusal_says_to_write() -> Result<()> {
+    let facts = r#"(assert (i:1 :n/name "milk"))
+        (assert (i:1 :n/shop {:name "Corner"}))
+        (assert (i:2 :n/name "bread"))
+        (assert (i:2 :n/shop {:name "Market"}))
+        (assert (i:3 :n/name "tea"))"#;
+    for (rules, new) in [
+        (
+            r#"(rule (deduce (?i :n/new true)) (?i :n/name _)
+                 (?shop = {:name "Corner"}) (unless (?i :n/shop ?shop)))"#,
+            &["(i:2 :n/new true)", "(i:3 :n/new true)"][..],
+        ),
+        (
+            r#"(concept :n/found :the xyz.n/found :as boolean)
+               (rule (deduce (?i :n/found true)) (?i :n/shop {:name _}))
+               (rule (deduce (?i :n/new true)) (?i :n/name _)
+                 (unless (?i :n/found true)))"#,
+            &["(i:3 :n/new true)"][..],
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CONCEPTS).await?;
+        notebook.submit(rules).await?;
+        notebook.submit(facts).await?;
+        let mut found = notebook.submit("(select (?i :n/new ?new))").await?.0;
+        found.sort();
+        assert_eq!(found, new, "{rules}");
+    }
+    Ok(())
+}

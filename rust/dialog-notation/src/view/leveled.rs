@@ -94,6 +94,10 @@ struct Kept {
 pub struct Leveled {
     chains: Vec<Chain>,
     kept: Vec<Kept>,
+    /// What the chains said and no poll returned yet. Where one chain of a
+    /// poll fails, what the others said waits here for the next poll that
+    /// does not fail: no chain says a change twice.
+    untold: Frame,
     /// The fold rules its levels read, held on the overlay while it is
     /// kept ([`Shaped::laid`](super::shape::Shaped::laid)).
     _lease: Option<crate::live::Lease>,
@@ -137,6 +141,7 @@ impl Leveled {
         Ok(Self {
             chains,
             kept,
+            untold: Frame::new(),
             _lease: None,
         })
     }
@@ -190,14 +195,14 @@ impl Leveled {
     /// commit that lands anywhere in a round moves the stamps after it.
     ///
     /// A chain that cannot be polled fails the frame once every chain of
-    /// the round has been: none is stopped halfway through its poll.
+    /// the round has been: none is stopped halfway through its poll. What
+    /// the others said is returned by the next frame that does not fail.
     async fn frame<E: Reader>(
         &mut self,
         env: &E,
         at_once: usize,
         mut between: impl AsyncFnMut(usize),
     ) -> Result<Frame, LiveError> {
-        let mut frame = Vec::new();
         loop {
             let before = self.stamps();
             let mut polls = Vec::with_capacity(self.kept.len());
@@ -208,7 +213,7 @@ impl Leveled {
             let mut refused = None;
             while let Some((index, polled)) = polls.next().await {
                 match polled {
-                    Ok(broadcast) => frame.extend(broadcast),
+                    Ok(broadcast) => self.untold.extend(broadcast),
                     Err(error) => {
                         refused.get_or_insert(error);
                     }
@@ -220,7 +225,7 @@ impl Leveled {
                 return Err(error);
             }
             if self.stamps() == before {
-                return Ok(frame);
+                return Ok(std::mem::take(&mut self.untold));
             }
         }
     }
@@ -270,6 +275,11 @@ impl Leveled {
 
     /// Every chain as the producer holds it, each a snapshot: what a
     /// receiver that holds nothing, or is out of date, is sent.
+    ///
+    /// After a poll that failed it may be ahead of what was said: it holds
+    /// what the next frame tells the receivers that were there before. A
+    /// mount given it refuses that frame, by its generation, and is sent a
+    /// snapshot again as any that refuses one is.
     pub fn snapshot(&self) -> Result<Frame, LiveError> {
         self.kept
             .iter()
