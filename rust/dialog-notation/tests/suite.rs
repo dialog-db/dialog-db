@@ -571,3 +571,5 @@ fn it_names_every_file() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+mod zz_table;
