@@ -373,6 +373,7 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
@@ -531,8 +532,9 @@ pub struct Mistyped {
     /// taken; `None` of any other value.
     pub whole: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
-    /// fallback does not fit and how to have the write taken; `None` of any
-    /// other value.
+    /// fallback does not fit and how to have the write taken; where a premise
+    /// in the primitive form reads it as any value, how to have it read by the
+    /// claim's type. `None` of any other value.
     pub given: Option<String>,
 }
 
@@ -848,6 +850,20 @@ pub struct Unlisted {
 }
 
 impl Unlisted {
+    /// Whether no value the variable is read as is a case listed: a case
+    /// written out that the listing does not list, or a listing with none of
+    /// its cases. Of a wider type some values may be.
+    pub(crate) fn never(&self) -> bool {
+        let cases = |form: &str| -> Option<Vec<String>> {
+            let cases = form.strip_prefix('[')?.strip_suffix(']')?;
+            Some(cases.split_whitespace().map(str::to_string).collect())
+        };
+        match (cases(&self.bound), cases(&self.listing)) {
+            (Some(read), Some(listed)) => !read.iter().any(|case| listed.contains(case)),
+            _ => self.bound.starts_with(':'),
+        }
+    }
+
     /// What is said of the write.
     fn said(&self) -> String {
         match (&self.given, &self.claim) {
@@ -1019,6 +1035,18 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
+    /// A `select` that begins with a premise that is no fact, given as
+    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the first fact
+    /// among its premises, where one is: a select shows the fact it begins
+    /// with, so this one says nothing to show.
+    #[error(
+        "a select shows the fact it begins with, and `{0}` is no fact: {first}",
+        first = match .1 {
+            Some(fact) => format!("write the fact to show first, as `{fact}`"),
+            None => "begin it with the fact to show, `(?t :rel ?v)`".to_string(),
+        }
+    )]
+    Unshown(String, Option<String>),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
