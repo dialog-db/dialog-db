@@ -256,6 +256,15 @@ fn reads_any(kind: &Kind) -> bool {
 }
 
 impl ConceptNarrowing {
+    /// The narrowing that narrows nothing.
+    fn none() -> Self {
+        Self {
+            fields: Vec::new(),
+            exact_fields: Vec::new(),
+            stored: false,
+        }
+    }
+
     /// `narrowing`, with the value of an attribute of any type narrowed to
     /// `kind`, the type the caller reads it through ([`lens`]), unless it is
     /// narrowed already. A constant and a blank of a type narrow nothing at
@@ -264,13 +273,7 @@ impl ConceptNarrowing {
     fn electing(narrowing: Option<Arc<Self>>, kind: &Kind) -> Arc<Self> {
         let kind = kind.without_interval();
         let any = reads_any(&kind);
-        let mut narrowing = narrowing.unwrap_or_else(|| {
-            Arc::new(Self {
-                fields: Vec::new(),
-                exact_fields: Vec::new(),
-                stored: false,
-            })
-        });
+        let mut narrowing = narrowing.unwrap_or_else(|| Arc::new(Self::none()));
         let value = ConceptDescriptor::VALUE;
         if !any && !narrowing.fields.iter().any(|(name, _)| name == value) {
             Arc::make_mut(&mut narrowing)
@@ -880,6 +883,7 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         if !self.terms.has_shapes() {
+            let narrowing = self.narrowed_to_shapes(narrowing);
             return self.conformed().evaluate_erased(
                 Box::pin(selection),
                 env,
@@ -906,12 +910,14 @@ impl ConceptQuery {
         let (terms, shapes) = self.terms.told_apart();
         let built: Pin<Box<dyn Selection + 'a>> =
             Box::pin(pattern::build(shapes.into(), selection));
-        ConceptQuery {
+        let query = ConceptQuery {
             predicate: self.predicate,
             terms,
-        }
-        .conformed()
-        .evaluate_erased(built, env, true, ranges, narrowing, descent)
+        };
+        let narrowing = query.narrowed_to_shapes(narrowing);
+        query
+            .conformed()
+            .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -2429,6 +2435,50 @@ impl ConceptQuery {
             stored: true,
         };
         Some((query, Arc::new(narrowing)))
+    }
+
+    /// `narrowing`, with each field of any type that a map, a tuple or a list
+    /// is asked of, written out or of terms, narrowed to the values of its
+    /// shape: the term is that value, or the whole of the pattern, which
+    /// has its type ([`Parameters::told_apart`]).
+    fn narrowed_to_shapes(
+        &self,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+    ) -> Option<Arc<ConceptNarrowing>> {
+        let shaped = |term: &Term<Any>| match term {
+            Term::Constant(Value::Composite(_)) => read_kind(term),
+            Term::Variable {
+                descriptor: Any(Some(kind)),
+                ..
+            } if kind.has_shape() => Some(kind.without_interval()),
+            _ => None,
+        };
+        let mut narrowing = narrowing;
+        for (name, term) in self.terms.iter() {
+            let Some(kind) = shaped(term) else { continue };
+            let Some((_, field)) = self
+                .predicate
+                .with()
+                .iter()
+                .find(|(field, _)| *field == name)
+            else {
+                continue;
+            };
+            if field.content_type().is_some() {
+                continue;
+            }
+            let name = match self.predicate.attribute_field() {
+                Some(_) => ConceptDescriptor::VALUE,
+                None => name,
+            };
+            let narrowing = narrowing.get_or_insert_with(|| Arc::new(ConceptNarrowing::none()));
+            if !narrowing.fields.iter().any(|(known, _)| known == name) {
+                Arc::make_mut(narrowing)
+                    .fields
+                    .push((name.to_string(), kind));
+            }
+        }
+        narrowing
     }
 
     /// Plan-time narrowing for this concept read: undeclared fields narrowed
