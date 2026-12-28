@@ -81,7 +81,8 @@ const SAID: [&[&str]; 9] = [
     // An effect that it fires, and that writes it.
     &[
         r#"(concept :a/kind :the xyz.a/on :as text) (concept :b/kind :the xyz.b/on :as text)
-           (rule (?t :a/kind ?v) @name :xyz.e/copy (assert (?t :b/kind ?v)))"#,
+           (rule (?t :a/kind ?v) @name :xyz.e/copy (unless (?t :b/kind ?v))
+             (assert (?t :b/kind ?v)))"#,
         r#"(assert (t:1 :a/kind "x"))"#,
         "(select (?t :b/kind ?v))",
     ],
