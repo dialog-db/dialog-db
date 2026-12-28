@@ -312,9 +312,7 @@ impl<'a> Order<'a> {
                 awaits_relative_bound(&premises[at], &way.bound, relative)
             });
         }
-        keep_least(&mut tied, |at| {
-            usize::MAX - self.enabled(way, at)
-        });
+        keep_least(&mut tied, |at| usize::MAX - self.enabled(way, at));
         if self.exhaustive() {
             keep_least(&mut tied, |at| self.rest(way, at, usize::MAX));
         } else if self.afford(tied.len()) {
@@ -692,9 +690,11 @@ impl<'a> Order<'a> {
             .then(|| Waits::of(premises, &self.needs, &open, &way.bound, proved, relative))
             .flatten();
         for at in open {
-            way.offers[at].offer =
-                self.costs
-                    .of(at, &self.needs[at], &way.bound, waits.as_ref());
+            #[cfg(test)]
+            asked::note();
+            way.offers[at].offer = self
+                .costs
+                .of(at, &self.needs[at], &way.bound, waits.as_ref());
         }
     }
 }
@@ -729,6 +729,27 @@ pub(super) mod exhaustive {
     }
 }
 
+/// How many times planning asked a premise what it costs, in this thread.
+#[cfg(test)]
+pub(super) mod asked {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// How many `work` asked.
+    pub fn counting<Done>(work: impl FnOnce() -> Done) -> usize {
+        COUNT.with(|count| count.set(0));
+        work();
+        COUNT.with(Cell::get)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -736,7 +757,7 @@ mod tests {
 
     use super::super::Conjunction;
     use super::super::Planner;
-    use super::exhaustive;
+    use super::{asked, exhaustive};
     use crate::rule::DeduceDescriptor;
     use crate::{DeductiveRule, Environment, Premise, Proposition, Value};
     use anyhow::Result;
@@ -790,10 +811,8 @@ mod tests {
         }
     }
 
-    /// The plans of the body `when` with nothing bound and with its subject
-    /// bound, as the shortcuts leave them and as going on from every premise
-    /// tied does. `None` for a body that is no rule.
-    fn planned(when: &[Json], unless: &[Json]) -> Option<Vec<(Conjunction, Conjunction)>> {
+    /// The rule of the body `when`; `None` for one that is no rule.
+    fn compiled(when: &[Json], unless: &[Json]) -> Option<DeductiveRule> {
         let rule: DeduceDescriptor = serde_json::from_value(json!({
             "deduce": [{
                 "attribute": { "the": "test.order/out" }, "of": var("this"), "is": var("out")
@@ -803,6 +822,14 @@ mod tests {
         }))
         .expect("a rule reads");
         let rule: DeductiveRule = rule.compile().ok()?;
+        Some(rule)
+    }
+
+    /// The plans of the body `when` with nothing bound and with its subject
+    /// bound, as the shortcuts leave them and as going on from every premise
+    /// tied does. `None` for a body that is no rule.
+    fn planned(when: &[Json], unless: &[Json]) -> Option<Vec<(Conjunction, Conjunction)>> {
+        let rule = compiled(when, unless)?;
         let analysis = rule.analysis();
         let planner = || Planner::with_types(analysis.premises.clone(), analysis.types.clone());
         let mut plans = Vec::new();
@@ -1136,5 +1163,70 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// A body is planned the same in whatever order its premises are written,
+    /// also one longer than the ties may look at in full.
+    #[dialog_common::test]
+    fn it_plans_a_body_the_same_whatever_order_it_is_written_in() -> Result<()> {
+        let mut draw = Draw(4);
+        let names = ["this", "out", "a", "b", "c", "d"];
+        let mut compared = 0;
+        for round in 0..400 {
+            let long = round % 40 == 0;
+            let mut when = field(draw.below(2), 0, "this", "out");
+            for at in 1..if long { 60 } else { 2 + draw.below(7) } {
+                let of = names[draw.below(names.len())];
+                let is = match draw.below(3) {
+                    0 => names[draw.below(names.len())].to_string(),
+                    _ => format!("v{at}"),
+                };
+                when.extend(field(draw.below(4), at, of, &is));
+            }
+            let plan = |when: &[Json]| {
+                let rule = compiled(when, &[])?;
+                Some(rule.plan(&Environment::new()))
+            };
+            let Some(known) = plan(&when) else {
+                continue;
+            };
+            for _ in 0..3 {
+                for at in (1..when.len()).rev() {
+                    when.swap(at, draw.below(at + 1));
+                }
+                assert_eq!(plan(&when), Some(known.clone()), "{when:?}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 500, "{compared} compared");
+        Ok(())
+    }
+
+    /// What planning looks at grows with a body and not with its square: a
+    /// premise is asked again only where what was bound is a variable it
+    /// holds. Asking each premise at each step made a rule of a thousand
+    /// quotients a million questions (#2249).
+    #[dialog_common::test]
+    fn it_asks_a_premise_again_only_where_a_variable_it_holds_is_bound() {
+        let asked = |fields: usize| {
+            let mut when = Vec::new();
+            for at in 0..fields {
+                // Two reads joined by a variable of their own.
+                let (joined, is) = (format!("j{at}"), format!("v{at}"));
+                when.extend(field(0, 2 * at, "this", &joined));
+                when.extend(field(0, 2 * at + 1, &joined, &is));
+            }
+            when.extend(field(0, 2 * fields, "this", "out"));
+            let premises = when.len();
+            let plans = {
+                let rule = compiled(&when, &[]).expect("a rule");
+                asked::counting(|| rule.plan(&Environment::new()))
+            };
+            (plans, premises)
+        };
+        let (few, _) = asked(20);
+        let (many, premises) = asked(80);
+        assert!(many <= 5 * few, "{few} asked, then {many}");
+        assert!(many < premises * premises, "{many} of {premises} premises");
     }
 }

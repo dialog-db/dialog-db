@@ -7448,9 +7448,9 @@ mod rule_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::{Counting, connect, test_repo};
+    use crate::helpers::{Counting, arrive, connect, test_repo};
     use crate::{Branch, Repository, Transaction};
-    use dialog_corpus::Update as _;
+    use dialog_corpus::{Statement as _, Update as _};
     use dialog_credentials::Credential;
     use dialog_peer::helpers::test_session_with_peer;
     use dialog_peer::{Peer, Session};
@@ -8688,6 +8688,57 @@ mod rule_tests {
             branch.rule_cache().reused() > reused,
             "a commit without a rule must not rebuild the rule set"
         );
+        Ok(())
+    }
+
+    /// A rule that arrived is compiled by the first commit or read that needs
+    /// it and then kept while it stands: the commits after it that write what
+    /// it reads, and the reads between them, compile none. So is one a session
+    /// lays over its reads without storing it.
+    #[dialog_common::test]
+    async fn it_compiles_a_rule_once_for_the_commits_and_reads_after() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut changes = Changes::new();
+        employee_from_person().assert(&mut changes);
+        arrive(&branch, &operator, changes).await?;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        judged::take();
+        let mut assembled = None;
+        for (count, name) in ["alice", "bob", "carol"].into_iter().enumerate() {
+            let person: Entity = format!("id:{name}").parse()?;
+            branch
+                .transaction()
+                .assert(the!("org/person-name").of(person).is(name.to_string()))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            for _ in 0..2 {
+                let employees = query_employees(&branch, &operator).await?;
+                assert_eq!(employees.len(), count + 1);
+            }
+            let now = branch.rule_cache().assembled();
+            assert_eq!(*assembled.get_or_insert(now), now, "after {name}");
+        }
+        assert_eq!(judged::take(), 1, "one rule, compiled once");
+
+        // A rule no commit stores, over the same branch.
+        let own = rule_with_person_attr("org/person-nickname");
+        for _ in 0..3 {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("name".into(), Term::var("name"));
+            let query = branch.query().with(own.clone()).select(ConceptQuery {
+                predicate: employee_descriptor(),
+                terms,
+            });
+            let rows: Vec<ConceptConclusion> = query.perform(&operator).try_vec().await?;
+            assert_eq!(rows.len(), 3);
+        }
+        assert_eq!(judged::take(), 1, "the session's rule, compiled once");
         Ok(())
     }
 

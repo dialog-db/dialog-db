@@ -404,6 +404,25 @@ mod tests {
         assert_eq!(ctx.constraint(a), Primitive::NUMERIC);
     }
 
+    /// Only the variables a premise says something of are given back, each
+    /// once, in the order of their names; once two are linked, all are, as
+    /// what moves one then moves the other.
+    #[dialog_common::test]
+    fn it_gives_the_variables_that_moved() {
+        let names = |ctx: &mut Context| -> Vec<String> {
+            ctx.moved().into_iter().map(|(name, _)| name).collect()
+        };
+        let mut ctx = Context::new();
+        let [b, a, c] = ["b", "a", "c"].map(|name| ctx.var_for_name(name));
+        assert_eq!(names(&mut ctx), ["a", "b", "c"]);
+        assert!(names(&mut ctx).is_empty(), "nothing moved since");
+        ctx.unify(&Type::Variable(b), &p(ValueType::String))
+            .unwrap();
+        assert_eq!(names(&mut ctx), ["b"]);
+        ctx.unify(&Type::Variable(a), &Type::Variable(c)).unwrap();
+        assert_eq!(names(&mut ctx), ["a", "b", "c"]);
+    }
+
     /// Static-static unification returns the meet, not merely a
     /// compatibility verdict: the result of every unification flows
     /// to the caller. Foundation for scheme instantiation.
