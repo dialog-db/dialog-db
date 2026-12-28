@@ -53,6 +53,7 @@ use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
+use dialog_repository::Branch;
 use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
 
 use crate::Error;
@@ -231,6 +232,37 @@ where
     checked.looked_up = !relations.is_empty();
     checked.set_aside = held.set_aside;
     Ok(checked)
+}
+
+/// What `branch` holds under the names that `texts`, documents of it, use and
+/// neither they nor `analyzer` claim, and under the relations they name in the
+/// primitive form and claim by no name.
+pub(crate) async fn unclaimed<E: Reader>(
+    analyzer: &Analyzer,
+    branch: &Branch,
+    texts: &[&[Syntax]],
+    env: &E,
+) -> Result<BTreeMap<String, Vec<Claim>>, Error> {
+    let trees: Vec<Syntax> = texts
+        .iter()
+        .flat_map(|trees| trees.iter().cloned())
+        .collect();
+    let known: BTreeSet<&str> = analyzer
+        .relations()
+        .in_force()
+        .map(|(name, _)| bare(name))
+        .collect();
+    let mut names = wanted(&trees);
+    names.retain(|name, _| !known.contains(name.as_str()));
+    if names.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let looking = held(names.into_keys().collect(), Vec::new(), branch, env);
+    let held = match std::env::var_os("PLAIN").is_some() {
+        true => looking.await?,
+        false => branch.beside_rules(looking, env).await?,
+    };
+    Ok(held.claims)
 }
 
 /// Give `claims`, by their names, to `supplied`, a copy of `analyzer` made

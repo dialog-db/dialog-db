@@ -1939,6 +1939,173 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn zz_measure() -> Result<()> {
+    use dialog_credentials::Credential;
+    use dialog_effects::credential::prelude::*;
+    use dialog_effects::storage::{Directory, Location};
+    use dialog_peer::helpers::unique_name;
+    use dialog_remote_fs::{FsAddress, simulation};
+    use dialog_repository::helpers::Order;
+    use dialog_repository::{Download, RepositoryExt as _, SiteAddress, contact};
+    use dialog_storage::provider::FileSystem;
+    use dialog_storage::resource::Resource as _;
+
+    // No other test counts the requests of this one as its own.
+    let _uncounted = simulation::uncounted().await;
+    const NAMES: &str = "(concept :k/n :the BY/n :as text) (concept :k/i :the BY/i :as natural) \
+                         (concept :k/end :the BY/end :as {:item entity})";
+    let beside_n: usize = std::env::var("BESIDE")?.parse()?;
+    const TREES: usize = 1;
+    const GONE: &str = "a concept of no rule";
+    const PRIMITIVE: &str = "primitive forms";
+    const MINE: [(&str, &str); 7] = [
+        (GONE, "(rule (deduce (?t :app.o/gone ?n)) (?t :k/n ?n))"),
+        ("concept", "(rule (deduce (?t :app.o/c ?n)) (?t :k/n ?n))"),
+        (
+            "elected record",
+            "(rule (deduce (?t :app.o/m {:top (max ?i)})) (?t :k/i ?i))",
+        ),
+        (
+            "effect on a command",
+            r#"(rule (?c :k/end! {:item ?t}) @name :app.e/one (?t :k/n "a") (assert (?t :k/d true)))"#,
+        ),
+        (
+            "effect on a fact",
+            "(rule (?t :k/n _) @name :app.e/two (assert (?t :k/d true)))",
+        ),
+        (
+            "chain",
+            "(rule (deduce (?t :app.o/x ?n)) (?t :k/n ?n)) (rule (deduce (?t :app.o/y ?n)) (?t :app.o/x ?n))
+             (rule (deduce (?t :app.o/z ?n)) (?t :app.o/y ?n))",
+        ),
+        // No peer claims the name these read, and one claims the relation they
+        // write, so that claim alone is in doubt, however many peers there are.
+        // The first is in no doubt, and is asked for in the first round.
+        (
+            PRIMITIVE,
+            "(rule (deduce (?t :app.o/p ?d)) (?t :k/d ?d))
+             (deduce {:when #{(?t :k/d _)} :assert #{(:memory claim-one {:the :app.a0/n :of ?t :is 7})}})
+             (deduce {:when #{(?t :k/d ?d)} :assert #{(:memory claim-one {:the :app.a0/n :of ?t :is ?d})}})",
+        ),
+    ];
+    let every: Vec<&str> = MINE[1..].iter().map(|(_, text)| *text).collect();
+    let every = every.join("\n");
+    let mut wrong = Vec::new();
+    for (case, mine) in MINE.into_iter().chain([("every kind", every.as_str())]) {
+        let trees = (0..TREES).flat_map(|more| [1, 7, 70].map(|peers| (peers, more)));
+        for (peers, more) in trees {
+            // An entry ends a block by what it is, so a rule that always came to
+            // one entity would meet the end of one on every tree or on none.
+            let mine = ["c", "m", "p", "x", "y", "z", "gone"].iter().fold(
+                mine.to_string(),
+                |mine, name| {
+                    mine.replace(&format!(":app.o/{name} "), &format!(":app.o/{name}{more} "))
+                },
+            );
+            let mine = mine.as_str();
+            let (owner, profile) = test_session_with_peer().await;
+            let (_, vault) = test_session_with_peer().await;
+            let source = profile.space(unique_name("source")).create();
+            let source = source.perform(&owner).await?;
+            let location = Location::new(Directory::Temp, unique_name("remote"));
+            let site = FileSystem::open(&location).await?;
+            let key = source.did().credential().key("self");
+            let key = key.save(Credential::Signer(source.credential().clone()));
+            key.perform(&site).await?;
+            let address = SiteAddress::Fs(FsAddress::new(location));
+            let main = source.branch("main").open().perform(&owner).await?;
+            let known = contact(vault.did()).add_address(address.clone());
+            known.name("origin").perform(&owner).await?;
+            let origin = contact(vault.did()).connect().repository(source.did());
+            let origin = origin.open().perform(&owner).await?;
+            let served = origin.branch("main").open().perform(&owner).await?;
+            main.set_upstream(served).perform(&owner).await?;
+
+            let claims = format!(
+                "{} (concept :k/d :the app.k/d :as boolean)",
+                NAMES.replace("BY", "app.k")
+            );
+            match case {
+                GONE => land(&main, &[&[&claims]], &owner).await?,
+                _ => land(&main, &[&[&claims, mine]], &owner).await?,
+            };
+            // Enough beside it for a tree of more than one level.
+            let beside: Vec<String> = (0..beside_n)
+                .map(|at| format!("(rule (deduce (?t :app.o/beside{at} ?n)) (?t :o/n ?n))"))
+                .collect();
+            let beside = format!(
+                "(concept :o/n :the app.o/n :as text)\n{}",
+                beside.join("\n")
+            );
+            land(&main, &[&[&beside]], &owner).await?;
+            let theirs: Vec<String> = (0..peers)
+                .map(|at| NAMES.replace("BY", &format!("app.{}{at}", ["a", "x"][at % 2])))
+                .collect();
+            for text in &theirs {
+                land(&main, &[&[text]], &owner).await?;
+            }
+            main.push().perform(&owner).await?;
+
+            let mut taken = Vec::new();
+            let mut height = 0;
+            for (ahead, doubted) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (operator, mine_too) = test_session_with_peer().await;
+                let grant = source.access().claim(&source).delegate(mine_too.did());
+                let grant = grant.perform(&owner).await?;
+                mine_too.access().save(grant).perform(&operator).await?;
+                let replica = mine_too.space(unique_name("replica")).open();
+                let replica = replica.perform(&operator).await?;
+                let known = contact(vault.did()).add_address(address.clone());
+                known.name("origin").perform(&operator).await?;
+                let origin = contact(vault.did()).connect().repository(source.did());
+                let origin = origin.open().perform(&operator).await?;
+                let served = origin.branch("main").open().perform(&operator).await?;
+                let branch = replica.branch("main").open().perform(&operator).await?;
+                branch.set_upstream(served).perform(&operator).await?;
+                let pull = branch.pull(Download::MinimalRanges);
+                pull.perform(&operator).await?;
+
+                let counting = match ahead {
+                    true => Counting::new(operator.clone()),
+                    false => Counting::new(operator.clone()).on_demand(),
+                };
+                let mut told = match doubted {
+                    true => vec![mine],
+                    false => vec![claims.as_str(), mine],
+                };
+                if std::env::var_os("THEIRS").is_some() {
+                    told.extend(theirs.iter().map(String::as_str));
+                }
+                let mut analyzer = Analyzer::new()?;
+                let reading = landed(&mut analyzer, &branch, &told, &counting);
+                let (documents, rounds) = counting.rounds(Order::Together, reading).await;
+                let documents = documents?;
+                let said: Vec<_> = documents.iter().flat_map(refusals).collect();
+                let right = match case {
+                    GONE => matches!(said.as_slice(), [Error::Unheld(..) | Error::Several(..)]),
+                    _ => said.is_empty(),
+                };
+                if !right {
+                    wrong.push(format!("{case}, {peers}: {said:?}"));
+                }
+                eprintln!(
+                    "M|{case}|{peers}|{beside_n}|ahead={ahead}|untold={doubted}|{}|{}|{:?}",
+                    rounds.len(),
+                    rounds.iter().sum::<usize>(),
+                    said.len()
+                );
+                taken.push(rounds.len());
+                height = height.max(levels(&counting.fetched())?);
+            }
+            eprintln!("H|{height}");
+        }
+    }
+    eprintln!("{wrong:#?}");
+    Ok(())
+}
+
 /// The rules `checked` stores, each by its entity.
 fn rules(checked: &Checked) -> Vec<String> {
     let steps = checked.steps().iter();

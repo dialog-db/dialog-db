@@ -12,7 +12,7 @@ use dialog_query::rule::statement::{
 };
 use dialog_query::{Relation, Term, the};
 use dialog_repository::Branch;
-use futures_util::future::{try_join, try_join_all};
+use futures_util::future::{try_join, try_join_all, try_join3};
 
 use crate::analyze::{Analyzer, Landing};
 use crate::check::{Checked, check_landed};
@@ -269,11 +269,22 @@ pub async fn landed<E: Reader>(
         let made = documents(&before, parsed.clone(), StoredRules::Of(branch), env).await;
         made.map_err(store)
     };
-    let ((made, marked), ahead) = try_join(made, ahead).await?;
+    let trees: Vec<&[Syntax]> = parsed.iter().map(|one| one.trees.as_slice()).collect();
+    let unclaimed = async {
+        let found = crate::names::unclaimed(&before, branch, &trees, env).await;
+        found.map_err(store)
+    };
+    let ((made, marked), ahead, unclaimed) = try_join3(made, ahead, unclaimed).await?;
+    let lines: Vec<String> = (unclaimed.values().flatten())
+        .map(|claim| claim.line())
+        .collect();
     let Ahead { mut told, earlier } = ahead;
-    let made: Vec<Text<'_>> = (texts.iter().zip(made))
+    let earlier = earlier.map(|earlier| earlier.beside(lines.len()));
+    let own = made.len();
+    let mut made: Vec<Text<'_>> = (texts.iter().zip(made))
         .map(|(text, document)| Text::of(text, document))
         .collect();
+    made.extend((lines.iter()).map(|line| Text::of(line, Document::plain(read(line).0))));
     let mut readings = Readings::new(&before, marked, &made);
     readings.after(earlier);
     let mut aside = vec![Aside::new(); made.len()];
@@ -282,7 +293,13 @@ pub async fn landed<E: Reader>(
     let effects = effects.flat_map(|document| document.landing.effects());
     let effects = effects.filter(|rule| told.held.get(*rule) == Some(&true));
     let effects: BTreeSet<Entity> = effects.cloned().collect();
-    *analyzer = settled.analyzer;
+    *analyzer = match lines.is_empty() {
+        true => settled.analyzer,
+        false => {
+            let known = texts.iter().copied().zip(&settled.landings);
+            knowing(&before, &known.take(own).collect::<Vec<_>>(), None)
+        }
+    };
     let names = told.names.into_iter();
     let names = names.filter(|said| effects.contains(&said.of));
     names.for_each(|said| analyzer.call(said));
@@ -294,6 +311,7 @@ pub async fn landed<E: Reader>(
         };
         document.diagnostics.retain(|said| !silent(said));
     }
+    documents.truncate(own);
     let documents = documents.into_iter().zip(&made);
     let documents = documents.map(|(document, text)| text.document.told(document));
     let documents = documents.zip(taken).map(|(mut document, taken)| {
@@ -1297,6 +1315,19 @@ struct Readings<'a> {
     /// Whether every document is read by all of them.
     #[cfg(test)]
     whole: bool,
+}
+
+impl Earlier {
+    /// This beside `more` documents, none of which was read.
+    fn beside(mut self, more: usize) -> Earlier {
+        let all = self.whole.len() + more;
+        self.whole.resize(all, true);
+        self.landings.resize_with(all, Vec::new);
+        self.made.resize_with(all, BTreeMap::new);
+        self.last.resize_with(all, || None);
+        self.claimed.resize_with(all, BTreeMap::new);
+        self
+    }
 }
 
 /// What was read of documents before, for a reading of them with more forms.
