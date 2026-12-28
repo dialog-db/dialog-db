@@ -5907,6 +5907,12 @@ What this changes for you:
 - A deduction one of whose relations cannot be made of it by itself, as one that
   concludes `-4` for a natural, is refused as it compiles, and at the commit. It
   was taken, and every read of that relation then failed.
+- A rule that writes a fact of an entity, or an entry under a key, bound where it
+  may be missing and tied by an `=`, is taken as one that writes such a value is.
+  By itself it was refused, and beside another write it was taken and failed
+  every read of what it concludes. It concludes of the rows that hold it.
+- A read leaves out a rule that it cannot make its relation of, and its report
+  names the rule. The read failed.
 - A rule keeps its answer when another rule derives a relation or a collection it
   reads where it may be missing. Beside an integer and a natural read of the same
   variable it could begin to answer rows it had not, with the value left out, or

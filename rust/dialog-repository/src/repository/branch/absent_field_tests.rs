@@ -28,7 +28,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::{Branch, CommitError, RuleError};
+use crate::{Branch, CommitError, Entry, RuleError};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -412,6 +412,178 @@ async fn it_reads_a_rule_once_another_derives_an_entry_it_reads_on_a_filesystem_
         let root = tempfile::tempdir()?;
         let (session, peer) = filesystem_session_with_peer(root.path()).await?;
         derived_entry_scenario(&session, &peer, counted).await?;
+    }
+    Ok(())
+}
+
+/// A rule of two writes over `doc/title` of `?p` and, where it may be missing,
+/// `doc/a0`: its title into `out/f0`, and into `out/f1` of what `doc/a0` says,
+/// tied to `to` by an `==`.
+fn required_through_a_tie(to: &str) -> Result<DeductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let write = |the: &str, of: &str, is: &str| {
+        json!({
+            "attribute": { "the": the, "cardinality": "many" }, "of": var(of), "is": var(is)
+        })
+    };
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [write("out/f0", "p", "t"), write("out/f1", "k", "p")],
+        "when": [
+            {
+                "assert": { "the": { "symbol:": "doc/title" }, "cardinality": "many" },
+                "where": { "of": var("p"), "is": var("t") }
+            },
+            {
+                "assert": {
+                    "the": { "symbol:": "doc/a0" }, "cardinality": "many", "optional": true
+                },
+                "where": { "of": var("p"), "is": var("k") }
+            },
+            { "assert": "==", "where": { "this": var("k"), "is": var(to) } }
+        ]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A rule whose head requires a variable that an `==` ties is taken, and
+/// concludes both its writes of the rows that hold the variable and neither of
+/// the others. A rule whose heads a read cannot make is left out and named by
+/// the read, which answers what the facts and the other rules say.
+async fn tied_entity_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    to: &str,
+) -> Result<()> {
+    let rule = required_through_a_tie(to)?;
+    let repo = test_repo(session, peer).await;
+    let local = repo.branch("main").open().perform(session).await?;
+    let remote = repo.branch("remote").open().perform(session).await?;
+    let entity = |name: &str| name.parse::<Entity>();
+    let text =
+        |of: &str, is: &str| Ok::<_, anyhow::Error>((entity(of)?, Value::from(is.to_owned())));
+    local
+        .transaction()
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(entity("doc:1")?)
+                .is("one".to_owned()),
+        )
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(entity("doc:2")?)
+                .is("two".to_owned()),
+        )
+        .assert(
+            dialog_query::the!("doc/a0")
+                .of(entity("doc:1")?)
+                .is(entity("doc:9")?),
+        )
+        .assert(
+            dialog_query::the!("out/f0")
+                .of(entity("doc:3")?)
+                .is("written".to_owned()),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    // It comes from a peer: a read of it is not one the commit prepared.
+    remote
+        .transaction()
+        .assert(rule.clone())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    local
+        .pull(crate::Download::MinimalRanges)
+        .from(&remote)
+        .perform(session)
+        .await?;
+    let local = repo.branch("main").open().perform(session).await?;
+    for the in [
+        "dialog.rule/error",
+        "dialog.rule/invalid",
+        "dialog.rule/quarantined",
+    ] {
+        assert_eq!(
+            answers(&local, session, the, "text:").await?,
+            vec![],
+            "{the}"
+        );
+    }
+    assert_eq!(
+        answers(&local, session, "out/f0", "text:").await?,
+        vec![text("doc:1", "one")?, text("doc:3", "written")?]
+    );
+    assert_eq!(
+        answers(&local, session, "out/f1", "entity:").await?,
+        vec![(entity("doc:9")?, Value::Entity(entity("doc:1")?))]
+    );
+
+    // No rule that compiles is known to have no heads, so the test says that
+    // this one has none.
+    local.rule_cache().headless.lock().insert(rule.this());
+    for (the, kind, held) in [
+        ("out/f0", "text:", vec![text("doc:3", "written")?]),
+        ("out/f1", "entity:", vec![]),
+        (
+            "doc/title",
+            "text:",
+            vec![text("doc:1", "one")?, text("doc:2", "two")?],
+        ),
+    ] {
+        assert_eq!(answers(&local, session, the, kind).await?, held, "{the}");
+    }
+    assert_eq!(
+        answers(&local, session, "dialog.rule/quarantined", "text:").await?,
+        vec![]
+    );
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("is".into(), Term::var("is"));
+    let (_, report) = local
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "is": { "the": "out/f0", "as": "text:", "cardinality": "many" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_report()
+        .await?;
+    let entries = report.entries();
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry,
+            Entry::RuleSkipped { rule: said, reason: RuleError::IllTyped { .. }, .. }
+                if *said == rule.this()
+        )),
+        "{entries:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_requires_an_entity_through_a_tie_on_a_volatile_branch() -> Result<()> {
+    for to in ["k", "m"] {
+        let (session, peer) = test_session_with_peer().await;
+        tied_entity_scenario(&session, &peer, to).await?;
+    }
+    Ok(())
+}
+
+/// A browser has no filesystem:
+/// `it_requires_an_entity_through_a_tie_on_a_volatile_branch` runs the same
+/// there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_requires_an_entity_through_a_tie_on_a_filesystem_branch() -> Result<()> {
+    for to in ["k", "m"] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        tied_entity_scenario(&session, &peer, to).await?;
     }
     Ok(())
 }
