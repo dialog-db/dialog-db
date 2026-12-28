@@ -13,7 +13,7 @@ use super::claim::{Relations, Type};
 use super::closure::equated;
 use super::fold::HEAD_FOLDS;
 use super::view::{Bound, types_written};
-use super::{Refusal, concluded, is_data, is_fact, wrapped};
+use super::{Refusal, concluded, is_data, is_fact, option, wrapped};
 use crate::Error;
 use crate::primitive::listed;
 use crate::syntax::{Parameters, Syntax};
@@ -123,7 +123,7 @@ fn elections(tree: &Syntax) -> Vec<Election<'_>> {
             .filter(|word| tree.applies() == Some(**word))
             .find_map(|word| {
                 let ranked = wrapped(tree, word).or_else(|| listed(tree).map(|(_, by)| by));
-                match ranked {
+                match ranked.map(|ranked| option(ranked).unwrap_or(ranked)) {
                     Some(Syntax::Variable(name)) => Some((*word, name.clone())),
                     _ => None,
                 }

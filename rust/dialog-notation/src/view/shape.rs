@@ -603,8 +603,9 @@ pub fn repeats(tree: &Syntax) -> bool {
 pub fn unrepeated(tree: &Syntax) -> Syntax {
     match tree {
         // What a row gathers is one hole of it, named as it is written.
-        _ if let (Some(gather), Some((Syntax::Variable(of), _))) =
-            (spread::Gather::of(tree), spread::parts(tree)) =>
+        _ if let (Some(gather), Some((of, _))) =
+            (spread::Gather::of(tree), spread::parts(tree))
+            && let Syntax::Variable(of) = crate::phase::option(of).unwrap_or(of) =>
         {
             Syntax::Variable(gather.hole(of))
         }
@@ -612,7 +613,12 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
             // A repeat holds its row; one that holds anything else is
             // refused, `Malformed`, before it is shown.
             match spread::parts(tree) {
-                Some((row, _)) => unrepeated(row),
+                // A row that is one value that may be missing is passed over
+                // where it is.
+                Some((row, _)) => match crate::phase::option(row) {
+                    Some(held @ Syntax::Variable(_)) => held.clone(),
+                    _ => unrepeated(row),
+                },
                 None => tree.clone(),
             }
         }
@@ -932,6 +938,23 @@ impl Optional {
             *term = filled(&inner, renamed);
         }
         read
+    }
+}
+
+impl Part {
+    /// Read the value each of its rows is, where a row is one value alone, as
+    /// one that is there: a row without it adds nothing to what they are
+    /// gathered in, and a level that reads nothing else binds nothing.
+    fn present(&mut self) {
+        let Shape::Hole(shown) = &self.row else {
+            return;
+        };
+        for premise in &mut self.premises {
+            let read = Optional::of(premise);
+            for read in read.iter().filter(|read| read.variable == *shown) {
+                *premise = read.required(premise, &BTreeMap::new());
+            }
+        }
     }
 }
 
@@ -1639,6 +1662,7 @@ impl Shaped {
             shown(&part.row, &|_| None, &mut part.holes);
         }
         assign(&mut parts, &reading.written, subject, &premises, needed)?;
+        parts.iter_mut().skip(1).for_each(Part::present);
         let mut layers = Vec::new();
         for index in 0..parts.len() {
             let mut line = vec![index];

@@ -137,9 +137,9 @@ const RETIRED_RULE: &str = "(concept :account/retired :the xyz.account/retired :
        (?a :account/retired-at (option ?r)))";
 
 /// A stored rule's head that says a variable only optional fields bind
-/// would conclude nothing where the field is absent, and Dialog-DB
-/// refuses such a rule (`RequiredHeadFromOptional`): it is refused when
-/// the document is checked, naming the variable, and nothing is kept. A
+/// would conclude nothing where the field is absent, which its concept says
+/// is always there: it is refused when the document is checked, naming the
+/// variable, and nothing is kept. A
 /// concept so written keeps the answer instead
 /// (`it_keeps_the_answer_of_a_concept_saying_an_absent_value`).
 #[dialog_common::test]
@@ -148,9 +148,8 @@ fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
     let refused: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refused.as_slice(), [refusal]
-            if matches!(refusal.refusal, Some(dialog_notation::Error::Refused(_)))
-                && refusal.message.contains("?r")
-                && refusal.message.contains("optional")),
+            if matches!(refusal.refusal, Some(dialog_notation::Error::WritesUnmarked(_)))
+                && refusal.message.contains("add the premise `(text ?r)`")),
         "{refused:?}"
     );
     assert!(checked.steps().is_empty(), "nothing is kept");
