@@ -57,14 +57,13 @@ use std::future::poll_fn;
 use std::mem;
 use std::pin::pin;
 use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
-use futures_util::future::{try_join, try_join_all};
-use futures_util::stream::FuturesUnordered;
-use futures_util::{Stream as _, StreamExt as _, TryStreamExt as _};
+use dialog_corpus::{Holding, Lookahead};
+use futures_util::future::try_join_all;
+use futures_util::{Stream as _, TryStreamExt as _};
 
 use crate::attribute::LayersRead;
 use crate::attribute::{Cardinality, Relation};
@@ -366,6 +365,84 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
+    /// `heads`, with `fixed` on each side that one of `joins` answers a row
+    /// on, or `None` as for [`joined`](Self::joined).
+    ///
+    /// The first row of a side says so, and the rest of the side is not read,
+    /// where all that is read is at hand. Once the poll has waited for
+    /// anything, each join is read to its end, and all of them together, as
+    /// where the head is not fixed. What is not read then is waited for by a
+    /// later poll, alone, and what is on its way is dropped and asked for
+    /// again.
+    async fn fixed(
+        &self,
+        fixed: Entity,
+        mut heads: Heads,
+        joins: Vec<(Side, Conjunction, Match, &'a Env)>,
+    ) -> Result<Option<Heads>, EvaluationError> {
+        let holding = Holding { before: 0, now: 0 };
+        let mut waited = Provider::<Lookahead>::execute(self.after, holding)
+            .await
+            .waited;
+        let mut joins = joins.into_iter().map(|(side, plan, matched, env)| {
+            let rows = move || Box::pin(plan.evaluate(matched.seed(), env));
+            (side, rows)
+        });
+        let mut begun = Vec::new();
+        let mut skipped = Vec::new();
+        while !waited && let Some((side, rows)) = joins.next() {
+            if heads.on(side).contains(&fixed) {
+                skipped.push((side, rows));
+                continue;
+            }
+            let mut rows = rows();
+            match poll_fn(|context| Poll::Ready(rows.as_mut().poll_next(context))).await {
+                Poll::Ready(None) => continue,
+                Poll::Ready(Some(Ok(_))) => _ = heads.on(side).insert(fixed.clone()),
+                Poll::Ready(Some(Err(error))) => match side {
+                    Side::Before => return Ok(None),
+                    Side::After => return Err(error),
+                },
+                Poll::Pending => waited = true,
+            }
+            begun.push((side, rows));
+        }
+        if !waited {
+            return Ok(Some(heads));
+        }
+        let rest = skipped.into_iter().chain(joins);
+        let rest = rest.map(|(side, rows)| (side, rows()));
+        let mut all = begun.into_iter().chain(rest);
+        loop {
+            let together: Vec<_> = all
+                .by_ref()
+                .take(TOGETHER)
+                .map(|(side, mut rows)| async move {
+                    let mut any = false;
+                    loop {
+                        match (side, rows.try_next().await) {
+                            (_, Ok(Some(_))) => any = true,
+                            (_, Ok(None)) => return Ok(Some((side, any))),
+                            (Side::Before, Err(_)) => return Ok(None),
+                            (Side::After, Err(error)) => return Err(error),
+                        }
+                    }
+                })
+                .collect();
+            if together.is_empty() {
+                return Ok(Some(heads));
+            }
+            for answered in try_join_all(together).await? {
+                let Some((side, any)) = answered else {
+                    return Ok(None);
+                };
+                if any {
+                    heads.on(side).insert(fixed.clone());
+                }
+            }
+        }
+    }
+
     /// The heads `body` has from each of `joins` ([`sideways_heads`]), asked
     /// for together, or `None` where they cannot be found: also where there
     /// is no state before the change to read, or reading it fails. That
@@ -408,22 +485,7 @@ where
         // A body whose head is fixed has one candidate: a side has it, or
         // not, once one of its joins answers.
         if let Some(fixed) = fixed_head(body) {
-            let (before, after) = asked
-                .into_iter()
-                .filter(|(side, ..)| !heads.on(*side).contains(&fixed))
-                .partition::<Vec<_>, _>(|(side, ..)| matches!(side, Side::Before));
-            let before = async { Ok(any_row(before).await.ok()) };
-            let after = async { any_row(after).await.map(Some) };
-            let (Some(before), Some(after)) = try_join(before, after).await? else {
-                return Ok(None);
-            };
-            if before {
-                heads.on(Side::Before).insert(fixed.clone());
-            }
-            if after {
-                heads.on(Side::After).insert(fixed);
-            }
-            return Ok(Some(heads));
+            return self.fixed(fixed, heads, asked).await;
         }
         let mut asked = asked.into_iter();
         loop {
@@ -1784,65 +1846,6 @@ impl Plans {
         let made = plan();
         self.0.push((scope.clone(), made.clone()));
         made
-    }
-}
-
-/// Whether any of `joins` answers a row, some of them asked at once. The
-/// first row says so, and what has not begun by then is not asked.
-///
-/// A join that had to wait is read to its end, row or not. It waits for a
-/// store or a remote, and asks for many blocks at once: what is on its way
-/// when it is dropped is dropped with it, and a later poll waits for it
-/// again. Where all that is read is held no join waits, and the first row
-/// ends them all.
-async fn any_row<'a, Env>(
-    joins: Vec<(Side, Conjunction, Match, &'a Env)>,
-) -> Result<bool, EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
-    let mut joins = joins.into_iter();
-    loop {
-        let found = &AtomicBool::new(false);
-        let mut together: FuturesUnordered<_> = joins
-            .by_ref()
-            .take(TOGETHER)
-            .map(|(_, plan, matched, env)| async move {
-                if found.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                let mut rows = pin!(plan.evaluate(matched.seed(), env));
-                let mut next =
-                    poll_fn(|context| Poll::Ready(rows.as_mut().poll_next(context))).await;
-                let waits = next.is_pending();
-                loop {
-                    let row = match next {
-                        Poll::Ready(row) => row,
-                        Poll::Pending => rows.next().await,
-                    };
-                    match row {
-                        Some(Ok(_)) => found.store(true, Ordering::Relaxed),
-                        // Once a row is found, what fails did not have to be
-                        // asked.
-                        Some(Err(error)) if !found.load(Ordering::Relaxed) => return Err(error),
-                        _ => return Ok(()),
-                    }
-                    if !waits {
-                        return Ok(());
-                    }
-                    next = Poll::Pending;
-                }
-            })
-            .collect();
-        if together.is_empty() {
-            return Ok(false);
-        }
-        while let Some(answered) = together.next().await {
-            answered?;
-        }
-        if found.load(Ordering::Relaxed) {
-            return Ok(true);
-        }
     }
 }
 

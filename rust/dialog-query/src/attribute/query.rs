@@ -331,6 +331,7 @@ mod tests {
             Outlook {
                 likelihood: self.takes.or(later),
                 held: *held,
+                waited: false,
             }
         }
     }

@@ -1107,6 +1107,9 @@ pub(crate) struct Ahead {
     ambient: OnceLock<Arc<PreloadQueue>>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
+    /// The env's own queue, and how many blocks it had fetched when the poll
+    /// the query is a part of began.
+    poll: OnceLock<(Arc<PreloadQueue>, u64)>,
     /// The lookups of rows the query holds, and of the blocks its rules lie
     /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
@@ -1376,6 +1379,13 @@ impl<'a> QueryEnv<'a> {
     /// `ambient`, the env's own queue: see [`collect`](Self::collect).
     pub(crate) fn driving(self, ambient: Arc<PreloadQueue>) -> Self {
         self.ahead.drive(ambient);
+        self
+    }
+
+    /// This environment, for a part of a poll that began when `ambient`, the
+    /// env's own queue, had fetched `began` blocks.
+    pub(crate) fn within_poll(self, ambient: Arc<PreloadQueue>, began: u64) -> Self {
+        let _ = self.ahead.poll.set((ambient, began));
         self
     }
 
@@ -2905,6 +2915,7 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         let before = held.fetch_sub(holding.before, AtomicOrdering::Relaxed);
         let mut outlook = Outlook {
             held: before - holding.before,
+            waited: (ahead.poll.get()).is_some_and(|(ambient, began)| ambient.fetched() > *began),
             ..Outlook::default()
         };
         let Some(ambient) = ahead.ambient.get() else {

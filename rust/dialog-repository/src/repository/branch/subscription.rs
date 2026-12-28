@@ -598,6 +598,8 @@ pub struct Subscription<Q: Application> {
     /// is no longer said.
     report: Report,
     /// Counts the rows the evaluations read, across covers.
+    /// How many blocks the env had fetched when the last poll began.
+    began: u64,
     meter: Arc<Meter>,
     /// Whether the count is told ([`counting`](Self::counting)).
     counting: bool,
@@ -670,6 +672,7 @@ impl<Q: Application> Subscription<Q> {
             relaid: false,
             report: Report::default(),
             meter,
+            began: 0,
             counting: false,
             costs: Costs::default(),
         }
@@ -1238,6 +1241,7 @@ where
             + ConditionalSync
             + 'static,
     {
+        self.began = Provider::<Speculation>::execute(env, ()).await.fetched();
         // What is laid over the query is judged before anything is read,
         // at the first poll it is laid for.
         if !self.laid.is_empty() && (!self.initialized || self.relaid) {
@@ -2007,6 +2011,8 @@ where
     {
         Box::pin(async move {
             self.demand.anchor_metadata(reading.branch.clone());
+            let queue = Provider::<Speculation>::execute(env, ()).await;
+            let began = self.began;
             // For a concept query the affected heads are discovered
             // against the resolved rule set: entity-local rules
             // contribute the changed subjects, non-local rules (assert
@@ -2026,7 +2032,8 @@ where
                 // on `QueryEnv::branches`.
                 let query_env: QueryEnv<'a> = reading
                     .environment(env, &self.report)
-                    .with_demand(self.demand.clone());
+                    .with_demand(self.demand.clone())
+                    .within_poll(queue.clone(), began);
                 // A concept of one field that picks moves for an entity
                 // exactly when the relation it picks from does, so what
                 // a change touches is discovered over that relation, one
@@ -2116,7 +2123,8 @@ where
                 let view = || {
                     Some(
                         QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
-                            .with_demand(self.demand.clone()),
+                            .with_demand(self.demand.clone())
+                            .within_poll(queue.clone(), began),
                     )
                 };
                 let before = || before.get_or_init(view).as_ref();
@@ -2134,7 +2142,8 @@ where
                 // Named env lifetime, as for a concept above.
                 let query_env: QueryEnv<'a> = reading
                     .environment(env, &self.report)
-                    .with_demand(self.demand.clone());
+                    .with_demand(self.demand.clone())
+                    .within_poll(queue.clone(), began);
                 let elected = elected_attributes_of_body(body, &query_env).await?;
                 let (asserted, retracted) =
                     widened(&query_env, asserted, retracted, &elected).await?;
@@ -2142,7 +2151,8 @@ where
                 let view = || {
                     Some(
                         QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
-                            .with_demand(self.demand.clone()),
+                            .with_demand(self.demand.clone())
+                            .within_poll(queue.clone(), began),
                     )
                 };
                 let before = || before.get_or_init(view).as_ref();

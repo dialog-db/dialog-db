@@ -9209,9 +9209,9 @@ alone, where a frame is 16.7 ms.
 Where a rule fixes its head to one entity by an equality, a change can only
 touch that entity. The rest of the rule was joined with the change in full,
 to find the same entity in every row. The join now stops at its first row,
-where what it reads is in memory. A join that has to wait for a store or a
-remote is read to its end, as before: stopping it would drop blocks already
-on their way, and a later poll would wait for them again.
+where all it reads is at hand. A poll that has waited for a store or a remote
+reads each join to its end, as before: what it left out, a later poll would
+wait for alone.
 
 What this changes for you:
 

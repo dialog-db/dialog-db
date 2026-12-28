@@ -186,6 +186,10 @@ pub struct Outlook {
     /// How many rows the evaluation's premises hold ahead between them, the
     /// asking one's included.
     pub held: usize,
+    /// Whether what the evaluation is a part of, the poll of a live query,
+    /// has asked a remote for something so far. `false` where the env was not
+    /// told when that began.
+    pub waited: bool,
 }
 
 /// Command acquiring the env's ambient speculative-fetch state: the
