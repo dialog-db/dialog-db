@@ -185,6 +185,15 @@ mod from_branch {
                 _ => None,
             })
             .collect();
+        // What the document uninstalls it draws no more.
+        let gone: BTreeSet<&Entity> = checked
+            .steps()
+            .iter()
+            .filter_map(|step| match step {
+                Step::Unrule(rule) => Some(rule),
+                _ => None,
+            })
+            .collect();
         let mut asked: BTreeMap<String, usize> = BTreeMap::new();
         let mut ask = |relation: String, at: usize, drawn: &dyn Fn(&str) -> bool| {
             let known = own.contains(relation.as_str())
@@ -237,7 +246,8 @@ mod from_branch {
         let mut next = asked.clone();
         while !next.is_empty() {
             let asking = std::mem::take(&mut next);
-            let read = try_join_all(asking.keys().map(|relation| held(branch, relation, env)));
+            let read = asking.keys().map(|of| held(branch, of, &gone, env));
+            let read = try_join_all(read);
             // What is read next: how much the least form that reads it reads,
             // and the document's form that asks.
             let mut wanted: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -336,11 +346,12 @@ mod from_branch {
         }
     }
 
-    /// What `branch` holds of `relation`: `None` where no rule that concludes
-    /// it has a form beside it.
+    /// What `branch` holds of `relation` but the rules `gone`: `None` where no
+    /// other rule that concludes it has a form beside it.
     async fn held<E: Reader>(
         branch: &Branch,
         relation: &str,
+        gone: &BTreeSet<&Entity>,
         env: &E,
     ) -> Result<Option<Held>, Error> {
         let Some(on) = relation
@@ -356,7 +367,7 @@ mod from_branch {
         // elects by, so that replicas holding the same facts agree.
         rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
         let mut seen = BTreeSet::new();
-        rules.retain(|rule| seen.insert(rule.of.clone()));
+        rules.retain(|rule| !gone.contains(&rule.of) && seen.insert(rule.of.clone()));
         let the: Relation = SHAPE.parse().expect("a relation");
         // A form is drawn of a rule that stands: one whose body was taken
         // away answers nothing, and what was said of it says nothing.
@@ -478,7 +489,7 @@ mod from_branch {
                 let others: Vec<String> = rules
                     .iter()
                     .filter(|rule| Some(*rule) != drawn)
-                    .map(|rule| format!("`(retract {rule})`"))
+                    .map(|rule| format!("`(uninstall {rule})`"))
                     .collect();
                 let first = match drawn {
                     Some(rule) => format!(

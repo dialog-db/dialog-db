@@ -420,7 +420,7 @@ async fn defined_since<E: Reader>(
     if forms.is_empty() {
         return Ok(Vec::new());
     }
-    let mut rules = rules.clone().without(&instead);
+    let mut rules = rules.clone().without(instead);
     let laid = rules.lay(old, env).await;
     laid.map_err(|error| Error::Read(error.to_string()))?;
     let trees: Vec<Syntax> = forms.iter().map(|(_, tree, _)| (*tree).clone()).collect();

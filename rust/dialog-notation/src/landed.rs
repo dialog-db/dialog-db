@@ -182,8 +182,8 @@ const ANEW: usize = 4;
 /// what is said of it, `@key value`, which are facts too.
 ///
 /// Of the branch it asks whether it holds the rules the documents come to,
-/// and beside that what the effects among them are called, which a revoke
-/// finds them by: a text says a name that may be taken since. All is asked
+/// and beside that what the effects among them are called, which the refusal of
+/// a name in `(uninstall …)` lists: a text says a name that may be taken since. All is asked
 /// for together, and so is, where a form writes a name with several claims,
 /// which rules it may have come to: those that conclude what a concept does,
 /// or fire on what an effect does. Those it comes to by each claim of the
@@ -920,7 +920,8 @@ async fn hinted<E: Reader>(
 }
 
 /// What `branch` says that each of `effects` is called, all asked for
-/// together: a revoke by a name finds an effect by it.
+/// together: a name written where an entity stands is refused with the effects
+/// that go by it.
 async fn called<E: Reader>(
     branch: &Branch,
     effects: BTreeSet<Entity>,

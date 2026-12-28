@@ -416,6 +416,8 @@ fn word(error: &Error) -> &str {
         Error::ClaimlessConcept(..) => "claimless-concept",
         Error::RetractedPart(..) => "retracted-part",
         Error::ByName(..) => "by-name",
+        Error::Uninstalls(..) => "uninstalls",
+        Error::NotInstalled(..) => "not-installed",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",

@@ -138,7 +138,7 @@ async fn it_keeps_what_a_word_retracted_since_made() -> Result<()> {
     let Some(rule) = rule else {
         bail!("no rule about syntax in {checked:?}");
     };
-    lands(&mut author, &branch, &format!("(retract {rule})"), &env).await?;
+    lands(&mut author, &branch, &format!("(uninstall {rule})"), &env).await?;
 
     for order in orders(&[CLAIMS, SAME, used]) {
         let mut opened = Analyzer::new()?;
@@ -225,7 +225,7 @@ macro_rules! branch {
             let checked = check(&author, &$branch, text, &$env).await?;
             for step in checked.steps() {
                 if let dialog_notation::Step::Syntax(rule) = step {
-                    let retract = format!("(retract {})", rule.entity());
+                    let retract = format!("(uninstall {})", rule.entity());
                     lands(&mut analyzer()?, &$branch, &retract, &$env).await?;
                 }
             }

@@ -115,6 +115,8 @@ pub struct SyntaxRules {
     whole: BTreeSet<String>,
     /// The operators a host expands itself ([`except`](Self::except)).
     kept: BTreeSet<String>,
+    /// The rules left out whatever leads to them ([`without`](Self::without)).
+    without: BTreeSet<Entity>,
 }
 
 impl Branch {
@@ -274,6 +276,7 @@ impl SyntaxRules {
             read: BTreeSet::new(),
             whole: BTreeSet::new(),
             kept: BTreeSet::new(),
+            without: BTreeSet::new(),
         }
     }
 
@@ -284,14 +287,15 @@ impl SyntaxRules {
         self
     }
 
-    /// These rules without those of `entities`, whether read already or not: as
-    /// they would be used if the branch did not store them.
-    pub fn without<'e>(mut self, entities: impl IntoIterator<Item = &'e Entity>) -> Self {
-        for entity in entities {
-            self.rules.remove(entity);
-            self.parted.remove(entity);
-            self.set_aside.remove(entity);
-            self.read.insert(entity.clone());
+    /// These rules, but none of `rules`, whether read already or not: those a
+    /// document being checked uninstalls, or that are tried without.
+    pub fn without(mut self, rules: impl IntoIterator<Item = Entity>) -> Self {
+        for rule in rules {
+            self.rules.remove(&rule);
+            self.parted.remove(&rule);
+            self.set_aside.remove(&rule);
+            self.read.insert(rule.clone());
+            self.without.insert(rule);
         }
         self.part_joint();
         self
@@ -577,7 +581,10 @@ impl SyntaxRules {
     /// Notes `entity`, listed at `place`, where only a rule about syntax is
     /// listed there and it is none.
     fn absent(&mut self, place: &Place, entity: &Entity) {
-        if place.0 == operator_attr() && self.rule(entity).is_none() {
+        if place.0 == operator_attr()
+            && self.rule(entity).is_none()
+            && !self.without.contains(entity)
+        {
             self.set_aside
                 .entry(entity.clone())
                 .or_insert(RuleError::Absent);

@@ -471,7 +471,7 @@ async fn it_takes_from_the_branch_which_rules_stand() -> Result<()> {
                 _ => None,
             })
             .context("the concept's rule")?;
-        retractions.push(format!("(retract {rule})"));
+        retractions.push(format!("(uninstall {rule})"));
         land(
             &branch,
             &[&[CLAIMS, document, retractions.last().context("one")?]],
@@ -1121,48 +1121,63 @@ async fn it_keeps_a_concept_written_again_whose_name_is_claimed_since() -> Resul
 }
 
 /// A host that opens the branch knows what its effects are called: what the
-/// branch says, not what the texts do, as a name may be taken since. So a
-/// revoke by a name takes of them what it takes for the host that stayed open.
+/// branch says beside what the texts do, as a name may be given since. So
+/// `(uninstall …)` with a name in place of an entity is refused with the
+/// entities it is for the host that stayed open, and an effect uninstalled is
+/// called nothing.
 #[dialog_common::test]
 async fn it_knows_what_the_effects_of_the_branch_are_called() -> Result<()> {
     let claims = "(claim :task/done :the app.task/done :as boolean)
 (claim :task/end :the app.task/end :as {:item entity})";
-    let effect = |name: &str| {
+    let effect = |name: &str, done: bool| {
         format!(
-            "(effect (?c :task/end! {{:item ?t}}) @name :app.e/{name} (assert (?t :task/done true)))"
+            "(effect (?c :task/end! {{:item ?t}}) @name :app.e/{name} (assert (?t :task/done {done})))"
         )
     };
-    let (first, second) = (effect("first"), effect("second"));
-    let gone = "(retract (effect :task/end! @name :app.e/first))";
-    let texts = [claims, &first, &second, gone];
+    let (first, second) = (effect("first", true), effect("second", false));
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut open = Analyzer::new()?;
-    for text in texts {
+    let mut entities = Vec::new();
+    for text in [claims, &first, &second] {
+        let checked = taken(check(&open, text))?;
+        entities.extend(rules(&checked));
+        apply(&mut open, &branch, &checked, &env).await?;
+    }
+    let [one, two] = &entities[..] else {
+        bail!("two effects: {entities:?}");
+    };
+    // Said of the effect once it stands, in no text told.
+    let since = format!("(assert ({two} :dialog.meta/name \"app.e/since\"))");
+    let gone = format!("(uninstall {one})");
+    for text in [&since, &gone] {
         let checked = taken(check(&open, text))?;
         apply(&mut open, &branch, &checked, &env).await?;
     }
-    let send = "(assert (:task/end! {:item t:1}))";
-    let warned = |analyzer: &Analyzer| check(analyzer, send).diagnostics().len();
-    for order in orders(&texts) {
+    for order in orders(&[claims, &first, &second, &gone]) {
         let mut opened = Analyzer::new()?;
-        for document in landed(&mut opened, &branch, &order, &env).await? {
-            taken(document)?;
+        for (text, document) in order
+            .iter()
+            .zip(landed(&mut opened, &branch, &order, &env).await?)
+        {
+            let said = refusals(&document);
+            match *text == first {
+                true => assert!(matches!(&said[..], [Error::Unheld(..)]), "{said:?}"),
+                false => assert_eq!(said, [], "{order:?}"),
+            }
         }
-        assert_eq!(warned(&opened), 0, "{order:?}");
-        // The name taken already takes nothing, and the last one all.
-        for (name, left) in [("first", 0), ("second", 1)] {
-            let revoke = format!("(retract (effect :task/end! @name :app.e/{name}))");
-            let mut kept = open.clone();
-            for analyzer in [&mut opened, &mut kept] {
-                let checked = taken(check(analyzer, &revoke))?;
-                analyzer.applied(&checked);
-                assert_eq!(warned(analyzer), left, "{name}: {order:?}");
-            }
-            if name == "first" {
-                open = kept;
-            }
+        for (name, called) in [("first", None), ("second", Some(two)), ("since", Some(two))] {
+            let uninstall = format!("(uninstall :app.e/{name})");
+            let said = refusals(&check(&opened, &uninstall));
+            assert_eq!(said, refusals(&check(&open, &uninstall)), "{order:?}");
+            let said = said.iter().map(ToString::to_string).collect::<String>();
+            assert!(!said.is_empty() && !said.contains(one.as_str()), "{said}");
+            assert_eq!(
+                said.contains(two.as_str()),
+                called.is_some(),
+                "{name}: {said}"
+            );
         }
     }
     Ok(())
