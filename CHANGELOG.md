@@ -128,6 +128,74 @@ What this changes for you:
 Why: a rule says what it concludes itself. No rule decides how a relation that
 others conclude too is read.
 
+### An import takes back what an export wrote, and says what it leaves out
+
+[#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
+
+`Branch::import` refused the whole of a file that held a rule, the mark of a
+command or a revision, so the whole of nearly every file `Branch::export`
+wrote. It knows them now.
+
+What this changes for you:
+
+- `Import::perform` answers `ImportedFacts`: the `revision`, which was all it
+  answered, and `left_out`, each thing that did not go in and why (`LeftOut`).
+  Nothing is printed any more. `revision` is `None` where nothing went in, and
+  no commit is made then.
+- A file that cannot be trusted as a whole is refused, and nothing of it is
+  written: `DialogCorpusError::Input`, with an `InputError` that says why. That
+  is a file whose last row has no line end or an open quote, one that could not
+  be read to its end, and one whose heading lacks a column. A last row cut short
+  went in as if it were whole. So end a file written by hand with a line end.
+- A file cut exactly between two rows reads as a shorter one, and an empty file
+  as an export of nothing. Neither can be told.
+- NaN is left out, as a commit refuses it.
+- Rules, rules about syntax, declarations of attributes, the marks of commands
+  and what is said of a definition, such as its name, go in. A rule is read from its body and judged
+  as a commit judges it, and what it is found by is written from the body, not
+  taken from the file.
+- Every other fact under `dialog.` stays out. A copy has a history of its own,
+  so the revisions of a file are left out, and so are delegations, the assets
+  a space held and where its layers stood: no file gives a grant.
+- A row that is no fact does not keep the rest out, as before. It is
+  `LeftOut::Row`, by its number.
+- A declaration of a layer that no stack can build is left out. It went in and
+  was set aside.
+- A relation of one value a subject may hold two after two peers wrote it, and
+  one is answered. An export writes both and does not say which that is, so a
+  copy may answer the other one.
+- An import runs no rule, as a pull runs none. An effect it brought runs from
+  the next commit on.
+
+Why: a file is somebody else's text. What it says goes in where a commit or a
+peer could have written it, and the caller learns of the rest.
+
+#### Compatibility and migration
+
+- Nothing stored changes, nor does what an export writes.
+- A file written by 0.5 goes in with its data. Its rules are left out, each
+  with `RuleError::Older`, since their bodies are of a format this release
+  does not read as it stands.
+
+### Bytes of any length go through text and CSV
+
+[#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
+
+Bytes are written as text in base58. What was written could be read back up to
+132 bytes only: a longer value in a CSV file, the body of a rule among them,
+was refused as `InvalidBase58Length`, and an import went on without it.
+
+What this changes for you:
+
+- `CsvImporter` and `Value::from_str` read bytes, records, maps and lists of
+  any length. The text is the same as before, so a file written by an earlier
+  release is read whole.
+- Writing and reading a value of 1 MB takes about a second each. Writing one
+  took minutes.
+- `dialog_corpus::base58btc` is what reads and writes them.
+
+Why: an export is a backup, and it held what no import could read.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
@@ -1199,6 +1267,24 @@ What this changes for you:
 - No API changes.
 
 Why: on a cold replica each round trip is a wait for the network.
+
+### An attribute named `of` can be claimed
+
+[#2127](https://github.com/dialog-db/dialog-db/pull/2127), for [#2094](https://github.com/dialog-db/dialog-db/issues/2094).
+
+`(claim :a/of :the xyz.a/of :as text)` was refused with "says `:of` twice", and
+so was a fact of the attribute in the primitive form. It is claimed, written and
+read as an attribute of any other name.
+
+What this changes for you:
+
+- Facts stored under such an attribute, as 0.5 or another program writes them,
+  can be read and written in the notation.
+- No rule's identity changes: a stored rule keeps the attribute and the entity
+  apart, whatever the attribute is called.
+
+Why: the name was taken for the `:of` that says what a fact is about, and the
+data that has it could not be said.
 
 ### Breaking: a number is written through its claim's type
 
@@ -2777,6 +2863,29 @@ What this changes for you:
 
 Why: the planner chooses which premise runs first and how the reads are made, and
 neither choice may show in an answer.
+
+### A quotient of any whole number has a result
+
+[#2167](https://github.com/dialog-db/dialog-db/pull/2167), for [#2154](https://github.com/dialog-db/dialog-db/issues/2154).
+
+A quotient divides floats, and past 2^53 not every whole number is one. One that
+is not, `9007199254740993` say, had no quotient, and nothing said so. A quotient
+reads it as the float nearest it.
+
+What this changes for you:
+
+- `({:of ?n :by 1} math-quotient ?r)` answers `9007199254740992.0` where `?n` is
+  `9007199254740993`. It answered nothing.
+- `(unless ({:of ?n :by 1} math-quotient 5))` keeps that row. It left it out.
+- What else reads `?n` in the same rule reads the exact number, as before.
+
+Why: a row that a rule leaves out without a word looks like a row that is not
+there.
+
+#### Compatibility and migration
+
+- Nothing stored changes. A rule stored before answers so too, once it is read by
+  this release.
 
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
@@ -4702,6 +4811,42 @@ What this changes for you:
 
 Why: what one layer's writes read does not depend on what another's do, so
 nothing has to wait.
+
+### A constant at what a formula makes has one verdict in every form
+
+[#1880](https://github.com/dialog-db/dialog-db/pull/1880), for [#1044](https://github.com/dialog-db/dialog-db/issues/1044) and [#1156](https://github.com/dialog-db/dialog-db/issues/1156).
+
+`({:of ?x :with 1} math-sum ?y) (?y = 3.5)` of an integer `?x` was refused in a
+select and a concept, and accepted in a `deduce`, which concluded nothing.
+`(?x text-length ?y) (?y = 2.0)` was answered by a `deduce` and refused by the
+other two. Each form gives the same verdict and the same answer now, whether the
+constant is written in the formula or tied to its result.
+
+What this changes for you:
+
+- A `deduce` tying a formula's result to a value the formula never makes is
+  refused at the check: 3.5 to an integer sum, `-1` to a `text-length`. Some
+  of them answered, and wrongly: `({:of ?r :by 2} math-modulo ?k) (?k = 0.5)`
+  gave each even natural.
+- Under `unless` too, whatever the formula makes: `(unless (?x text-length ?k))
+  (?k = "HI")` left nothing out in the forms that took it.
+- `2.0` where a formula makes a whole number is the number 2 in a select and a
+  concept too, which refused it for `math-floor`, `math-round`,
+  `math-truncate` and `text-length`. So is one past 64 bits, `(?x math-floor
+  1.0e30)`, which every form refused.
+- The size an operand is read as does not limit the constant: over a `natural8`
+  that holds 255, `({:of ?r :with 1} math-sum ?k) (?k = 256)` answers in every
+  form, and `math-sum 256` too. An `assert` and a concept refused the first, and
+  every form the second.
+- The refusal of a value of another kind, `(?x text-upper-case 3)`, says the
+  formula and the value as you wrote them.
+
+Why: one body means one thing, whichever form holds it.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
+  before.
 
 ### Breaking: a claim that stands in several layers is elected at its newest version
 
