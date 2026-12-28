@@ -14,8 +14,8 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{CorpusNode, selector_range};
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
-    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
+    AtHand, Changes, DialogCorpusError, Entity, Estimate, Evaluating, Fact, FactStream, FactView,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
     PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
@@ -1104,6 +1104,9 @@ pub(crate) struct Ahead {
     /// The env's own queue, once the query's rows are driven: nothing is
     /// taken before, as nobody would fetch it.
     ambient: OnceLock<Arc<PreloadQueue>>,
+    /// The query, counted among those under way in the env from when its rows
+    /// are driven until it ends.
+    evaluating: OnceLock<Evaluating>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
     /// The lookups of rows the query holds, and of the blocks its rules lie
@@ -1131,7 +1134,14 @@ impl Ahead {
     /// Say that the query's rows are driven, beside the hints of `ambient`.
     pub(crate) fn drive(&self, ambient: Arc<PreloadQueue>) {
         self.began.get_or_init(|| ambient.fetched());
+        self.evaluating.get_or_init(|| ambient.evaluate());
         let _ = self.ambient.set(ambient);
+    }
+
+    /// Whether the query's rows are driven and no other query is under way in
+    /// the env.
+    fn is_alone(&self) -> bool {
+        self.evaluating.get().is_some_and(Evaluating::is_alone)
     }
 
     /// The next lookup of a row the query holds.
@@ -2407,6 +2417,13 @@ impl<'a> QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
+        // A range asked for at once takes places at the site that another
+        // query would have had: beside one, a reader that takes every row
+        // reads as any other does.
+        let input = match input.is_taken_whole() && !self.ahead.is_alone() {
+            true => input.taken_in_part(),
+            false => input,
+        };
         self.select_ordered::<A, Forward>(input)
     }
 

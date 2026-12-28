@@ -882,6 +882,13 @@ impl Selector<Constrained> {
         self
     }
 
+    /// This selector, for a reader that may stop before the last row: undoes
+    /// [`taken_whole`](Self::taken_whole).
+    pub fn taken_in_part(mut self) -> Self {
+        self.whole = false;
+        self
+    }
+
     /// Whether the reader takes every row ([`taken_whole`](Self::taken_whole)).
     pub fn is_taken_whole(&self) -> bool {
         self.whole

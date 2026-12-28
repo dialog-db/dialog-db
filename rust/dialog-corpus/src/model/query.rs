@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::selector::Constrained;
 use crate::{DialogCorpusError, Entity, FactView, Selector, memory_layer};
@@ -291,6 +291,25 @@ impl Rank {
 pub struct PreloadQueue {
     state: parking_lot::Mutex<QueueState>,
     fetched: AtomicU64,
+    evaluating: AtomicUsize,
+}
+
+/// One evaluation under way beside an env's [`PreloadQueue`], until dropped
+/// ([`PreloadQueue::evaluate`]).
+#[derive(Debug)]
+pub struct Evaluating(Arc<PreloadQueue>);
+
+impl Evaluating {
+    /// Whether no other evaluation is under way in the env.
+    pub fn is_alone(&self) -> bool {
+        self.0.evaluating.load(Ordering::Relaxed) == 1
+    }
+}
+
+impl Drop for Evaluating {
+    fn drop(&mut self) {
+        self.0.evaluating.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Default for PreloadQueue {
@@ -309,7 +328,15 @@ impl PreloadQueue {
                 maybe: Rank::default(),
             }),
             fetched: AtomicU64::new(0),
+            evaluating: AtomicUsize::new(0),
         }
+    }
+
+    /// Says that an evaluation is under way in the env, until what this
+    /// returns is dropped.
+    pub fn evaluate(self: &Arc<Self>) -> Evaluating {
+        self.evaluating.fetch_add(1, Ordering::Relaxed);
+        Evaluating(self.clone())
     }
 
     /// Say that the env asks a remote for a block, whoever wants it.
