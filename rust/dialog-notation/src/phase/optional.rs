@@ -4,7 +4,7 @@
 //! row either way, with the value or with none:
 //!
 //! ```clj
-//! (claim :app/nick :the demo.app/nick :as (option text))
+//! (concept :app/nick :the demo.app/nick :as (option text))
 //! (select (?p :app/name ?name) (?p :app/nick (option ?nick)))
 //! ```
 //!

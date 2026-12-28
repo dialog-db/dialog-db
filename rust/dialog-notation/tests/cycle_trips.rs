@@ -28,8 +28,8 @@ use dialog_varsig::Principal as _;
 /// How many entities have a value of each relation.
 const HELD: usize = 1000;
 
-const CLAIMS: &str = "(claim :n/e :the app.n/e :as text) (claim :n/i :the app.n/e :as integer)
-     (claim :n/any :the app.n/e :as any)";
+const CLAIMS: &str = "(concept :n/e :the app.n/e :as text) (concept :n/i :the app.n/e :as integer)
+     (concept :n/any :the app.n/e :as any)";
 
 /// What the entity at `at` holds: a text, an integer, or both.
 fn held(at: usize) -> Vec<Value> {
@@ -231,13 +231,16 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
     let _alone = simulation::counting().await;
     // By how many ways the cycle reads the relation.
     let programs = [
-        ("one", r#"(assert (?p :n/e "b") (?p :n/e "a"))"#),
-        ("two types", r#"(assert (?p :n/e "b") (?p :n/i 1))"#),
-        ("last and every", r#"(assert (?p :n/e "b") (?p :n/e* "a"))"#),
+        ("one", r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a"))"#),
+        ("two types", r#"(rule (deduce (?p :n/e "b")) (?p :n/i 1))"#),
+        (
+            "last and every",
+            r#"(rule (deduce (?p :n/e "b")) (?p :n/e* "a"))"#,
+        ),
         (
             "five",
-            r#"(assert (?p :n/e "b") (?p :n/i 1)) (assert (?p :n/e "c") (?p :n/i* 4))
-               (assert (?p :n/e "d") (?p :n/e* "a")) (assert (?p :n/e "f") (?p :n/any 7))"#,
+            r#"(rule (deduce (?p :n/e "b")) (?p :n/i 1)) (rule (deduce (?p :n/e "c")) (?p :n/i* 4))
+               (rule (deduce (?p :n/e "d")) (?p :n/e* "a")) (rule (deduce (?p :n/e "f")) (?p :n/any 7))"#,
         ),
     ];
     let texts = [
