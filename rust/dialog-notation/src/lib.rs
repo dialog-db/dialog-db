@@ -252,7 +252,7 @@ pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, Severity, UNORDERED, UNREVOCABLE};
+pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED, UNREVOCABLE};
 pub use form::{Form, Part, read};
 #[cfg(feature = "repository")]
 pub use names::{check_forms_on, check_on};
@@ -348,6 +348,8 @@ impl Error {
                     .into_iter()
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
+                    .chain(compile::KEY_FORMULAS)
+                    .chain(phase::primitive::RESOLVERS)
                     .map(|name| format!("`{name}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -377,6 +379,7 @@ impl Error {
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
+            Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
@@ -471,6 +474,7 @@ impl Error {
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
+            Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
@@ -486,6 +490,7 @@ impl Error {
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Approves => Error::Approves,
+            Error::Unkept(a, b) => Error::Unkept(a, b),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
                 write: say(&derived.write),
                 ..*derived
@@ -928,7 +933,10 @@ fn few(all: &[String], between: &str) -> String {
     }
 }
 
+/// The claim to write for `relation`, as a use names it: a star says how many
+/// values that use means, and is no part of a claim's name.
 fn declaration(relation: &str) -> String {
+    let relation = relation.trim_end_matches('*');
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
         Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
@@ -1032,6 +1040,15 @@ pub enum Error {
          `(?p :app/name _) (?p :app/nick (option ?nick))`"
     )]
     OnlyOptional(String, String),
+    /// Which layer a variable is, the first as `:in ?layer`, only two
+    /// premises say, which read the second and the third, each where it may
+    /// be missing.
+    #[error(
+        "which layer `{0}` is, only the reads of {1} and of {2} say, and both may find nothing, \
+         so it would go by which is read first: say it by another premise, as \
+         `(?p :app/kept-in ?layer)` does, or write a variable for each"
+    )]
+    SharedOptional(String, String, String),
     /// What a rule or an assertion writes, the first, may be missing, and
     /// the claim of the relation or the member types it, the second,
     /// without `(option …)`. The third is what is written, unmarked.
@@ -1213,6 +1230,15 @@ pub enum Error {
          says it: write it yourself, `(assert (rule:… :syntax-approved-with* rule:…))`"
     )]
     Approves,
+    /// A rule whose stored body reads back as another rule, or as none, which
+    /// a branch would set aside: the rule, and what its body reads back as.
+    /// It is a fault of Dialog-DB's and not of the author's, refused here
+    /// since a commit would refuse it.
+    #[error(
+        "the rule {0} cannot be stored: its body reads back as {1}, and a branch would set it \
+         aside. This is a fault of Dialog-DB's; writing the rule another way may avoid it"
+    )]
+    Unkept(String, String),
     /// A write of a relation a concept derives, `(assert (todo:1
     /// :todo/home {:name "Away"}))`: a concept is read, never written,
     /// as a relation a Datalog rule derives or a SQL view that is not
@@ -1342,6 +1368,17 @@ pub enum Error {
         claim = .1.trim_end_matches('!')
     )]
     ElectsOne(String, String, String),
+    /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
+    /// one of `[:low :mid :high]`: a listing means the same in any order, so
+    /// none of its cases is the greatest. The electing word, the variable and
+    /// the listing.
+    #[error(
+        "`({0} {1})` asks for {least} of the cases {2}, and a listing gives its cases no order: \
+         give each case a number, in a record of a starred relation, `{{:rank 0 :state :a}}`, \
+         and elect by the number, `{{:rank ({0} ?rank) :state {1}}}`",
+        least = if .0 == "min" { "the least" } else { "the greatest" }
+    )]
+    Unranked(String, String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.

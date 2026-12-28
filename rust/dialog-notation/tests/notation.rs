@@ -1499,9 +1499,9 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
 /// read gives the least or the greatest of what is held. A concept with
 /// no elector chooses nothing: the read gives every claim. The elector
 /// written on a premise's value is
-/// `it_elects_by_the_elector_on_a_premise_over_a_listed_type`.
+/// `it_elects_by_the_elector_on_a_premise_as_the_head_does`.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing"]
+#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type are refused until a ranking by the listing is written (#1195)"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
@@ -1547,27 +1547,23 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     Ok(())
 }
 
-/// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise, `(?a :account/status*
-/// (min ?s))`, is accepted, its member typed by the claim the premise
-/// reads, and elects alike: one row an account, the claim the head's
-/// elector chooses. Before, the member was typed `entity` and the
-/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
-/// over a listing waits for A2 and is pinned by the head's test; this
-/// one holds whichever they choose. A rule writing the elected value
-/// where text stands is still refused, `Error::Mistyped` (a guard: that
-/// write check typed the elected read before this fix too), and the
-/// concepts answer after it as they did before it.
+/// An elector on the value of a concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise reads,
+/// and elects as the head's does: one row an account. Before, a member typed by
+/// a claim narrower than `entity` was typed `entity` and the concept refused,
+/// `Error::Mistyped`. A rule writing the elected value where text stands is
+/// refused so, and the concepts answer after it as they did before it. Over a
+/// listing of cases both are refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
+async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(claim :account/status :the xyz.account/status
-               :as [:suspended :active :registered :archived])
-             (claim :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
+               :as entity)
+             (claim :account/standing :the xyz.account/standing :as {:status entity})
              (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
-             (claim :account/topmost :the xyz.account/topmost :as {:status [:active :archived :registered :suspended]})
+             (claim :account/topmost :the xyz.account/topmost :as {:status entity})
              (assert (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
              (claim :account/least :the xyz.account/least :as {:status any})
              (assert (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
@@ -1626,8 +1622,8 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
 }
 
 /// An elector on a premise's value over a `keyword` claim, `(?a
-/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
-/// type does: the member is typed `keyword`, the claim's, where before it
+/// :badge/tag* (min ?k))`, is accepted and runs as one over an entity
+/// does: the member is typed `keyword`, the claim's, where before it
 /// was taken for `entity` and the concept refused, `Error::Mistyped`.
 /// Each account answers once, with the claim the head's elector chooses.
 #[dialog_common::test]
@@ -4576,11 +4572,12 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                 if why.contains("syntax-read") && why.contains("supplied formula"))
             },
         ),
+        // The cases of a listing have no order to pick by.
+        (
+            "(select (?t :out/level (max ?v)) (?t :c/kw ?v))",
+            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "[:low :high]"),
+        ),
         // Only a head of a word folds.
-        ("(select (?t :out/level (max ?v)) (?t :c/kw ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/level") && why.contains("a claim of [:low :high]"))
-        }),
         ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
             matches!(error, Error::Unsupported(why)
                 if why.contains(":out/kw") && why.contains("a claim of keyword"))
@@ -5291,9 +5288,8 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
 /// does not hold, does not stop the replica:
 /// it reads the branch again, the concept still answers the row it
 /// derives of another subject, and an unrelated read answers as before.
-/// The same fact of a subject the concept derives a row of hides that
-/// row: `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`,
-/// a finding not fixed here.
+/// The same fact of a subject the concept derives a row of hides no row
+/// either: `it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject`.
 #[dialog_common::test]
 async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -5331,14 +5327,12 @@ async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result
     Ok(())
 }
 
-/// Finding, not fixed here, pinned as it is (it was so before this check
-/// was added): a fact of a concept's relation a peer wrote for a subject
-/// the concept derives a row of, of a value its record does not hold,
-/// hides that row. Data never breaks a working system: the derived row
-/// should answer, and the peer's fact be set aside and reported. A
-/// read-side change, for the maintainer; a fix flips the assertion.
+/// A fact of a concept's relation a peer wrote for a subject the concept
+/// derives a row of, of a value that is no record of it, does not hide that
+/// row from a reader of the record: the read elects among the values of the
+/// record's shape (#1753). Nothing reports the peer's fact yet.
 #[dialog_common::test]
-async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<()> {
+async fn it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(HOME).await?;
     let statement = dialog_query::AttributeStatement {
@@ -5359,8 +5353,8 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
     assert_eq!(
         rows,
-        Vec::<String>::new(),
-        "the finding: the peer's fact hides the only row the concept derives"
+        vec![r#"(todo:1 :todo/home {:name "Tea"})"#],
+        "the peer's fact is no record, and hides none"
     );
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/name ?n))").await?,
@@ -5370,11 +5364,11 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     Ok(())
 }
 
-/// A fact a peer wrote of a concept's relation, hiding the row the
-/// concept derives of its subject
-/// (`it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`), is
-/// taken away by a primitive retract naming the attribute in full, which
-/// the check lets through, and the row answers again.
+/// A fact a peer wrote of a concept's relation, beside the row the concept
+/// derives of its subject
+/// (`it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject`), is the
+/// newest value to a reader of any, and is taken away by a primitive retract
+/// naming the attribute in full, which the check lets through.
 #[dialog_common::test]
 async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retract() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -5394,8 +5388,11 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let select = "(select (?t :todo/home {:name ?n}))";
-    assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
+    let select = "(select (?t :todo/home ?v))";
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![r#"(todo:1 :todo/home "written by a peer")"#]
+    );
     notebook
         .submit(
             r#"(induce {:retract #{(:memory claim-one {:the :xyz.todo/home :of todo:1 :is "written by a peer"})}})"#,

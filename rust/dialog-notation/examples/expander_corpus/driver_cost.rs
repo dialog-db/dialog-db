@@ -24,24 +24,24 @@ use tokio::runtime::{Builder, Runtime};
 
 /// `app/do` of the corpus, and the forms over it.
 const CORE_FORM: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/writes* :the app.do.form/writes :as boolean)
-(assert (?f :app.do/assert* ?fact)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
+(claim :app-do/writes :the app.do.form/writes :as boolean)
+(assert (?f :app-do/assert* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
-(assert (?f :app.do/retract* ?fact)
+(assert (?f :app-do/retract* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
-(assert (?f :app.do/writes* true) (?f :app.do/assert* _))
-(assert (?f :app.do/writes* true) (?f :app.do/retract* _))
+(assert (?f :app-do/writes* true) (?f :app-do/assert* _))
+(assert (?f :app-do/writes* true) (?f :app-do/retract* _))
 (assert (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
   (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
-  (?f :app.do/writes* true)
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))
+  (?f :app-do/writes* true)
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))
 "#;
 
 /// The rule of the `at`th word: one pattern and one template, to an

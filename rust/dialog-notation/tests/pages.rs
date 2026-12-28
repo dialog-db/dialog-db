@@ -412,7 +412,7 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
                (claim :list/bare :the app.list/bare :as {{:html any}})
                (view/html (?list :list/bare ?view)
                  (?list :list/name ?name)
-                 (?view = [:section [:h1 ?name] [:ul ... #{{[:li ?title]}}]]))"#,
+                 (?view = [:section [:h1 ?name] [:ul ... (distinct [:li ?title])]]))"#,
             accepted()?
         ),
     );
@@ -420,8 +420,8 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
     assert!(
         matches!(refused.as_slice(), [refusal]
             if matches!(&refusal.refusal, Some(Error::Shape(ShapeError::Unread(repeat)))
-                if repeat == "... #{[:li ?title]}")
-                && refusal.message.starts_with("... #{[:li ?title]} repeats once per row")),
+                if repeat == "... (distinct [:li ?title])")
+                && refusal.message.starts_with("... (distinct [:li ?title]) repeats once per row")),
         "{refused:?}"
     );
     Ok(())
@@ -613,7 +613,7 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tag)
-                 (?view = [:ul ... {{?position [:li ?title ... #{{[:b ?tag]}}]}}]))"#
+                 (?view = [:ul ... {{?position [:li ?title ... (distinct [:b ?tag])]}}]))"#
         ))
         .await?;
     assert_eq!(

@@ -489,7 +489,7 @@ pub enum Did {
 pub enum Stray {
     /// The rule is found under the trigger revoked, and its body fires on
     /// another, the one given, or on none.
-    Trigger(Option<String>),
+    Trigger(Option<dialog_query::rule::canonical::Trigger>),
     /// The rule is found under the trigger revoked, and holds no body this
     /// release decodes as an inductive rule: one set aside, or none.
     Undecodable,
@@ -690,8 +690,27 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Asked);
                 transaction
             }
-            Step::Shaped(_) => {
+            // The rules a shape is stored as, kept as any other rule is.
+            Step::Shaped(shaped) => {
                 did.push(Did::Shaped);
+                if let Some(superseded) = &shaped.replaced {
+                    // With what was said of it: its form and its names are
+                    // of the rule that takes its place.
+                    let rule = superseded.this();
+                    let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+                    let facts = stored.rows.iter();
+                    for claim in facts.filter(|claim| goes_with_rule(&claim.the().to_string())) {
+                        transaction = withdraw(transaction, claim);
+                    }
+                    did.push(Did::Uninstalled(rule));
+                }
+                for rule in &shaped.stored {
+                    did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                    transaction = transaction.assert(rule.clone());
+                }
+                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source) {
+                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
+                }
                 transaction
             }
             // Read through the transaction, so a rule installed by a form
@@ -818,10 +837,16 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
 const RULE_FACTS: &str = "dialog.rule/";
 
 /// Whether a fact of `the` about a rule or a claim goes when it is
-/// retracted: what a rule is stored as, and what its form said of it under
-/// `dialog.meta/`, which no document can retract on its own.
+/// retracted: what a rule is stored as, what the engine reported of it, and
+/// what its form said of it under `dialog.meta/`, which no document can retract on its own.
+///
+/// A fact under a `dialog.rule/` name this release does not write is a
+/// peer's, of a later release say. It stays: a commit writes no such name,
+/// so taking it would refuse the retraction of the rule, and what it means
+/// is not known here.
 fn goes_with_rule(the: &str) -> bool {
-    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+    (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
+        || the.starts_with(dialog_corpus::tree::META)
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
@@ -856,9 +881,9 @@ struct Taken {
 /// under it, as stored, and what was said of it.
 ///
 /// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`; what each fires on is told by its body, decoded, never
-/// by the index, which a peer may have written beside a rule whose body
-/// says otherwise. What it is called is told by the `dialog.meta/name`
+/// under `trigger`, which holds one that needs two commands under each;
+/// what each fires on is told by its body, decoded, never by the index,
+/// which a peer may have written beside a rule whose body says otherwise. What it is called is told by the `dialog.meta/name`
 /// facts beside it, whoever wrote them, any one of several; and by the
 /// `dialog.rule/name` an effect was stored with while its name was part of
 /// its body, until an upgrade moves it. A body that does not decode here is a rule
@@ -913,15 +938,13 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             })
             .collect();
         let own = bodies.iter().find(|body| body.stored_as(&rule));
-        let label = own.or(bodies.first()).map(|body| body.label().clone());
-        let Some(label) = label else {
+        let Some(body) = own.or(bodies.first()) else {
             taken.strayed.push((rule, Stray::Undecodable));
             continue;
         };
-        if label.trigger.as_deref() != Some(trigger) {
-            taken
-                .strayed
-                .push((rule, Stray::Trigger(label.trigger.clone())));
+        if !body.triggers().any(|fires| fires == trigger) {
+            let fires = body.label().trigger.clone();
+            taken.strayed.push((rule, Stray::Trigger(fires)));
             continue;
         }
         // What a peer wrote as a name that is none keeps no effect: no

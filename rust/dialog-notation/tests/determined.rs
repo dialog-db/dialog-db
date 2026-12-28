@@ -11,8 +11,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Context, Result, bail};
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
+use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
-use dialog_notation::view::shape::{ShapeError, Shaped, Subscription};
+use dialog_notation::view::shape::{ShapeError, Shaped, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
@@ -86,7 +87,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
     let shaped = shaped(
         &format!(
             "{SCORES}
-(assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -103,7 +104,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
 async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
     let notebook_text = format!(
         "{SCORES}
-(assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -151,7 +152,7 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
 (claim :list/todo :the app.list/todo :as entity)
 (claim :list/view :the app.list/view :as any)
 (claim :list/name :the app.list/name :as text)
-(assert (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
+(assert (?l :list/view {{:titles [... (distinct {{:title ?title}})]}})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?title :in ?layer))"
@@ -189,7 +190,7 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 (claim :list/todo :the app.list/todo :as entity)
 (claim :list/name :the app.list/name :as text)
 (claim :list/view :the app.list/view :as any)
-(assert (?l :list/view {:titles [... #{{:title ?b}}]})
+(assert (?l :list/view {:titles [... (distinct {:title ?b})]})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?a)
@@ -360,6 +361,120 @@ async fn it_stands_a_member_under_two_keys_at_its_least() -> Result<()> {
     Ok(())
 }
 
+/// A page that shows the key of each entry's entity, kept as facts change.
+struct Keyed {
+    view: String,
+    leveled: Leveled,
+    mount: Mount,
+    host: ValueHost,
+}
+
+impl Keyed {
+    async fn open(notebook: &Notebook, view: &str) -> Result<Self> {
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(
+            &analyzer,
+            &format!(
+                "{LISTED} (claim :list/keys :the app.list/keys :as any)
+                 (assert (?l :list/keys {{:rows [{view}) (?l :list/name _))
+                 (select (list:1 :list/keys ?v))"
+            ),
+        );
+        let subscription: Subscription = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .with_context(|| format!("{view}: {:?}", checked.refusals().collect::<Vec<_>>()))?;
+        let leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
+        let mut keyed = Self {
+            view: view.to_string(),
+            mount: Mount::new(leveled.chains().to_vec())?,
+            host: subscription.shaped.host(),
+            leveled,
+        };
+        keyed.poll(notebook).await?;
+        Ok(keyed)
+    }
+
+    async fn poll(&mut self, notebook: &Notebook) -> Result<String> {
+        let changes = self.leveled.poll(&notebook.operator).await?;
+        self.host.apply(&self.mount.apply(changes)?)?;
+        Ok(self
+            .host
+            .value()
+            .map(|value| value.to_string())
+            .unwrap_or_default())
+    }
+
+    /// What it shows, which is what a page opened now shows.
+    async fn shown(&mut self, notebook: &Notebook) -> Result<String> {
+        let live = self.poll(notebook).await?;
+        let anew = Self::open(notebook, &self.view)
+            .await?
+            .poll(notebook)
+            .await?;
+        assert_eq!(live, anew, "{}", self.view);
+        Ok(live)
+    }
+}
+
+/// An entity under two keys shows the least of them, in a set as in a keyed
+/// list and in a row inside another, whichever was written first and on both
+/// of two replicas that wrote one each; and the least of what is left when
+/// that one goes. In a set it was the greatest (#1561).
+#[dialog_common::test]
+async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
+    let set = "... (distinct {:of ?t :key ?k})]}) (?l :list/item {?k ?t}";
+    let keyed = "... {?k {:of ?t :key ?k}}]}) (?l :list/item {?k ?t}";
+    let inside = "... (distinct {:name ?n :in [... (distinct {:of ?t :key ?k})]})]})
+        (?l :list/item {?k ?t}) (?t :todo/title ?n";
+    for [first, second] in [["a", "b"], ["b", "a"]] {
+        let mut opened = Notebook::open_branches(&["here", "there"])
+            .await?
+            .into_iter();
+        let (Some(mut here), Some(mut there)) = (opened.next(), opened.next()) else {
+            bail!("two branches");
+        };
+        for replica in [&mut here, &mut there] {
+            replica.submit(LISTED).await?;
+        }
+        here.submit(&format!(
+            r#"(assert (list:1 :list/name "Errands")) (assert (todo:1 :todo/title "Milk"))
+               (assert (list:1 :list/item {{"{first}" todo:1}}))"#
+        ))
+        .await?;
+        let mut views = Vec::new();
+        for replica in [&here, &there] {
+            for view in [set, keyed, inside] {
+                views.push(Keyed::open(replica, view).await?);
+            }
+        }
+        there
+            .submit(&format!(
+                r#"(assert (list:1 :list/item {{"{second}" todo:1}}))"#
+            ))
+            .await?;
+        pull(&mut there, &here).await?;
+        pull(&mut here, &there).await?;
+        for (at, view) in views.iter_mut().enumerate() {
+            let replica = if at < 3 { &here } else { &there };
+            let shown = view.shown(replica).await?;
+            assert!(shown.contains(r#":key "a""#), "{}: {shown}", view.view);
+            assert!(!shown.contains(r#":key "b""#), "{}: {shown}", view.view);
+        }
+        here.submit(r#"(retract (list:1 :list/item {"a" todo:1}))"#)
+            .await?;
+        for view in &mut views[..3] {
+            let shown = view.shown(&here).await?;
+            assert!(shown.contains(r#":key "b""#), "{}: {shown}", view.view);
+        }
+    }
+    Ok(())
+}
+
 /// One value stored under two keys of one collection by one writer is
 /// one row too, at its least key.
 #[dialog_common::test]
@@ -482,5 +597,197 @@ async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> R
         .await?;
     assert_eq!(rows.len(), 1, "one page a site: {rows:?}");
     assert!(rows[0].contains("\"Two\""), "the member now: {rows:?}");
+    Ok(())
+}
+
+/// A collection of one value a key, one of many, and what they are read
+/// along.
+const COPIED: &str = r#"
+(claim :k/s :the app.k.s :as {text integer})
+(claim :k/m :the app.k.m :as {text integer})
+(claim :k/up :the app.k/up :as entity)
+(claim :k/ups :the app.k/ups :as entity)
+(claim :k/n :the app.k/n :as integer)
+(claim :k/one :the app.k/one :as integer)
+(claim :k/which :the app.k/which :as text)"#;
+
+/// The key of the entry a head concludes is given with its subject: a rule
+/// that copies every entry of a collection of one value a key gives each
+/// entry one value, and is taken as the rule of one entry is. Each entry is
+/// copied at its own key, and follows its source.
+#[dialog_common::test]
+async fn it_takes_a_rule_that_copies_every_entry_of_an_unstarred_collection() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            r#"{COPIED}
+(assert (?p :k/s {{?k ?t}}) (?p :k/up ?u) (?u :k/s {{?k ?t}}))
+(assert (n:1 :k/s {{"a" 1}}))
+(assert (n:1 :k/s {{"b" 2}}))
+(assert (n:2 :k/up n:1))
+(assert (n:3 :k/up n:2))"#
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let read = "(select (n:3 :k/s {?k ?t}))";
+    let (mut rows, _) = notebook.submit(read).await?;
+    rows.sort();
+    assert_eq!(rows.len(), 2, "one value a key: {rows:?}");
+    assert!(rows[0].contains("\"a\" 1"), "{rows:?}");
+    assert!(rows[1].contains("\"b\" 2"), "{rows:?}");
+    notebook.submit(r#"(assert (n:1 :k/s {"a" 3}))"#).await?;
+    let (mut rows, _) = notebook.submit(read).await?;
+    rows.sort();
+    assert_eq!(rows.len(), 2, "one value a key: {rows:?}");
+    assert!(rows[0].contains("\"a\" 3"), "the value now: {rows:?}");
+    Ok(())
+}
+
+/// An entry whose key does not determine its value is refused, and the
+/// message speaks of the entry: a source of many values a key, a key the
+/// head does not write, a subject with several sources, a value of its own.
+#[dialog_common::test]
+fn it_refuses_an_entry_its_key_does_not_determine() -> Result<()> {
+    for rule in [
+        "(assert (?p :k/s {?k ?t}) (?p :k/m* {?k ?t}))",
+        "(assert (?p :k/s {?k ?t}) (?p :k/s {?k _}) (?p :k/up ?u) (?u :k/s {?j ?t}))",
+        "(assert (?p :k/s {\"a\" ?t}) (?p :k/up ?u) (?u :k/s {?k ?t}))",
+        "(assert (?p :k/s {?k ?t}) (?p :k/ups* ?u) (?u :k/s {?k ?t}))",
+        "(assert (?p :k/s {?k ?t}) (?p :k/up ?u) (?u :k/s {?k _}) (?u :k/n* ?t))",
+    ] {
+        let (refused, steps) = refusal(&format!("{COPIED}\n{rule}"))?;
+        assert!(
+            matches!(
+                &refused,
+                Some(Error::Shape(ShapeError::UndeterminedEntry(hole))) if hole == "t"
+            ),
+            "{rule}: {refused:?}"
+        );
+        assert_eq!(steps, 0, "nothing is kept of {rule}");
+    }
+    Ok(())
+}
+
+/// A relation of one value may read an entry at a key its subject
+/// determines: the entry holds one value there.
+#[dialog_common::test]
+async fn it_takes_one_value_of_an_entry_whose_key_the_subject_determines() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            r#"{COPIED}
+(assert (?p :k/one ?t) (?p :k/which ?k) (?p :k/s {{?k ?t}}))
+(assert (n:1 :k/s {{"a" 1}}))
+(assert (n:1 :k/s {{"b" 2}}))
+(assert (n:1 :k/which "b"))"#
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let (rows, _) = notebook.submit("(select (n:1 :k/one ?t))").await?;
+    assert_eq!(rows, ["(n:1 :k/one 2)"]);
+    Ok(())
+}
+
+/// Each remedy `ShapeError::UndeterminedEntry` names is accepted where the
+/// message is raised, and runs. What an entry does not take, an election or
+/// an aggregate in its place, is named for a plain relation alone.
+#[dialog_common::test]
+async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Result<()> {
+    const COUNTED: &str = "(claim :k/count :the app.k/count :as integer)
+(assert (?p :k/count (count ?t)) (?p :k/n* ?t))";
+    const GATHERED: &str = "(claim :k/all :the app.k/all :as any)
+(claim :k/sets :the app.k.sets :as {text any})
+(assert (?p :k/all (distinct ?t)) (?p :k/n* ?t))";
+    // What is refused, what the message names, and the rule that takes it,
+    // with what that answers of `n:1`.
+    let remedies = [
+        (
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "a relation named with no `*`",
+            "",
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n ?t))",
+            r#"(n:1 :k/s {"w" 7})"#,
+        ),
+        (
+            "(assert (?p :k/s {?k ?t}) (?p :k/m* {?k ?t}))",
+            "a collection named with no `*`, at the key the head writes",
+            "",
+            "(assert (?p :k/s {?k ?t}) (?p :k/m {?k ?t}))",
+            r#"(n:1 :k/s {"w" 6})"#,
+        ),
+        (
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "`(max ?t)`",
+            "",
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* (max ?t)))",
+            r#"(n:1 :k/s {"w" 9})"#,
+        ),
+        (
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "`(min ?t)`",
+            "",
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* (min ?t)))",
+            r#"(n:1 :k/s {"w" 7})"#,
+        ),
+        (
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "`(count ?t)`",
+            COUNTED,
+            "(assert (?p :k/s {?k ?c}) (?p :k/which ?k) (?p :k/count ?c))",
+            r#"(n:1 :k/s {"w" 2})"#,
+        ),
+        (
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/n* ?t))",
+            "`(distinct ?t)`",
+            GATHERED,
+            "(assert (?p :k/sets {?k ?c}) (?p :k/which ?k) (?p :k/all ?c))",
+            r#"(n:1 :k/sets {"w" #{7 9}})"#,
+        ),
+        (
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/one ?t :in ?l))",
+            "`:in _`",
+            "",
+            "(assert (?p :k/s {?k ?t}) (?p :k/which ?k) (?p :k/one ?t :in _))",
+            r#"(n:1 :k/s {"w" 5})"#,
+        ),
+    ];
+    for (rule, named, first, instead, row) in remedies {
+        let (refused, _) = refusal(&format!("{COPIED}\n{rule}"))?;
+        let Some(error @ Error::Shape(ShapeError::UndeterminedEntry(_))) = refused else {
+            bail!("{rule}: {refused:?}");
+        };
+        let message = error.to_string();
+        assert!(message.contains(named), "{named}: {message}");
+        let mut notebook = Notebook::open().await?;
+        let (_, said) = notebook
+            .submit(&format!(
+                r#"{COPIED}
+{first}
+{instead}
+(assert (n:1 :k/which "w"))
+(assert (n:1 :k/one 5))
+(assert (n:1 :k/m* {{"w" 6}}))
+(assert (n:1 :k/n* 9))"#
+            ))
+            .await?;
+        assert!(said.is_empty(), "{instead}: {said:?}");
+        notebook.submit("(assert (n:1 :k/n* 7))").await?;
+        let read = match first == GATHERED {
+            true => "(select (n:1 :k/sets {?k ?t}))",
+            false => "(select (n:1 :k/s {?k ?t}))",
+        };
+        let (rows, _) = notebook.submit(read).await?;
+        assert_eq!(rows, [row], "{instead}");
+    }
+    // An entry takes neither, so the message does not send its reader there.
+    for word in ["max", "min", "count", "distinct"] {
+        for refused in [
+            format!("(assert (?p :k/s {{?k ({word} ?t)}}) (?p :k/m* {{?k ?t}}))"),
+            format!("(assert (?p :k/s {{?k ?t}}) (?p :k/m* {{?k ({word} ?t)}}))"),
+        ] {
+            let (error, _) = refusal(&format!("{COPIED}\n{refused}"))?;
+            assert!(error.is_some(), "{refused} is taken now: name it");
+        }
+    }
     Ok(())
 }

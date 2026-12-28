@@ -319,11 +319,15 @@ async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()>
         (Vec::new(), Vec::new())
     );
 
-    // A command without its `!` passes the rules, and makes an effect.
+    // A command without its `!` passes the rules, and the effect it comes to
+    // reads two stored relations and no command, and writes one of them.
     let plain = "(app/toggle :grocery/toggle-weekly :grocery/weekly)";
-    let (effects, _) = defined(&format!("{rules} {plain}")).await?;
-    assert_eq!(effects.len(), 1);
-    assert_ne!(effects, [OLD_EFFECT]);
+    let (refused, warned) = said(&format!("{rules} {plain}")).await?;
+    assert_eq!(refused, Vec::new());
+    assert!(
+        matches!(warned.as_slice(), [said] if said.contains(dialog_notation::REFIRES)),
+        "{warned:?}"
+    );
     Ok(())
 }
 
