@@ -247,8 +247,8 @@ const OPTIONAL: [&str; 5] = [
     "(?t :todo/title ?x) (?t :todo/flag (option ?y))",
     "(?t :concept.c/opt {:x ?x :y (option ?y)})",
     "(?t :todo/title ?x) (?t :todo/raw {:y (option (text ?y))})",
-    "(?t :todo/title ?x) (?t :todo/flag (option ?y)) (?r = {:x ?x :y ?y})",
-    "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})",
+    "(?t :todo/title ?x) (?t :todo/flag (option ?y)) (?r = {:x ?x :y (option ?y)})",
+    "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y (option ?y)})",
 ];
 
 /// Rules whose head says `?y` itself, `BODY` standing for their premises,
@@ -480,8 +480,8 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
         (
             "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)}))
                 (?t :todo/title ?x@) (?t :todo/flag (option ?y)@))",
-            "rule:EsqjkTq4uq6XicN3RiyMLBnwrNiNPwzDhLe7axcEEZCG",
-            "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK",
+            "rule:7r7LDcbGHStK2JfSL36VbaLrBaYK97qUuMViG1HMjhM6",
+            "rule:7wdFmNfGDdogRr2PSeLLy6EW7DTWTZ7bfJwU1VsuD7Sq",
         ),
     ] {
         for (layer, recorded) in [("", in_memory), (" :in _", in_every_layer)] {
@@ -542,7 +542,7 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         format!(
             "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})
                       (unless (?t :todo/seen _))}}
-               :assert #{{(?t :todo/seen {{:x ?x :y ?y}})}}}} @name :app/seen)"
+               :assert #{{(?t :todo/seen {{:x ?x :y {field}}})}}}} @name :app/seen)"
         )
     };
     let wakes = r#"(assert (t:3 :todo/title "new"))"#;

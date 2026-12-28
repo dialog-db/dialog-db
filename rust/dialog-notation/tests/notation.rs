@@ -1194,7 +1194,13 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
             name: "t/card".into(),
             description: None,
             entity: Some("t".into()),
-            fields: vec![("title".into(), var("x")), ("due".into(), var("d"))],
+            fields: vec![
+                ("title".into(), var("x")),
+                (
+                    "due".into(),
+                    dialog_notation::parse("(option ?d)")?.remove(0)
+                ),
+            ],
             lines: vec![title(None)?, due(None)?],
             descriptors: vec![serde_json::from_value(card)?],
         }
