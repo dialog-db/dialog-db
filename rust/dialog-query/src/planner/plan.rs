@@ -10,7 +10,7 @@ use crate::formula::query::FormulaQuery;
 use crate::matching::reads_several;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
-use crate::pattern::Pattern;
+use crate::pattern::{self, Pattern};
 use crate::planner::Planner;
 use crate::proposition::Proposition;
 use crate::recall::Recall;
@@ -576,27 +576,25 @@ where
     }
     // The types the rule gives the variables of the premise stand in its
     // terms. Planned alone it would be typed by itself, and a relation that
-    // declares no type would choose among all of its values.
-    let mut types = TypeEnv::new();
-    for term in premise.parameters().leaves() {
+    // declares no type would choose among all of its values. The whole of a
+    // list or a record it takes apart is a variable of its own, of the shape
+    // that inference finds, and a rule that derives the relation reads by it.
+    let premises = pattern::lower(vec![premise]);
+    let Ok(mut types) = TypeEnv::infer(&premises) else {
+        return Ok(None);
+    };
+    for term in premises
+        .iter()
+        .flat_map(|premise| premise.parameters().leaves().cloned().collect::<Vec<_>>())
+    {
         if let Some((name, kind)) = term.name().zip(term.kind()) {
             types.insert(name, kind);
         }
     }
-    let planner = Planner::with_types(vec![premise], Arc::new(types));
-    let Ok(mut plan) = planner.plan(&bound) else {
+    let planner = Planner::with_types(premises, Arc::new(types));
+    let Ok(plan) = planner.plan(&bound) else {
         return Ok(None);
     };
-    // It is the read it stands for, over many rows at once, so it chooses
-    // among the same values: a list or a record it takes apart is of a shape
-    // the types of the variables within do not say.
-    if let Plan::Concept(Header { narrowing, .. }, _) = inner {
-        for step in &mut plan.steps {
-            if let Plan::Concept(header, _) = step {
-                header.narrowing = narrowing.clone();
-            }
-        }
-    }
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {
