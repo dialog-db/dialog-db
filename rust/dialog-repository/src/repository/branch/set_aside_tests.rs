@@ -406,50 +406,86 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     Ok(())
 }
 
-/// A rule that reads a nickname and an email in one layer, each where it may
+/// How a rule reads a nickname and an email in one layer, each where it may
 /// be missing, with no premise that says the layer.
-fn sharing_a_layer() -> Json {
+#[derive(Clone, Copy, Debug)]
+enum Shared {
+    /// The layer is a variable of the rule.
+    Named,
+    /// The layer is left out.
+    LeftOut,
+    /// It is left out of what must not be there: who has one of the two was
+    /// taken for one who is not.
+    Negated,
+}
+
+/// A rule that reads the two as `shared` says.
+fn sharing_a_layer(shared: Shared) -> Json {
     let field = |the: &str| json!({ "the": the, "as": "text:", "optional": true, "in": var("at") });
-    json!({
-        "deduce": { "with": { "a": { "the": "z/a", "as": "text:" } } },
-        "when": [
-            {
-                "assert": {
-                    "with": {
-                        "name": { "the": "x/a", "as": "text:" },
-                        "nick": field("x/nick"),
-                        "email": field("x/email")
-                    }
-                },
-                "where": {
-                    "this": var("this"),
-                    "name": var("a"),
-                    "nick": var("nick"),
-                    "email": var("email"),
-                    "at": var("layer")
-                }
-            },
-            { "assert": "coalesce", "where": {
-                "source": var("nick"), "fallback": "none", "is": var("x")
-            } },
-            { "assert": "coalesce", "where": {
-                "source": var("email"), "fallback": "none", "is": var("y")
-            } }
-        ]
-    })
+    let mut person = json!({
+        "assert": {
+            "with": {
+                "name": { "the": "x/a", "as": "text:" },
+                "nick": field("x/nick"),
+                "email": field("x/email")
+            }
+        },
+        "where": {
+            "this": var("this"),
+            "name": var("a"),
+            "nick": var("nick"),
+            "email": var("email")
+        }
+    });
+    let conclusion = json!({ "with": { "a": { "the": "z/a", "as": "text:" } } });
+    if let Shared::Negated = shared {
+        return json!({
+            "deduce": conclusion,
+            "when": [
+                premise("x/a", "text:", var("a")),
+                premise("x/said", "text:", var("nick")),
+                premise("x/sent", "text:", var("email"))
+            ],
+            "unless": [person]
+        });
+    }
+    if let Shared::Named = shared {
+        person["where"]["at"] = var("layer");
+    }
+    let kept = |source: &str, is: &str| {
+        json!({ "assert": "coalesce", "where": {
+            "source": var(source), "fallback": "none", "is": var(is)
+        } })
+    };
+    json!({ "deduce": conclusion, "when": [person, kept("nick", "x"), kept("email", "y")] })
 }
 
 /// A rule a peer stored in which two reads of what may be missing share a
 /// layer nothing else says is set aside, and says so (#1929). The branch
-/// opens, commits and answers a sound rule of the same relation beside it.
-/// Release 0.5.0 stored such a rule as it is spelled here.
+/// that pulls it opens, commits and answers a sound rule of the same relation
+/// beside it. Release 0.5.0 stored such a rule as it is spelled here.
 async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(sharing_a_layer())?;
+    for shared in [Shared::Named, Shared::LeftOut, Shared::Negated] {
+        sharing(session, peer, shared).await?;
+    }
+    Ok(())
+}
+
+async fn sharing<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    shared: Shared,
+) -> Result<()> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(sharing_a_layer(shared))?;
+    let named = match shared {
+        Shared::Named => "layer",
+        Shared::LeftOut | Shared::Negated => "at",
+    };
     let refused = descriptor.compile();
     assert!(
         matches!(&refused, Err(TypeError::Unsettled(why))
-            if why.names == ["layer"] && why.first == "x/email" && why.second == "x/nick"),
-        "{refused:?}"
+            if why.names == [named] && why.first == "x/email" && why.second == "x/nick"),
+        "{shared:?}: {refused:?}"
     );
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
@@ -467,8 +503,15 @@ async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .perform(session)
         .await?;
     let rule: Entity = "rule:shared".parse()?;
-    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": sharing_a_layer() }))?;
-    plant_body(&branch, session, &rule, stored, 1).await?;
+    let stored =
+        serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": sharing_a_layer(shared) }))?;
+    let theirs = repo.branch("theirs").open().perform(session).await?;
+    plant_body(&theirs, session, &rule, stored, 1).await?;
+    branch
+        .pull(crate::Download::MinimalRanges)
+        .from(&theirs)
+        .perform(session)
+        .await?;
 
     let branch = repo.branch("main").load().perform(session).await?;
     branch
