@@ -266,7 +266,11 @@ pub(crate) struct Pinned {
     pub(crate) at: Option<TreeReference>,
     /// Each layer's revision, by the layer's index.
     pub(crate) revisions: Vec<Option<Revision>>,
+    /// Whether the primary points each layer at more than one revision.
+    pub(crate) contested: Vec<bool>,
 }
+
+fn cure() -> u8 { std::env::var("CURE").ok().and_then(|it| it.parse().ok()).unwrap_or(0) }
 
 /// The durable layers of a stack: their names, the line each mints on,
 /// and where the primary was last read to point them.
@@ -278,6 +282,11 @@ pub(crate) struct Durables {
     /// mint the same version, and one writer's commits follow one
     /// another.
     lineages: Vec<Entity>,
+    /// What each line is named by, and the lines begun over another's revision.
+    of: Did,
+    profile: Did,
+    name: String,
+    begun: RwLock<std::collections::HashSet<Entity>>,
     /// The repository the layers' trees live in.
     subject: Subject,
     /// The primary's caches, whose content-addressed parts the layers'
@@ -302,6 +311,10 @@ impl Durables {
         Self {
             layers,
             lineages,
+            of: primary.of().clone(),
+            profile: profile.clone(),
+            name: primary.name().to_string(),
+            begun: RwLock::default(),
             subject: primary.subject(),
             caches: primary.caches(),
             pinned: RwLock::new(Pinned::default()),
@@ -348,6 +361,18 @@ impl Durables {
         Snapshot::detached(self.subject.clone(), caches, self.lineages[index].clone())
     }
 
+    /// The line a commit into the layer at `index` over `base` mints on.
+    fn line_over(&self, index: usize, base: Option<&Revision>, apart: bool) -> Entity {
+        let own = &self.lineages[index];
+        let Some(base) = base else { return own.clone() };
+        if cure() == 0 || base.branch == *own { return own.clone(); }
+        if self.begun.read().contains(&base.branch) { return base.branch.clone(); }
+        if !apart { return own.clone(); }
+        let line = crate::branch_of(&self.of, &self.profile, &format!("{}\u{1f}{}\u{1f}{}", self.name, self.layers[index], base.entity()));
+        self.begun.write().insert(line.clone());
+        line
+    }
+
     /// Each layer as a dispatch reads and writes it, at `pinned`.
     pub(crate) fn lines(&self, pinned: &Pinned) -> Vec<DurableLayer> {
         self.layers
@@ -355,7 +380,7 @@ impl Durables {
             .enumerate()
             .map(|(index, layer)| DurableLayer {
                 layer: layer.clone(),
-                lineage: self.lineages[index].clone(),
+                lineage: self.line_over(index, pinned.revisions.get(index).and_then(Option::as_ref), pinned.contested.get(index).copied().unwrap_or(false)),
                 revision: pinned.revisions.get(index).cloned().flatten(),
                 line: self.line(index),
             })
@@ -395,22 +420,25 @@ impl Durables {
         let store = erased(env);
         let archive = self.archive();
         let mut revisions = Vec::with_capacity(self.layers.len());
+        let mut contested = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
             let revision = match primary {
                 Some(primary) => {
                     let claims = pointed(&archive, &primary.tree, layer, store).await?;
+                    contested.push(claims.len() > 1);
                     match elected(&claims) {
                         Some(claim) => Some(revision_of(&archive, claim, store).await?),
                         None => None,
                     }
                 }
-                None => None,
+                None => { contested.push(false); None }
             };
             revisions.push(revision);
         }
         Ok(Pinned {
             at: primary.map(|head| head.tree.clone()),
             revisions,
+            contested,
         })
     }
 
@@ -727,7 +755,9 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
         }
     }
     kept.sort_by_key(|revision| revision.entity().to_string());
-    let line = durables
+    let ahead = ours.as_ref().map(|ours| ours.edition);
+    let index = durables.layers.iter().position(|held| held == layer).unwrap_or(0);
+    let mut line = durables
         .line_of(layer, None)
         .ok_or_else(|| CommitError::UnboundLayer {
             attribute: "dialog.branch/revision".into(),
@@ -746,6 +776,8 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     replayed.extend(ours);
     for next in replayed {
         let changes = replay(&archive, &next, &merged, env).await?;
+        let apart = cure() >= 2 && ahead.is_some_and(|ahead| merged.edition.successor() <= ahead);
+        line.lineage = durables.line_over(index, Some(&merged), apart);
         if let Some(minted) = line.mint(Some(&merged), changes, env).await? {
             merged = minted;
         }

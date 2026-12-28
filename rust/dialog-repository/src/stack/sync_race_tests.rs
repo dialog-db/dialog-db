@@ -202,3 +202,5 @@ async fn it_keeps_a_commit_that_lands_during_a_sync_on_the_filesystem() -> Resul
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     it_keeps_it_wherever_it_lands(&session, &peer).await
 }
+
+mod zz_race;
