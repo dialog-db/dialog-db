@@ -34,6 +34,8 @@ mod any_as_stored;
 mod apply;
 #[path = "assert_rule.rs"]
 mod assert_rule;
+#[path = "attribute_named_of.rs"]
+mod attribute_named_of;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -78,6 +80,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_trips.rs"]
+mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
 #[path = "deep_chain.rs"]
@@ -392,6 +396,8 @@ mod review_port_a_5;
 mod review_port_a_6;
 #[path = "revision_relations.rs"]
 mod revision_relations;
+#[path = "rewriting_rule.rs"]
+mod rewriting_rule;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]
@@ -468,6 +474,10 @@ mod tied_number_types;
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
 #[path = "type_hole.rs"]
 mod type_hole;
 #[path = "typed_blanks.rs"]
