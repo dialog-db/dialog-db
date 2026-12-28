@@ -97,12 +97,7 @@ impl PremiseQuery {
     ) -> Result<Self, TypeError> {
         let select: Vec<String> = select.into_iter().map(Into::into).collect();
         if let Some(premise) = shaped::negated(&premises) {
-            return Err(TypeError::TypeInference {
-                reason: format!(
-                    "{premise} is negated: a read or a formula holding a pattern, or a read by \
-                     a key it binds, is more than one premise, and a negation is of one"
-                ),
-            });
+            return Err(TypeError::NegatedPattern { premise });
         }
         // Inferred over the premises as the planner lowers them, which is
         // what planning without types infers over, so the plan is the one

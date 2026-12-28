@@ -18,7 +18,6 @@ pub mod number;
 pub mod principal;
 pub mod promise;
 pub mod revocation;
-// pub mod receipt; TODO Reenable after first release
 pub mod subject;
 pub mod sync;
 pub mod task;

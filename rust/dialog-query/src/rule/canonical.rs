@@ -44,7 +44,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
@@ -350,7 +350,8 @@ pub(crate) fn canonicalize(
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
         let mut once = once_used(conclusion, current, reduce, &named);
-        once.retain(|name| !reads_each_layer(current, name));
+        let layers = layers_read(current);
+        once.retain(|name| !layers.contains(name.as_str()));
         if once.is_empty() && !repeats(current)? {
             break named;
         }
@@ -640,9 +641,11 @@ fn respell(
     let named = loop {
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
+        let layers = layers_read(current);
+        let kept = |name: &str| in_head.contains(name) || layers.contains(name);
         let once: BTreeSet<String> = once_used_by(current, &named)
             .into_iter()
-            .filter(|name| !in_head.contains(name.as_str()) && !reads_each_layer(current, name))
+            .filter(|name| !kept(name))
             .collect();
         if once.is_empty() && !repeats(current)? {
             break named;
@@ -1299,13 +1302,12 @@ fn dedup_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
     items.truncate(kept + 1);
 }
 
-/// The variables `premises` use exactly once: in one place of one
-/// premise. `named` is every variable the premises name.
-fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut uses = vec![0usize; named.len()];
+/// How many places of `premises` hold each of `named`, in its order.
+fn uses(premises: &[Premise], named: &BTreeSet<String>) -> Vec<usize> {
+    let mut uses: HashMap<&str, usize> = named.iter().map(|name| (name.as_str(), 0)).collect();
     let mut count = |name: &str| {
-        if let Some(at) = named.iter().position(|known| known == name) {
-            uses[at] += 1;
+        if let Some(uses) = uses.get_mut(name) {
+            *uses += 1;
         }
     };
     for premise in premises {
@@ -1322,6 +1324,13 @@ fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<Stri
                 .for_each(&mut count);
         }
     }
+    named.iter().map(|name| uses[name.as_str()]).collect()
+}
+
+/// The variables `premises` use exactly once: in one place of one
+/// premise. `named` is every variable the premises name.
+fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
+    let uses = uses(premises, named);
     named
         .iter()
         .zip(uses)
@@ -1353,26 +1362,7 @@ pub(crate) fn once_used(
     reduce: &[(String, ReduceSpec)],
     named: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut uses = vec![0usize; named.len()];
-    let mut count = |name: &str| {
-        if let Some(at) = named.iter().position(|known| known == name) {
-            uses[at] += 1;
-        }
-    };
-    for premise in premises {
-        let parameters = premise.parameters();
-        if parameters.has_shapes() {
-            parameters
-                .leaves()
-                .filter_map(Term::name)
-                .for_each(&mut count);
-        } else {
-            parameters
-                .iter()
-                .filter_map(|(_, term)| term.name())
-                .for_each(&mut count);
-        }
-    }
+    let uses = uses(premises, named);
     // The head and the reduce clause read a variable too, so one they
     // name is not used once: a head field's variable layer included.
     let in_head = |name: &str| {
@@ -2800,28 +2790,29 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
         && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
-/// Whether a premise of `premises` reads its relation in the layer `name`:
-/// such a read finds the facts stored in each layer, one row a layer, where
-/// a blank in its place finds what rules deduce beside them and elects one
-/// value across every layer (R45, `:in ?layer` against `:in _`), so the
-/// variable is not spelled as a blank though used once.
+/// The variables `premises` read a relation in the layer of: such a read finds
+/// the facts stored in each layer, one row a layer, where a blank in its place
+/// finds what rules deduce beside them and elects one value across every layer
+/// (R45, `:in ?layer` against `:in _`), so the variable is not spelled as a
+/// blank though used once.
 ///
 /// A concept premise needs no arm here: a layered field it leaves unbound
 /// is given a variable of its own (see [`unjoined`]).
-fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
-    premises.iter().any(|premise| {
+fn layers_read(premises: &[Premise]) -> HashSet<&str> {
+    let layers = premises.iter().filter_map(|premise| {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
         let layer = match proposition {
             Proposition::Attribute(query) => query.layer(),
             Proposition::OptionalAttribute(query) => query.query().layer(),
             Proposition::Shaped(shaped) => match &**shaped {
                 Shaped::Read(read) => &read.layer,
-                _ => return false,
+                _ => return None,
             },
-            _ => return false,
+            _ => return None,
         };
-        layer.name() == Some(name)
-    })
+        layer.name()
+    });
+    layers.collect()
 }
 
 /// Whether `premise` is a concept premise binding a required field read
