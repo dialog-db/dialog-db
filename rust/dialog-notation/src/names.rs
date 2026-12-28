@@ -415,15 +415,14 @@ async fn defined<S: Read<E>, E: Reader>(
             Term::var("cause"),
         );
         // One held where the read fails is written.
-        let (stored, failed) = join(
-            store.read(stored, &[], env),
-            store.read(failed, &[], env),
-        )
-        .await;
+        let (stored, failed) =
+            join(store.read(stored, &[], env), store.read(failed, &[], env)).await;
         let stored = stored.ok()?.rows;
         let holds = facts.iter().all(|(the, is)| {
             let the = dialog_query::Relation::from(the.clone());
-            stored.iter().any(|fact| *fact.the() == the && fact.is == *is)
+            stored
+                .iter()
+                .any(|fact| *fact.the() == the && fact.is == *is)
         });
         let why = failed.ok().and_then(|failed| {
             failed.rows.into_iter().find_map(|fact| match fact.is {
@@ -498,8 +497,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         .iter()
         .filter_map(|step| match step {
             Step::Relate(said) => {
-                let of = claimed::of_claim(said)
-                    .or_else(|| definitions.get(&said.of).cloned())?;
+                let of = claimed::of_claim(said).or_else(|| definitions.get(&said.of).cloned())?;
                 (!retracted.contains(&of)).then_some(said)
             }
             _ => None,
