@@ -15,7 +15,7 @@
 //! of a claim, it is one more name the claim is stored under.
 //! It and `@description "…"` are the only keys with no namespace: what
 //! is written under any other could not be taken back by a document. A name
-//! is what a revoke finds an effect by ([`called`]).
+//! is read by [`called`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,9 +59,9 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
-        // The name a revoke tells its effects by is a pattern, read where
-        // the revoke is (`phase::document`), and says nothing of a form.
-        if crate::phase::document::revoking(tree).is_some() {
+        // What stands inside an uninstall, or inside a retract of a
+        // definition, defines nothing here: `phase::document` refuses it.
+        if crate::phase::document::of_definition(tree) {
             continue;
         }
         if let Syntax::Said(form, said) = tree {
@@ -185,7 +185,7 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
-                let claim = entities.iter().any(crate::claimed::is_claim);
+                let claim = entities.iter().any(|entity| claims.contains_key(entity));
                 match crate::form::said_key(&said.key)
                     .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value, claim)?)))
                 {
@@ -335,7 +335,7 @@ fn typed(key: &str, node: &Syntax, claims: bool) -> Result<Value, Error> {
     if key == "name" && claims && called(&is).is_some_and(|name| !short(&name)) {
         return Err(Error::SaidType(
             key.to_string(),
-            "a short name on a claim, with no `*` and no `!`, `@name :todo/title`",
+            "a short name on a concept, with no `*` and no `!`, `@name :todo/title`",
             node.to_string(),
         ));
     }

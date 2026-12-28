@@ -101,25 +101,11 @@ pub enum Step {
     /// frame of its subscription, and kept by the same levels. Nothing of
     /// it is written.
     Subscribed(Box<crate::view::shape::Subscription>),
-    /// A stored rule to retract, by its entity: every `dialog.rule/*`
-    /// fact stored under it, as stored. A rule is read from the branch
-    /// when the document is applied, so one stored in an earlier body
-    /// format goes whole, which encoding the rule again would not find.
+    /// A stored definition to uninstall, by its entity: the facts it is
+    /// found by go, and its body stays to be read; a claim goes whole. They
+    /// are read from the branch when the document is applied, so one stored
+    /// in an earlier body format is taken as well.
     Unrule(Entity),
-    /// The stored effects to revoke, `(retract (rule :todo/toggle!
-    /// @name :app.todo/flip))`: every inductive rule stored firing on
-    /// `trigger`, an attribute, that is called `name`, or every one firing
-    /// on it where `name` is `None`, `@name _`. Each is retracted as
-    /// [`Unrule`](Step::Unrule) retracts a rule. They are found where the
-    /// document is applied, by the `dialog.rule/trigger` index, and told
-    /// by the `dialog.meta/name` facts beside them: an effect of several
-    /// names is taken whole by any of them. None is no error.
-    Revoke {
-        /// The attribute the effects fire on.
-        trigger: String,
-        /// The name the effects are called by, or `None` for every one.
-        name: Option<String>,
-    },
 }
 
 /// A write at the top level with premises: what its premises match, and
@@ -1682,12 +1668,8 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
 /// The primitive head a stored rule's retraction expands to, from
-/// `(retract rule:…)`: no document writes it.
+/// `(uninstall rule:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
-
-/// The primitive head a stored effect's revoke expands to
-/// ([`dialog_query::notation::REVOKED`]).
-pub(crate) const REVOKED: &str = dialog_query::notation::REVOKED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     compiled_with(form, &crate::phase::compile::Shapes::new())
@@ -1727,25 +1709,7 @@ fn compiled_under(
                 Ok(vec![Step::Unrule(rule.clone())])
             }
             _ => Err(Error::Refused(format!(
-                "{form}: a stored rule is retracted by its entity, `(retract rule:…)`"
-            ))),
-        };
-    }
-    if form.applies() == Some(REVOKED) {
-        let revoke = match form.operand().map(|operand| operand.items.as_slice()) {
-            Some([trigger, name]) => trigger.as_label().and_then(|trigger| match name {
-                Syntax::Blank => Some((trigger.to_string(), None)),
-                named => named
-                    .as_label()
-                    .map(|name| (trigger.to_string(), Some(name.to_string()))),
-            }),
-            _ => None,
-        };
-        return match revoke {
-            Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
-            None => Err(Error::Refused(format!(
-                "{form}: an effect is revoked by its trigger and its name, `(retract (rule \
-                 :todo/toggle! @name :app.todo/flip))`"
+                "{form}: a stored rule is uninstalled by its entity, `(uninstall rule:…)`"
             ))),
         };
     }
@@ -4700,6 +4664,13 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                  `(option …)`: where the value is absent the rule would conclude nothing; write \
                  {instead} in place of that `(option …)`, to read only what holds a value"
             ))
+        }
+        TypeError::Unsettled(shared) => {
+            // One the author ties to another by an equality is either.
+            let named = |name: &&String| !crate::syntax::unwritten(name.trim_start_matches('?'));
+            let name = shared.names.iter().find(named);
+            let name = name.map_or("_", |name| name.trim_start_matches('?'));
+            Error::SharedOptional(format!(":in ?{name}"), shared.first, shared.second)
         }
         error => refused("the rule", error),
     }

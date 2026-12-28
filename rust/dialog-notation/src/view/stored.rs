@@ -74,6 +74,12 @@ const UNNAMED: &str = "unnamed";
 pub(crate) fn rules(shaped: &Shaped, head: &Fact) -> Result<Vec<DeductiveRule>, Error> {
     let mut split = Split {
         shaped,
+        whole: shaped
+            .premises
+            .iter()
+            .chain([&shaped.value])
+            .cloned()
+            .collect(),
         entities: entities(shaped),
         named: BTreeMap::new(),
         rules: Vec::new(),
@@ -112,6 +118,8 @@ struct Level {
 
 struct Split<'s> {
     shaped: &'s Shaped,
+    /// Its premises and its value.
+    whole: Vec<Syntax>,
     entities: BTreeSet<String>,
     named: BTreeMap<usize, Level>,
     rules: Vec<DeductiveRule>,
@@ -210,20 +218,24 @@ impl Body {
             &head.form(),
         )?;
         match <[Step; 1]>::try_from(steps) {
-            Ok([Step::Deduce(rule)]) => match DeductiveRule::decode(&rule.encode()) {
-                Ok(_) => Ok(*rule),
-                // What no replica reads back is refused where it is written,
-                // before the commit would.
-                Err(error) => Err(Error::Refused(format!(
-                    "the value is nested too deep for a replica to read its rule back: conclude \
-                     a part of it by a rule of its own and place that ({error})"
-                ))),
-            },
+            Ok([Step::Deduce(rule)]) => Ok(*rule),
             _ => Err(Error::Refused(format!(
                 "{} is stored as a rule, and no premise of it reads a fact",
                 head.form()
             ))),
         }
+    }
+}
+
+/// `rule`, which a branch is to hold: what no replica reads back is refused
+/// where it is written, before the commit would.
+fn readable(rule: DeductiveRule) -> Result<DeductiveRule, Error> {
+    match DeductiveRule::decode(&rule.encode()) {
+        Ok(_) => Ok(rule),
+        Err(error) => Err(Error::Refused(format!(
+            "the value is nested too deep for a replica to read its rule back: conclude a part of \
+             it by a rule of its own and place that ({error})"
+        ))),
     }
 }
 
@@ -241,16 +253,33 @@ impl Split<'_> {
                 .iter()
                 .flat_map(|child| self.named[child].under.clone()),
         );
-        let under: Vec<String> = read
+        // The rows stand under what tells the ones above apart. A variable
+        // they share that does not, the item a group of several is made of, is
+        // no part of that: which of them a row above has is read in the fold,
+        // by the premises that lead there.
+        let (told, reads) = self.told_above(&above);
+        let shared: BTreeSet<String> = read
             .into_iter()
             .filter(|name| outer.contains(name))
             .collect();
+        let known = shape::determined(&told.iter().cloned().collect(), &reads);
+        let several = shared.iter().any(|name| !known.contains(name));
+        let under: BTreeSet<String> = match several {
+            false => shared,
+            true => {
+                let shown = shared.into_iter().filter(|name| known.contains(name));
+                shown.chain(told.iter().cloned()).collect()
+            }
+        };
+        let mut reads = reads;
+        reads.extend(level.premises.iter().cloned());
+        let under = shape::placed(under, &told, &reads, &self.whole);
         let mut body = Body::default();
         // The level is read under what the rows above bind: by its own
         // premises where they bind that, and by the ones above with them
         // where they do not.
         let bound = bound(&level.premises);
-        if under.iter().any(|name| !bound.contains(name)) {
+        if several || under.iter().any(|name| !bound.contains(name)) {
             for part in &above {
                 body.premises
                     .extend(shaped.parts[*part].premises.iter().cloned());
@@ -297,6 +326,22 @@ impl Split<'_> {
         Ok(())
     }
 
+    /// What tells the rows of the parts `above` apart, the root's first, in
+    /// the order they stand in, and the premises that read them.
+    fn told_above(&self, above: &[usize]) -> (Vec<String>, Vec<Syntax>) {
+        let mut told = shape::names(&self.shaped.subject);
+        let mut reads = Vec::new();
+        for part in above.iter().map(|part| &self.shaped.parts[*part]) {
+            for name in part.identity.iter().chain(&part.order) {
+                if !told.contains(name) {
+                    told.push(name.clone());
+                }
+            }
+            reads.extend(part.premises.iter().cloned());
+        }
+        (told, reads)
+    }
+
     /// The relation the rule folding `folded` by `word` over `body` derives,
     /// of the entity `under` gives, the rule kept among the others.
     fn folded(
@@ -325,7 +370,7 @@ impl Split<'_> {
         let domain = the
             .split_once('/')
             .map_or(the.as_str(), |(domain, _)| domain);
-        let rule = body.rule(&head(domain))?;
+        let rule = readable(body.rule(&head(domain))?)?;
         if !self.rules.contains(&rule) {
             self.rules.push(rule);
         }
@@ -350,10 +395,10 @@ impl Split<'_> {
                 .filter(|premise| phase::wrapped(premise, "unless").is_none())
                 .flat_map(shape::names)
                 .collect();
-            let under: Vec<String> = shape::names(&absent)
+            let under = shape::names(&absent)
                 .into_iter()
-                .filter(|name| bound.contains(name))
-                .collect();
+                .filter(|name| bound.contains(name));
+            let under = shape::placed(under, &[], std::slice::from_ref(&absent), &self.whole);
             let mut counted = Body::default();
             // What the read is asked by and does not bind itself is a
             // variable it reads all the same: a part of the value.
@@ -397,11 +442,11 @@ impl Split<'_> {
             written => written.clone(),
         };
         self.negations(&mut body)?;
-        let rule = body.rule(&Fact {
+        let rule = readable(body.rule(&Fact {
             of,
             is,
             ..head.clone()
-        })?;
+        })?)?;
         self.rules.push(rule);
         Ok(())
     }

@@ -234,12 +234,12 @@ async fn it_reads_alike_on_two_replicas() -> Result<()> {
     Ok(())
 }
 
-/// The claim is asked for however the rule is written: with `assert`, with
+/// The claim is asked for however the rule is written: with `rule`, with
 /// something said of it, and by a macro, alone or beside a view.
 #[dialog_common::test]
 async fn it_refuses_a_rule_no_claim_declares_however_it_is_written() -> Result<()> {
     const NAME: &str = "(concept :grocery/name :the demo.grocery/name :as text)";
-    const RULE: &str = "(?i :grocery/item {:name ?n}) (?i :grocery/name ?n)";
+    const RULE: &str = "(deduce (?i :grocery/item {:name ?n})) (?i :grocery/name ?n)";
     // The relations are what the form gives, whose claims are its document's.
     const MADE: &str = "(rule (deduce (?i ?item {:name ?n})) (?i :grocery/name ?n))";
     const VIEW: &str = "(view/html (?i ?page [:p ?n]) (?i :grocery/name ?n))";
@@ -253,8 +253,8 @@ async fn it_refuses_a_rule_no_claim_declares_however_it_is_written() -> Result<(
         )
     };
     for text in [
-        format!("(assert {RULE})"),
-        format!("(assert {RULE} @name :app/items)"),
+        format!("(rule {RULE})"),
+        format!("(rule {RULE} @name :app/items)"),
         made(&[MADE]),
         made(&[VIEW, MADE]),
         made(&[MADE, VIEW]),
@@ -356,7 +356,7 @@ async fn an_earlier_rule_stands(mut notebook: Notebook) -> Result<()> {
             _ => None,
         })
         .expect("a rule");
-    notebook.submit(&format!("(retract {rule})")).await?;
+    notebook.submit(&format!("(uninstall {rule})")).await?;
     assert!(notebook.submit(READ).await?.0.is_empty());
     assert_eq!(notebook.submit(ITEM).await?.0, [item("Oat milk")]);
     Ok(())

@@ -106,7 +106,7 @@ async fn answers_however_deep<E: Writer>(
         operator,
         &format!(
             r#"(concept :chain/shown :the xyz.chain/shown :as {{:html any}})
-               (view/html (?x :chain/shown [:ul ... #{{[:li ?v]}}])
+               (view/html (?x :chain/shown [:ul ... (distinct [:li ?v])])
                  (?x :chain/base _)
                  (?x :k{}/item* {{"x" ?v}}))"#,
             DEPTH - 1

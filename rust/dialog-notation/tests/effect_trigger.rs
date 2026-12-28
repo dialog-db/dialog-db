@@ -1,9 +1,9 @@
 //! An effect stored with a trigger, `:on`, fires on that relation and on no
 //! other premise (R58, R60; the maintainer, 2026-12-13, Q21). So does every
 //! effect an older build stored, and one written today that reads a command
-//! or a single relation. One that reads no command and several relations is
-//! stored with no trigger since #2132 (`effect_order.rs`), so what is
-//! asked here of two stored relations is written as the `induce` it was.
+//! or a single relation. One that reads no command and several relations
+//! fires on each of them (`effect.rs`), so what is asked here of one of two
+//! stored relations is written as the `induce` that names it.
 //! What else its body reads is its circumstance, read when the trigger
 //! fires it:
 //!

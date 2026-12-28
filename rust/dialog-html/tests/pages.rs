@@ -36,16 +36,16 @@ const NOTEBOOK: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             ... #{[:li {:data-item ?item}
+             ... (distinct [:li {:data-item ?item}
                     [:span {:class "title"} ?title]
-                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
+                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]])]))
 
 (view/html (app:main :app/done ?html)
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             ... #{[:li {:data-item ?item} ?title]}]))
+             ... (distinct [:li {:data-item ?item} ?title])]))
 
 (view/html (app:main :app/page ?html)
   (app:main :app/list {:html ?list})
@@ -359,12 +359,12 @@ const DROPPABLE: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul
-             ... #{[:li {:data-item ?item
+             ... (distinct [:li {:data-item ?item
                          :ondragover {:prevent-default true}
                          :ondrop {:assert (:item/rename! {:item ?item :title "dropped"})
                                   :prevent-default true
                                   :stop-propagation true}}
-                    ?title]}]))
+                    ?title])]))
 "#;
 
 /// The bindings of each `<li>` the ops create.

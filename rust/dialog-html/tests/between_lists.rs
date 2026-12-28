@@ -199,8 +199,8 @@ const CLAIMS: &str = r#"
 const PLAIN: &str = r#"
     (view/html (?p :z/view ?view)
       (?p :z/title _) (?p :z/open* ?a) (?p :z/done* ?b)
-      (?view = [:main [:ul ... #{[:li {:of ?a} "open"]}]
-                      [:ol ... #{[:li {:of ?b} "done"]}]]))"#;
+      (?view = [:main [:ul ... (distinct [:li {:of ?a} "open"])]
+                      [:ol ... (distinct [:li {:of ?b} "done"])]]))"#;
 
 /// Lists that differ in everything: the tag, the attributes, whether an
 /// event is bound and what it posts, and the lists inside a row.
@@ -211,11 +211,11 @@ const UNLIKE: &str = r#"
       (?p :z/done* ?b) (?b :z/text ?bt)
       (?p :z/late* ?c) (?c :z/note* ?m)
       (?view = [:main
-        [:ul ... #{[:li {:title ?at :onclick (:z/finish! {:item ?a})} ?at
-                     [:ul ... #{[:li ?n]}]]}]
-        [:div ... #{[:p {:lang "en" :of ?b
-                         :onclick (:z/reopen! {:item ?b :said .target.value})} "done " ?bt]}]
-        [:ol ... #{[:li {:of ?c} [:b "late"] [:ol ... #{[:i ?m]}]]}]]))"#;
+        [:ul ... (distinct [:li {:title ?at :onclick (:z/finish! {:item ?a})} ?at
+                     [:ul ... (distinct [:li ?n])]])]
+        [:div ... (distinct [:p {:lang "en" :of ?b
+                         :onclick (:z/reopen! {:item ?b :said .target.value})} "done " ?bt])]
+        [:ol ... (distinct [:li {:of ?c} [:b "late"] [:ol ... (distinct [:i ?m])]])]]))"#;
 
 /// A list inside a row, and one beside that row's list: an item goes from
 /// one depth to another, and between the rows of one repeat.
@@ -225,10 +225,10 @@ const NESTED: &str = r#"
       (?p :z/open* ?a) (?a :z/part* ?q) (?a :z/late* ?r)
       (?p :z/done* ?b)
       (?view = [:main
-        [:ul ... #{[:li {:of ?a}
-                     [:ul ... #{[:li {:onclick (:z/finish! {:item ?q})} "part"]}]
-                     [:div ... #{[:p {:of ?r} "late"]}]]}]
-        [:ol ... #{[:li {:of ?b} "done"]}]]))"#;
+        [:ul ... (distinct [:li {:of ?a}
+                     [:ul ... (distinct [:li {:onclick (:z/finish! {:item ?q})} "part"])]
+                     [:div ... (distinct [:p {:of ?r} "late"])]])]
+        [:ol ... (distinct [:li {:of ?b} "done"])]]))"#;
 
 /// The case of the issue: the item is drawn as the second list draws it,
 /// and as nothing of the first.

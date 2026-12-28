@@ -36,7 +36,7 @@ const NOTEBOOKS: &str = r#"
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
-      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+      (?view = [:section [:h2 ?name] [:ul ... (distinct ?item)]]))"#;
 
 /// A page: nodes by index, each with its children in order.
 #[derive(Default)]

@@ -16,7 +16,7 @@
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
 //! | a keyed collection, `{text entity}` | `{"key" "text" "value" "entity"}` |
 //!
-//! The entity is `claim:` and the reference of that map, so a claim is one
+//! The entity is `concept:` and the reference of that map, so a claim is one
 //! claim whatever it is called and in whatever order its members were
 //! written. `tests/claimed_names.rs` holds the entity of a claim of each
 //! type, spelled out.
@@ -37,8 +37,11 @@
 //! found under a name alone is what the name means. Applying a document that
 //! makes the claim stores whichever is missing.
 //!
-//! What a concept declares for itself is stored as no claim: no author
-//! wrote it, and it is worked out again whenever the concept is defined.
+//! A view needs no claim: where none declares its name, it brings one of its
+//! own, of the relation `concept.todo/page` for `:todo/page`, and that is
+//! stored too. No author wrote it, but without it a replica that holds the
+//! view could not ask for it by its name. A claim an author writes of the name
+//! later, of the same type, is what the name means from then on.
 
 use std::str::FromStr;
 
@@ -122,14 +125,16 @@ pub(crate) fn of_claim(said: &crate::Meta) -> Option<Entity> {
     is_claim(&of).then_some(of)
 }
 
-/// The scheme of the entity a claim is stored as.
-const SCHEME: &str = "claim:";
+/// The scheme of the entity a claim is stored as. A concept declared in Rust
+/// has it too, whose reference is of its descriptor, so an entity of the scheme
+/// is a claim only where [`CLAIM_VALUE`] says so.
+const SCHEME: &str = "concept:";
 
 /// A claim as it is stored: the value that says it, one short name, which
 /// it is stored under beside its relation, and the entity the value names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredClaim {
-    /// Its entity: `claim:` and the reference of its value.
+    /// Its entity: `concept:` and the reference of its value.
     pub this: Entity,
     /// Its short name, `todo/title`, with no star.
     pub name: String,
@@ -192,7 +197,7 @@ pub struct SetAside {
     /// The name the document uses, `todo/tag`, or the relation it names in the
     /// primitive form, `app.todo/tag`, or the domain of a collection.
     pub name: String,
-    /// The entity a claim stored as this would be, `claim:<reference>`.
+    /// The entity a claim stored as this would be, `concept:<reference>`.
     pub this: Entity,
     /// Why it is set aside.
     pub why: Aside,
@@ -202,7 +207,7 @@ pub struct SetAside {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Aside {
     /// The value is no claim this release reads.
-    #[error("it is no claim this release reads")]
+    #[error("it is no concept this release reads")]
     Unread,
     /// It is stored under a relation, and claims another.
     #[error("it claims another relation")]
@@ -219,7 +224,7 @@ impl std::fmt::Display for SetAside {
     }
 }
 
-/// Whether `entity` is of the scheme claims are stored under.
+/// Whether `entity` is of the scheme claims are stored under, and so may be one.
 pub(crate) fn is_claim(entity: &Entity) -> bool {
     entity.as_str().starts_with(SCHEME)
 }

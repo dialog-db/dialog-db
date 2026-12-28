@@ -285,7 +285,6 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         MILK,
         LOUD,
         "(rule (deduce (?t :todo/title ?x)) (?t :todo/loud ?x))",
-        "(retract (rule :todo/title @name _))",
         "(select (?t :todo/title (text ?x)))",
     ] {
         assert_eq!(desk.refused(text).await?, open, "{text}");
@@ -486,10 +485,10 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.branch.revision(), third);
     let this = stored(renamed)?.this;
     // Retracted and claimed again in one document, all of it stands.
-    desk.submit(&format!("(retract {this}) {said}")).await?;
+    desk.submit(&format!("(uninstall {this}) {said}")).await?;
     let what = "(select (?t :todo/what ?x))";
     no_refusal(&desk.check(what).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     assert!(matches!(desk.refused(what).await?, Error::Undeclared(_)));
     desk.submit(renamed).await?;
     assert_eq!(desk.submit("(select (?t :task/label ?x))").await?.len(), 0);
@@ -843,11 +842,11 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let this = |value: &Value| -> Result<Entity> {
         use base58::ToBase58;
         let reference = value.reference().as_bytes().to_base58();
-        Ok(format!("claim:{reference}").parse()?)
+        Ok(format!("concept:{reference}").parse()?)
     };
     // What is no claim, and a claim whose line would not be read as the claim
     // it is.
-    let junk = Value::String("no claim".into());
+    let junk = Value::String("no concept".into());
     let unwritable = {
         use dialog_corpus::Composite;
         let text = |text: &str| Value::String(text.into());
@@ -1029,7 +1028,7 @@ async fn stores_under_its_relation<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         places(&desk, &claim).await?,
         [relation, "task/label:", name]
     );
-    let retract = format!("(retract {})", claim.this);
+    let retract = format!("(uninstall {})", claim.this);
     desk.submit(&retract).await?;
     assert_eq!(places(&desk, &claim).await?, Vec::<String>::new());
     let alone = at(relation)?;
@@ -1133,7 +1132,7 @@ async fn holds_a_primitive_write<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         desk.submit("(select (?e :c/raw ?x))").await?,
         ["(c:1 :c/raw 7)"]
     );
-    desk.submit_with(&mut told, &format!("(retract {})", stored(ANY)?.this))
+    desk.submit_with(&mut told, &format!("(uninstall {})", stored(ANY)?.this))
         .await?;
     assert!(!verdicts(&told, &seven).await?);
     Ok(())
@@ -1218,9 +1217,9 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         .await?;
     let own = "(concept :todo/title :the app.todo/title :as text)";
     let this = stored(own)?.this;
-    desk.submit(&format!("(retract {this}) {own}")).await?;
+    desk.submit(&format!("(uninstall {this}) {own}")).await?;
     assert_eq!(desk.submit(TITLES).await?.len(), 1);
-    desk.submit_with(&mut session, &format!("(retract {this})"))
+    desk.submit_with(&mut session, &format!("(uninstall {this})"))
         .await?;
     assert!(matches!(desk.refused(TITLES).await?, Error::Undeclared(_)));
     let told = check_on(&session, desk.branch, TITLES, desk.operator).await?;
@@ -1245,7 +1244,7 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     .await?;
     let label = "(select (?t :peer/label ?x) (?t :task/label ?x))";
     no_refusal(&desk.check(label).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     for name in ["peer/label", "task/label"] {
         let refused = desk.refused(&format!("(select (?t :{name} ?x))")).await?;
         assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
@@ -1481,7 +1480,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
     .enumerate()
     {
         let slash = if domain.is_empty() { "/" } else { domain };
-        let claim = format!("(concept :t/k{at}{star} :the xyz.t{slash}k{at} :as {kind})");
+        let claim = format!("(concept :t/k{at} :the xyz.t{slash}k{at} :as {kind})");
         desk.submit(&claim).await?;
         let checked = desk
             .check(&format!("(select (?t :t/k{at}{star} ?v))"))
@@ -1516,39 +1515,39 @@ fn it_names_a_claim_by_these_entities() -> Result<()> {
 const ENTITIES: [(&str, &str); 9] = [
     (
         "(concept :t/k :the xyz.t/k :as text)",
-        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
+        "concept:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
         "(concept :t/k :the xyz.t/k :as text)",
-        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
+        "concept:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
         "(concept :t/k :the xyz.t/k :as any)",
-        "claim:3WyH6U84zgtQn6BCEmbekAQMPL8fkoRNmDvL2zbK5ED7",
+        "concept:3WyH6U84zgtQn6BCEmbekAQMPL8fkoRNmDvL2zbK5ED7",
     ),
     (
         "(concept :t/k :the xyz.t/k :as keyword)",
-        "claim:Bw9YcCeK7Mj7afXBnjKvQ8gMCBNisoKDnNVtjDQFT4tB",
+        "concept:Bw9YcCeK7Mj7afXBnjKvQ8gMCBNisoKDnNVtjDQFT4tB",
     ),
     (
         "(concept :t/k :the xyz.t/k :as integer)",
-        "claim:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
+        "concept:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
     ),
     (
         "(concept :t/k :the xyz.t/k :as [:todo :done])",
-        "claim:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
+        "concept:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
     ),
     (
         "(concept :t/k :the xyz.t/k :as {:b (option integer) :c [:x :y] :text text})",
-        "claim:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
+        "concept:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
     ),
     (
         "(concept :t/k :the xyz.t.k :as {text entity})",
-        "claim:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
+        "concept:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
     ),
     (
         "(concept :t/k :the xyz.t.k :as {position [:a :b]})",
-        "claim:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
+        "concept:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
     ),
 ];
 

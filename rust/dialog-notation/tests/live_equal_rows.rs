@@ -35,24 +35,24 @@ const CLAIMED: &str = "
 const VIEWS: [&str; 8] = [
     // The entries, and their count.
     "(?p :z/title _) (?p :z/log {?k ?m})
-     (?v = [:main [:p (count ?m)] [:ul ... #{[:li {:of ?m}]}]])",
+     (?v = [:main [:p (count ?m)] [:ul ... (distinct [:li {:of ?m}])]])",
     // The entries alone.
-    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... #{[:li {:of ?m}]}])",
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... (distinct [:li {:of ?m}])])",
     // What each entry says.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n)
-     (?v = [:ul ... #{[:li ?n]}])",
+     (?v = [:ul ... (distinct [:li ?n])])",
     // A list in each row of a list.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?m :z/log {?j ?o})
-     (?v = [:ul ... #{[:li {:of ?m} ... #{[:b {:of ?o}]}]}])",
+     (?v = [:ul ... (distinct [:li {:of ?m} ... (distinct [:b {:of ?o}])])])",
     // The keys, counted.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:p (count ?k)])",
     // The keys counted, beside the entities counted and listed.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?p :z/log {?j ?o}) (?p :z/log {?i ?q})
-     (?v = [:main [:p (count ?k)] [:b (count ?o)] [:ul ... #{[:li {:of ?q}]}]])",
+     (?v = [:main [:p (count ?k)] [:b (count ?o)] [:ul ... (distinct [:li {:of ?q}])]])",
     // The key shown.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... {?k [:li {:of ?m}]}])",
     // The key shown, in a set.
-    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... #{[:li {:of ?m} ?k]}])",
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... (distinct [:li {:of ?m} ?k])])",
 ];
 
 /// Selects of the same read: its rows, and folds of them.

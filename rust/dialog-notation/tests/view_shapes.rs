@@ -22,17 +22,17 @@ const NOTEBOOK: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             ... #{[:li {:data-item ?item}
+             ... (distinct [:li {:data-item ?item}
                     [:span {:class "title"} ?title]
                     [:input {:value ?title
-                             :onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
+                             :onchange (:item/rename! {:item ?item :title .target.value})}]])]))
 
 (view/html (app:main :app/done ?html)
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             ... #{[:li {:data-item ?item} ?title]}]))
+             ... (distinct [:li {:data-item ?item} ?title])]))
 
 (view/html (app:main :app/page ?html)
   (app:main :app/list {:html ?list})

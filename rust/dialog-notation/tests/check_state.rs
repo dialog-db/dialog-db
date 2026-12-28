@@ -27,7 +27,7 @@ const CLAIMS: &str = r#"
 
 /// The board's view, kept as a shape.
 const VIEW: &str = r#"
-(rule (deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]}))
+(rule (deduce (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))"#;
 
@@ -65,7 +65,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
 (concept :list/item :the app.list/item :as entity)
 (concept :card/title :the app.card/title :as text)
 (concept :list/view :the app.list/view :as any)
-(rule (deduce (?l :list/view {:first ?i :items [... #{{:title ?t}}]}))
+(rule (deduce (?l :list/view {:first ?i :items [... (distinct {:title ?t})]}))
   (?l :list/name _)
   (?l :list/item* ?i)
   (?i :card/view {:html ?h})
@@ -186,7 +186,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
         })
         .context("the rule reading the view")?;
     let waiting = check(&analyzer, CLAIMS);
-    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    checked(&mut analyzer, &format!("(uninstall {rule})"))?;
     assert!(!analyzer.is_current(&waiting), "a rule was retracted");
     Ok(())
 }

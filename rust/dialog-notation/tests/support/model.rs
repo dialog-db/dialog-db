@@ -55,6 +55,10 @@ pub const DOC: &str = r#"
     (concept :s/log :the xyz.s.log :as {text entity})
     (concept :s/label :the xyz.s.label :as {text text})
     (concept :s/both :the xyz.s/both :as {:n (option text) :m (option text)})
+    (concept :s/card :the xyz.s/card
+      :as {:t (option text) :n (option text) :m (option text)})
+    (concept :s/cards :the xyz.s/cards
+      :as {:t text :n (option text) :m (option text)})
     (concept :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.
@@ -383,7 +387,7 @@ impl Spread {
         row += "]";
         match self.link {
             Link::Keyed => format!("... {{?k{by} {row}}}"),
-            _ => format!("... #{{{row}}}"),
+            _ => format!("... (distinct {row})"),
         }
     }
 

@@ -988,7 +988,7 @@ more: it is read as any call written there is. The stored key is still
 `each`.
 
 In a tuple `...` before a map already meant the view's spread of rows.
-`... {?key ROW}` and `... #{ROW}` stay the view's; `...` before a record,
+`... {?key ROW}` and `... (distinct ROW)` stay the view's; `...` before a record,
 a map whose every key is written out, is the pattern each item matches
 (`view/shape/spread.rs`, `each`).
 
@@ -1287,7 +1287,7 @@ Each with the alternative in brackets.
 16. `(each PATTERN)` is refused with a message that says to write
     `... PATTERN` [read both].
 17. In a tuple, `...` before a record is the pattern each item matches;
-    `... {?key ROW}` and `... #{ROW}` stay the view's spread of rows, so a
+    `... {?key ROW}` and `... (distinct ROW)` stay the view's spread of rows, so a
     list of sets has no spelling there [another spelling for the view's].
 18. What a partition gives under `match` and `rest` counts as fixed by
     what it is given under `of`, where the notation asks whether a

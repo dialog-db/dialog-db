@@ -94,13 +94,13 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a spread of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
              draws a row as an element",
-            r#"(rule (deduce (?p :app/page {:html [:ul ... #{?t}]})) (?p :app/title _) (?p :app/tag* ?t))"#,
+            r#"(rule (deduce (?p :app/page {:html [:ul ... (distinct ?t)]})) (?p :app/title _) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unelemented(_)))),
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
             r#"(concept :app/tags :the demo.app/tags :as {:all any})
-               (rule (deduce (?p :app/tags {:all [... #{?t}]})) (?p :app/title _) (?p :app/tag* ?t))
+               (rule (deduce (?p :app/tags {:all [... (distinct ?t)]})) (?p :app/title _) (?p :app/tag* ?t))
                (rule (deduce (?p :app/page {:html [:ul ?all]})) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
@@ -146,8 +146,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a claim that says how many values its relation has: each use says so, so \
              the check refuses it",
-            r#"(claim (:app/note {:text text}) {:the :demo.app/note :cardinality :many})"#,
-            Then::Refused(|error| matches!(error, Error::Cardinality(..))),
+            r#"(concept :app/note :the demo.app/note :as {:text text} :cardinality :many)"#,
+            Then::Refused(|error| matches!(error, Error::Refused(_))),
         ),
         (
             "a positional relation used without a star: a position holds every member \
@@ -262,17 +262,19 @@ fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()
              (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
         )
     };
-    let (refusal, _) = checked(&page("[:ul ... #{... #{[:li ?t]}}]"))?;
+    let (refusal, _) = checked(&page("[:ul ... #{... (distinct [:li ?t])}]"))?;
     assert!(
         matches!(refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
         "{refusal:?}"
     );
-    let (refusal, _) = checked(&page("[:ul ... #{[... #{[:li ?t]}]}]"))?;
+    let (refusal, _) = checked(&page("[:ul ... (distinct [... (distinct [:li ?t])])]"))?;
     assert!(
         matches!(refusal, Some(Error::Shape(ShapeError::Unread(_)))),
         "{refusal:?}"
     );
-    let (refusal, _) = checked(&page("[:ul ... #{[:li ?l ... #{[:b ?t]}]}]"))?;
+    let (refusal, _) = checked(&page(
+        "[:ul ... (distinct [:li ?l ... (distinct [:b ?t])])]",
+    ))?;
     assert!(refusal.is_none(), "{refusal:?}");
     Ok(())
 }

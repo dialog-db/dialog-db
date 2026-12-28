@@ -787,7 +787,7 @@ const ENTRIES: &str = r#"
     (assert (l:1 :list/entry* {:todo t:1 :title "A"}))
     (assert (l:1 :list/entry* {:todo t:2 :title "B"}))"#;
 
-/// A view whose rows are a spread, `[:ul ... #{[:li ?title]}]`, is
+/// A view whose rows are a spread, `[:ul ... (distinct [:li ?title])]`, is
 /// accepted and draws a row an entry.
 #[dialog_common::test]
 async fn it_draws_a_row_an_entry_through_a_views_spread() -> Result<()> {
@@ -795,7 +795,7 @@ async fn it_draws_a_row_an_entry_through_a_views_spread() -> Result<()> {
     notebook.submit(ENTRIES).await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(view/html (?l :list/page [:ul ... #{[:li ?title]}]) (?l :list/name _) \
+            "(view/html (?l :list/page [:ul ... (distinct [:li ?title])]) (?l :list/name _) \
              (?l :list/entry* {:title ?title}))",
         )
         .await?;

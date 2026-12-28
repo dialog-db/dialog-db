@@ -22,7 +22,7 @@ const BOARDS: &str = r#"
 (concept :list/name :the app.list/name :as text)
 (concept :board/view :the app.board/view :as any)
 (concept :board/busy :the app.board/busy :as boolean)
-(rule (deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]}))
+(rule (deduce (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
@@ -241,7 +241,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
     let at = BOARDS
-        .find("(assert (?b :board/view")
+        .find("(rule (deduce (?b :board/view")
         .expect("the shaped rule");
     format!("{}{before}\n{}", &BOARDS[..at], &BOARDS[at..])
 }
@@ -293,7 +293,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let titles = checked(
         &mut analyzer,
-        "(rule (deduce (?b :board/titles {:titles [... #{{:title ?title}}]}))
+        "(rule (deduce (?b :board/titles {:titles [... (distinct {:title ?title})]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
@@ -433,7 +433,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(rule (deduce (?b :board/tags {:tags [... #{?tag}]})) (?b :board/name _) (?b :board/tag ?tag))",
+        "(rule (deduce (?b :board/tags {:tags [... (distinct ?tag)]})) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),

@@ -2,14 +2,15 @@
 //!
 //! A future that holds another by value is laid out, and built, on the stack
 //! of whoever polls it, so a merge that wraps one stream in the next takes
-//! the room of all of them several times over. The linker gives a
-//! WebAssembly module 1 MiB of stack unless its host asks for more, and a
-//! thread of a Rust test has 2 MiB; the host's own frames come out of the
+//! the room of all of them several times over. A thread of a Rust program has
+//! 2 MiB unless it asks for more, and the host's own frames come out of the
 //! same. The cure of a failure here is a box round the largest frame
 //! (`gdb` lists them), not a larger number.
 //!
-//! Native only: a browser gives no thread a stack of a chosen size.
-//! `sync_race_tests` syncs, pulls and commits there on the stack it has.
+//! Native only: a browser gives no thread a stack of a chosen size, and needs
+//! far less. Of the 1 MiB a WebAssembly module gets, an optimized sync took
+//! 128 KiB there where it took 975 here. `sync_race_tests` syncs, pulls and
+//! commits there on the stack it has.
 
 use std::thread;
 

@@ -224,7 +224,7 @@ async fn a_view_of_a_keyed_read_keeps_the_entries_a_rule_concludes() -> Result<(
             r#"(concept :list/shown :the xyz.list/shown :as {:html any})
                (concept :list/name :the xyz.list/name :as text)
                (assert (list:todos :list/name "to-dos"))
-               (view/html (?l :list/shown [:ol ... #{[:li ?k]}])
+               (view/html (?l :list/shown [:ol ... (distinct [:li ?k])])
                  (?l :list/name _)
                  (?l :list/span* {:key ?k}))"#,
         )
@@ -303,7 +303,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
                (assert (list:todos :list/name "to-dos"))
                (assert (list:todos :list/item* {"a" todo:a}))
                (assert (todo:b :todo/title "b"))
-               (view/html (?l :list/shown [:ol ... #{[:li ?k]}])
+               (view/html (?l :list/shown [:ol ... (distinct [:li ?k])])
                  (?l :list/name _)
                  (?l :list/keyed* {:key ?k}))"#,
         )
@@ -324,7 +324,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
     let rule = rule_deriving(&mut notebook, "on:xyz.list.item/_symbol").await?;
     for (change, expected) in [
         (None, "<ol><li>a</li><li>b</li></ol>"),
-        (Some(format!("(retract {rule})")), "<ol><li>a</li></ol>"),
+        (Some(format!("(uninstall {rule})")), "<ol><li>a</li></ol>"),
     ] {
         if let Some(change) = &change {
             let (_, diagnostics) = notebook.submit(change).await?;

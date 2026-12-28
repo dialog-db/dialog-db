@@ -256,20 +256,14 @@ async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<(
     Ok(())
 }
 
-/// Where it takes several facts, a rule gathers them and an effect waits for
-/// what it concludes: whichever comes second, the shop is kept. An effect that
-/// reads both itself is refused, and one of two commands needs one turn.
+/// Where it takes several facts, whichever comes second, the shop is kept.
 #[dialog_common::test]
-async fn it_waits_for_what_a_rule_gathers() -> Result<()> {
+async fn it_waits_for_all_it_reads() -> Result<()> {
     let bought = r#"
-(concept :grocery/bought :the demo.grocery/bought :as {:shop entity})
 (concept :grocery/last-shop :the demo.grocery/last-shop :as entity)
 
-(rule (deduce (?item :grocery/bought {:shop ?shop}))
-  (?item :grocery/done true)
-  (?item :grocery/shop ?shop))
-
-(rule (?item :grocery/bought {:shop ?shop})
+(rule (?item :grocery/done true)
+  (?item :grocery/shop ?shop)
   (assert (?item :grocery/last-shop ?shop)))
 "#;
     let mut notebook = Notebook::open().await?;
@@ -292,12 +286,6 @@ async fn it_waits_for_what_a_rule_gathers() -> Result<()> {
         let line = format!("({item} :grocery/last-shop shop:market)");
         assert_eq!(kept, [Vec::new(), vec![line]]);
     }
-
-    let both = "(rule (?item :grocery/done true) (?item :grocery/shop ?shop)
-        (assert (?item :grocery/last-shop ?shop)))";
-    let refused = notebook.submit(both).await.err().context("accepted")?;
-    let refused = refused.downcast::<Error>().map_err(anyhow::Error::msg)?;
-    assert!(matches!(refused, Error::SeveralTriggers(_)), "{refused:?}");
     Ok(())
 }
 

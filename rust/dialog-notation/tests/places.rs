@@ -25,7 +25,7 @@ const APART: &str = r#"
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]))"#;
 
 /// The shape of the view the select at the end of `text` asks.
 fn shaped(text: &str) -> Result<Shaped> {

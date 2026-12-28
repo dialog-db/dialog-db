@@ -228,7 +228,7 @@ fn rule(text: &str) -> Result<String> {
 /// Rules of the forms that a rule about layers, a named rule and a partial
 /// record take, each a list of spellings of one rule, a whole form with its
 /// premises at `%`. The row and the map of a rule are among them, and so are
-/// a `concept` and an `effect` with the primitive form each stands for.
+/// a `concept` and a `rule` with the primitive form each stands for.
 const WHOLE: &[Case] = &[
     (
         "a record picked by a field",
@@ -705,11 +705,11 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let alone = "(deduce {:when #{(?t :c/other* ?o) (?t = t:1)} :assert #{(?t :o/n (count ?o))}})";
     let row = "(rule (deduce (?t :o/n (count ?o))) (?t :c/other* ?o) (?t = t:1))";
     let rows = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?x) (?x = "x")}
-                           :assert #{(?t :o/page {:title ?b :items [... #{{:text ?x}}]})}})"#;
+                           :assert #{(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})}})"#;
     let keyed = "(deduce {:when #{(?t :c/b ?b) (?t :c/item* {?at ?x}) TIE}
                           :assert #{(?t :o/page {:title ?b :items [... {?at {:text ?x}}]})}})";
     let nested = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/s ?y) (?t :c/other* ?x) (?y = "x")}
-        :assert #{(?t :o/page {:title ?b :items [... #{{:kind ?y :of [... #{{:text ?x}}]}}]})}})"#;
+        :assert #{(?t :o/page {:title ?b :items [... (distinct {:kind ?y :of [... (distinct {:text ?x})]})]})}})"#;
     let listed: &[&str] = &[
         r#"(t:1 :o/page {:title "x" :items [{:text "x"}]})"#,
         r#"(t:2 :o/page {:title "x" :items []})"#,
@@ -777,8 +777,8 @@ async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
     let page = "(concept :o/page :the xyz.o/page :as any)";
-    let head = "(?t :o/page {:title ?b :items [... #{{:text ?x :kind KIND}}]})";
-    let of = "(?t :o/page {:title ?b :items [... #{{:text ?x}}]})";
+    let head = "(?t :o/page {:title ?b :items [... (distinct {:text ?x :kind KIND})]})";
+    let of = "(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})";
     for (head, ways) in [
         (
             head,

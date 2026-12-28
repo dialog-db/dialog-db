@@ -235,57 +235,32 @@ async fn it_leaves_out_a_row_of_a_missing_value_and_not_its_list() -> Result<()>
     Ok(())
 }
 
-/// `... #{ROW}` and `... (distinct ROW)` are checked to the same: the same
-/// value and parts, stored as the same rules beside the same form. So a branch
-/// holds nothing of how a view is spelled, and one stored in the older
-/// spelling is drawn once that is refused in a document.
+/// `... #{ROW}`, the older spelling, is no spread of rows: it is refused, and
+/// what is written of a set of rows says `distinct`.
 #[dialog_common::test]
-fn it_keeps_a_view_the_same_in_either_spelling() -> Result<()> {
-    let kept = |view: &str| -> Result<Vec<String>> {
-        let steps = steps(view)?.into_iter().filter_map(|step| match step {
-            Step::Shaped(shaped) => {
-                let rules: Vec<_> = shaped.stored.iter().map(|rule| rule.this()).collect();
-                assert!(!rules.is_empty() && shaped.source.is_some(), "{view}");
-                let is = (&shaped.value, &shaped.premises, &shaped.parts);
-                Some(format!("{is:?} {rules:?} {:?}", shaped.source))
-            }
-            _ => None,
-        });
-        Ok(steps.collect())
-    };
-    for view in [
-        "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... SET[:li ?g]END])",
-        "(?p :t/a ?a) (?p :t/log {?k ?m}) (?m :t/tag* ?g)
-         (?v = [:ul {:title ?a} ... {?k [:li ... SET[:b ?g]END]}])",
-        "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/tag* ?g)
-         (?v = [:main [:p (count ?m)] [:ul ... SET[:li {:of ?m} ... SET[:b ?g]END]END]])",
-    ] {
-        let spelled = |set: &str, end: &str| view.replace("SET", set).replace("END", end);
-        let old = kept(&spelled("#{", "}"))?;
-        assert_eq!(old.len(), 1, "{view}");
-        assert_eq!(old, kept(&spelled("(distinct ", ")"))?, "{view}");
-    }
-    Ok(())
-}
-
-/// What a view's definition comes to is written with `distinct`, in either
-/// spelling, so it is one that will still be read when `#{ROW}` is not.
-#[dialog_common::test]
-fn it_writes_a_set_of_rows_with_distinct() -> Result<()> {
+fn it_refuses_a_set_after_the_dots() -> Result<()> {
     for row in ["[:li ?g]", "{:tag ?g :of ?p}", "?g"] {
-        for spread in [format!("#{{{row}}}"), format!("(distinct {row})")] {
-            let view = format!(
-                "(view/html (?p :t/view ?v) (?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... {spread}]))"
+        for around in ["[:ul SPREAD]", "[:main [:ul ... {?k [:li SPREAD]}]]"] {
+            let set = around.replace("SPREAD", &format!("... #{{{row}}}"));
+            let view = format!("(?p :t/a _) (?p :t/log* {{?k _}}) (?p :t/tag* ?g) (?v = {set})");
+            let refused = steps(&view).err();
+            assert!(
+                matches!(&refused, Some(Error::Shape(ShapeError::Malformed(said)))
+                    if said.contains("#{")),
+                "{set}: {refused:?}"
             );
-            let read = dialog_notation::parse(&view)?.remove(0);
-            let core = expand_all(&read).map_err(|(_, error)| error)?;
-            let written = core[0].form().to_string();
-            let spelled = format!("... (distinct {row})");
-            assert!(written.contains(&spelled), "{written}");
-            let again = dialog_notation::parse(&written)?.remove(0);
-            let again = again.form().to_string();
-            assert!(again.contains(&spelled), "{again}");
         }
+        let spelled = format!("... (distinct {row})");
+        let view = format!(
+            "(view/html (?p :t/view ?v) (?p :t/a _) (?p :t/tag* ?g) (?v = [:ul {spelled}]))"
+        );
+        let read = dialog_notation::parse(&view)?.remove(0);
+        let core = expand_all(&read).map_err(|(_, error)| error)?;
+        let written = core[0].form().to_string();
+        assert!(written.contains(&spelled), "{written}");
+        let again = dialog_notation::parse(&written)?.remove(0);
+        let again = again.form().to_string();
+        assert!(again.contains(&spelled), "{again}");
     }
     Ok(())
 }
@@ -384,4 +359,84 @@ fn it_refuses_a_spread_that_says_no_rows_or_no_order() {
         matches!(&refused, Err(Error::Shape(ShapeError::Malformed(_)))),
         "{refused:?}"
     );
+}
+
+/// A fold where a row stands, inside one, or in a member that gathers no such
+/// fold, is refused with what to write in its place. It was shown as the text
+/// that is written, `(count "pear")`.
+#[dialog_common::test]
+fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
+    let refused = |text: &str| -> Result<Option<Error>> {
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &format!("{CLAIMED} {text}"));
+        Ok(checked.refusals().find_map(|found| found.refusal.clone()))
+    };
+    let read = "(?p :t/a _) (?p :t/rank* ?g) (?p :t/log* {?k _})";
+    let rule = |value: &str| {
+        format!(
+            "(concept :t/rows :the app.t/rows :as any) (rule (deduce (?p :t/rows {value})) {read})"
+        )
+    };
+    let view = |markup: &str| format!("(view/html (?p :t/view {markup}) {read})");
+    for (word, fold, advised) in [
+        ("count", "(count ?g)", true),
+        ("min", "(min ?g)", true),
+        ("max", "(max ?g)", true),
+        ("distinct", "(distinct ?g)", true),
+        ("list", "(list ?g :by ?k)", true),
+        ("list", "(list ?g)", false),
+        ("sum", "(sum ?g)", false),
+        ("avg", "(avg ?g)", false),
+    ] {
+        // The rule the error says to write is accepted, and is not said of a
+        // fold that no rule takes.
+        let alone = refused(&format!(
+            "(concept :my/{word} :the app.my/{word} :as any) (rule (deduce (?p :my/{word} {fold})) {read})"
+        ))?;
+        assert_eq!(alone.is_none(), advised, "{fold}: {alone:?}");
+        for rows in [
+            format!("... (distinct {fold})"),
+            format!("... {{?k {fold}}}"),
+            format!("... (distinct [?g {fold} [{fold}]])"),
+        ] {
+            // A part of a row gathers a count and a set, as a member does.
+            let gathers = rows.contains("[?g") && ["count", "distinct"].contains(&word);
+            for text in [
+                rule(&format!("{{:r [{rows}]}}")),
+                rule(&format!("{{:in {{:r [{rows}]}}}}")),
+            ] {
+                let refused = refused(&text)?;
+                let folded = matches!(&refused, Some(Error::Shape(ShapeError::Folded { fold: said, concluded, .. }))
+                    if said == fold && *concluded == advised);
+                assert_eq!(folded, !gathers, "{text}: {refused:?}");
+            }
+            for text in [
+                view(&format!("[:ul {rows}]")),
+                view(&format!("[:main [:ul {rows}]]")),
+            ] {
+                let refused = refused(&text)?.with_context(|| text.clone())?;
+                assert!(
+                    refused.to_string().contains(" in a template: "),
+                    "{refused}"
+                );
+            }
+        }
+    }
+    // A field has its own error, and a member inside a row takes no more.
+    let field = refused(&rule("{:n (sum ?g)}"))?;
+    assert!(matches!(field, Some(Error::Unfolded(_))), "{field:?}");
+    let member = refused(&rule("{:r [... (distinct {:n (max ?g)})]}"))?;
+    assert!(
+        matches!(member, Some(Error::Shape(ShapeError::Folded { .. }))),
+        "{member:?}"
+    );
+    // What is gathered, and a form that is quoted, are no such fold.
+    for text in [
+        rule("{:n (count ?g) :all (distinct ?g)}"),
+        rule("{:r [... (distinct [?g '(count ?g)])] :n (count ?g)}"),
+        rule("{:r [... (distinct `(count ?g))]}"),
+    ] {
+        assert_eq!(refused(&text)?, None, "{text}");
+    }
+    Ok(())
 }

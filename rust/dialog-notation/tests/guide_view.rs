@@ -75,7 +75,7 @@ const SHOP: &str = r#"
 ; A shop: the items to get there, a field to add one, and a button to clear.
 (view/html (?shop :shop/list [:section
                               [:h2 ?where]
-                              [:ul ... #{?row}]
+                              [:ul ... (distinct ?row)]
                               [:form {:onsubmit {:assert (:grocery/add! {:name .currentTarget.elements.name.value
                                                                          :shop ?shop})
                                                  :prevent-default true}}
@@ -88,7 +88,7 @@ const SHOP: &str = r#"
 
 const PAGE: &str = r#"
 ; The whole page.
-(view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... #{?list}])
+(view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
   (?shop :shop/list {:html ?list}))
 "#;
 
