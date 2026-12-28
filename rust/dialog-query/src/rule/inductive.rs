@@ -211,7 +211,7 @@ impl InductiveRule {
         &self.spelling().label
     }
 
-    /// The attributes a revoke finds this rule by: each it fires on, and,
+    /// The attributes this rule is listed by: each it fires on, and,
     /// where that is a command, every other command it reads, as it fires in
     /// the one round that holds them all. None for a rule written
     /// with no trigger.

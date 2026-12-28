@@ -511,25 +511,6 @@ impl Definition {
             .filter_map(Syntax::as_label)
     }
 
-    /// Whether a revoke by the relation `attribute` finds this effect: it is
-    /// among the triggers, `:on`, or, where one is a command, another command
-    /// its premises read ([`InductiveRule::triggers`](dialog_query::InductiveRule::triggers)).
-    pub(crate) fn found_by(&self, attribute: &str) -> bool {
-        if self.kind != Kind::Induce {
-            return false;
-        }
-        let command = |of: &str| {
-            self.when.iter().any(|premise| {
-                matches!(premise, Premise::Fact(fact)
-                    if super::resolve::is_channel(&fact.layer)
-                        && super::option(&fact.is).is_none()
-                        && matches!(&fact.the, The::Attribute(read) if read == of))
-            })
-        };
-        self.triggers().any(|on| on == attribute)
-            || (self.triggers().any(command) && command(attribute))
-    }
-
     /// Whether a fact of the relation `attribute` fires it: one of its
     /// triggers where it is written with any, `:on`, and any relation its
     /// premises read where it is not.
