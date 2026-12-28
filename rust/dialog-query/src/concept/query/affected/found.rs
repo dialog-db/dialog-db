@@ -112,9 +112,14 @@ where
 enum Reads {
     /// Nothing: only a resolver or a formula gives the entity.
     None,
-    /// The concepts asked for it, and whether something else holds it: facts,
-    /// or another entity's value.
-    Some { concepts: Vec<Entity>, facts: bool },
+    /// The concepts asked for it, whether something else holds it (facts, or
+    /// another entity's value), and whether a resolver or a formula gives it
+    /// too, which may run before any of those.
+    Some {
+        concepts: Vec<Entity>,
+        facts: bool,
+        computed: bool,
+    },
 }
 
 impl Reads {
@@ -129,9 +134,14 @@ impl Reads {
         let premises = body.premises();
         let derived = reads_of(premises, env).await?;
         let (mut concepts, mut targets) = (Vec::new(), Vec::new());
-        let (mut facts, mut none) = (false, true);
+        let (mut facts, mut none, mut computed) = (false, true, false);
         for (at, premise) in premises.iter().enumerate() {
-            if computes(premise) || !mentions(premise, body.head()) {
+            // A premise that has to fail finds nothing.
+            if matches!(premise, Premise::Unless(_)) || !mentions(premise, body.head()) {
+                continue;
+            }
+            if computes(premise) {
+                computed = true;
                 continue;
             }
             none = false;
@@ -146,7 +156,11 @@ impl Reads {
         }
         let reads = match none {
             true => Self::None,
-            false => Self::Some { concepts, facts },
+            false => Self::Some {
+                concepts,
+                facts,
+                computed,
+            },
         };
         Ok((reads, targets))
     }
@@ -155,11 +169,16 @@ impl Reads {
     fn found(&self, known: &HashMap<Entity, Found>) -> Found {
         match self {
             Self::None => Found::Computed,
-            Self::Some { concepts, facts } => Found::together(
+            Self::Some {
+                concepts,
+                facts,
+                computed,
+            } => Found::together(
                 concepts
                     .iter()
                     .map(|it| known.get(it).copied().unwrap_or(Found::Read))
-                    .chain(facts.then_some(Found::Read)),
+                    .chain(facts.then_some(Found::Read))
+                    .chain(computed.then_some(Found::Computed)),
             ),
         }
     }

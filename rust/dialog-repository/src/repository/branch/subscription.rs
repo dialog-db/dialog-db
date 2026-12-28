@@ -130,10 +130,10 @@ use kept::Kept;
 /// and a wider one holds more reads open for little gain.
 const MAINTAIN_WINDOW: usize = 16;
 
-/// What a kept row costs in a whole answer, in rows that asking for one
-/// entity reads. Where a rule computes its entities, each asking reads all
-/// that the rule reads, so a change is answered afresh once its askings read
-/// more than this many rows for each row kept.
+/// What a kept row costs in a whole answer, in rows read. Where a rule
+/// computes its entities, each asking may read all that the rule reads, so a
+/// change is answered afresh once its askings read more than the last whole
+/// answer did and this many rows for each row kept.
 ///
 /// Measured in a release build with a rule that reads the tree beside one
 /// that reads facts, 133 to 3,845 entries beside 100 to 10,000 facts: a row
@@ -310,6 +310,13 @@ impl Demand {
     /// The rows that a fact scan gave so far, when this cover counts them.
     pub(crate) fn rows_read(&self) -> Option<usize> {
         self.rows.as_ref().map(|rows| rows.load(Ordering::Relaxed))
+    }
+
+    /// Add `read` to the count, when its subscription counts.
+    fn count(&self, read: usize) {
+        if let Some(rows) = &self.rows {
+            rows.fetch_add(read, Ordering::Relaxed);
+        }
     }
 
     /// Takes the count of rows from `earlier`, the cover that this one
@@ -607,6 +614,12 @@ pub struct Subscription<Q: Application> {
     /// evaluation begins a new one, so a rule left out that is gone since
     /// is no longer said.
     report: Report,
+    /// How the rows of one entity are found under the rules that the retained
+    /// results were evaluated with, once a poll had to know it.
+    found: Option<Found>,
+    /// How many rows the last full evaluation read, where some of them are
+    /// computed ([`Found::Partly`]).
+    whole: Option<usize>,
 }
 
 impl Branch {
@@ -670,6 +683,8 @@ impl<Q: Application> Subscription<Q> {
             laid: Changes::new(),
             relaid: false,
             report: Report::default(),
+            found: None,
+            whole: None,
         }
     }
 
@@ -1285,6 +1300,7 @@ where
         if self.memory_sequences.len() < sequences.len() {
             self.memory_sequences.resize(sequences.len(), 0);
         }
+        let mut same_rules = false;
         // A fixed read can keep its rows across unrelated catalog changes.
         // Still run the normal data-diff path: a title write and a layer
         // declaration can be coalesced into this very poll.
@@ -1363,6 +1379,7 @@ where
                         }
                         // Not maintainable for this query/rule shape:
                         // fall through to a full recompute.
+                        same_rules = true;
                     }
                     // A change to what decided the read can install or
                     // change a rule, or move a durable layer, which can
@@ -1378,7 +1395,14 @@ where
         let reading = self
             .reading(env, current.as_ref(), &session, &memories)
             .await?;
-        let demand = Demand::new().counting_on(&self.demand);
+        // What a whole answer reads is counted only where it is weighed
+        // against asking for each entity.
+        let weighed = self.found == Some(Found::Partly);
+        let whole = Arc::new(AtomicUsize::new(0));
+        let mut demand = Demand::new().counting_on(&self.demand);
+        if weighed {
+            demand.rows = Some(whole.clone());
+        }
         // A full evaluation says afresh what it leaves out. One that fails, or
         // is dropped before it ends, leaves the rows as they were, and so what
         // is said of them: the next poll finds by it that a layer reads since.
@@ -1395,6 +1419,14 @@ where
             )
             .await?;
         self.recomputes += 1;
+        if weighed {
+            demand = demand.counting_on(&self.demand);
+            demand.count(whole.load(Ordering::Relaxed));
+        }
+        self.whole = weighed.then(|| whole.load(Ordering::Relaxed));
+        if !same_rules {
+            self.found = None;
+        }
 
         let delta = self.results.replace(results);
         fixpoint.settle();
@@ -1840,7 +1872,6 @@ where
             //
             // The discovery evaluates against the demand-recording
             // environment, so the reads it depends on join the cover.
-            let mut found = Found::Read;
             let entities: BTreeSet<Entity> = if let Some(concept) = self.query.concept() {
                 // Typed with the *named* env lifetime (owned branch
                 // clone, no generator-local borrows) so the poll
@@ -1946,12 +1977,7 @@ where
                 })
                 .await?
                 {
-                    Some(entities) => {
-                        if entities.len() > 1 {
-                            found = found_by_concept(&read.predicate, &query_env).await?;
-                        }
-                        entities
-                    }
+                    Some(entities) => entities,
                     None => return Ok(None),
                 }
             } else if let Some(body) = self.query.body() {
@@ -1978,12 +2004,7 @@ where
                 })
                 .await?
                 {
-                    Some(entities) => {
-                        if entities.len() > 1 {
-                            found = found_by_body(body, &query_env).await?;
-                        }
-                        entities
-                    }
+                    Some(entities) => entities,
                     None => return Ok(None),
                 }
             } else {
@@ -1991,7 +2012,7 @@ where
             };
 
             // Asking for one entity computes the whole answer.
-            if found == Found::Computed {
+            if entities.len() > 1 && self.found == Some(Found::Computed) {
                 return Ok(None);
             }
 
@@ -2016,9 +2037,10 @@ where
                     Restriction::Unsupported => return Ok(None),
                 }
             }
-            // Where some rows are computed, the first asking counts what it
-            // reads, and the others stop once it says that they cost more
+            // Where some rows may be computed, the first asking counts what
+            // it reads, and the others stop once it says that they cost more
             // than the whole answer.
+            let weighed = scoped.len() > 1 && self.found != Some(Found::Read);
             let demand = self.demand.clone();
             let read = Arc::new(AtomicUsize::new(0));
             let counted = Demand {
@@ -2030,27 +2052,50 @@ where
             for (at, (_, query)) in scoped.iter().enumerate() {
                 let fixpoint = Continuation::new(self.fixpoint.clone());
                 let report = &this.report;
-                let demand = match found {
-                    Found::Partly if at == 0 => &counted,
-                    _ => &demand,
+                let demand = match weighed && at == 0 {
+                    true => &counted,
+                    false => &demand,
                 };
                 evaluations.push(this.evaluate(env, reading, demand, query, report, fixpoint));
             }
             let mut evaluating = stream::iter(evaluations).buffered(self.window);
             let mut derived: Vec<Vec<Q::Conclusion>> = Vec::with_capacity(scoped.len());
+            let mut found = self.found;
+            let mut dearer = false;
             while let Some(rows) = evaluating.try_next().await? {
                 derived.push(rows);
-                if found == Found::Partly && derived.len() == 1 {
-                    let read = read.load(Ordering::Relaxed);
-                    if let Some(rows) = self.demand.counter() {
-                        rows.fetch_add(read, Ordering::Relaxed);
-                    }
-                    if scoped.len() * read > KEPT_ROW_COST * self.results.len() {
-                        return Ok(None);
-                    }
+                if !weighed || derived.len() > 1 {
+                    continue;
+                }
+                let read = read.load(Ordering::Relaxed);
+                self.demand.count(read);
+                let kept = KEPT_ROW_COST * self.results.len();
+                let askings = scoped.len() * read;
+                // Most changes are settled here, and how the rows are found
+                // is not asked for them.
+                if askings <= kept {
+                    continue;
+                }
+                if found.is_none() {
+                    let query_env: QueryEnv<'a> = reading
+                        .environment(env, &self.report)
+                        .with_demand(self.demand.clone());
+                    found = Some(match (self.query.concept(), self.query.body()) {
+                        (Some(read), _) => found_by_concept(read, &query_env).await?,
+                        (None, Some(body)) => found_by_body(body, &query_env).await?,
+                        (None, None) => Found::Read,
+                    });
+                }
+                dearer = found != Some(Found::Read) && askings > kept + self.whole.unwrap_or(0);
+                if dearer {
+                    break;
                 }
             }
             drop(evaluating);
+            self.found = found;
+            if dearer {
+                return Ok(None);
+            }
             let mut rederived = Vec::with_capacity(derived.len());
             for ((entity, _), rows) in scoped.iter().zip(derived) {
                 let rows = rows

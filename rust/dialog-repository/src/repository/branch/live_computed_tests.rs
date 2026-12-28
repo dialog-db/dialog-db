@@ -59,6 +59,20 @@ fn entries(the: &str) -> Json {
     rule(the, vec![looked, below, entry])
 }
 
+/// That something was told of `?a`.
+fn told() -> Json {
+    json!({
+        "assert": { "with": { "v": many("note/told", "text:") } },
+        "where": { "this": var("a"), "v": { "?": {} } }
+    })
+}
+
+/// `rule`, where `premise` does not hold.
+fn without(mut rule: Json, premise: Json) -> Json {
+    rule["unless"] = json!([premise]);
+    rule
+}
+
 fn every(the: &str) -> Result<ConceptQuery> {
     let predicate = serde_json::from_value(json!({ "with": { "v": many(the, "text:") } }))?;
     let mut terms = Parameters::new();
@@ -133,6 +147,7 @@ async fn it_answers_afresh_where_one_entity_costs_them_all() -> Result<()> {
     for rule in [
         entries("seen/state"),
         rule("seen/over", vec![read("seen/state", "text:", "a", "z")]),
+        without(entries("seen/untold"), told()),
         entries("seen/both"),
         rule("seen/both", vec![read("note/flag", "text:", "a", "z")]),
         rule("seen/flag", vec![read("note/flag", "text:", "a", "z")]),
@@ -165,6 +180,9 @@ async fn it_answers_afresh_where_one_entity_costs_them_all() -> Result<()> {
         assert_eq!(held.poll(&branch, &session).await?, (1, 0));
     }
 
+    let mut tested = Held::new(&branch, every("seen/untold")?);
+    assert_eq!(tested.poll(&branch, &session).await?, (1, 0));
+
     // One look at the root brings every entry below it.
     let revision = branch.revision().context("a revision")?;
     let root = Entity::from_node(revision.tree.hash())?;
@@ -176,7 +194,7 @@ async fn it_answers_afresh_where_one_entity_costs_them_all() -> Result<()> {
         Cardinality::Many,
     );
     commit(look).await?;
-    for held in &mut computed {
+    for held in computed.iter_mut().chain([&mut tested]) {
         let polled = held.poll(&branch, &session).await?;
         assert!(held.things.len() > 1, "{} entries", held.things.len());
         assert_eq!(polled, (2, 0));
@@ -197,5 +215,67 @@ async fn it_answers_afresh_where_one_entity_costs_them_all() -> Result<()> {
     let polled = both.poll(&branch, &session).await?;
     assert_eq!(polled, (afresh + 1, maintained + 1));
     assert_eq!(read.poll(&branch, &session).await?, (1, 2));
+    Ok(())
+}
+
+/// Beside an open node, a rule reads 2,000 facts and gives a row for two of
+/// them. A change of two of the facts costs what asking for two costs, once
+/// one whole answer has been counted, and not the 2,000.
+#[dialog_common::test]
+async fn it_asks_for_a_few_where_the_whole_reads_much() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let commit = async |changes: Changes| -> Result<()> {
+        let written = branch.transaction().assert(changes).commit();
+        written.publish().perform(&session).await?;
+        Ok(())
+    };
+    let put = |changes: &mut Changes, the: &str, at: usize, is: &str| -> Result<()> {
+        let note: Entity = format!("note:{at}").parse()?;
+        let is = Value::String(is.into());
+        changes.associate(the.parse()?, note, is, Cardinality::Many);
+        Ok(())
+    };
+    let mut facts = Changes::new();
+    let flags = rule("seen/both", vec![read("note/flag", "text:", "a", "z")]);
+    for rule in [entries("seen/both"), without(flags, told())] {
+        serde_json::from_value::<DeduceDescriptor>(rule)?
+            .compile()?
+            .assert(&mut facts);
+    }
+    for at in 0..2000 {
+        put(&mut facts, "note/flag", at, "up")?;
+        if at > 1 {
+            put(&mut facts, "note/told", at, "yes")?;
+        }
+    }
+    commit(facts).await?;
+    let revision = branch.revision().context("a revision")?;
+    let root = Entity::from_node(revision.tree.hash())?;
+    let mut look = Changes::new();
+    let looked = "look:1".parse::<Entity>()?;
+    let the = "look/open".parse()?;
+    look.associate(the, looked, Value::Entity(root), Cardinality::Many);
+    commit(look).await?;
+
+    let mut held = Held::new(&branch, every("seen/both")?);
+    held.live = held.live.counting();
+    held.poll(&branch, &session).await?;
+    let mut read = Vec::new();
+    for round in 0..3 {
+        let mut change = Changes::new();
+        put(&mut change, "note/flag", 0, &format!("{round}"))?;
+        put(&mut change, "note/flag", 1, &format!("{round}"))?;
+        commit(change).await?;
+        let before = held.live.rows_read().context("counted")?;
+        let polled = held.poll(&branch, &session).await?;
+        read.push((polled, held.live.rows_read().context("counted")? - before));
+    }
+    let [(first, _), (second, few), (third, again)] = read[..] else {
+        panic!("three rounds");
+    };
+    assert_eq!((first, second, third), ((2, 0), (2, 1), (2, 2)));
+    assert!(few < 1000 && again < 1000, "{few} and {again} rows read");
     Ok(())
 }
