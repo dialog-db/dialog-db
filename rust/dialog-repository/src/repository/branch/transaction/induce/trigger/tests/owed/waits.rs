@@ -391,13 +391,14 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         for holder in [PRIMARY, LOG] {
             for how in ["taken-back", "replaced", "by-a-peer", "by-a-peer-alone"] {
                 // What a peer writes into a layer arrives with the layer, and
-                // nothing is retracted from one while another does not read.
+                // nothing is retracted from one while another does not read
+                // (see `refuses_apart`).
                 let by_peer = how.starts_with("by-a-peer");
                 if holder != PRIMARY && (by_peer || why != "value") {
                     continue;
                 }
-                // An effect is installed through a stack only where every layer
-                // reads; on the branch alone it always is.
+                // Nor is an effect installed there whose trigger holds already;
+                // on the branch alone it is.
                 let apart = how == "replaced" && why != "value";
                 let case = &format!("{why}-{how}-{}", holder.replace(':', "-"));
                 let branch = holding(&repo, &operator, case, vec![], &minted).await?;
@@ -637,6 +638,44 @@ async fn refuses<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         let owed: &[String] = &[row("doc:2", "a")];
         assert_eq!(fires[0], owed[usize::from(!waits)..], "{case}");
         assert_eq!(fires[1], NONE, "{case}: once");
+    }
+    Ok(())
+}
+
+/// Two saves are refused through a stack while a layer does not read, as they
+/// were before effects waited, and nothing is written: one that retracts from
+/// another layer, which has to tell whether a rule concludes the fact, and one
+/// that installs an effect whose trigger holds already. The first is
+/// what keeps an effect of a layer from being taken back there.
+async fn refuses_apart<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let mut retracted = Changes::new();
+    let a = Value::String("a".into());
+    retracted.dissociate_in(LOG.parse()?, "log/plain".parse()?, "doc:1".parse()?, a);
+    let mut installed = Changes::new();
+    effect(None, None)?.assert(&mut installed);
+    for (what, changes) in [("retracted", retracted), ("installed", installed)] {
+        for (why, fault) in [("absent", Fault::Absent), ("away", Fault::Away)] {
+            let case = &format!("{what}-{why}");
+            let branch = holding(&repo, &operator, case, vec![], &minted).await?;
+            stacked!(branch, &operator, write(LOG, "log/plain", "doc:1", "a")?);
+            stacked!(branch, &operator, done(&["doc:1"])?);
+            let before = branch.revision();
+            let away = [(root(&minted), fault)];
+            let saved = commit_without(&repo, &operator, case, &away, changes.clone()).await;
+            let refused = saved.expect_err("the save is refused");
+            assert!(
+                matches!(
+                    refused.downcast_ref::<CommitError>(),
+                    Some(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, .. }))
+                        if layer.to_string() == OTHER
+                ),
+                "{case}: {refused:?}"
+            );
+            branch.refresh(&operator).await?;
+            assert_eq!(branch.revision(), before, "{case}: nothing is written");
+        }
     }
     Ok(())
 }
@@ -1047,6 +1086,9 @@ on_both_providers! {
     moves_again:
         it_fires_a_waiting_effect_moved_again_once_on_a_volatile_replica,
         it_fires_a_waiting_effect_moved_again_once_on_a_filesystem_replica;
+    refuses_apart:
+        it_refuses_to_retract_or_install_beside_a_layer_that_is_away_on_a_volatile_replica,
+        it_refuses_to_retract_or_install_beside_a_layer_that_is_away_on_a_filesystem_replica;
     refuses:
         it_refuses_what_no_later_commit_would_find_on_a_volatile_replica,
         it_refuses_what_no_later_commit_would_find_on_a_filesystem_replica;
