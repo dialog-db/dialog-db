@@ -34,6 +34,8 @@ mod any_as_stored;
 mod apply;
 #[path = "assert_rule.rs"]
 mod assert_rule;
+#[path = "attribute_named_of.rs"]
+mod attribute_named_of;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -468,6 +470,10 @@ mod tied_number_types;
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
 #[path = "type_hole.rs"]
 mod type_hole;
 #[path = "typed_blanks.rs"]

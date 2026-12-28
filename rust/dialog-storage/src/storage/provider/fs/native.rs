@@ -108,6 +108,20 @@ impl Resource<Location> for FileSystem {
     async fn open(location: &Location) -> Result<Self, FileSystemError> {
         Ok(Self(FileSystemHandle::try_from(location)?))
     }
+
+    /// Whether the path of `location` is anything: a directory, a file, or
+    /// a link, one that leads nowhere too.
+    async fn occupied(location: &Location) -> Result<bool, FileSystemError> {
+        let path = PathBuf::try_from(FileSystemHandle::try_from(location)?)?;
+        // Without the slash a directory's URL ends in, with which a link is
+        // followed.
+        let path: PathBuf = path.components().collect();
+        match fs::symlink_metadata(path).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(FileSystemError::Io(error.to_string())),
+        }
+    }
 }
 
 /// Resolve a `Location` (Directory + name) to a filesystem handle.
