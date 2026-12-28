@@ -119,6 +119,18 @@ pub(crate) fn about_head(premise: &Premise, head: &str) -> bool {
     }
 }
 
+/// Each of `names` there is, once: what a query [`binds`](Application::binds)
+/// whose terms these are the names of.
+pub(crate) fn distinct<'a>(names: impl IntoIterator<Item = Option<&'a str>>) -> Vec<&'a str> {
+    let mut held = Vec::new();
+    for name in names.into_iter().flatten() {
+        if !held.contains(&name) {
+            held.push(name);
+        }
+    }
+    held
+}
+
 /// A query pattern that can be evaluated against a provider to produce
 /// typed results.
 ///

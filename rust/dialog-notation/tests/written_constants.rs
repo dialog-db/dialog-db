@@ -17,10 +17,10 @@ use session::Notebook;
 
 const CLAIMS: &str = "(claim :c/go :the xyz.c/go :as any)
     (claim :c/v :the xyz.c/v :as any)
-    (claim :out/rule* :the xyz.out/rule :as any)
-    (claim :out/effect* :the xyz.out/effect :as any)
-    (claim :out/head* :the xyz.out/head :as any)
-    (claim :out/induce* :the xyz.out/induce :as any)";
+    (claim :out/rule :the xyz.out/rule :as any)
+    (claim :out/effect :the xyz.out/effect :as any)
+    (claim :out/head :the xyz.out/head :as any)
+    (claim :out/induce :the xyz.out/induce :as any)";
 
 /// A value, and the kind its type is elected in.
 const VALUES: [(&str, &str); 10] = [
@@ -68,12 +68,12 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                     ),
                     format!("(effect {read} @name :app/h (assert (?t :out/head* true)))"),
                     format!(
-                        "(effect (?t :c/go ?g) @name :app/e {read} (assert (?t :out/effect* true)))"
+                        "(effect (?t :c/go! ?g) @name :app/e {read} (assert (?t :out/effect* true)))"
                     ),
                     format!(
                         "(induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce* true)}}}})"
                     ),
-                    "(assert (t:1 :c/go 1))".to_string(),
+                    "(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))".to_string(),
                 ] {
                     notebook.submit(&line).await?;
                 }
@@ -150,7 +150,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                 ("k/e", "k/e"),
             ] {
                 let mut text = String::from(
-                    "(claim :c/go :the xyz.c/go :as any) (claim :out/v* :the xyz.out/v :as any)
+                    "(claim :c/go :the xyz.c/go :as any) (claim :out/v :the xyz.out/v :as any)
                      (claim :k/e :the xyz.k/e :as any) (claim :k/x :the xyz.k/x :as any)
                      (claim :k/y :the xyz.k/y :as any)
                      (assert (?x :k/e ?v) (?x :k/x ?v))
@@ -160,15 +160,14 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                 for (at, term) in [first, second, one, other].into_iter().enumerate() {
                     let read = format!("(?t :k/e {term})");
                     for form in ["rule", "effect", "induce"] {
-                        text +=
-                            &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
+                        text += &format!("(claim :out/{form}{at} :the xyz.out/{form}{at} :as any)");
                         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
                     }
                     text += &format!(
                         "(assert (?t :out/rule{at}* true) {read})
                          (claim :k/v{at} :the xyz.k/v{at} :as {{:t entity}})
                          (assert (?t :k/v{at} {{:t ?t}}) {read})
-                         (effect (?t :c/go ?g) @name :app/e{at} {read}
+                         (effect (?t :c/go! ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))
                          (induce {{:when #{{(?t :c/go ?g) {read}}}
                                    :assert #{{(?t :out/induce{at}* true)}}}})"
@@ -196,7 +195,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                 let writes = [
                     format!("(assert (t:1 :{from} {first}))"),
                     format!("(assert (t:1 :{to} {second}))"),
-                    "(assert (t:1 :c/go 1))".to_string(),
+                    "(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))".to_string(),
                 ];
                 for (at, write) in writes.iter().enumerate() {
                     here.submit(write).await?;
@@ -281,15 +280,14 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                 let mut selects = Vec::new();
                 for (at, read) in READS.iter().enumerate() {
                     for form in ["rule", "unless", "effect"] {
-                        text +=
-                            &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
+                        text += &format!("(claim :out/{form}{at} :the xyz.out/{form}{at} :as any)");
                         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
                     }
                     text += &format!(
                         "(assert (?t :out/rule{at}* true) {read})
                          (claim :k/v{at} :the xyz.k/v{at} :as {{:t entity}})
                          (assert (?t :k/v{at} {{:t ?t}}) {read})
-                         (effect (?t :c/go ?g) @name :app/e{at} {read}
+                         (effect (?t :c/go! ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))"
                     );
                     if !read.contains("?v") {
@@ -306,7 +304,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                     "(assert (t:2 :k/x true)) (assert (t:3 :k/w 1)) (assert (t:3 :k/s \"x\"))",
                     &format!("(assert (t:1 :k/e {first}))"),
                     &format!("(assert (t:1 :k/e {second}))"),
-                    "(assert (t:1 :c/go 1))",
+                    "(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))",
                 ] {
                     notebook.submit(line).await?;
                 }

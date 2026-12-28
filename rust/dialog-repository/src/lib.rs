@@ -77,6 +77,8 @@ pub mod schema;
 mod revision_ext;
 pub use revision_ext::*;
 
+mod untyped;
+
 /// Pluggable deductive-rule resolution seam for query sessions.
 pub(crate) mod rules;
 

@@ -335,6 +335,14 @@ impl<'a> Descent<'a> {
         }
     }
 
+    /// Whether the rows of each cycle read on this are kept
+    /// ([`keeping`](Self::keeping)).
+    pub(crate) fn keeps(&self) -> bool {
+        self.shared
+            .as_ref()
+            .is_some_and(|it| lock(it).settled.is_some())
+    }
+
     /// The rows kept of a cycle's `predicate`, read this way, if any are.
     pub(crate) fn settled(
         &self,

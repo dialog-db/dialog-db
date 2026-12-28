@@ -12,9 +12,14 @@ use std::sync::Arc;
 use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax, WHILE};
+#[cfg(feature = "repository")]
+use crate::syntax_rules::is_marked;
 use crate::written::{Path, Segment};
 
-use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
+use super::claim::{
+    Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, attribute_shape, misnamed,
+    misspelled,
+};
 use super::expand::{Expanded, Walk, Words, owned, placed, several};
 use super::resolve::Judged;
 use super::{Core, Refusal, Refusals, ask, is_fact, node_at, resolve};
@@ -477,7 +482,11 @@ fn declare_with(
     let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, words) {
-            match Claim::read(&tree) {
+            let read = Claim::read(&tree);
+            if let Ok(claim) = &read {
+                relations.claim_here(&claim.name);
+            }
+            match read {
                 Ok(claim) => match relations.supplants(&claim) {
                     Some(error) => refused.push((at, (Vec::new(), error))),
                     None => {
@@ -686,7 +695,7 @@ fn infer(
             if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
                 let concept = (claim.name.clone(), claim.the.clone());
                 let definition = Defined {
-                    head: head.form.clone(),
+                    head: super::concluded(&head.form),
                     when: core.when.iter().map(|member| member.form.clone()).collect(),
                     value: claim.value.clone(),
                 };
@@ -773,6 +782,12 @@ fn keep_derived(
     relations.derive_fresh(at, derivation);
 }
 
+/// Whether an expansion marked `name`: with no rule about syntax, none did.
+#[cfg(not(feature = "repository"))]
+fn is_marked(_: &str) -> bool {
+    false
+}
+
 /// The claim the rule `core`, of the form `tree`, derives into, as
 /// `relations` type its body: the claim it expands to, `declared`, typed
 /// by its body. A concept of a short name derives into the claim a
@@ -792,6 +807,9 @@ fn declare_concept(
     let Some(name) = core.key("name").and_then(Syntax::as_label) else {
         return Ok(None);
     };
+    if let Some(error) = relations.contested(name) {
+        return Err(error);
+    }
     let when: Vec<_> = core
         .when
         .iter()
@@ -801,9 +819,10 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
+    let concluded = super::concluded(&head.form);
     // A `!` name is the channel's, and a deduction is in no channel: taken,
     // the concept would stand where the claim's sends are written.
-    if super::fact_parts(&head.form)
+    if super::fact_parts(&concluded)
         .and_then(|(_, relation, _)| relation.as_label())
         .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
     {
@@ -812,18 +831,34 @@ fn declare_concept(
     if super::claim::dialogs(name) {
         return Err(crate::Error::DialogName(format!(":{name}")));
     }
-    let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+    let members = resolve::concept_members(&concluded, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let claimed = !relations.declared(name).iter().all(|claim| claim.concept);
+    // A name a claim declares was read there. One written in full is spelled
+    // as its attribute is, and one an expansion marked as nobody writes it.
+    if !claimed
+        && !is_marked(name)
+        && let Some(error) = misnamed(name)
+    {
+        return Err(error);
+    }
     let infers = declared.is_some() || !claimed;
-    if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
+    if infers && let Some(error) = resolve::disjoint_member(&concluded, &core.when, relations) {
+        return Err(error);
+    }
+    // With no claim to declare them, the members of its record are declared
+    // by its head.
+    if infers
+        && !view
+        && let Some((_, error)) = misspelled(members.iter().map(|(member, _)| member))
+    {
         return Err(error);
     }
     // What a concept with no claim says to the rules that read it is the
     // shape of its head: a type its body gives a variable, or a constant its
     // head concludes has, is its own, and one another definition has is none
     // of a reader's.
-    let shape = |members: Vec<(String, super::claim::Field)>| match super::fact_parts(&head.form) {
+    let shape = |members: Vec<(String, super::claim::Field)>| match super::fact_parts(&concluded) {
         Some((_, _, Syntax::Map(_))) => Type::Record(
             members
                 .into_iter()
@@ -836,12 +871,11 @@ fn declare_concept(
         _ => Type::Any,
     };
     match declared {
-        // One named in full is its own claim.
         Some(claim) => Relations::concept(&claim, shape(members))
             .map(Some)
             .map_err(|(_, error)| error),
         None if !view && !claimed => {
-            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             Err(crate::Error::ClaimlessConcept(
                 tree.to_string(),
                 name.to_string(),
@@ -862,7 +896,7 @@ fn declare_concept(
             Ok(Some(claim))
         }
         None => {
-            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             // What it gives is held to a claim that has its members, as any
             // write through it is, where its head is resolved.
             let members = |claim: &Claim| match (&claim.value, &value) {
@@ -1195,8 +1229,26 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(errors) = super::closure::self_held(&premises) {
-            refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
+        // A form that is closed below, or as a select is lowered, is refused
+        // there where its equalities cannot hold together. Any other, a
+        // view's, is refused here.
+        let of_a_fact = operand.items.first().is_some_and(is_fact);
+        let closed = match tree.word() {
+            Some("select" | "deduce" | EFFECT) => true,
+            Some(WHILE) => of_a_fact,
+            Some("induce") => !of_a_fact,
+            _ => false,
+        };
+        match super::closure::self_held(&premises) {
+            Ok(()) if closed => {}
+            Ok(()) => {
+                if let Err(errors) = super::closure::contradicted(&premises) {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
+            }
+            Err(errors) => {
+                refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
+            }
         }
     }
     // A list or a record equated to a variable, `([:h1 ?t] = ?h)`, is read as the
@@ -1226,7 +1278,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             && tree
                 .operand()
                 .and_then(|operand| operand.items.first())
-                .is_some_and(is_fact)
+                .is_some_and(|first| first.operand().is_some())
         {
             match super::closure::closed_effect(tree) {
                 Ok(closed) => *tree = closed,
@@ -1633,7 +1685,7 @@ fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
     }
     let attribute = match attributes.as_slice() {
         [one] => one.to_string(),
-        [] if super::claim::attribute_shape(written) => written.to_string(),
+        [] if attribute_shape(written) => written.to_string(),
         [] => return Err((vec![Segment::Item(0)], relations.undeclared(written))),
         several => {
             return Err((

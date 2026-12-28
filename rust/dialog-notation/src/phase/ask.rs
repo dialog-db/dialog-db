@@ -212,6 +212,7 @@ fn lowered(
         && let Some((Some(subject), relation, value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
         && relations.claims(name).is_empty()
+        && relations.contested(name).is_none()
     {
         Some(Syntax::Application(
             Box::new(Syntax::Reference(crate::select::ROW.into())),
@@ -283,13 +284,17 @@ fn lowered(
     let checked = &operand.items[check_from..];
     // What the premises say together, as in a rule: the checks of
     // `super::resolve::resolve`, what the first to refuse refuses said.
-    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 5] = [
+    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 7] = [
         // Arithmetic whose operands are no one kind of number.
         &|| super::view::arithmetic_misfit(checked, &[], relations),
         &|| super::resolve::tied_across_number_types(checked, relations),
         // A number tied to a variable read as a number type that cannot
         // hold it (#1078).
         &|| super::resolve::tied_to_what_its_read_cannot_hold(checked, relations),
+        // Nor may one tied so make an `unless` leave nothing out.
+        &|| super::resolve::tied_to_what_no_unless_holds(checked, relations),
+        // A formula whose result is a value it never makes.
+        &|| super::view::made_of_no_such_value(checked, relations),
         // One value read as two types no value is of.
         &|| super::resolve::read_as_disjoint_types(checked, relations),
         // Arithmetic not of one number type.

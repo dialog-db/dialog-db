@@ -153,12 +153,12 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
                 .flat_map(|one| orders(&base).into_iter().map(move |two| (one.clone(), two)))
             {
                 programs.push(format!(
-                    "(claim :n/w* :the app.n/w :as natural)
+                    "(claim :n/w :the app.n/w :as natural)
                      (claim :n/one :the app.n/one :as natural)
-                     (claim :n/v* :the app.n/v :as natural)
+                     (claim :n/v :the app.n/v :as natural)
                      (claim :h/i{many} :the demo.h/i :as natural)
-                     (claim :h/j* :the demo.h/j :as natural)
-                     (claim :h/r* :the demo.h/r :as natural)
+                     (claim :h/j :the demo.h/j :as natural)
+                     (claim :h/r :the demo.h/r :as natural)
                      (assert (?a :h/i{many} ?x) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
                      (assert (?a :h/j* ?x) (?a :n/w* ?x))
                      (assert (?a :h/r* ?x) {recursion})
@@ -228,8 +228,8 @@ async fn it_answers_the_entries_of_a_collection_whatever_keys_others_hold() -> R
     for keys in [["b", "a"], ["a", "b"]] {
         let [mine, other] = keys;
         let replica = Replica::open(&format!(
-            r#"(claim :a/k* :the xyz.ka :as {{text text}})
-               (claim :a/b* :the xyz.q/b :as text)
+            r#"(claim :a/k :the xyz.ka :as {{text text}})
+               (claim :a/b :the xyz.q/b :as text)
                (claim :a/o :the xyz.q/o :as text)
                (assert (x:2 :a/k* {{"{mine}" "t"}}))
                (assert (x:3 :a/k* {{"{other}" "t"}}))

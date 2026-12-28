@@ -50,7 +50,7 @@ fn gather(item: &Syntax, at: Path, negated: bool, found: &mut Vec<(Path, Syntax,
 /// a `_` there. A fact needs none.
 fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
     let premise = Premise::read(item).ok()?;
-    if matches!(premise, Premise::Fact(_) | Premise::Resolver { .. }) {
+    if matches!(premise, Premise::Fact(_)) {
         return None;
     }
     let engine = match compile::engine_premise(&premise) {

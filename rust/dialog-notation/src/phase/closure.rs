@@ -239,12 +239,6 @@ fn closed_keeping(
     let mut rows = Vec::new();
     repeated(head, &mut rows);
     let gathers = !folded.is_empty() || !rows.is_empty();
-    // A rule that concludes a fold groups its rows by the variables of its
-    // head, so what is concluded and what it is of stay variables.
-    let mut grouping = Vec::new();
-    if keep != Keep::ReadNumbers && concludes_a_fold(head) {
-        said(head, &mut grouping);
-    }
     // The variables each `unless` types.
     let within: Vec<Vec<String>> = body
         .iter()
@@ -286,8 +280,7 @@ fn closed_keeping(
         let read = keep != Keep::ReadNumbers
             || members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name))
-            || folded.iter().any(|name| members.contains(name))
-            || grouping.iter().any(|name| members.contains(name));
+            || folded.iter().any(|name| members.contains(name));
         let constant = classes
             .constant(&root)
             .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
@@ -809,6 +802,19 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Vec<Error>> {
     held_by_itself(body, &mut classes, &consumed)
 }
 
+/// Refuses premises, `body`, that tie a variable to two constants, or to one
+/// the type written on it does not hold ([`fits`]): the refusals a
+/// definition's closure makes ([`closed`]), made of a form that is not
+/// closed, a view's, which would be kept and never hold (#1849).
+pub(crate) fn contradicted(body: &[Syntax]) -> Result<(), Vec<Error>> {
+    let (mut classes, _) = tie(body, &untied(body))?;
+    if types_asserted(body).is_empty() {
+        return Ok(());
+    }
+    let tied = classes.members(&[]);
+    fits(&tied, &classes, body)
+}
+
 /// What a value is, as far as a constant tied to a typed variable can
 /// be told apart from it: numbers are one kind, as the engine compares
 /// them by their value.
@@ -842,9 +848,10 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
 
 /// Refuses a constant a class of `tied` is tied to where a type `body`
 /// writes on a variable of the class, `(text ?v)` or `([:done :todo] ?v)`,
-/// does not hold it. One written within `unless` refuses nothing: the
-/// premise finds nothing there, and the definition holds. Each is refused,
-/// by the words of its refusal.
+/// does not hold it. One written within `unless` is not asked here: the
+/// premise finds nothing there, and it is refused as an `unless` that leaves
+/// nothing out (`super::resolve::tied_to_what_no_unless_holds`). Each is
+/// refused, by the words of its refusal.
 fn fits(
     tied: &[(String, Vec<String>)],
     classes: &Classes,
@@ -1005,12 +1012,22 @@ fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
 }
 
 /// Into `found`, each variable `head` folds, `(count ?v)`, or folds by,
-/// `(list ?v :by ?at)`.
+/// `(list ?v :by ?at)`: of a record it picks, what it is picked by.
 fn folds(head: &Syntax, found: &mut Vec<String>) {
     match head {
         Syntax::Application(_, operand) => {
-            if Gather::of(head).is_some() || head.applies().is_some_and(is_fold) {
-                head.variables(found);
+            match (head.applies(), operand.items.as_slice()) {
+                // A record is picked by one of its variables. A constant tied
+                // to any other is lifted into it, as into a record written
+                // with no pick.
+                (Some("max" | "min"), [Syntax::Map(_), by @ ..]) => {
+                    by.iter()
+                        .chain(operand.terms.values())
+                        .for_each(|by| by.variables(found));
+                }
+                (Some(word), _) if is_fold(word) => head.variables(found),
+                _ if Gather::of(head).is_some() => head.variables(found),
+                _ => {}
             }
             if !matches!(head.applies(), Some(QUASIQUOTE | QUOTE)) {
                 for part in operand.items.iter().chain(operand.terms.values()) {
@@ -1021,51 +1038,6 @@ fn folds(head: &Syntax, found: &mut Vec<String>) {
         Syntax::Map(entries) => entries.iter().for_each(|(_, value)| folds(value, found)),
         Syntax::Tuple(items) => items.iter().for_each(|item| folds(item, found)),
         _ => {}
-    }
-}
-
-/// Whether a fact `head` concludes is a fold whole, `(?t :o/n (count ?o))`,
-/// and no field of a record.
-fn concludes_a_fold(head: &Syntax) -> bool {
-    let fold = |tree: &Syntax| tree.applies().is_some_and(is_fold);
-    match head {
-        Syntax::Application(_, operand) if crate::phase::is_fact(head) => {
-            let whole = operand
-                .items
-                .chunks(2)
-                .any(|pair| pair.last().is_some_and(fold));
-            // The primitive form, `(_ claim-many {… :is (count ?o)})`.
-            whole || operand.items.iter().any(concludes_a_fold)
-        }
-        Syntax::Application(_, operand) => {
-            (operand.items.iter().chain(operand.terms.values())).any(concludes_a_fold)
-        }
-        Syntax::Map(entries) => entries.iter().any(|(key, value)| {
-            key.as_label() == Some("is") && fold(value) || concludes_a_fold(value)
-        }),
-        Syntax::Tuple(items) => items.iter().any(concludes_a_fold),
-        _ => false,
-    }
-}
-
-/// Into `found`, each variable of `head` but one that only names the layer
-/// a fact is concluded in, `:in ?l`.
-fn said(head: &Syntax, found: &mut Vec<String>) {
-    match head {
-        Syntax::Application(operator, operand) if crate::phase::is_fact(head) => {
-            operator.variables(found);
-            for pair in operand.items.chunks(2) {
-                if pair[0].as_label() != Some("in") {
-                    pair.iter().for_each(|part| part.variables(found));
-                }
-            }
-        }
-        Syntax::Application(_, operand) => (operand.items.iter())
-            .chain(operand.terms.values())
-            .for_each(|part| said(part, found)),
-        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| said(value, found)),
-        Syntax::Tuple(items) => items.iter().for_each(|item| said(item, found)),
-        _ => head.variables(found),
     }
 }
 
@@ -1249,7 +1221,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, a `(assert head …)`, closed over its body's equalities
+/// `definition`, an `(assert head …)`, closed over its body's equalities
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
@@ -1363,14 +1335,14 @@ pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
     })
 }
 
-/// `(effect trigger :name name premise… (assert fact)… (retract fact)…)`
-/// closed over the equalities among its premises, its trigger one of
-/// them, as [`closed_core`] closes the `induce` it stands for.
+/// `(effect part :key value… part…)`, its premises and what it writes in
+/// whatever order, closed over the equalities among its premises, as
+/// [`closed_core`] closes the `induce` it stands for.
 pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
     let Syntax::Application(operator, operand) = effect else {
         return Ok(effect.clone());
     };
-    let Some((trigger, mut rest)) = operand.items.split_first() else {
+    let Some((first, mut rest)) = operand.items.split_first() else {
         return Ok(effect.clone());
     };
     let mut attributes = Vec::new();
@@ -1380,25 +1352,22 @@ pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
         attributes.extend([key.clone(), value.clone()]);
         rest = after;
     }
-    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = rest
-        .iter()
+    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = std::iter::once(first)
+        .chain(rest)
         .cloned()
         .partition(|part| matches!(part.applies(), Some("assert" | "retract")));
-    let mut body = vec![trigger.clone()];
-    body.extend(premises);
     let named = attributes.len();
     let head = Syntax::Tuple(attributes.into_iter().chain(writes).collect());
-    let (head, body) = closed_deduction(&head, &body)?;
-    // The trigger is a read and no equality, so it is still the first.
-    let (Syntax::Tuple(mut attributes), Some((trigger, premises))) = (head, body.split_first())
-    else {
+    let (head, premises) = closed_deduction(&head, &premises)?;
+    let Syntax::Tuple(mut attributes) = head else {
         return Ok(effect.clone());
     };
     let writes = attributes.split_off(named);
-    let mut items = vec![trigger.clone()];
+    // The attributes stand after the first part, whichever is left first.
+    let mut parts = premises.into_iter().chain(writes);
+    let mut items: Vec<Syntax> = parts.next().into_iter().collect();
     items.extend(attributes);
-    items.extend(premises.iter().cloned());
-    items.extend(writes);
+    items.extend(parts);
     Ok(Syntax::Application(
         operator.clone(),
         Parameters {

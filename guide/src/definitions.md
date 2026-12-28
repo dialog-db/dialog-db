@@ -1,14 +1,14 @@
 # Definitions
 
-The [Queries](./queries.md) chapter ended with rules: Bob's phone pulls a rule Alice wrote, and his queries start using it. A rule there was a Rust value. This chapter is about rules, and the other things an app defines, written as text in Dialog's notation.
+The last eight chapters built an app out of claims, rules, effects and views, and said of each only what it means. This chapter says what Dialog does with one when it is written.
 
-A **definition** is a claim, a rule, an effect or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. Between the two lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
+A **definition** is a claim, a rule, an effect or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. A fact a rule reads is a **premise** of it, which the app chapters called a condition, and the fact it concludes is its **head**. Between the two forms lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
 
 Most of the design described here is settled. [The end of the chapter](#what-is-not-built-yet) lists what is not built yet and what is still open.
 
 ## Bob's list
 
-Here is everything Bob writes for his grocery list:
+Here is the list cut down to one of each, so that each can be followed all the way down. Its rule has no shops, and its rule and its toggle read the done flag itself, so an item with no `:grocery/done` is in neither:
 
 ```clj
 (claim :grocery/name :the demo.grocery/name :as text)
@@ -48,15 +48,15 @@ How many is said where the relation is used. `:grocery/tag` is the last value wr
 
 A definition whose head holds one value refuses a premise that may give several: `(assert (?item :grocery/label {:tag ?tag}) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
-The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Layers and Commands](./layers.md)).
+The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
-The **rule**, an `assert` followed by premises, reads an item's name and done flag and derives one record holding both. What it asserts holds for as long as its premises do. The fourth claim is the rule's: a rule concludes a relation, and a claim has to say what that relation is, before the rule or after it. Without one the rule is refused, and the message gives the claim to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
+The **rule** reads an item's name and done flag and derives one record holding both. The fourth claim is the rule's: a rule concludes a relation, and a claim has to say what that relation is, before the rule or after it. Without one the rule is refused, and the message gives the claim to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
 The **effect** does the work. When a toggle arrives for an item, it reads whether the item is done, and asserts the opposite.
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no claim.
 
-Two more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and `(select PATTERN)` asks. An `assert` says that something holds: while its premises do, or, where it has none, until it is retracted. To find something and then write to it, define an effect and invoke its trigger.
+Two more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and `(select PATTERN)` asks. An `assert` with conditions after its fact is a rule, as above: it holds while they do and writes nothing. To find something and then write to it, define an effect and invoke its trigger.
 
 All the forms in one source text are applied together. If one is refused, none is.
 
@@ -128,7 +128,7 @@ A comment directly above a form is that form's description. An `@key value` amon
 
 Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts that hold for as long as its premises hold, and are never written down. An **inductive** rule, `induce`, writes: when its premises come to hold, it asserts and retracts facts in a commit. Each is written as a map: a set `:when` of premises, a set `:assert` of the facts it concludes or writes, and for an `induce` a set `:retract` too.
 
-`effect` expands to an `induce`. An `assert` with premises and a `view/html` expand to a `deduce`. The `assert` is the short way to write one that concludes one relation of one entity. The map is for the rest: a rule that concludes several facts at once, or a fact that names no entity.
+`effect` expands to an `induce`. A rule and `view/html` expand to a `deduce`.
 
 **Out:**
 
@@ -138,10 +138,10 @@ Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts
              (?item :grocery/done ?done)
              (?done boolean-not ?flipped)}
    :assert #{(?item :grocery/done ?flipped)}
-   :on     :grocery/toggle!})
+   :on     _})
 ```
 
-`:on` is the trigger. Of the facts the premises read, it is the one whose arrival fires the rule.
+`:on` is the trigger: of the facts the premises read, the one whose arrival fires the rule. The parts of an effect stand in any order, so their order does not say which it is, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -173,7 +173,7 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
    :on     :demo.grocery/toggle})
 ```
 
-The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
+The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the one relation it reads. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
 If a name could mean two claims with different types, the rule is refused, and the error lists them. The author then says which, by writing the type: `(?item :grocery/size (text ?size))`. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
 
@@ -223,19 +223,19 @@ The rule takes the same steps. It expands to a `deduce`, since what it derives h
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(assert (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
+If a head holds `(max ?x)`, the rule picks: `(assert (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
 
-The view becomes an `assert` first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to `assert`, with the claim of `:grocery/row` that a view brings with it:
+The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the claim of `:grocery/row` that a view brings with it:
 
 ```clj
 (assert (?item :grocery/row {:html [:li
-                                    [:input {:type "checkbox" :checked ?done
-                                             :onchange (:grocery/toggle! {:item ?item})}]
-                                    ?name]})
+                                     [:input {:type "checkbox" :checked ?done
+                                              :onchange (:grocery/toggle! {:item ?item})}]
+                                     ?name]})
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-The handler is a fact, not a function. When Bob ticks the checkbox, the page hands the fact back, and the app commits it to the channel. That is the invocation the effect receives.
+The handler is a fact, not a function. When Bob ticks the checkbox, the page says which element changed, and the view layer builds the fact from the row and commits it to the channel. That is the invocation the effect receives.
 
 ## What may be missing
 
@@ -332,8 +332,8 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | The chapter says | The code today | Task |
 |---|---|---|
 | A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
+| A rule, `(assert HEAD condition…)`, is the short way to write a `deduce` | A short `(deduce HEAD premise…)` and a `deduce*` still work | [#1625](https://github.com/dialog-db/dialog-db/issues/1625) |
 | Dialog's own words, such as `effect`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
-| Claims are stored, and names are looked up in the database | Names are looked up in the texts this program has read | [#1484](https://github.com/dialog-db/dialog-db/issues/1484) |
 | The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
 | `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
 | `1` and `1.0` are one rule where the type is `integer` | They are one in a premise, and still two in what a rule concludes | [#1592](https://github.com/dialog-db/dialog-db/issues/1592) |

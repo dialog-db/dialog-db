@@ -33,14 +33,14 @@ use dialog_varsig::{Did, Principal as _};
 const ENTRIES: usize = 20_000;
 
 const CLAIMS: &str = "
-(claim :m/e* :the xyz.m.e :as {keyword natural})
-(claim :m/k7* :the xyz.m.e/k7 :as natural)
-(claim :m/k8* :the xyz.m.e/k8 :as natural)
-(claim :m/none* :the xyz.m.e/none :as natural)
-(claim :m/b* :the xyz.m/b :as natural)
-(claim :c/by-key* :the xyz.c/by-key :as {:b natural :v natural})
+(claim :m/e :the xyz.m.e :as {keyword natural})
+(claim :m/k7 :the xyz.m.e/k7 :as natural)
+(claim :m/k8 :the xyz.m.e/k8 :as natural)
+(claim :m/none :the xyz.m.e/none :as natural)
+(claim :m/b :the xyz.m/b :as natural)
+(claim :c/by-key :the xyz.c/by-key :as {:b natural :v natural})
 (assert (?x :c/by-key* {:b ?b :v ?v}) (?x :m/b* ?b) (?x :m/e* {:k7 ?v}))
-(claim :c/by-name* :the xyz.c/by-name :as {:b natural :v natural})
+(claim :c/by-name :the xyz.c/by-name :as {:b natural :v natural})
 (assert (?x :c/by-name* {:b ?b :v ?v}) (?x :m/b* ?b) (?x :m/k7* ?v))
 ";
 

@@ -33,8 +33,9 @@
 //!
 //! What [`Html`] does with the names such libraries read:
 //! - **Refused by its shape:**
-//!   - a hyphenated name that is not `data-…`, `aria-…` or HTML's own:
-//!     htmx's `hx-get`, `hx-post`, `hx-vals`, `hx-on`; Alpine's
+//!   - a hyphenated name that is not `data-…`, `aria-…`, HTML's own, or
+//!     one the page lists for its custom element ([`Html::listing`], which
+//!     lists no `x-…`, `hx-…`, `v-…` or `ng-…`): htmx's `hx-get`, `hx-post`, `hx-vals`, `hx-on`; Alpine's
 //!     `x-data`, `x-init`, `x-bind`; Vue's `v-bind`; `ng-click`;
 //!   - any name with `:`, `@` or an empty segment: `hx-on:click`,
 //!     `@click`, `data-hx-on--click`.
@@ -263,11 +264,33 @@ fn shown(holes: &Holes, field: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A constant of a template as text: the text a row's value of the same
+/// kind draws, so a keyword is drawn without its colon wherever the
+/// template takes it from.
+fn constant(term: &Syntax) -> String {
+    match term {
+        Syntax::Constant(value) => shown_as(value),
+        other => other.to_string(),
+    }
+}
+
 /// Whether an attribute reads a boolean as its text, `true` or `false`,
 /// rather than by being there: ARIA's states and a page's data.
 pub(crate) fn textual(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with("aria-") || name.starts_with("data-")
+}
+
+/// The boolean `on` as the attribute `name` holds it, written in the
+/// template or bound by a row: `aria-pressed="false"` is a toggle that is
+/// off, so a [`textual`] one is its text, and any other is there, empty, or
+/// not there.
+fn boolean(name: &str, on: bool) -> Option<String> {
+    match (textual(name), on) {
+        (true, on) => Some(on.to_string()),
+        (false, true) => Some(String::new()),
+        (false, false) => None,
+    }
 }
 
 /// `text` as one component of a URL: every byte but a letter, a digit
@@ -331,7 +354,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .iter()
             .map(|piece| match piece {
                 Piece::Text(text) => text.clone(),
-                Piece::Value(value) => value.to_string(),
+                Piece::Value(value) if url => component(&constant(value)),
+                Piece::Value(value) => constant(value),
                 Piece::Variable(field) if url => component(&shown(holes, field)),
                 Piece::Variable(field) => shown(holes, field),
             })
@@ -346,18 +370,15 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .map(|(name, attribute)| {
                 let value = match attribute {
                     Attribute::Text(text) => Some(text.clone()),
-                    Attribute::Value(value) => Some(value.to_string()),
+                    Attribute::Value(Syntax::Constant(Value::Boolean(on))) => boolean(name, *on),
+                    Attribute::Value(value) => Some(constant(value)),
                     Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
                         None => None,
-                        // `aria-pressed="false"` is a toggle that is off:
-                        // these read the text.
-                        Some(Value::Boolean(on)) if textual(name) => Some(on.to_string()),
-                        Some(Value::Boolean(false)) => None,
-                        Some(Value::Boolean(true)) => Some(String::new()),
+                        Some(Value::Boolean(on)) => boolean(name, on),
                         Some(value) => Some(shown_as(&value)),
                     },
                     Attribute::Parts(parts) => Some(pieces(name, parts)),
-                    Attribute::Present => Some(String::new()),
+                    Attribute::Present => boolean(name, true),
                 };
                 (name.clone(), value)
             })
@@ -583,7 +604,7 @@ impl<H: HtmlHost> HtmlMount<H> {
                     text
                 }
                 Node::Value(value) => {
-                    let text = self.host.create(HtmlNode::Text(value.to_string()))?;
+                    let text = self.host.create(HtmlNode::Text(constant(value)))?;
                     row.texts.insert((at.clone(), index), text.clone());
                     text
                 }

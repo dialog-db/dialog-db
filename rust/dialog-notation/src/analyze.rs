@@ -216,15 +216,14 @@ impl State {
                 // An effect a revoke between may take is no repeat: it is
                 // installed again, and a revoke that left it leaves it the
                 // one rule it is. Which names it goes by a branch says, so
-                // any revoke on its trigger counts.
+                // any revoke that finds it counts.
                 let revoked = kept.is_some()
-                    && triggered(&rule).is_some_and(|trigger| {
-                        primitives
-                            .iter()
-                            .rev()
-                            .take_while(|kept| **kept != rule)
-                            .any(|kept| revokes(kept, &trigger))
-                    });
+                    && primitives
+                        .iter()
+                        .rev()
+                        .take_while(|kept| **kept != rule)
+                        .filter_map(revokes)
+                        .any(|trigger| found_by(&rule, trigger));
                 match kept {
                     _ if revoked => {
                         numbered.entry(number).or_default().push(primitives.len());
@@ -598,27 +597,19 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     read.iter().for_each(|item| premise(item, found));
 }
 
-/// The trigger of the effect `rule` is, by the attribute it fires on.
-fn triggered(rule: &Syntax) -> Option<String> {
-    use crate::phase::core::Kind;
+/// Whether a revoke by the relation `trigger` finds the effect `rule` is.
+fn found_by(rule: &Syntax, trigger: &str) -> bool {
     use crate::phase::primitive::Definition;
-    if rule.applies() != Some("induce") {
-        return None;
-    }
-    let definition = Definition::read(rule).ok()?;
-    (definition.kind == Kind::Induce)
-        .then(|| definition.key("on")?.as_label().map(str::to_string))
-        .flatten()
+    rule.applies() == Some("induce")
+        && Definition::read(rule).is_ok_and(|definition| definition.found_by(trigger))
 }
 
-/// Whether `rule` is a revoke of effects on `trigger`.
-fn revokes(rule: &Syntax, trigger: &str) -> bool {
-    rule.applies() == Some(crate::compile::REVOKED)
-        && rule
-            .operand()
-            .and_then(|operand| operand.items.first())
-            .and_then(Syntax::as_label)
-            == Some(trigger)
+/// The relation `rule` revokes effects by, where it is such a revoke.
+fn revokes(rule: &Syntax) -> Option<&str> {
+    let operand = rule
+        .operand()
+        .filter(|_| rule.applies() == Some(crate::compile::REVOKED))?;
+    operand.items.first()?.as_label()
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands, so that
@@ -779,11 +770,22 @@ pub struct Analyzer {
     /// What is in force now: another once a document that defines or
     /// retracts something has landed ([`is_current`](Self::is_current)).
     edition: Edition,
+    /// The claims in force that no commit has stored yet
+    /// ([`applied_unsaved`](Self::applied_unsaved)).
+    #[cfg(feature = "repository")]
+    owed: crate::claimed::Owed,
 }
 
 impl Analyzer {
     pub(crate) fn relations(&self) -> &crate::phase::Relations {
         &self.state.relations
+    }
+
+    /// The relations, to supply claims to
+    /// ([`crate::phase::Relations::supply`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn relations_mut(&mut self) -> &mut crate::phase::Relations {
+        &mut self.state.relations
     }
 
     pub(crate) fn document_claims(&self) -> &[(usize, crate::phase::Claim)] {
@@ -818,6 +820,8 @@ impl Analyzer {
             unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
             ruled: Vec::new(),
+            #[cfg(feature = "repository")]
+            owed: Default::default(),
             retracted: Vec::new(),
             edition: Edition::next(),
         })
@@ -1207,6 +1211,47 @@ impl Analyzer {
         self.settle_derived();
         // What a check warns of is what its own document let go.
         self.lost.clear();
+        #[cfg(feature = "repository")]
+        {
+            self.owed.settle(checked);
+            self.owed.forget(|claim| {
+                let taken =
+                    |step: &crate::Step| matches!(step, crate::Step::Unrule(of) if of == claim);
+                checked.steps().iter().any(taken)
+            });
+        }
+    }
+
+    /// Put `checked` in force as [`applied`](Self::applied) does, though its
+    /// commit failed: for a document whose claims are all it writes
+    /// ([`Checked::only_claims`](crate::Checked::only_claims)), where the
+    /// commit could not read what a remote holds
+    /// ([`CommitError::unfetched`](dialog_repository::CommitError::unfetched)).
+    ///
+    /// Its claims hold for this analyzer and are on no branch. What
+    /// [`stage`](crate::stage) stages next that writes anything takes them
+    /// along, and [`saved`](Self::saved) is told of it. An analyzer dropped
+    /// before that takes them with it: evaluate the document again.
+    ///
+    /// [`apply`](crate::apply()) does this itself.
+    #[cfg(feature = "repository")]
+    pub fn applied_unsaved(&mut self, checked: &crate::Checked) {
+        self.applied(checked);
+        self.owed.owe(checked);
+    }
+
+    /// The claims a commit landed of a document staged with `report` are
+    /// owed no more ([`applied_unsaved`](Self::applied_unsaved)).
+    #[cfg(feature = "repository")]
+    pub fn saved(&mut self, report: &crate::DocumentReport) {
+        self.owed
+            .forget(|claim| report.saved.iter().any(|saved| saved.this == *claim));
+    }
+
+    /// What no commit has stored yet.
+    #[cfg(feature = "repository")]
+    pub(crate) fn owed(&self) -> &crate::claimed::Owed {
+        &self.owed
     }
 
     /// Keep the name `said` gives a definition, one it goes by beside any
@@ -1308,24 +1353,19 @@ impl Analyzer {
     }
 
     /// The rules kept on a branch through this analyzer that `step`, a
-    /// revoke, takes: each an `induce` kept firing on its trigger that was
-    /// called its name ([`keep_name`](Self::keep_name)), or any on the
-    /// trigger for `@name _`. A revoke of a rule this
+    /// revoke, takes: each an `induce` kept that its relation finds, that was
+    /// called its name ([`keep_name`](Self::keep_name)), or any it
+    /// finds for `@name _`. A revoke of a rule this
     /// analyzer never saw finds it where the document is applied
     /// (`crate::apply`). Any other step retracts none.
     fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
-        use crate::phase::Kind;
         use crate::phase::primitive::Definition;
         match step {
             crate::Step::Revoke { trigger, name } => self
                 .stored
                 .iter()
                 .filter(|(_, tree)| {
-                    Definition::read(tree).is_ok_and(|definition| {
-                        definition.kind == Kind::Induce
-                            && definition.key("on").and_then(Syntax::as_label)
-                                == Some(trigger.as_str())
-                    })
+                    Definition::read(tree).is_ok_and(|definition| definition.found_by(trigger))
                 })
                 .flat_map(|(rules, _)| rules.iter())
                 .filter(|rule| {
@@ -1338,6 +1378,21 @@ impl Analyzer {
                 .cloned()
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Forget the claim stored as `claim`, which the form `at` of the
+    /// document last analyzed retracts, unless a later form of it claims
+    /// it again.
+    pub(crate) fn unclaim(&mut self, claim: &dialog_corpus::Entity, at: usize) {
+        let entity = claim.to_string();
+        let again = self
+            .state
+            .document_claims
+            .iter()
+            .any(|(of, claim)| *of > at && claim.refers() == entity);
+        if crate::claimed::is_claim(claim) && !again {
+            self.state.relations.unclaim(&entity);
         }
     }
 
@@ -1628,6 +1683,23 @@ impl Analyzer {
         self.stored
             .iter()
             .any(|(_, tree)| !read_values(tree, attribute).is_empty())
+    }
+
+    /// What each attribute a rule kept concludes is concluded from: the
+    /// attributes those rules read, by the attribute.
+    pub(crate) fn concluded_from(&self) -> BTreeMap<String, BTreeSet<String>> {
+        use crate::phase::primitive::Definition;
+        let mut from: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (_, tree) in &self.stored {
+            for attribute in deduced(tree) {
+                let Ok(definition) = Definition::read(tree) else {
+                    continue;
+                };
+                let read = definition.read_attributes().map(str::to_string);
+                from.entry(attribute).or_default().extend(read);
+            }
+        }
+        from
     }
 
     /// The first rule kept on a branch that reads or writes `relation`.

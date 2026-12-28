@@ -382,6 +382,7 @@ pub(crate) fn canonicalize(
                 of: rename_term(&spec.of, &holes),
                 listed: spec.listed.clone(),
                 by: spec.by.as_ref().map(|by| rename_term(by, &holes)),
+                with: renamed_with(spec, &holes)?,
             },
         ))?;
         let mut terms = vec![
@@ -391,6 +392,11 @@ pub(crate) fn canonicalize(
         if let Some(by) = &spec.by {
             terms.push(("by".to_string(), by.clone()));
         }
+        terms.extend(
+            spec.with
+                .iter()
+                .map(|with| ("with".to_string(), with.clone())),
+        );
         atoms.push(Atom {
             shape,
             slots: slots(terms.iter().map(|(key, term)| (key, term)), &locals),
@@ -461,17 +467,18 @@ pub(crate) fn canonicalize(
         .reduce
         .iter()
         .map(|(field, spec)| {
-            (
+            Ok((
                 field.clone(),
                 ReduceSpec {
                     apply: spec.apply,
                     of: rename_term(&spec.of, &working),
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, &working)),
+                    with: renamed_with(spec, &working)?,
                 },
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, TypeError>>()?;
     Ok(Canonical {
         premises,
         reduce,
@@ -802,8 +809,9 @@ impl Keyed {
 /// the `subject` of the rule, is a name every spelling has, so it is told
 /// apart from the other variables as a constant is.
 ///
-/// An equality with a map or a list of terms on a side is left as it is
-/// given: the identities that hold one are pinned with the pattern on
+/// A map or a list of constants alone is a constant (see [`valued`]). An
+/// equality with a map or a list that holds a variable on a side is left as
+/// it is given: the identities that hold one are pinned with the pattern on
 /// either side, and the notation gives it one.
 fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, TypeError> {
     let mut turned: Option<Vec<Premise>> = None;
@@ -825,9 +833,46 @@ fn orient(premises: &mut [Premise], subject: bool) -> Result<(), TypeError> {
     Ok(())
 }
 
+/// `premise` as [`oriented`] gives it, where that is not how it is
+/// written: its constants values, and its sides exchanged where it is an
+/// equality whose second side comes first.
+fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+    let valued = self::valued(premise);
+    let exchanged = exchanged(valued.as_ref().unwrap_or(premise), subject)?;
+    Ok(exchanged.or(valued))
+}
+
+/// `premise` with each map or list of constants alone as the one value it
+/// is, where it is an equality that holds one: `[:a 1]` and `[:a 1.0]` are
+/// one. A stored body holds the value, so the rule is spelled from it too:
+/// spelled from the parts, its sides were in another order, and a premise
+/// written twice was not seen to be, and the body read back as another rule.
+fn valued(premise: &Premise) -> Option<Premise> {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    let Proposition::Constraint(Constraint::Equality(equality)) = proposition else {
+        return None;
+    };
+    let value = |side: &Pattern| match side {
+        Pattern::Term(_) => None,
+        composite => composite.as_value().map(Pattern::from),
+    };
+    let (this, is) = (value(&equality.this), value(&equality.is));
+    if this.is_none() && is.is_none() {
+        return None;
+    }
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
+        this: this.unwrap_or_else(|| equality.this.clone()),
+        is: is.unwrap_or_else(|| equality.is.clone()),
+    }));
+    Some(match premise {
+        Premise::Assert(_) => Premise::Assert(proposition),
+        Premise::Unless(_) => Premise::Unless(Negation(proposition)),
+    })
+}
+
 /// `premise` with its sides exchanged, where it is an equality whose
 /// second side comes first (see [`oriented`]).
-fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+fn exchanged(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
     let Some((this, is)) = sides(premise) else {
         return Ok(None);
     };
@@ -948,6 +993,36 @@ fn attribute_key(write: &Write) -> Result<Vec<u8>, TypeError> {
         Some(Term::Variable { .. }) => encode(&write.attribute.clone().in_layer(Term::var(HOLE))),
         _ => encode(&write.attribute),
     }
+}
+
+/// `writes` with each written once, at its first place: a head is a set of
+/// facts, as a body is a set of premises (see [`distinct`]). Asked before a
+/// head is read as a concept's, which one saying a fact twice is not, while
+/// its stored body, which holds the fact once, is.
+pub(crate) fn written_once(writes: Writes) -> Result<Writes, TypeError> {
+    let shared = |list: &[Write]| {
+        list.iter().enumerate().any(|(at, write)| {
+            let mut earlier = list[..at].iter();
+            earlier.any(|known| known.attribute.the() == write.attribute.the())
+        })
+    };
+    if !shared(&writes.assert) && !shared(&writes.retract) {
+        return Ok(writes);
+    }
+    let once = |polarity: Polarity, list: Vec<Write>| {
+        let mut known = BTreeSet::new();
+        let mut kept = Vec::with_capacity(list.len());
+        for write in list {
+            if known.insert(write_key(polarity, &attribute_key(&write)?, &write)?) {
+                kept.push(write);
+            }
+        }
+        Ok::<_, TypeError>(kept)
+    };
+    Ok(Writes {
+        assert: once(Polarity::Assert, writes.assert)?,
+        retract: once(Polarity::Retract, writes.retract)?,
+    })
 }
 
 /// A write's key under the labelling: its polarity, its attribute's key
@@ -1181,6 +1256,18 @@ fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<Stri
         .collect()
 }
 
+/// [`ReduceSpec::with`] of `spec` under `names`, in an order of its own: it is
+/// a set.
+fn renamed_with(spec: &ReduceSpec, names: &Rename) -> Result<Vec<Term<Any>>, TypeError> {
+    let renamed = spec.with.iter().map(|term| {
+        let term = rename_term(term, names);
+        Ok((encode(&term)?, term))
+    });
+    let mut renamed: Vec<(Vec<u8>, Term<Any>)> = renamed.collect::<Result<_, TypeError>>()?;
+    renamed.sort_by(|one, other| one.0.cmp(&other.0));
+    Ok(renamed.into_iter().map(|(_, term)| term).collect())
+}
+
 /// The variables other than `this` that a rule concluding
 /// `conclusion` uses exactly once: in one place of one premise, and
 /// nowhere in the head or the reduce clause. `named` is every variable
@@ -1225,7 +1312,8 @@ pub(crate) fn once_used(
     // A fold's position is read as its value is.
     let in_reduce = |name: &str| {
         reduce.iter().any(|(_, spec)| {
-            spec.of.name() == Some(name) || spec.by.as_ref().and_then(Term::name) == Some(name)
+            let mut read = iter::once(&spec.of).chain(&spec.by).chain(&spec.with);
+            read.any(|term| term.name() == Some(name))
         })
     };
     named
@@ -2310,6 +2398,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
                     of: rename_term(&spec.of, names),
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, names)),
+                    with: renamed_with(spec, names)?,
                 },
             ))
         })
@@ -3333,6 +3422,9 @@ fn hash_all(parts: &[Colour]) -> Colour {
     }
     *hasher.finalize().as_bytes()
 }
+
+#[cfg(test)]
+mod constant_tests;
 
 #[cfg(test)]
 mod tests {

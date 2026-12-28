@@ -7,7 +7,7 @@
 //! (view/html (?l :todo/list ?html)
 //!   (?l :list/name _)
 //!   (?t :todo/title ?title)
-//!   (?html = [:ul ... #{[:li ?title]}]))
+//!   (?html = [:ul ... (distinct [:li ?title])]))
 //! ```
 //!
 //! The template is Hiccup: an element is `[:tag {attributes} child…]`,
@@ -99,8 +99,10 @@ pub fn text(value: &Value) -> String {
             None => decimal.to_string(),
         },
         Value::Symbol(symbol) => symbol.to_string(),
-        // As an answer says it: `[1 2]`, `'(app/greet ?who)`.
-        Value::Composite(_) => crate::compile::written(value).to_string(),
-        Value::Bytes(_) | Value::Record(_) => format!("{value:?}"),
+        // As an answer says it: `[1 2]`, `'(app/greet ?who)`, and bytes by
+        // their numbers, `[1 2]`.
+        Value::Composite(_) | Value::Bytes(_) | Value::Record(_) => {
+            crate::compile::written(value).to_string()
+        }
     }
 }

@@ -54,6 +54,8 @@ pub struct Level {
     /// The fields that tell its rows apart under one row of the level
     /// above.
     pub key: Vec<String>,
+    /// The holes whose value the key leaves open: of several, the least.
+    pub least: Vec<String>,
     /// Its holes.
     pub holes: Vec<Hole>,
 }
@@ -160,6 +162,14 @@ pub fn projected(depth: usize) -> String {
 /// The field a level collects the projections of the level below into.
 pub fn collected(depth: usize) -> String {
     format!("[level-{}-rows]", depth + 1)
+}
+
+/// The field the level at `depth` gathers the values of `name` into. A fold
+/// joins a row with the level below on the fields they share, so what a
+/// level holds of a variable that a level above it shows too has a name of
+/// its own.
+pub fn gathered(depth: usize, name: &str) -> String {
+    format!("[level-{depth}]{}", column(name))
 }
 
 /// The name a level's query binds the variable `name` of the view under,
@@ -305,7 +315,7 @@ pub fn grouped(levels: &[Level], depth: usize) -> Vec<String> {
 
 /// What the level at `depth` of `levels` folds with: grouped by
 /// [`grouped`], each hole that is no grouping field the distinct values
-/// it holds in the group, and the projections of the level below
+/// it holds in the group ([`gathered`]), and the projections of the level below
 /// collected, where there is one. A row's key leaves a hole one value;
 /// where data leaves several, the driver shows the least of them.
 pub fn reduce(levels: &[Level], depth: usize) -> Reduce {
@@ -316,13 +326,10 @@ pub fn reduce(levels: &[Level], depth: usize) -> Reduce {
         .map(|level| &level.holes[..])
         .unwrap_or(&[])
     {
-        let field = column(&hole.field);
-        if !groups.contains(&field) && !entries.iter().any(|held| held.field == field) {
-            entries.push(ReduceEntry::new(
-                field.clone(),
-                Aggregator::Distinct,
-                Term::var(field),
-            ));
+        let of = column(&hole.field);
+        let field = gathered(depth, &hole.field);
+        if !groups.contains(&of) && !entries.iter().any(|held| held.field == field) {
+            entries.push(ReduceEntry::new(field, Aggregator::Distinct, Term::var(of)));
         }
     }
     if depth + 1 < levels.len() {
@@ -383,7 +390,7 @@ impl<Q> Nested<Q> {
 
 /// The level at `depth` of `levels`, folding `inputs` under the rows of
 /// `groups`; every level but the root projected for the level above.
-fn level<Q: Application, I>(
+fn level<Q: Application, I: Application>(
     view: &str,
     levels: &[Level],
     depth: usize,

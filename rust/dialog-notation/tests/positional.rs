@@ -32,7 +32,7 @@ use session::Notebook;
 /// its old position and an assert at its new one.
 pub const LIST: &str = r#"
 (claim :list/name :the app.list/name :as text)
-(claim :list/item* :the app.list.item :as {position entity})
+(claim :list/item :the app.list.item :as {position entity})
 (claim :todo/title :the app.todo/title :as text)
 (claim :list/view :the app.list/view :as any)
 (claim :list/insert :the app.list/insert :as {:list entity :item entity :after text :before text})
@@ -322,8 +322,8 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
     let mut notebook = listed().await?;
     notebook
         .submit(
-            "(claim :list/first-member* :the app.list/first-member :as entity)
-             (claim :list/last-member* :the app.list/last-member :as entity)
+            "(claim :list/first-member :the app.list/first-member :as entity)
+             (claim :list/last-member :the app.list/last-member :as entity)
              (claim :list/first :the app.list/first :as {:at any})
              (assert (?l :list/first {:at (min ?at)})
                (?l :list/item* {?at _}))
@@ -505,7 +505,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
             let body = "(?t :w/a {:l ?l :lo ?lo :hi ?hi}) \
                         ({:member ?t :after ?lo :before ?hi} position ?p)";
             let program = format!(
-                r#"(claim :l/i* :the pz.l.i :as {{position entity}})
+                r#"(claim :l/i :the pz.l.i :as {{position entity}})
                    (claim :w/a :the pz.w/a :as {{:l entity :lo text :hi text}})
                    (claim :e/add :the pz.e/add :as {{:item entity}})
                    (claim :e/keep :the pz.e/keep :as {{:item entity}})
