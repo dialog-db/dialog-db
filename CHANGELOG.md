@@ -78,6 +78,53 @@ Why: a definition is stored under a name made from its content, which says
 nothing to a person or an assistant who wants to change it. What they know is
 what it does.
 
+### A missing value in a row is answered alike by every program
+
+[#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2273](https://github.com/dialog-db/dialog-db/issues/2273).
+
+A rule whose value holds rows, over an optional read that finds nothing for one
+of them, was answered with a `_` in that place by the program that wrote it, and
+without by one that read the stored rule.
+
+What this changes for you:
+
+- The program that wrote it answers as every other. A row that needs a value it
+  has none of is not in its list, `[... (distinct ?o)]`, and a record,
+  `{:note ?o}`, is held without that member, as a plain rule holds it.
+- A value of such a rule that needs one outside its rows is no answer, where it
+  had a `_` in it.
+- What a view draws does not change: its element stands, with nothing where the
+  value would be.
+
+Why: what a rule answers does not depend on which program wrote it.
+
+### Breaking: a view with no concept of its own is asked for by its name on every device
+
+[#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2267](https://github.com/dialog-db/dialog-db/issues/2267).
+
+A view needs no concept in the text that defines it. A program that pulled such a
+view was refused when it asked for it, `(select (i:1 :item/page {:html ?page}))`,
+since no stored concept said what `:item/page` means.
+
+What this changes for you:
+
+- A view of a name that no concept declares stores the one it brings, of the
+  relation `concept.item/page` for `:item/page`. A program that holds the branch
+  and none of its text asks for the view by its name, in no trip more.
+- A concept an author writes of the name later is what the name means from then on,
+  whichever program reads it, wherever it holds the value asked for.
+- `(assert (i:2 :item/page {:html "x"}))` is refused by such a program too, as by
+  the one that wrote the view: `Error::Derived`.
+- `Checked::declarations` has that concept too, with `claim.concept` set.
+
+Why: what a branch holds can be asked for by whoever holds the branch.
+
+#### Compatibility and migration
+
+- A view of a name no concept declares is stored with one more concept. An
+  unreleased build of 0.6 that stored one without it stores the concept when the
+  view's text is applied again. Nothing is rewritten.
+
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
