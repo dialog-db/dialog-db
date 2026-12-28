@@ -1118,7 +1118,7 @@ where
                             Some(own) if !trigger.derived(own) => Brought::All,
                             _ => {
                                 let arrived = arrivals_undone(&view, composite, empty(), &[]);
-                                Brought::Of(arrived, OnceLock::new())
+                                Brought::Of(Box::new(arrived), OnceLock::new())
                             }
                         },
                         layers: (!held_layers.is_empty()).then_some(&revisions),

@@ -324,6 +324,9 @@ fn both(one: Option<Cause>, other: Option<Cause>) -> Option<Cause> {
     })
 }
 
+/// A value stored, and the fact it was for.
+type Stored = (Value, Option<Cause>);
+
 /// The facts a round's effects wrote for, by what they wrote: `None` for
 /// what one wrote for the commit's own writes too.
 #[derive(Default)]
@@ -333,7 +336,7 @@ pub(super) struct Carried {
     /// By the entity of a command sent.
     commands: BTreeMap<Entity, Option<Cause>>,
     /// By the layer and the cell of a fact stored.
-    facts: BTreeMap<(Entity, Cell), Vec<(Value, Option<Cause>)>>,
+    facts: BTreeMap<(Entity, Cell), Vec<Stored>>,
 }
 
 impl Carried {
@@ -403,7 +406,7 @@ pub(super) enum Brought<'o> {
     All,
     /// Those the state without the commit's own writes holds, which are read
     /// where a firing asks.
-    Of(QueryEnv<'o>, OnceLock<Rows>),
+    Of(Box<QueryEnv<'o>>, OnceLock<Rows>),
 }
 
 /// What an effect is held to: what was done after the facts it fires on.
