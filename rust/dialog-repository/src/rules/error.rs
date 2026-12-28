@@ -612,7 +612,7 @@ impl RuleError {
             ),
             (RuleError::Older { format }, Some(why)) => format!(
                 "{}: the body is in format {format}, and `upgrade_rules` leaves it as it is \
-                 ({why}): retract the rule and write it again",
+                 ({why}): uninstall the rule and write it again",
                 self.code()
             ),
             (RuleError::Beside { reason }, _) => {

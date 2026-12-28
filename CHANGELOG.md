@@ -1289,12 +1289,12 @@ and what they conclude has to have a place a reader can name.
   once it is read. 0.5.0 commits such a rule too, but passes over the layer and
   answers in every one. Once `Branch::upgrade_rules` has run, it answers only in
   the layer its head names: a read of `:memory` no longer finds what a head in
-  `session:` or `memory:b` concludes. If it is to be found there, retract the
+  `session:` or `memory:b` concludes. If it is to be found there, uninstall the
   rule and write it again with no layer in its head, or read the layer it names.
 - Three heads that 0.5.0 commits conclude nothing here, and are reported. One in
   `control:` is set aside (`channel-conclusion`). One in what is no layer, such
   as `mail:box`, and one in a variable (`:in ?l`), which 0.5.0 did not store
-  whole, are left as they are. Retract each and write it again.
+  whole, are left as they are. Uninstall each and write it again.
 - 0.5.0 reads no rule that this release writes, whatever its head says: rules
   are stored in format 6, and it reads up to 3.
 
@@ -3171,7 +3171,7 @@ branch.
 What this changes for you:
 
 - `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the
-  rule, and to retract it and write it again. A rule the upgrade carries is
+  rule, and to uninstall it and write it again. A rule the upgrade carries is
   reported as before.
 - `Branch::upgrade_rules` no longer fails for a rule whose head no commit takes:
   it leaves that rule as it is, lists it in `RulesUpgraded::undecodable`, and

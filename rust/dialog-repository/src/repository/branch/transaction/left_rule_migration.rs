@@ -13,6 +13,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::statement::RuleFact;
 use dialog_query::{
     ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term, the,
 };
@@ -236,7 +237,7 @@ async fn leaves_one<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
             assert!(said.starts_with(leaves), "{name}: {said}");
             assert!(said.contains(why), "{name}: {said}");
             assert!(
-                said.ends_with("retract the rule and write it again"),
+                said.ends_with("uninstall the rule and write it again"),
                 "{said}"
             );
         }
@@ -264,6 +265,19 @@ async fn leaves_one<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         assert_eq!(answered, [(one.clone(), "said".to_string())], "{name}");
         let after = read(&branch, session, "dialog.rule/error", None).await?;
         assert_eq!(after, before, "{name}");
+
+        // As its author is told to: nothing is said of it then.
+        if why.is_some() {
+            let uninstalls = branch.transaction().retract(RuleFact {
+                the: "dialog.rule/derives".parse()?,
+                of: bad.clone(),
+                is: Value::Entity("on:x/v".parse()?),
+            });
+            uninstalls.commit().publish().perform(session).await?;
+            branch.refresh(session).await?;
+            let after = read(&branch, session, "dialog.rule/error", None).await?;
+            assert_eq!(after, [], "{name}: uninstalled");
+        }
     }
     Ok(())
 }
