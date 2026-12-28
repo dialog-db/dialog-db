@@ -540,7 +540,8 @@ where
     // layers after the first two are writes that land: the state before
     // this round is it without that round's transients. `None` in the
     // first round, which starts from the head without what arrived.
-    let mut previous: Option<(QueryEnv<'_>, usize)> = None;
+    // Boxed, as few commits run a second round.
+    let mut previous: Option<(Box<QueryEnv<'_>>, usize)> = None;
     // The facts the last round's effects wrote for, and the layer of each
     // revision something arrived by.
     let mut carried = Carried::default();
@@ -1272,7 +1273,7 @@ where
             emitted_transients.merge(marked);
         }
         transient_overlay = emitted_transients;
-        previous = Some((view, landing));
+        previous = Some((Box::new(view), landing));
     }
 
     if let Some(report) = reads.report {
