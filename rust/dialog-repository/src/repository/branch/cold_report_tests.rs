@@ -11,14 +11,17 @@ use dialog_corpus::{
 use dialog_peer::helpers::Seed;
 use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::attribute::declaration::revoked_attr;
+use dialog_query::attribute::{AttributeDescriptor, Declaration};
 use dialog_query::query::{PremiseQuery, PremiseRow};
 use dialog_query::rule::canonical::Label;
 use dialog_query::rule::statement::source_attr;
-use dialog_query::{AttributeQuery, DeductiveRule, InductiveRule, Premise, Proposition, Term};
+use dialog_query::{
+    AttributeQuery, DeductiveRule, InductiveRule, Premise, Proposition, Term, Type, the,
+};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
-use super::cold_lookup_tests::{Env, REPLICA, replica_in};
+use super::cold_lookup_tests::{Env, REPLICA, replica_in, replica_of};
 use super::syntax_rule_tests::expands;
 use crate::helpers::{Order, arrive};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
@@ -34,11 +37,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const TRIPS: usize = 4;
 
 /// Each report, and how many rows it has of a [`group`] of rules.
-const REPORTS: [(&str, usize); 5] = [
+const REPORTS: [(&str, usize); 6] = [
     ("dialog.rule/error", 6),
     ("dialog.rule/invalid", 3),
     ("dialog.rule/quarantined", 1),
     ("dialog.rule/dormant", 1),
+    ("dialog.rule/warning", 1),
     ("dialog.source/invalid", 2),
 ];
 
@@ -65,12 +69,34 @@ fn deduce(to: &str, from: &str, unless: Option<&str>) -> Result<DeductiveRule> {
     Ok(serde_json::from_value(rule)?)
 }
 
+/// `to` deduced from `from`, but where `count` is 3.5, which it never is where
+/// it is declared as an integer.
+fn uneven(to: &str, from: &str, count: &str) -> Result<DeductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "v": { "the": to, "as": "text:" } } },
+        "when": [read(from, var("v"))],
+        "unless": [{
+            "assert": { "with": { "n": { "the": count, "as": "float:" } } },
+            "where": { "this": var("this"), "n": 3.5 }
+        }]
+    }))?)
+}
+
+/// `count` declared as an integer.
+fn counted(count: &str, changes: &mut Changes) -> Result<()> {
+    let count =
+        AttributeDescriptor::new(count.parse()?, "", Cardinality::One, Some(Type::SignedInt));
+    Declaration::of(&count)?.assert_into(changes);
+    Ok(())
+}
+
 /// The rules numbered `at` of `layer`, as a peer may have written them: one
 /// that is sound, two that close a cycle through an absence, one whose need
 /// no rule derives and one the index does not list as reading what it needs,
 /// one refused for the layer variable its source map names, bound to a text, a body that is
 /// no rule, two source maps that do not read, an effect on a relation that
-/// [`revoked`] puts to sleep, and two rules about syntax, of which the index
+/// [`revoked`] puts to sleep, one whose `unless` never matches by the
+/// declaration that stands beside the revocations, and two rules about syntax, of which the index
 /// lists the second under another operator than its own.
 fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
     let name = |relation: &str| format!("r{at}.l{layer}/{relation}");
@@ -125,6 +151,8 @@ fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
         })?
         .assert(changes);
 
+    uneven(&name("uneven"), &name("base"), &name("count"))?.assert(changes);
+
     for (operator, listed) in [("done", true), ("lost", false)] {
         let rule = expands(&name(operator), &name("made"))?;
         for (the, mut is) in rule.facts() {
@@ -137,7 +165,8 @@ fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
     Ok(())
 }
 
-/// The revocation of what the effect of each group fires on.
+/// The revocation of what the effect of each group fires on, and the
+/// declaration of what an `unless` of each asks for.
 fn revoked(layers: usize, groups: usize) -> Result<Changes> {
     let mut changes = Changes::new();
     for (layer, at) in (0..=layers).flat_map(|layer| (0..groups).map(move |at| (layer, at))) {
@@ -147,6 +176,7 @@ fn revoked(layers: usize, groups: usize) -> Result<Changes> {
             Value::String(format!("r{at}.l{layer}/base")),
             Cardinality::Many,
         );
+        counted(&format!("r{at}.l{layer}/count"), &mut changes)?;
     }
     Ok(changes)
 }
@@ -266,4 +296,74 @@ async fn it_reads_the_reports_of_many_layers_in_as_few_trips() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_the_reports_of_many_rules_in_as_few_trips() -> Result<()> {
     assert_reports_in_few_trips(1, 120, &[Order::Together]).await
+}
+
+/// The blocks each round trip of a cold replica fetches, for its first read, for
+/// a commit after it, and for `dialog.rule/warning` alone, of a branch that
+/// holds a title and `rule`.
+async fn warning_costs(rule: Option<DeductiveRule>) -> Result<[Vec<usize>; 3]> {
+    let held = async || {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+            let mut changes = Changes::new();
+            changes.associate(
+                "doc/title".parse()?,
+                "doc:1".parse()?,
+                Value::String("hello".into()),
+                Cardinality::One,
+            );
+            counted("doc/count", &mut changes)?;
+            if let Some(rule) = &rule {
+                rule.assert(&mut changes);
+            }
+            arrive(upstream, operator, changes).await?;
+            Ok(())
+        })
+        .await?;
+        env.reset();
+        anyhow::Ok((env, branch))
+    };
+    let (env, branch) = held().await?;
+    let source = branch.query();
+    let read = source.select(report_of("doc/title")?).perform(&env);
+    let (rows, opening) = env
+        .rounds(Order::Together, read.try_collect::<Vec<_>>())
+        .await;
+    assert_eq!(rows?.len(), 1);
+    let commit = branch
+        .transaction()
+        .assert(
+            the!("doc/title")
+                .of("doc:2".parse::<Entity>()?)
+                .is("there".to_string()),
+        )
+        .commit()
+        .publish()
+        .perform(&env);
+    let (committed, commit) = env.rounds(Order::Together, commit).await;
+    committed?;
+
+    let (env, branch) = held().await?;
+    let source = branch.query();
+    let read = source
+        .select(report_of("dialog.rule/warning")?)
+        .perform(&env);
+    let (rows, warning) = env
+        .rounds(Order::Together, read.try_collect::<Vec<_>>())
+        .await;
+    rows?;
+    Ok([opening, commit, warning])
+}
+
+/// What a warning is judged by is read when somebody asks for the warnings: a
+/// rule that is told of costs no more blocks and trips, as a replica opens and
+/// as it commits, than one that has no `unless` and so nothing to be told.
+#[dialog_common::test]
+async fn it_reads_nothing_for_a_warning_nobody_asks_for() -> Result<()> {
+    let none = warning_costs(None).await?;
+    let plain = warning_costs(Some(deduce("doc/out", "doc/title", None)?)).await?;
+    let warned = warning_costs(Some(uneven("doc/out", "doc/title", "doc/count")?)).await?;
+    println!("no rule {none:?}, a rule {plain:?}, one with a warning {warned:?}");
+    assert_eq!(warned[..2], plain[..2], "at an opening and at a commit");
+    assert!(warned[2].len() <= TRIPS, "{warned:?}");
+    Ok(())
 }
