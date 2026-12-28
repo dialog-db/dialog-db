@@ -937,6 +937,55 @@ async fn it_pushes_a_value_that_it_wrote_itself() -> Result<()> {
     Ok(())
 }
 
+/// What this replica holds by now, as it wrote the same itself, is off the list
+/// with the next pull, though no remote holds it.
+#[dialog_common::test]
+async fn it_takes_off_the_list_what_it_holds() -> Result<()> {
+    let rig = Rig::new(test_session_with_peer().await, 1).await?;
+    let (session, peer) = test_session_with_peer().await;
+    let branch = rig.replica(&session, &peer).await?;
+    let value = large("a");
+    rig.publish(&[fact("doc/body", "doc:1", value.clone())?], 0)
+        .await?;
+    branch.pull(Download::Operational).perform(&session).await?;
+    let own = Instruction::Assert(fact("doc/body", "doc:2", value)?, Cardinality::One);
+    branch.commit(stream::iter([own])).perform(&session).await?;
+    assert_eq!(branch.held_nowhere().perform(&session).await?.len(), 1);
+
+    let pull = branch.pull(Download::MinimalRanges).report(&session);
+    assert_eq!(pull.await?.held_nowhere, []);
+    assert_eq!(read(&branch, &session, "doc/body").await?.len(), 2);
+    Ok(())
+}
+
+/// A value that comes beside a pull is not in that pull's report, though its
+/// own download went past it before it came.
+#[dialog_common::test]
+async fn it_reports_nothing_that_came_with_the_pull() -> Result<()> {
+    let rig = Rig::new(test_session_with_peer().await, 1).await?;
+    let (session, peer) = test_session_with_peer().await;
+    let branch = rig.replica(&session, &peer).await?;
+    let gone = fact("doc/body", "doc:1", large("a"))?;
+    rig.publish(slice::from_ref(&gone), 0).await?;
+    branch.pull(Download::Operational).perform(&session).await?;
+    assert_eq!(branch.held_nowhere().perform(&session).await?.len(), 1);
+
+    rig.give(0, &gone.is.to_bytes()).await?;
+    rig.write(vec![fact("note/more", "note:1", text("more"))?])
+        .await?;
+    let env = Silent {
+        inner: session.clone(),
+        answers: AtomicUsize::new(0),
+        late: Some(Duration::from_secs(1)),
+    };
+    let whole = Download::Ranges(vec![Vec::new()..=vec![u8::MAX; 64]]);
+    let pulled = branch.pull(whole).report(&env).await?;
+    assert_eq!(pulled.revision, rig.branch.revision());
+    assert_eq!(pulled.held_nowhere, []);
+    assert_eq!(branch.held_nowhere().perform(&session).await?, []);
+    Ok(())
+}
+
 /// A remote that the branch tracks since was not asked for what is on the
 /// list: a read asks it, and so does a pull, for more than it asks again.
 #[dialog_common::test]
@@ -957,7 +1006,11 @@ async fn it_asks_a_remote_added_later() -> Result<()> {
         .iter()
         .map(|fact| (fact.of.to_string(), fact.is.clone()))
         .collect();
-    for reads in [true, false] {
+    for pulls in [
+        None,
+        Some(Download::MinimalRanges),
+        Some(Download::Operational),
+    ] {
         let (session, peer) = test_session_with_peer().await;
         let branch = rig.replica(&session, &peer).await?;
         let pulled = branch.pull(Download::Operational).report(&session).await?;
@@ -980,23 +1033,25 @@ async fn it_asks_a_remote_added_later() -> Result<()> {
             assert_eq!(entry.unasked.len(), 1);
             assert!(entry.to_string().contains(&entry.unasked[0]), "{entry}");
         }
-        if reads {
+        let Some(download) = pulls else {
             assert_eq!(read(&branch, &session, "doc/body").await?, all);
             continue;
-        }
+        };
         rig.write(vec![fact("note/more", "note:1", text("more"))?])
             .await?;
-        let pulled = branch.pull(Download::Operational).report(&session).await?;
+        let pulled = branch.pull(download).report(&session).await?;
         assert_eq!(pulled.held_nowhere, []);
         assert_eq!(read(&branch, &session, "doc/body").await?, all);
     }
     Ok(())
 }
 
-/// An env whose remotes answer so many reads of a blob and then no more.
+/// An env whose remotes answer so many reads of a blob and then no more, or
+/// late.
 struct Silent<P> {
     inner: P,
     answers: AtomicUsize,
+    late: Option<Duration>,
 }
 
 impl<P: Holds> Holds for Silent<P> {
@@ -1025,7 +1080,15 @@ where
         let left = |left: usize| left.checked_sub(1);
         let order = Ordering::SeqCst;
         if asked && self.answers.fetch_update(order, order, left).is_err() {
-            return Resume::later(pending());
+            return Resume::later(async move {
+                match self.late {
+                    None => pending().await,
+                    Some(late) => {
+                        sleep(late).await;
+                        self.inner.execute(input).await
+                    }
+                }
+            });
         }
         self.inner.execute(input)
     }
@@ -1051,6 +1114,7 @@ async fn it_waits_for_no_remote_that_it_does_not_pull_from() -> Result<()> {
     let env = Silent {
         inner: session.clone(),
         answers: AtomicUsize::new(1),
+        late: None,
     };
     let from = |at: usize| rig.sites[at].served.clone();
     let pull = branch.pull(Download::MinimalRanges).from(from(0));
