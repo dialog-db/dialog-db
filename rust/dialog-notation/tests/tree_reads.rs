@@ -31,6 +31,7 @@ const CLAIMS: &str = "
     (concept :node/kind :the xyz.node/kind :as text)
     (concept :node/count :the xyz.node/count :as natural)
     (concept :node/child :the xyz.node/child :as entity)
+    (concept :node/below :the xyz.node/below :as entity)
     (concept :entry/state :the xyz.entry/state :as text)
     (concept :entry/part :the xyz.entry/part :as text)
     (concept :span/part :the xyz.span/part :as text)
@@ -49,18 +50,33 @@ const RULES: &str = "
       (_ :look/open* ?n) (?n tree-span {:span ?s :separator ?from})
       (?from separator-part {:kind ?kind}))";
 
-/// A notebook of `count` facts, each long enough that a few hundred make a
-/// tree of two levels, and the entity of its root.
-async fn grown(count: usize) -> Result<(Notebook, Entity)> {
+/// A notebook of a tree with more than one node ([`grow`]), and the entity of
+/// its root.
+async fn grown() -> Result<(Notebook, Entity)> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
-    let pad = "p".repeat(160);
-    let facts: Vec<String> = (0..count)
-        .map(|at| format!("(assert (fill:{at} :fill/v \"{at}-{pad}\"))"))
-        .collect();
-    notebook.submit(&facts.join("\n")).await?;
-    let root = root(&notebook)?;
+    let root = grow(&mut notebook).await?;
     Ok((notebook, root))
+}
+
+/// Writes facts until the root of the branch's tree is an index, and gives the
+/// root. Each is long enough that a few hundred make a tree of two levels or
+/// more, but how many it takes differs from run to run: a notebook signs with
+/// a key of its own.
+async fn grow(notebook: &mut Notebook) -> Result<Entity> {
+    let pad = "p".repeat(160);
+    for from in (0..6_000).step_by(600) {
+        let facts: Vec<String> = (from..from + 600)
+            .map(|at| format!("(assert (fill:{at} :fill/v \"{at}-{pad}\"))"))
+            .collect();
+        notebook.submit(&facts.join("\n")).await?;
+        let root = root(notebook)?;
+        let index = format!("(select (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))");
+        if !rows(notebook, &index).await?.is_empty() {
+            return Ok(root);
+        }
+    }
+    anyhow::bail!("6000 facts in one node")
 }
 
 /// The branch's root node as it stands.
@@ -84,12 +100,18 @@ fn values(rows: &[String]) -> BTreeSet<String> {
 
 /// Opens every node below `root`, which is open, and gives them all. How many
 /// levels a tree has and which entries a node of it holds differs from run to
-/// run, as a notebook signs with a key of its own, so no one child is sure to
-/// be a segment, or to hold an attribute's key.
+/// run ([`grow`]), so no one node is sure to be a segment, or to hold an
+/// attribute's key.
 async fn open_below(notebook: &mut Notebook, root: &Entity) -> Result<BTreeSet<String>> {
+    notebook
+        .submit(
+            "(rule (deduce (?n :node/below* ?child))
+               (_ :look/open* ?n) (?n tree-span {:node ?child}))",
+        )
+        .await?;
     let mut open = BTreeSet::from([root.to_string()]);
     loop {
-        let children = values(&rows(notebook, "(select (?n :node/child* ?c))").await?);
+        let children = values(&rows(notebook, "(select (?n :node/below* ?c))").await?);
         let below: Vec<String> = children.difference(&open).cloned().collect();
         if below.is_empty() {
             return Ok(open);
@@ -119,7 +141,7 @@ fn refused(text: &str) -> Result<Vec<Error>> {
 /// their keys; a node opened later is read then, and one closed no more.
 #[dialog_common::test]
 async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
     assert!(
         rows(&mut notebook, "(select (?n :node/kind ?k))")
@@ -172,7 +194,7 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
 /// gives, and a cell given a value keeps the rows that hold it.
 #[dialog_common::test]
 async fn it_reads_a_node_in_a_select() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
@@ -204,7 +226,7 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
 /// A standing read follows the nodes open.
 #[dialog_common::test]
 async fn it_keeps_a_read_of_the_open_nodes_current() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
     let (_query, _standing, mut live) = notebook.counted("(select (?n :node/kind ?k))")?;
     let mut held = 0;
@@ -233,11 +255,14 @@ async fn it_reads_the_same_whatever_order_the_premises_are_in() -> Result<()> {
         "(?n tree-entry {:entry ?e :key ?key})",
         "(?key key-part {:kind \"attribute\" :text ?text})",
     ];
-    let (mut notebook, _) = grown(1).await?;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit("(assert (fill:0 :fill/v \"0\"))").await?;
     let root = root(&notebook)?;
     notebook
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
+    open_below(&mut notebook, &root).await?;
     let (mut stored, mut answered) = (BTreeSet::new(), BTreeSet::new());
     for order in orders(&premises) {
         let rule = format!(
@@ -370,7 +395,7 @@ fn it_holds_a_read_to_its_cells_and_their_types() -> Result<()> {
 /// open are read, and the branch is read and written as before.
 #[dialog_common::test]
 async fn it_reads_around_a_node_nobody_holds() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
     let nowhere = Entity::from_node(Blake3Hash::hash(b"nowhere").as_bytes())?;
     notebook
@@ -398,16 +423,11 @@ async fn it_reads_around_a_node_nobody_holds() -> Result<()> {
 async fn it_reads_on_another_replica_what_its_author_reads() -> Result<()> {
     let origin = Origin::new().await?;
     let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
-    let pad = "p".repeat(160);
-    let facts: Vec<String> = (0..600)
-        .map(|at| format!("(assert (fill:{at} :fill/v \"{at}-{pad}\"))"))
-        .collect();
     author.submit(CLAIMS).await?;
-    author.submit(&facts.join("\n")).await?;
     author.submit(RULES).await?;
 
     // The tree of the head that was synced: a push sends no other.
-    let root = root(&author)?;
+    let root = grow(&mut author).await?;
     let (reader, branch) = origin.replica().await?;
     let mut other = Notebook::on(reader, branch)?;
     other.reopen(&[CLAIMS])?;
@@ -513,6 +533,7 @@ async fn it_reads_a_spilled_value_by_its_entry() -> Result<()> {
     notebook
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
+    open_below(&mut notebook, &root).await?;
     let spilled = rows(&mut notebook, "(select (?e :entry/spill ?s))").await?;
     let assets = values(&spilled);
     assert_eq!(assets.len(), 1, "{spilled:?}");
