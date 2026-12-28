@@ -5462,6 +5462,10 @@ What this changes for you:
 - Where this branch had itself adopted a head with such a context, that pull
   mends it: it answers `Ok(Some(revision))` with a new head of its own, which
   holds the same facts and a sound context.
+- Until a merge or such a pull has mended it, a branch that adopted a head with
+  such a context keeps its commits to itself: others set its head aside too.
+  Where the revision records do not tell all the head has seen, that merge reads
+  the history of the head once, so that nothing that was retracted comes back.
 - A push that meets a damaged head reads the remote a second time, and replaces
   the head if the same bytes are still there. If the two reads differ it fails
   and replaces nothing. Commits only the damaged head held are not at the remote

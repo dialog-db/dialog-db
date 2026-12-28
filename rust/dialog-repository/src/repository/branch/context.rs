@@ -377,7 +377,7 @@ pub(crate) async fn recalled(
         return Ok(known);
     }
     let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
-    let records = covering_records(subject, &tree, &known, store).await?;
+    let records = Box::pin(covering_records(subject, &tree, &known, store)).await?;
     record_covered(Arc::make_mut(&mut known.context), &records, head);
     Ok(known)
 }
