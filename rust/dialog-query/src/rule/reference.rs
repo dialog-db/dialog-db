@@ -177,7 +177,11 @@ pub(crate) fn writes_rule(
     // So is what fires it, where it is written with a trigger: a rule
     // written without one has the reference it had.
     if let Some(trigger) = &label.trigger {
-        entries.push((text("trigger"), text(trigger)));
+        let fires = match trigger.alone() {
+            Some(relation) => text(relation),
+            None => Type::SET.set(trigger.relations().map(text).collect::<Vec<_>>()),
+        };
+        entries.push((text("trigger"), fires));
     }
     Some(RULE.map(entries))
 }

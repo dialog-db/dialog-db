@@ -59,7 +59,7 @@ use crate::pattern::{Pattern, Shape};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{Aggregator, ReduceSpec};
-use crate::rule::canonical::Label;
+use crate::rule::canonical::{Label, Trigger};
 use crate::rule::deductive::rename;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::term::Term;
@@ -1240,7 +1240,7 @@ struct InduceOut<'a, P: Serialize> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     needs: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
-    trigger: Option<&'a str>,
+    trigger: Option<&'a Trigger>,
 }
 
 #[derive(Serialize)]
@@ -1392,7 +1392,7 @@ struct InduceIn {
     #[serde(default, rename = "name")]
     _name: Option<String>,
     #[serde(default)]
-    trigger: Option<String>,
+    trigger: Option<Trigger>,
 }
 
 #[derive(Deserialize)]
@@ -1445,7 +1445,7 @@ impl Serialize for InduceDescriptor {
             when: &self.induce.when,
             unless: &self.induce.unless,
             needs: &self.induce.needs,
-            trigger: self.induce.label.trigger.as_deref(),
+            trigger: self.induce.label.trigger.as_ref(),
         }
         .serialize(serializer)
     }
@@ -1524,7 +1524,7 @@ impl Serialize for Borrowed<'_> {
                 when,
                 unless,
                 needs,
-                trigger: label.trigger.as_deref(),
+                trigger: label.trigger.as_ref(),
             }
             .serialize(serializer),
         }

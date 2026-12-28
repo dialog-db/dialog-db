@@ -156,7 +156,7 @@ const ROW: &str = r#"
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
-      (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
+      (?row = [:li ?title ... (distinct [:span {:class "tag"} ?g])]))
     (select (?t :task/row {:html ?row}))"#;
 
 /// The select of the task row, as the subscription a watch keeps.
