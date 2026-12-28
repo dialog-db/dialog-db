@@ -44,7 +44,7 @@ use dialog_varsig::Principal as _;
 use futures_util::{TryStreamExt as _, stream};
 use serde_json::json;
 
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::repository::archive::{erased, persist};
 use crate::{
     Branch, ConnectedBranch, Download, Index, PullError, PushError, RepositoryExt as _, Revision,
@@ -1328,14 +1328,16 @@ async fn it_refuses_to_merge_two_who_took_a_twin_each_on_a_filesystem_replica() 
 }
 
 /// The blocks a pull of `remote` fetches, and the round trips it takes.
-async fn cost(who: &Replica<VolatileSpace>, remote: usize) -> Result<(usize, u64)> {
-    let env = Counting::new(who.session.clone()).in_rounds();
-    who.branch
+async fn cost(who: &Replica<VolatileSpace>, remote: usize) -> Result<(usize, usize)> {
+    let env = Counting::new(who.session.clone());
+    let pull = who
+        .branch
         .pull(Download::MinimalRanges)
         .from(&who.remotes[remote])
-        .perform(&env)
-        .await?;
-    Ok((env.fetched().len(), env.round_trips()))
+        .perform(&env);
+    let (pulled, trips) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    Ok((env.fetched().len(), trips.len()))
 }
 
 /// `many` notes in one commit.
@@ -1358,7 +1360,7 @@ async fn write_many(who: &Replica<VolatileSpace>, name: &str, many: usize) -> Re
 async fn it_asks_no_round_trip_of_a_merge() -> Result<()> {
     let _entropy: entropy::Seeded = Seed::new(7).entropy();
     let mut excess = Vec::new();
-    let mut expect = |pull: &str, took: (usize, u64), trips: u64| {
+    let mut expect = |pull: &str, took: (usize, usize), trips: usize| {
         if took.1 > trips {
             excess.push(format!(
                 "{pull} took {took:?}, where {trips} trips are allowed"
