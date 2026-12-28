@@ -1940,9 +1940,15 @@ impl Type {
     /// interval proves non-negative (`?n >= 0`) is a natural, since
     /// every non-negative number reads as one. A float stays a float,
     /// a type without such a bound is returned as it is.
+    ///
+    /// So is one that holds more than numbers. A read elects among the
+    /// values its type holds, and the bound says which of those are kept:
+    /// without its integers `{int, text} >= 5` passes over a newest `-5` for
+    /// the text before it, which no bound on numbers holds back.
     pub fn normalized(self) -> Type {
         let membership = self.primitive_part();
-        if !membership.contains(ValueType::SignedInt) || !self.proves_non_negative() {
+        let numbers = membership.required().without(Primitive::NUMBERS).is_empty();
+        if !numbers || !membership.contains(ValueType::SignedInt) || !self.proves_non_negative() {
             return self;
         }
         let narrowed = membership
@@ -2250,6 +2256,17 @@ mod tests {
             .with_interval(&Value::UnsignedInt(0), true, true)
             .expect("a float admits an interval");
         assert_eq!(float.clone().normalized(), float, "a float stays a float");
+        let mut mixed = float.with_primitive_part(
+            Primitive::from(ValueType::SignedInt).union(Primitive::from(ValueType::String)),
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                mixed.clone().normalized(),
+                mixed,
+                "{mixed} reads a negative"
+            );
+            mixed = mixed.optional();
+        }
         let open = Type::from(Primitive::NUMERIC)
             .with_interval(&Value::UnsignedInt(0), true, true)
             .expect("a number admits an interval");

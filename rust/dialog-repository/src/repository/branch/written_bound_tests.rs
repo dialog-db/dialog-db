@@ -727,6 +727,177 @@ async fn it_denies_by_a_value_within_the_bound_alone() -> Result<()> {
     Ok(())
 }
 
+/// A bound says which of the values a type reads are kept, and never which
+/// one is read: of a cell that held one value and then another, of every two
+/// types, what a bounded type answers is what the type answers less what lies
+/// outside, asked by itself or read by a rule. What denies under `unless` is
+/// what a rule reads within it, also where the concept declares no type for
+/// its field.
+#[dialog_common::test]
+async fn it_keeps_by_a_bound_what_its_type_reads() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let values = [
+        Value::String("0.5".into()),
+        Value::SignedInt(-5),
+        Value::UnsignedInt(3),
+        Value::UnsignedInt(7),
+        Value::Float(5.5),
+        Value::Float(-0.5),
+        Value::Boolean(true),
+        Value::Entity("t:other".parse()?),
+    ];
+    let number = |value: &Value| match value {
+        Value::SignedInt(value) => Some(*value as f64),
+        Value::UnsignedInt(value) => Some(*value as f64),
+        Value::Float(value) => Some(*value),
+        _ => None,
+    };
+    let mut pairs = Vec::new();
+    for first in &values {
+        for second in &values {
+            pairs.push([first.clone(), second.clone()]);
+        }
+    }
+    // A few things are each looked up, and many are joined with one read.
+    let few: Vec<_> = [[4, 0], [0, 1], [3, 2], [2, 4]]
+        .into_iter()
+        .map(|[first, second]: [usize; 2]| [values[first].clone(), values[second].clone()])
+        .collect();
+    let mut wrong = Vec::new();
+    for cells in [few, pairs] {
+        for (types, side, bound) in [
+            (vec!["uint"], ">=", 5),
+            (vec!["uint"], ">", -6),
+            (vec!["int", "uint"], "<", 5),
+            (vec!["float"], ">=", 5),
+            (vec!["int", "text"], ">=", 5),
+            (vec!["int", "text", "uint"], ">", 0),
+            (vec!["float", "text"], ">=", 5),
+        ] {
+            let set: serde_json::Map<String, Json> = types
+                .iter()
+                .map(|word| (word.to_string(), json!({})))
+                .collect();
+            let open = json!({ "type": set });
+            let mut bounded = open.clone();
+            bounded[side] = json!(bound);
+            let denying = |value: Json| {
+                let premise = json!({ "unless": [{
+                    "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                    "where": { "this": { "?": { "name": "this" } }, "value": value }
+                }] });
+                keeping(None, None, premise)
+            };
+            let concept =
+                |typed: &Json| reading("demo.t/value", json!({ "name": "value", "type": typed }));
+            let mut found: Vec<Rows> = Vec::new();
+            for (rule, query) in [
+                (None, concept(&open)?),
+                (
+                    Some(keeping(
+                        None,
+                        None,
+                        json!({ "when": [of_type(open.clone())] }),
+                    )?),
+                    asking()?,
+                ),
+                (None, reading("demo.t/value", json!({ "name": "value" }))?),
+                (None, concept(&bounded)?),
+                (
+                    Some(keeping(None, Some(bounded.clone()), json!({}))?),
+                    asking()?,
+                ),
+                (
+                    Some(keeping(
+                        None,
+                        None,
+                        json!({ "when": [of_type(bounded.clone())] }),
+                    )?),
+                    asking()?,
+                ),
+                (
+                    Some(denying(json!({ "?": { "type": bounded } }))?),
+                    asking()?,
+                ),
+            ] {
+                let repo = test_repo(&session, &peer).await;
+                let branch = repo.branch("main").open().perform(&session).await?;
+                if let Some(rule) = &rule {
+                    branch
+                        .transaction()
+                        .assert(rule)
+                        .commit()
+                        .publish()
+                        .perform(&session)
+                        .await?;
+                }
+                for round in 0..2 {
+                    let mut transaction = branch.transaction();
+                    for (at, cell) in cells.iter().enumerate() {
+                        transaction = transaction.assert(AttributeStatement {
+                            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+                            of: format!("t:{at}").parse::<Entity>()?,
+                            is: cell[round].clone(),
+                            cardinality: Some(Cardinality::One),
+                        });
+                    }
+                    transaction.commit().publish().perform(&session).await?;
+                }
+                let answers = branch
+                    .query()
+                    .select(query)
+                    .perform(&session)
+                    .try_vec()
+                    .await?;
+                if found.len() < 2 {
+                    // What the type reads, less what the bound holds back.
+                    let kept = answers.into_iter().filter(|row| {
+                        let value = row.source().value_of("value").and_then(number);
+                        value.is_none_or(|value| match side {
+                            ">=" => value >= f64::from(bound),
+                            ">" => value > f64::from(bound),
+                            _ => value < f64::from(bound),
+                        })
+                    });
+                    found.push(rows(&kept.collect::<Vec<_>>()));
+                } else {
+                    found.push(rows(&answers));
+                }
+            }
+            let [open, kept, all, asked, typed, premise, denied] = &found[..] else {
+                unreachable!("seven queries");
+            };
+            let mut others = all.clone();
+            others.retain(|this, _| !kept.contains_key(this));
+            for (form, answer, expected) in [
+                ("asked", asked, open),
+                ("typed", typed, kept),
+                ("a type premise", premise, kept),
+                ("unless", denied, &others),
+            ] {
+                let names: BTreeSet<_> = answer.keys().chain(expected.keys()).collect();
+                for this in names {
+                    let (is, should) = (answer.get(this), expected.get(this));
+                    if is != should {
+                        let at: usize = this[2..].parse()?;
+                        wrong.push(format!(
+                            "{types:?} {side} {bound}, {form}, of {:?}: {is:?} for {should:?}",
+                            cells[at]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
 /// A bound in a head that folds is of what is folded, and one of a value a
 /// match may lack leaves the head's other writes to a match without it.
 #[dialog_common::test]

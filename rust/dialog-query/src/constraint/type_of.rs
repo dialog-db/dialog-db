@@ -84,15 +84,17 @@ impl TypeOf {
         params
     }
 
-    /// Whether the value `row` holds, one the kind read, lies within the
-    /// bounds the kind states, as the kind reads it. A row holding no value
-    /// lies outside none.
+    /// Whether the value `row` holds lies within the bounds the kind states,
+    /// as the kind reads it. One the kind does not read is of another type,
+    /// which a read of a concept's field that declares none may give, and
+    /// lies within none. A row holding no value lies outside none.
     pub(crate) fn bounds(&self, row: &Match) -> bool {
         let Ok(Binding::Present(value)) = row.lookup(&self.of) else {
             return true;
         };
-        let read = self.is.view(value.clone()).unwrap_or(value);
-        within(&self.is, &read, || self.is.reads_floats())
+        self.is
+            .view(value)
+            .is_some_and(|read| within(&self.is, &read, || self.is.reads_floats()))
     }
 
     /// Evaluate: filter rows whose value does not inhabit the kind.

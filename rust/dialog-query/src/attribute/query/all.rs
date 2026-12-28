@@ -2298,8 +2298,6 @@ mod tests {
         Ok(())
     }
 
-    /// A pushed string bound scans the right rows from a real tree —
-    /// the Datomic `[(<= "Q" ?name)]` example, index-accelerated.
     /// Over the two whole number types a stored 5.5 is read as 5, so a range
     /// that keeps 5 reaches it.
     #[dialog_common::test]
@@ -2366,6 +2364,8 @@ mod tests {
         }
     }
 
+    /// A pushed string bound scans the right rows from a real tree —
+    /// the Datomic `[(<= "Q" ?name)]` example, index-accelerated.
     #[dialog_common::test]
     async fn it_scans_with_pushed_string_bounds() -> anyhow::Result<()> {
         let (operator, profile) = test_session_with_peer().await;

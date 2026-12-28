@@ -343,7 +343,15 @@ impl Plan {
         })?;
         Ok(match denied {
             Some((bare, bounds)) => {
-                let header = self.header().clone();
+                let mut header = self.header().clone();
+                // A blank has a name only now, and a term's type now says
+                // what is read: the election is among the values of it, as
+                // where the same read is asserted.
+                if let Proposition::Concept(query) = &bare
+                    && let Some(narrowing) = query.narrowing()
+                {
+                    header.narrowing = Some(narrowing);
+                }
                 (Self::lower_proposition(bare, header), bounds)
             }
             None => (self, Vec::new()),
