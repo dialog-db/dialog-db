@@ -91,8 +91,8 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
     let Some(operand) = form.operand() else {
         return written_in([form]);
     };
-    match (form.word(), operand.items.first()) {
-        (Some("select" | "assert" | "retract" | "uninstall" | "induce" | "effect"), _) => {
+    match (form.applies(), operand.items.first()) {
+        (Some("select" | "assert" | "retract" | "uninstall" | "induce" | "rule"), _) => {
             BTreeSet::new()
         }
         // A rule written as a struct reads what is under `when`.
@@ -107,7 +107,7 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
         (Some(WHILE | "deduce"), head) => {
             written_in(head.into_iter().chain(operand.terms.values()))
         }
-        (Some("claim"), _) => written_in(claimed(operand)),
+        (Some("concept"), _) => written_in(claimed(operand)),
         // A macro's form may define whatever it writes.
         _ => written_in(operand.items.iter().chain(operand.terms.values())),
     }
@@ -139,7 +139,7 @@ fn written_in<'a>(parts: impl IntoIterator<Item = &'a Syntax>) -> BTreeSet<Strin
                 }));
                 open.extend(operand.terms.values());
             }
-            Syntax::Application(_, operand) if part.applies() == Some("claim") => {
+            Syntax::Application(_, operand) if part.applies() == Some("concept") => {
                 open.extend(claimed(operand));
             }
             Syntax::Application(operator, operand) => {
