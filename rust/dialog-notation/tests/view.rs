@@ -2479,6 +2479,30 @@ in_parts! {
         it_asks_a_row_of_a_key_what_is_said_of_its_entry_third,
         it_asks_a_row_of_a_key_what_is_said_of_its_entry_fourth,
     ],
+    asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write: [
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_first,
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_second,
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_third,
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_fourth,
+    ],
+    draws_a_row_once_that_can_be_reached_without_the_list_inside: [
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_first,
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_second,
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_third,
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_fourth,
+    ],
+    asks_each_list_every_way_to_what_the_page_determines: [
+        it_asks_each_list_every_way_to_what_the_page_determines_first,
+        it_asks_each_list_every_way_to_what_the_page_determines_second,
+        it_asks_each_list_every_way_to_what_the_page_determines_third,
+        it_asks_each_list_every_way_to_what_the_page_determines_fourth,
+    ],
+    draws_the_rows_that_the_four_sentences_say: [
+        it_draws_the_rows_that_the_four_sentences_say_first,
+        it_draws_the_rows_that_the_four_sentences_say_second,
+        it_draws_the_rows_that_the_four_sentences_say_third,
+        it_draws_the_rows_that_the_four_sentences_say_fourth,
+    ],
 }
 
 /// Which rows a set has does not depend on the order of the premises, and
@@ -2863,8 +2887,9 @@ async fn it_draws_a_row_once_that_a_list_inside_it_loops_back_to() -> Result<()>
 /// A row that is reached without what a list inside it goes through stands
 /// once, and with nothing inside too, though each message leads to its room
 /// as well.
-#[dialog_common::test]
-async fn it_draws_a_row_once_that_can_be_reached_without_the_list_inside() -> Result<()> {
+async fn draws_a_row_once_that_can_be_reached_without_the_list_inside(
+    mut part: Part,
+) -> Result<()> {
     let facts = format!("{OWNED} (assert (m:1 :s/block* r:1)) (assert (m:2 :s/block* r:1))");
     let mut body = vec![
         "(?p :s/title _)",
@@ -2881,7 +2906,7 @@ async fn it_draws_a_row_once_that_can_be_reached_without_the_list_inside() -> Re
             if reversed {
                 body.reverse();
             }
-            finds_in(
+            part.finds_in(
                 &facts,
                 &body,
                 r#"<main><div><p of="r:1"><div><p>one</p><p>two</p></div></p><p of="r:2"><div></div></p></div></main>"#,
@@ -3284,8 +3309,7 @@ async fn it_keeps_the_page_whatever_stands_inside_an_empty_list() -> Result<()> 
 /// the lists around it, and what is written inside its own row; what stands
 /// beside it changes nothing; and what the page or a row determines is asked
 /// by that page or row, unless a list inside shows what it leads to.
-#[dialog_common::test]
-async fn it_draws_the_rows_that_the_four_sentences_say() -> Result<()> {
+async fn draws_the_rows_that_the_four_sentences_say(mut part: Part) -> Result<()> {
     // Two rooms, one with a message; the first is the page's one channel,
     // which has no members, and nobody's note.
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:1))
@@ -3374,7 +3398,7 @@ async fn it_draws_the_rows_that_the_four_sentences_say() -> Result<()> {
             "" => String::new(),
             drawn => format!("<main>{drawn}</main>"),
         };
-        finds_in(facts, &body, &drawn).await?;
+        part.finds_in(facts, &body, &drawn).await?;
     }
     Ok(())
 }
@@ -4888,9 +4912,9 @@ fn orders_of<'a>(premises: &[&'a str]) -> Vec<Vec<&'a str>> {
 /// An `unless` between two lists that stand beside each other takes away the
 /// rows it is about, whether or not the page writes the room that the second
 /// list is reached through, and however far away that room is.
-#[dialog_common::test]
-async fn it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write() -> Result<()>
-{
+async fn asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write(
+    mut part: Part,
+) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/tag* "t"))
         (assert (page:1 :s/has* a:1)) (assert (page:1 :s/has* a:2))
         (assert (page:1 :s/one r:1)) (assert (r:1 :s/one q:1)) (assert (r:1 :s/has* q:1))
@@ -4921,7 +4945,7 @@ async fn it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_wr
             body.extend(way);
             body.push("(unless (?a :s/by ?b))");
             body.push(&view);
-            finds_in(facts, &body, &drawn).await?;
+            part.finds_in(facts, &body, &drawn).await?;
         }
     }
     Ok(())
@@ -5252,8 +5276,7 @@ async fn asks_nothing_of_a_row_that_only_a_list_inside_it_needs(mut part: Part) 
 /// asked by each of them, one or two, so the page stands with them empty. A
 /// condition on what a list shows is that list's, also where the page counts
 /// its rows.
-#[dialog_common::test]
-async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()> {
+async fn asks_each_list_every_way_to_what_the_page_determines(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one c:1))
         (assert (c:1 :s/by a:1)) (assert (a:1 :s/name "ann")) (assert (a:1 :s/by b:1))
         (assert (c:1 :s/has* m:1)) (assert (c:1 :s/to* t:1))"#;
@@ -5276,8 +5299,9 @@ async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()>
     ] {
         let body = [&premises[..count], &[view]].concat();
         let drawn = format!("<main>{drawn}</main>");
-        finds_in(facts, &body, &format!("<main>{empty}</main>")).await?;
-        finds_in(&owned, &body, &drawn).await?;
+        part.finds_in(facts, &body, &format!("<main>{empty}</main>"))
+            .await?;
+        part.finds_in(&owned, &body, &drawn).await?;
     }
     // Nobody is above the owner of who owns the author the list shows.
     let own = [
@@ -5294,7 +5318,8 @@ async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()>
     for (count, drawn) in [("", ""), ("[:i (count ?n)]", "<i>0</i>")] {
         let view = format!("(?view = [:main {count} {list}])");
         let drawn = format!("<main>{drawn}<div></div></main>");
-        finds_in(facts, &[&own[..], &[&view]].concat(), &drawn).await?;
+        part.finds_in(facts, &[&own[..], &[&view]].concat(), &drawn)
+            .await?;
     }
     Ok(())
 }
