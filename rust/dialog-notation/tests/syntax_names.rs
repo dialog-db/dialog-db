@@ -667,7 +667,7 @@ async fn it_leaves_a_name_that_may_be_no_relation() -> Result<()> {
     for template in [
         "(assert (?p :app/state :app/lost))",
         "(app/other ?p :app/lost ?v)",
-        "(effect (?p :app/state ?v) (app/other :app/lost ?p))",
+        "(effect (?p :app/state! ?v) (app/other :app/lost ?p))",
         "#{(claim :app/lost :the demo.app/lost :as text) (assert (?p :app/lost ?v))}",
         "(assert (?p :app/lost ?v) (?p :app/state ?v))",
         "(assert (?p :demo.app/lost ?v))",

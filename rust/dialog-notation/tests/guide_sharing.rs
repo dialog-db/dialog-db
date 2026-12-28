@@ -125,6 +125,50 @@ async fn it_brings_the_claims() -> Result<()> {
     Ok(())
 }
 
+/// The views arrive as well, with the claims of their relations: a replica
+/// that was given no text asks for the
+/// page Bob defined and is answered with its markup, the bread's row in it.
+#[dialog_common::test]
+async fn it_brings_the_views() -> Result<()> {
+    let views = r#"
+(claim :grocery/row :the demo.grocery/row :as {:html any})
+(claim :shop/list :the demo.shop/list :as {:html any})
+(claim :grocery/page :the demo.grocery/page :as {:html any})
+
+(view/html (?item :grocery/row [:li
+                                [:input {:type "checkbox" :checked ?done
+                                         :onchange (:grocery/toggle! {:item ?item})}]
+                                ?name])
+  (?item :grocery/item {:name ?name :done ?done}))
+
+(view/html (?shop :shop/list [:section [:h2 ?where] [:ul ... (distinct ?row)]])
+  (?shop :shop/name ?where)
+  (?item :grocery/shop ?shop)
+  (?item :grocery/row {:html ?row}))
+
+(view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
+  (?shop :shop/list {:html ?list}))
+"#;
+    let (mut bob, mut alice) = Notebook::open_two().await?;
+    for text in [CLAIMS, RULES, LIST, views] {
+        run(&mut bob, text).await?;
+    }
+    pull(&mut alice, &bob).await?;
+    let mut analyzer = Analyzer::new()?;
+    let page = "(select (app:grocery :grocery/page {:html ?page}))";
+    let checked = check_on(&analyzer, &alice.branch, page, &alice.operator).await?;
+    let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
+    let mut rows = Vec::new();
+    for form in applied.answers.forms {
+        rows.extend(form.answered?.iter().map(ToString::to_string));
+    }
+    assert!(
+        matches!(rows.as_slice(), [page] if page.contains("\"Rye bread\"") && page.contains(":h1")),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
 /// Two people, one list: Alice ticks the bread while Bob adds butter, and
 /// each also adds butter. Once each has pulled the other's, both replicas
 /// answer the same three lines, with one butter.

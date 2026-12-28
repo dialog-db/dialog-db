@@ -111,9 +111,8 @@ const READERS: [&[&str]; 4] = [
     &[
         "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
         "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(effect (_ :c/go ?y) @name :app.k/fires
-           (?y :app-k/b* {:m ?v})
-           (assert (?y :out/f* ?v)))",
+        "(induce {:on :c/go :when #{(_ :c/go ?y) (?y :app-k/b* {:m ?v})}
+                  :assert #{(?y :out/f* ?v)}} @name :app.k/fires)",
     ],
     &[
         "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
@@ -487,7 +486,8 @@ const SHAPES: [&[&str]; 7] = [
     &[
         "(assert (?x :app-k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
         "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(effect (_ :c/go ?y) @name :app.k/fires (?y :app-k/b* {:n ?v}) (assert (?y :out/f* ?v)))",
+        "(induce {:on :c/go :when #{(_ :c/go ?y) (?y :app-k/b* {:n ?v})}
+                  :assert #{(?y :out/f* ?v)}} @name :app.k/fires)",
     ],
 ];
 

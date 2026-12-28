@@ -308,6 +308,70 @@ async fn it_gives_an_item_the_events_and_lists_of_the_list_it_enters() -> Result
     Ok(())
 }
 
+/// An event of a row of a list in a list posts a value that may be missing
+/// where there is one, and is there without it where there is none, whether or
+/// not the row shows the value too.
+#[dialog_common::test]
+async fn it_posts_a_value_that_may_be_missing_from_a_list_in_a_list() -> Result<()> {
+    for (row, bare, noted) in [
+        (
+            "[:li {:onclick (:z/tell! {:item ?q :said ?s})} \"part\"]",
+            "<li onclick>part</li>",
+            "<li onclick>part</li>",
+        ),
+        (
+            "[:li {:onclick (:z/tell! {:item ?q :said ?s})} \"part\" [:b ?s]]",
+            "<li onclick>part</li>",
+            "<li onclick>part<b>late</b></li>",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        write(&mut notebook, CLAIMS).await?;
+        write(
+            &mut notebook,
+            &format!(
+                "(claim :z/tell :the xyz.z/tell :as {{:item entity :said (option text)}})
+                 (view/html (?p :z/view ?view)
+                   (?p :z/title _) (?p :z/open* ?a) (?a :z/part* ?q)
+                   (?q :z/text (option ?s))
+                   (?view = [:main ... (distinct [:ul {{:of ?a}} ... (distinct {row})])]))"
+            ),
+        )
+        .await?;
+        write(
+            &mut notebook,
+            r#"(assert (page:1 :z/title "Home" :z/open* e:1)) (assert (e:1 :z/part* e:5))"#,
+        )
+        .await?;
+        let mut live = notebook.page(SELECT, Page::default()).await?;
+        for (change, drawn, said) in [
+            ("", bare, "(:z/tell! {:item e:5})"),
+            (
+                r#"(assert (e:5 :z/text "late"))"#,
+                noted,
+                r#"(:z/tell! {:item e:5 :said "late"})"#,
+            ),
+            (
+                r#"(retract (e:5 :z/text "late"))"#,
+                bare,
+                "(:z/tell! {:item e:5})",
+            ),
+        ] {
+            if !change.is_empty() {
+                write(&mut notebook, change).await?;
+            }
+            frame(&mut notebook, &mut live).await?;
+            let (html, posted) = held(&live)?;
+            assert_eq!(html, format!("<main><ul of=\"e:1\">{drawn}</ul></main>"));
+            let [command] = posted.as_slice() else {
+                anyhow::bail!("one event: {posted:?}");
+            };
+            assert_eq!(command.text()?, said, "{change}");
+        }
+    }
+    Ok(())
+}
+
 /// An item that goes between two rows of one repeat is one move, though a
 /// list beside that repeat's holds the item all along: the node is kept.
 #[dialog_common::test]
