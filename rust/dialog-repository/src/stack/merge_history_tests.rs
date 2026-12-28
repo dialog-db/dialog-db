@@ -2102,7 +2102,7 @@ async fn it_merges_layers_that_both_hide_a_writer_on_the_filesystem() -> Result<
 /// syncs, and `a?b` damages `a`'s layer so that nothing in it says that it has
 /// seen the writer `b` ([`malform_layer`]). `*` syncs all until they rest, as
 /// they do at the end.
-const DAMAGED: [(&str, &str, &str); 4] = [
+const DAMAGED: [(&str, &str, &str); 5] = [
     (
         "our own retraction is of a writer our context leaves out",
         "c+c1 c+c2 c+c3 b+b1 * a-c1 a+a1 a?c b-c2 b+b2 b?c a> b<",
@@ -2122,6 +2122,11 @@ const DAMAGED: [(&str, &str, &str); 4] = [
         "only the record of the retraction names the writer",
         "c+c1 c> a< b+b1 a+a1 b> a< c+c2 c> a?b a-b1 a?c c< b+b2 c+c3 b-b2 a<",
         "a1 c1 c2 c3",
+    ),
+    (
+        "only the context of their side names the writer",
+        "b+b1 a+a1 b> b-b1 c+c1 c< c?a c+c2",
+        "a1 c1 c2",
     ),
 ];
 

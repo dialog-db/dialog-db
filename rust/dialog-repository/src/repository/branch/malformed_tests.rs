@@ -548,6 +548,70 @@ async fn it_hides_no_writer_behind_an_entry_made_up_for_us_on_a_filesystem_repli
     entry_of_ours_hides_nothing(async || directory(&root).await).await
 }
 
+/// Two replicas take over in turn a head that hides a writer: the second one the
+/// commit of the first. Each head still reads as malformed, and a third replica's
+/// merge with the last of them brings back nothing that was retracted.
+async fn hidden_through_takeovers<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    for how in EVERY {
+        for forged in DAMAGED {
+            let case = format!("{how:?}, {forged:?}");
+            let world = World::new(2).await?;
+            let writer = world.replica("writer", disk().await?).await?;
+            let peer = world.replica("peer", disk().await?).await?;
+            let first = world.replica("first", disk().await?).await?;
+            let second = world.replica("second", disk().await?).await?;
+            let sound = world.replica("sound", disk().await?).await?;
+            writer.write("gone").await?;
+            let hidden = writer.head()?.version();
+            writer.push(0).await?;
+            peer.pull(0).await?;
+            sound.pull(0).await?;
+            peer.retract("gone").await?;
+            peer.forget(hidden, forged).await?;
+            let entry = context_key(&hidden.origin);
+            peer.replant(vec![], vec![entry]).await?;
+            peer.malform(how).await?;
+            peer.push(0).await?;
+
+            for (name, replica) in [("first", &first), ("second", &second)] {
+                replica.pull(0).await?;
+                replica.write(name).await?;
+                let malformed = replica.region().await?.malformed;
+                assert!(!malformed.is_empty(), "{case}: {name}");
+                replica.push(0).await?;
+            }
+
+            sound.write("sound").await?;
+            sound.push(1).await?;
+            second.sync(1).await?;
+            second.is_sound_to_read(&case).await?;
+            sound.sync(1).await?;
+            for replica in [&second, &sound] {
+                let notes = replica.notes().await?;
+                assert_eq!(notes, ["first", "second", "sound"], "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_hides_no_writer_through_two_takeovers() -> Result<()> {
+    hidden_through_takeovers(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_hides_no_writer_through_two_takeovers` pins the same
+/// there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_hides_no_writer_through_two_takeovers_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    hidden_through_takeovers(async || directory(&root).await).await
+}
+
 /// A pull that sets a head aside mints a sound one on top of ours, where ours
 /// is damaged too. That one is believed from then on, so it says that it has
 /// seen a writer whom only the record of a retraction names, and the note that

@@ -6519,6 +6519,10 @@ Why: a peer must not be able to stop a replica with what it writes.
   mended by the first merge it makes.
 - An older release still stops at a damaged head, until a replica of this
   release pushes to that remote.
+- A commit that this release makes on a head whose context is malformed keeps it
+  marked as such, with a tombstone in place of its own entry. An older release
+  cannot read that context, as it could not read the one before it, until a
+  replica of this release has merged the head.
 
 ### Breaking: which facts a read by key or pattern asks for, and the layer a conformed concept is read in, are part of a rule's identity
 
