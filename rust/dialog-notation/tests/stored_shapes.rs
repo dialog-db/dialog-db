@@ -20,6 +20,7 @@ const CLAIMS: &str = r#"
 (claim :item/list :the app.item/list :as entity)
 (claim :item/title :the app.item/title :as text)
 (claim :item/price :the app.item/price :as natural)
+(claim :item/log :the app.item.log :as {text entity})
 (claim :item/tag :the app.item/tag :as text)
 (claim :item/rank :the app.item/rank :as any)
 (claim :item/note :the app.item/note :as text)
@@ -524,6 +525,10 @@ fn it_stores_a_shape_alike_whatever_its_variables_are_called() -> Result<()> {
             "(assert (?l :list/shape {{:titles [... (distinct {{:title ?t :many (count ?a)}})]}}) \
              {tagged} (?a :item/tag* ?c))"
         ),
+        // Which of two entries comes first says which of two items does.
+        "(assert (?l :list/shape {:keys [... {?k {:key ?k}}]}) (?l :list/name _) \
+         (?p :item/list ?l) (?q :item/list ?l) (?p :item/log {?k ?a}) (?q :item/log {?k ?b}))"
+            .to_string(),
     ];
     for shape in shapes().into_iter().chain(alike) {
         let stored = rules(&shape)?;

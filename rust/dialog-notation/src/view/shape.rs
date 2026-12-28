@@ -3245,6 +3245,8 @@ fn assign(
         }
         before.extend(parts[at].holes.iter().cloned());
         let introduced = placed(introduced[at].iter().cloned(), &before, &line_reads, &whole);
+        // Two of these may change places only as two of those do.
+        before.extend(introduced.iter().cloned());
         let hidden = placed(hidden.cloned(), &before, &line_reads, &whole);
         for entities in [true, false] {
             let order = parts[at].holes.iter().chain(&introduced);
