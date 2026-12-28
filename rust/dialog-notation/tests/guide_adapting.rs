@@ -297,7 +297,7 @@ async fn rules(text: &str) -> Result<Vec<String>> {
 /// its name: the food rules for the need rules, and the rule that makes a
 /// need for the one that leaves out what is got.
 #[dialog_common::test]
-async fn it_changes_a_rule_by_retracting_the_old_one_by_name() -> Result<()> {
+async fn it_changes_a_rule_by_uninstalling_the_old_one() -> Result<()> {
     let before = format!("{LIST} {CLEAR} {RECIPES}");
     let known = rules(&before).await?;
     let mut notebook = kitchen(&format!("{CLEAR} {FOOD}")).await?;
@@ -313,7 +313,7 @@ async fn it_changes_a_rule_by_retracting_the_old_one_by_name() -> Result<()> {
     assert_eq!(run(&mut notebook, LINES).await?.len(), 7);
     run(
         &mut notebook,
-        &format!("(retract {FOOD_NAME_IS})\n(retract {FOOD_SHOP_IS})"),
+        &format!("(uninstall {FOOD_NAME_IS})\n(uninstall {FOOD_SHOP_IS})"),
     )
     .await?;
     assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
@@ -331,7 +331,7 @@ async fn it_changes_a_rule_by_retracting_the_old_one_by_name() -> Result<()> {
     let mended = NEED[start..end].replace(closed, &format!("entity-from ?item)\n  {UNLESS})"));
     run(
         &mut notebook,
-        &format!("{GOT}\n(retract {NEED_IS})\n{mended}"),
+        &format!("{GOT}\n(uninstall {NEED_IS})\n{mended}"),
     )
     .await?;
     assert_eq!(needed(&mut notebook).await?, all([false, false, false]));

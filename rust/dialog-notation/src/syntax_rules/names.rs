@@ -312,7 +312,7 @@ impl Named {
                     body.iter().for_each(|part| self.form(part, false));
                 }
             }
-            Some("effect" | "assert" | "retract" | "unless" | "select") => {
+            Some("effect" | "assert" | "retract" | "uninstall" | "unless" | "select") => {
                 items.iter().for_each(|part| self.form(part, false));
             }
             Some("deduce" | "induce") => {

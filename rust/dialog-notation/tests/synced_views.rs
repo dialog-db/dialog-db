@@ -577,7 +577,7 @@ async fn it_answers_a_live_query_by_a_rule_that_syncs_later() -> Result<()> {
 
     assert_eq!(rules.len(), LATER.len(), "{rules:?}");
     for rule in rules {
-        author.write(&format!("(retract {rule})")).await?;
+        author.write(&format!("(uninstall {rule})")).await?;
     }
     sync(&origin, &branch, &env).await?;
     for (name, live, shown) in &mut kept {
@@ -770,10 +770,10 @@ async fn it_draws_the_last_of_two_views_of_one_relation() -> Result<()> {
         bail!("one warning: {said:?}");
     };
     assert!(why.contains(&second), "{why}");
-    assert!(why.contains(&format!("`(retract {first})`")), "{why}");
+    assert!(why.contains(&format!("`(uninstall {first})`")), "{why}");
 
     // The first stored again is the last, as any fact is.
-    reader.write(&format!("(retract {first})")).await?;
+    reader.write(&format!("(uninstall {first})")).await?;
     let (_, drawn, said) = reader.ask(SHOWN).await?;
     assert!(drawn && said.is_empty(), "{said:?}");
     let mut three = Program::open(&branch, &env).await?;
@@ -848,13 +848,67 @@ async fn it_takes_a_view_back_with_its_form() -> Result<()> {
     assert_eq!(rows, [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#]);
 
     let rule = stored(&again, "app.list/view")?;
-    author.write(&format!("(retract {rule})")).await?;
+    author.write(&format!("(uninstall {rule})")).await?;
     for program in [&author, &reader] {
         let (rows, drawn, said) = program.ask(SHOWN).await?;
         assert!(
             rows.is_empty() && !drawn && said.is_empty(),
             "{rows:?} {said:?}"
         );
+    }
+    Ok(())
+}
+
+/// An uninstalled view is drawn by no program, wherever its document writes the
+/// view that takes its place or the view itself.
+#[dialog_common::test]
+async fn it_draws_no_view_that_is_uninstalled() -> Result<()> {
+    const ONE: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
+    const TWO: &str = "(view/html (?l :list/view [:h2 ?n]) (?l :list/name ?n))";
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let scratch = repo.branch("scratch").open().perform(&env).await?;
+    let scratch = Program::open(&scratch, &env).await?;
+    let one = stored(&scratch.check(ONE).await?, "app.list/view")?;
+    let two = stored(&scratch.check(TWO).await?, "app.list/view")?;
+    let heading = |level| {
+        vec![format!(
+            "(l:1 :list/view {{:html [:{level} \"Groceries\"]}})"
+        )]
+    };
+    for (at, (document, shown)) in [
+        (format!("(uninstall {one})"), vec![]),
+        (format!("(uninstall {one}) {TWO}"), heading("h2")),
+        (format!("{TWO} (uninstall {one})"), heading("h2")),
+        (format!("(uninstall {one}) {ONE}"), heading("h1")),
+        (format!("{ONE} (uninstall {one})"), vec![]),
+        (format!("{TWO} (uninstall {two})"), vec![]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repo.branch(format!("at-{at}").as_str());
+        let branch = branch.open().perform(&env).await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(FACTS).await?;
+        author.write(ONE).await?;
+        assert_eq!(author.ask(SHOWN).await?.0, heading("h1"));
+        // Another program that asks beside the `uninstall` is shown the same.
+        let other = Program::open(&branch, &env).await?;
+        let beside = other.check(&format!("{document} {SHOWN}")).await?;
+        let drawn = |step: &Step| matches!(step, Step::Subscribed(_));
+        assert_eq!(
+            beside.steps().iter().any(drawn),
+            !shown.is_empty(),
+            "{document}"
+        );
+        author.write(&document).await?;
+        for program in [&author, &Program::open(&branch, &env).await?] {
+            let (rows, drawn, said) = program.ask(SHOWN).await?;
+            assert_eq!(rows, shown, "{document}");
+            assert_eq!(drawn, !shown.is_empty(), "{document}");
+            assert!(said.is_empty(), "{document}: {said:?}");
+        }
     }
     Ok(())
 }

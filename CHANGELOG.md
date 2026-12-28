@@ -14,6 +14,66 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a definition is uninstalled, and `retract` takes facts alone
+
+[#2208](https://github.com/dialog-db/dialog-db/pull/2208), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
+
+`(uninstall rule:…)` takes a stored definition out of force, by its entity: a rule,
+an effect, a view or a rule about syntax. Its body stays, so it can still be read,
+and writing the definition again puts it back in force. With what replaces it written
+after it, one document is a whole upgrade, which happens or doesn't:
+
+```clj
+(uninstall rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
+
+(effect (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/done (option ?done))
+  ({:source ?done :fallback false} coalesce ?now)
+  (?now boolean-not ?next)
+  (assert (?item :grocery/done ?next)))
+```
+
+What this changes for you:
+
+- `(retract rule:…)` and `(retract (effect …))` are refused, `Error::Uninstalls`, and
+  the message says what to write. There is no form that takes an effect by its trigger
+  and its name: find its entity, and uninstall that.
+- An `uninstall` of what is not in force is refused where the document is applied,
+  `Error::NotInstalled`, and nothing of the document is written. It used to be
+  reported and passed over. A document that uninstalls many leaves out those a person
+  has taken out already.
+- Only the facts a definition is indexed by are withdrawn: `dialog.rule/derives`,
+  `conclusion`, `reads`, `on`, `trigger`, `induces` and `operator`. `dialog.rule/source`, its name
+  and what was said of it stay. A definition without them is not reported by
+  `dialog.rule/invalid`, `dialog.rule/error` or `dialog.rule/quarantined`.
+- A definition uninstalled does nothing in the document that uninstalls it either: an
+  effect does not run on a command beside it, and a rule about syntax expands no form
+  there. What the document writes in its place does.
+- A definition uninstalled and written in one document, the `uninstall` first, stays in
+  force. So does one that another replica writes again before it hears of it.
+- An effect written again in a later document is a new effect to the engine. One that
+  reads what is stored runs over all of it again, and writes over what a person has
+  changed since.
+- A claim is one fact, so uninstalling it leaves nothing to read.
+- Gone from `dialog_notation`: `Step::Revoke`, `Did::Revoked`, `Did::Strayed`,
+  `Did::NoRule`, `apply::Stray` and `UNREVOCABLE`, with its warning. Gone from
+  `dialog_query::notation`: `REVOKED`. New: `finding_attrs` and
+  `index_attrs` in `dialog_query::rule::statement`, and `SyntaxRules::without`.
+
+Why: a replacement that finds nothing to replace leaves two definitions in force, and
+a name can be that of several. In an effect `retract` takes a fact, so the one word
+took two kinds of thing.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older release finds a definition by the same facts, so
+  it stops there too, and it reads a body that is left as that of a rule nothing finds.
+- A rule that an older release stored and `Branch::upgrade_rules` has not moved yet is
+  uninstalled with its body, and so is such a copy of a rule that is uninstalled, so the
+  upgrade installs neither again.
+- An import takes in a definition out of force as it is.
+- A document that retracts a definition has to be written with `uninstall`.
+
 ### Breaking: an effect fires when all it reads matches, whichever fact comes last
 
 [#2245](https://github.com/dialog-db/dialog-db/pull/2245), #2239.
@@ -43,7 +103,7 @@ What this changes for you:
   is refused, `CommitError::InductionDivergence`, and a commit that finds it
   there lands without what it wrote and reports it under
   `dialog.rule/set-aside`.
-- `(retract (effect RELATION @name …))` finds it by any of them. It sleeps
+- `dialog.rule/trigger` lists it by each of them. It sleeps
   while the claim of one is revoked, and `dialog.rule/dormant` lists it with
   each that is.
 - An `induce` takes a set of relations, `:on #{:order/paid :order/packed}`,
@@ -68,7 +128,7 @@ common case and is not the only fact that can complete a match.
   with a list there: 0.5 stores no effect with a trigger.
 - An effect a build before this one stored with one of the several relations it
   reads fires on that relation alone, as it did. Write it again to have it fire
-  on each, and retract the older one.
+  on each, and uninstall the older one.
 
 ### Breaking: a count where a row stands is refused
 
@@ -187,7 +247,7 @@ What this changes for you:
 
 - Applying one writes to the branch. `Applied` says `Did::Installed` for each
   rule after `Did::Shaped`, and `Did::Uninstalled` for the one a program defines
-  again. `@name` and `(retract deduce:…)` take a view as they take any rule.
+  again. `@name` and `(uninstall deduce:…)` take a view as they take any rule.
 - A page's program that selects a view it did not define draws it. The view's
   markup is held to that page's policy. A view that fails it, or whose stored
   form is not the rule it is stored beside, is answered whole and warned of.
@@ -198,7 +258,7 @@ What this changes for you:
   are gone.
 - Two programs that each define a view of one relation, neither knowing of the
   other's, leave both stored. Each draws its own. Any other draws the one stored
-  last, and is told of both and which to retract to keep that one alone.
+  last, and is told of both and which to uninstall to keep that one alone.
 - `collection-concatenate`, one list of two, and `collection-firsts`, the first
   value of each key of a list of pairs, are new formulas.
 - A list ordered by a tuple, `(list ?row :by [?at ?id])`, orders by its parts,
@@ -224,21 +284,18 @@ is was the exception.
 - An older release has neither formula. It sets a rule that needs one aside and
   answers the rest.
 
-### A rule is retracted whatever a peer said of it
+### A rule is taken out of force whatever a peer said of it
 
 [#2144](https://github.com/dialog-db/dialog-db/pull/2144)
 
-`(retract rule:…)` takes every fact a rule is stored as. Where a peer had stored
-one under a `dialog.rule/` name that this release does not write, as a later
-release may, the whole commit was refused and the rule could not be retracted. A
+Where a peer had stored a fact of a rule under a `dialog.rule/` name that this release
+does not write, as a later release may, a commit that took the rule out was refused. A
 report of a rule that a peer stored, `dialog.rule/set-aside`, did the same.
 
 What this changes for you:
 
-- The rule is retracted, by its entity or by the command it reads, with the
-  `dialog.rule/set-aside` a peer stored of it.
-- A fact under a name this release does not know stays on the rule's entity. It
-  puts no rule in force.
+- The rule is uninstalled by its entity. What a peer said of it stays, and puts no rule in
+  force.
 
 Why: data that a replica did not write may not stop it from working.
 
@@ -318,15 +375,14 @@ What this changes for you:
 - A command, other reads, `(assert …)` and `(retract …)` stand in any order,
   and each order is one stored rule. `@name` and `:description` follow the
   first part, as before.
-- `(retract (effect COMMAND @name …))` finds an effect that needs two commands
-  by either. It sleeps while the claim of either is revoked, and
+- An effect that needs two commands sleeps while the claim of either is revoked, and
   `dialog.rule/dormant` lists it with each that is.
 - An effect that reads no command and asserts what it reads, as it stands or
   through a rule, is warned of (`REFIRES`): its own write fires it again. Two
   effects that fire each other are not told of.
 - An effect with nothing to read, or nothing that must hold, is refused.
 - `effect` expands to an `induce` with `:on _`, and an `induce` may be written
-  so. `InductiveRule::triggers` gives what a revoke finds a rule by.
+  so. `InductiveRule::triggers` gives what an effect is listed by.
 
 Why: "you could write assert in the head and command it tail it should not
 matter". This replaces the choice of #1361, that the first relation alone fires
@@ -1359,8 +1415,7 @@ each definition the form comes to.
 What this changes for you:
 
 - `(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)` names the
-  effect the form gives, and `(retract (effect :grocery/toggle! @name
-  :demo.grocery/flip))` finds it. So does an effect with a premise that a rule about
+  effect the form gives, and a select of `:meta/name` finds it. So does an effect with a premise that a rule about
   syntax takes.
 - A form that comes to several definitions has the fact stored of each.
 - On a form that comes to no definition, such as one that gives an `assert`, it is
