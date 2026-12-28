@@ -604,6 +604,7 @@ mod tests {
                     vec![ReduceEntry::new("out", aggregator, Term::var(of))],
                 ),
                 projection: None,
+                one: false,
             };
             let asked = Cell::new(0);
             let folded = fold.fold_groups(&groups, |_| {
