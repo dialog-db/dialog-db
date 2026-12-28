@@ -1114,6 +1114,32 @@ how a claim comes to hold.
   syncs the rules such a document stored. A macro whose template writes
   `assert` with premises is refused there where it is used.
 
+### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
+
+[#2133](https://github.com/dialog-db/dialog-db/pull/2133), for [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
+
+`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
+of a subject, the one of the least `:rank`. What it wrote was not compared
+with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
+
+What this changes for you:
+
+- A field that lists its cases may stand beside a number that elects,
+  `{:rank (min ?r) :state ?c}`, where `?c` is read from one that lists the
+  same or fewer. It was refused, and the message asked for `([:a :b] ?c)`,
+  which was refused with the same message.
+- A record with a case the claim does not list is no candidate. One that a
+  peer wrote, or one read through `any`, could be elected, and the subject
+  then answered nothing though it had a record that is listed.
+- **Refused, and taken before:** a field read from one that lists a case the
+  claim does not, or read as `entity` or `keyword`, which may be any case
+  (`Error::Unlisted`; read it by the cases, `([:a :b] ?c)`), and a value of
+  another type, a text where the claim says `natural` (`Error::Mistyped`). It
+  is so too of a value picked by another, `(max ?c :by ?r)`.
+
+Why: a rule that is accepted has to conclude what its claim says, and what a
+message advises has to be accepted.
+
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
 [#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -3384,32 +3410,6 @@ A rule that refuses can say that it refuses only a form no rule expands, with
 in whatever order they were written. Dialog's own rules for `concept` and
 `effect` are written so, and no two of them take one form: a form compiles
 alike in whichever order they are asked.
-
-### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
-
-[#2133](https://github.com/dialog-db/dialog-db/pull/2133), for [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
-
-`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
-of a subject, the one of the least `:rank`. What it wrote was not compared
-with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
-
-What this changes for you:
-
-- A field that lists its cases may stand beside a number that elects,
-  `{:rank (min ?r) :state ?c}`, where `?c` is read from one that lists the
-  same or fewer. It was refused, and the message asked for `([:a :b] ?c)`,
-  which was refused with the same message.
-- A record with a case the claim does not list is no candidate. One that a
-  peer wrote, or one read through `any`, could be elected, and the subject
-  then answered nothing though it had a record that is listed.
-- **Refused, and taken before:** a field read from one that lists a case the
-  claim does not, or read as `entity` or `keyword`, which may be any case
-  (`Error::Unlisted`; read it by the cases, `([:a :b] ?c)`), and a value of
-  another type, a text where the claim says `natural` (`Error::Mistyped`). It
-  is so too of a value picked by another, `(max ?c :by ?r)`.
-
-Why: a rule that is accepted has to conclude what its claim says, and what a
-message advises has to be accepted.
 
 ### Breaking: a rule about syntax is written as relations of a form
 
