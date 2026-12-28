@@ -22,7 +22,7 @@ use dialog_query::attribute::Relation;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::canonical::Label;
-use dialog_query::{Any, AttributeQuery, DeductiveRule, InductiveRule, Term};
+use dialog_query::{Any, AttributeQuery, Claim, DeductiveRule, InductiveRule, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_remote_fs::simulation;
 use dialog_repository::{
@@ -261,8 +261,8 @@ async fn shared(layered: bool, tagged: Option<usize>) -> Result<Shared> {
 /// tag off `shown` documents of a layer, on a cold replica that held them long
 /// before and wrote nothing into the layer. A rule knows a document once it has
 /// no tag, and the effect runs for what the rule knows; the peer then edited
-/// `edited` of the cells.
-async fn known_again(shown: usize, edited: usize) -> Result<(u64, u64)> {
+/// `edited` of the cells. Where it `read`, it had read the layer since the pull.
+async fn known_again(shown: usize, edited: usize, read: bool) -> Result<(u64, u64)> {
     let Shared {
         operator,
         upstream,
@@ -289,6 +289,18 @@ async fn known_again(shown: usize, edited: usize) -> Result<(u64, u64)> {
     let pull = branch.pull(Download::MinimalRanges).perform(&session);
     pull.await?.context("the replica merges")?;
     branch.refresh(&session).await?;
+    if read {
+        for the in [
+            "doc/title",
+            "doc/tag",
+            "log/seen",
+            "doc/body",
+            "topic/name",
+            "doc/topic",
+        ] {
+            seen(&session, &branch, the).await?;
+        }
+    }
     after(&session, &branch, [false, true], edited).await
 }
 
@@ -326,6 +338,20 @@ async fn cost(titled: usize, edited: usize, pushed: bool, layered: bool) -> Resu
     after(&session, &branch, place, edited).await
 }
 
+/// The facts of `the` that a stack over `branch` reads.
+async fn seen(session: &Operator, branch: &Branch, the: &str) -> Result<Vec<Claim>> {
+    let stack = branch.stack().perform(session).await?;
+    let read = AttributeQuery::new(
+        Term::from(Relation::from(the.parse::<Named>()?)),
+        Term::<Entity>::var("of"),
+        Term::<Any>::var("is"),
+        Term::<Vec<u8>>::blank(),
+        Some(Cardinality::One),
+    );
+    let reader = stack.query();
+    Ok(reader.select(read).perform(session).try_vec().await?)
+}
+
 /// What the next commit costs, a write that fires nothing itself. Every edit
 /// stands after it.
 async fn after(
@@ -342,23 +368,10 @@ async fn after(
     let trips = simulation::longest_chain() - trips;
     let blocks = simulation::get_ledger().since(&gets).unique_blocks();
     simulation::lockstep(false);
-    let stack = branch.stack().perform(session).await?;
-    let read = AttributeQuery::new(
-        Term::from(Relation::from("log/seen".parse::<Named>()?)),
-        Term::<Entity>::var("of"),
-        Term::<Any>::var("is"),
-        Term::<Vec<u8>>::blank(),
-        Some(Cardinality::One),
-    );
-    let reader = stack.query();
-    let rows = reader.select(read).perform(session).try_vec().await?;
+    let rows = seen(session, branch, "log/seen").await?;
     let mine = Value::String("Mine".into());
     let kept = rows.iter().filter(|row| *row.is() == mine).count();
-    if std::env::var("ZZ_ANY").is_ok() {
-        eprintln!("ZZ kept {kept} of {edited}, {} rows", rows.len());
-    } else {
-        assert_eq!(kept, edited, "every edit stays");
-    }
+    assert_eq!(kept, edited, "every edit stays");
     Ok((trips, blocks))
 }
 
@@ -379,13 +392,31 @@ async fn it_asks_what_an_effect_concluded_at_no_round_trip() -> Result<()> {
             }
         }
     }
-    for shown in [1, 100] {
-        for edited in [0, shown] {
-            eprintln!(
-                "ZZ {shown} known again, {edited} edits: {:?}",
-                known_again(shown, edited).await?
-            );
-        }
+    Ok(())
+}
+
+/// An effect that a pull runs for a fact the layer held long before asks whose
+/// layer that is, beside what the commit waits for. The bounds are what the
+/// commit took when it did not ask, and wrote over the edits.
+#[tokio::test(start_paused = true)]
+async fn it_asks_whose_layer_an_old_fact_is_of_at_no_round_trip() -> Result<()> {
+    let cases = [
+        (1, 0, false, 2),
+        (1, 1, false, 2),
+        (100, 0, false, 4),
+        (100, 100, false, 6),
+        (1, 0, true, 1),
+        (1, 1, true, 1),
+        (100, 0, true, 3),
+        (100, 100, true, 5),
+    ];
+    for (shown, edited, read, bound) in cases {
+        let (trips, blocks) = known_again(shown, edited, read).await?;
+        assert!(
+            trips <= bound,
+            "{shown} known again, {edited} edits, read before {read}: \
+             {trips} trips and {blocks} blocks, for {bound} trips"
+        );
     }
     Ok(())
 }
