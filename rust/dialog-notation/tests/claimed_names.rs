@@ -1665,6 +1665,38 @@ on_both!(
     it_takes_a_name_stored_with_option_and_without_for_one_on_a_filesystem_branch
 );
 
+/// A program that declared a name in an earlier document is refused the plain
+/// read of it once a peer's `(option …)` arrives. The same read in a document
+/// that declares the name itself goes on.
+async fn hears_of_none<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(SHOP).await?;
+    let mut running = Analyzer::new()?;
+    desk.submit_with(&mut running, NOTED).await?;
+    assert_eq!(desk.submit_with(&mut running, PLAIN).await?.len(), 1);
+    let optional = stored("(concept :shop/note :the app.shop/note :as (option text))")?;
+    desk.arrive(|changes| optional.assert(changes)).await?;
+
+    let checked = check_on(&running, desk.branch, PLAIN, desk.operator).await?;
+    let refused: Vec<_> = checked
+        .refusals()
+        .map(|said| said.refusal.clone())
+        .collect();
+    assert!(
+        matches!(&refused[..], [Some(Error::ReadUnmarked(_))]),
+        "{refused:?}"
+    );
+    assert_eq!(desk.submit_with(&mut running, MARKED).await?.len(), 2);
+    let own = format!("{NOTED} {PLAIN}");
+    assert_eq!(desk.submit_with(&mut running, &own).await?.len(), 1);
+    Ok(())
+}
+
+on_both!(
+    hears_of_none,
+    it_refuses_a_running_program_the_plain_read_a_peer_says_may_have_none_on_a_volatile_branch,
+    it_refuses_a_running_program_the_plain_read_a_peer_says_may_have_none_on_a_filesystem_branch
+);
+
 /// A map a peer wrote with `(option …)` around what no concept says it of is
 /// set aside, and a name declared beside it is read as before.
 #[dialog_common::test]

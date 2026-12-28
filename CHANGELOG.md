@@ -32,6 +32,9 @@ What this changes for you:
   this one, or from a peer. The two are one concept, and `option` counts.
   Uninstall the one that says `option` to go back to a value that is always there.
 - A document that declares the name itself is read by what it says, as before.
+  Only that document is. A program that declared the name as `text` in an
+  earlier one, and then takes a peer's `(option text)` from the database, is
+  refused its plain read from then on.
 
 #### Compatibility and migration
 
