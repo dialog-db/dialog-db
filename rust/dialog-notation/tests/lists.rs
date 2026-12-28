@@ -748,15 +748,15 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                  (?list :list/name ?name)
                  (?list :list/item {?position ?todo})
                  (?todo :todo/title ?title)
-                 (?view = [:div [:ul ... #{[:li ?title]}]
-                                [:ol ... #{[:li ?title]}]]))";
+                 (?view = [:div [:ul ... (distinct [:li ?title])]
+                                [:ol ... (distinct [:li ?title])]]))";
     let inside = "(view/html (?list :list/view ?view)
                     (?list :list/item {?position ?todo})
                     (?todo :todo/title ?title)
-                    (?view = [:ul ... #{[:li ?title]}]))";
+                    (?view = [:ul ... (distinct [:li ?title])]))";
     let primitive = r#"(deduce
          {:when   #{(_ claim-one {:the :app.list/name :of ?list :is (text ?name)})
-                    (?view = [:ul ... #{[:li ?name]}])}
+                    (?view = [:ul ... (distinct [:li ?name])])}
           :assert #{(_ claim-many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
     for text in [inside, primitive] {
         let refused = refusals(&format!("{claim}\n{text}"))?;
@@ -807,7 +807,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                    (?list :list/name ?name)
                    (?list :list/item {?position ?todo})
                    (?todo :todo/title ?name)
-                   (?view = [:section [:h1 ?name] [:ul ... #{[:li ?todo]}]]))";
+                   (?view = [:section [:h1 ?name] [:ul ... (distinct [:li ?todo])]]))";
     for (text, parts) in [(other, 2), (two, 3)] {
         let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let checked = check(&analyzer, &format!("{TODO}\n{claim}\n{text}"));
@@ -829,7 +829,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
 }
 
 /// A spread in markup whose row is no element, text a row reads,
-/// `[:p ... #{?title}]` or `[:ul ... {?position ?title}]`, or a constant,
+/// `[:p ... (distinct ?title)]` or `[:ul ... {?position ?title}]`, or a constant,
 /// would stand at no element of the page, so a mount of it could not
 /// place it: it is refused where it is checked, as a row that is no
 /// element, `ShapeError::Unelemented`, naming the spread, and nothing of
@@ -837,7 +837,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
 /// as unread, `ShapeError::Unread`. A spread of a variable, `[:ul ...
 /// ?rows]`, is no spread of rows, and refused as malformed,
 /// `ShapeError::Malformed`. The same rows each in an
-/// element, `[:p ... #{[:span ?title]}]`, are kept, and run: a select of
+/// element, `[:p ... (distinct [:span ?title])]`, are kept, and run: a select of
 /// the view answers, and a page of its subscription is mounted and drawn,
 /// a row each.
 #[dialog_common::test]
@@ -852,7 +852,7 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
                (?view = [:section [:h1 ?name] {markup}]))"
         )
     };
-    for markup in ["[:p ... #{?title}]", "[:ul ... {?position ?title}]"] {
+    for markup in ["[:p ... (distinct ?title)]", "[:ul ... {?position ?title}]"] {
         let text = viewed(markup);
         let refused = refusals(&format!("{claim}\n{text}"))?;
         assert!(
@@ -890,7 +890,10 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
         );
     }
     // A constant row reads nothing, and is refused before it is placed.
-    let refused = refusals(&format!("{claim}\n{}", viewed(r#"[:p ... #{"a task"}]"#)))?;
+    let refused = refusals(&format!(
+        "{claim}\n{}",
+        viewed(r#"[:p ... (distinct "a task")]"#)
+    ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Shape(ShapeError::Unread(_))]),
         "{refused:?}"
@@ -911,7 +914,7 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        &format!("{claim}\n{}", viewed("[:p ... #{[:span ?title]}]")),
+        &format!("{claim}\n{}", viewed("[:p ... (distinct [:span ?title])]")),
     )
     .await?;
     let (selected, _) = submit(&mut analyzer, &branch, &operator, SHOWN).await?;
@@ -942,7 +945,7 @@ const BOARD_LISTS: &str = r#"
 (claim :list/name :the app.list/name :as text)
 (claim :board/lists :the app.board/lists :as any)
 (claim :board/page :the app.board/page :as any)
-(assert (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(assert (?b :board/lists {:lists [... (distinct {:name ?ln})]})
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
@@ -958,11 +961,11 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let own = "(assert (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
+    let own = "(assert (?b :board/page {:title ?bn :seen [... (distinct {:title ?t})]})
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
-    let page = "(assert (?b :board/page {:lists [... #{{:name ?ln}}]})
+    let page = "(assert (?b :board/page {:lists [... (distinct {:name ?ln})]})
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let other = "(assert (?b :board/page {:names [... #{?ln}]})
+    let other = "(assert (?b :board/page {:names [... (distinct ?ln)]})
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
         _ if text == own => matches!(refused,
