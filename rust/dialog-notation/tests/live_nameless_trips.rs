@@ -47,7 +47,7 @@ async fn trips(read: &str, games: usize, standing: usize) -> Result<usize> {
     let pulled = branch.pull(Download::MinimalRanges).perform(&reader);
     pulled.await?.context("the replica adopts it")?;
     let (rows, rounds) = env.rounds(Order::ALL[0], live.poll(&env)).await;
-    assert_eq!(rows?.context("another answer")?.iter().count(), standing);
+    assert_eq!(rows?.context("another answer")?.len(), standing);
     Ok(rounds.len())
 }
 
