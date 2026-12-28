@@ -381,7 +381,9 @@ impl Draws {
 fn drawn_field(draws: &mut Draws) -> Json {
     let cardinality = ["many", "one"][draws.below(2)];
     match draws.below(5) {
-        4 => json!({ "the": { "domain": "best", "keyed": "dictionary" }, "cardinality": cardinality }),
+        4 => {
+            json!({ "the": { "domain": "best", "keyed": "dictionary" }, "cardinality": cardinality })
+        }
         at => {
             let the = ["r/a", "r/b", "r/d", "best/x"][at];
             let kind = [None, None, None, Some("natural:"), Some("text:")][draws.below(5)];
@@ -423,15 +425,30 @@ async fn zz_probe_random_concepts() -> Result<()> {
         let mut said = Vec::new();
         let mut concepts: Vec<Vec<Json>> = Vec::new();
         let named = seed % 10 == 0;
-        let best = json!({ "the": { "domain": "best", "keyed": "dictionary" }, "cardinality": "many" });
+        let best =
+            json!({ "the": { "domain": "best", "keyed": "dictionary" }, "cardinality": "many" });
         for at in 0..(1 + draws.below(3)).max(2 * usize::from(named)) {
             let (the, cardinality, fields) = match (named, at) {
-                (true, 0) => ("best/x", "one", vec![field("r/b", "many", None), field("r/d", "one", None), best.clone()]),
-                (true, 1) => ("r/b", "one", vec![field("best/x", "one", None), field("r/b", "one", None)]),
+                (true, 0) => (
+                    "best/x",
+                    "one",
+                    vec![
+                        field("r/b", "many", None),
+                        field("r/d", "one", None),
+                        best.clone(),
+                    ],
+                ),
+                (true, 1) => (
+                    "r/b",
+                    "one",
+                    vec![field("best/x", "one", None), field("r/b", "one", None)],
+                ),
                 _ => (
                     ["r/a", "r/b", "r/d", "best/x"][draws.below(4)],
                     ["many", "one"][draws.below(2)],
-                    (0..1 + draws.below(3)).map(|_| drawn_field(&mut draws)).collect(),
+                    (0..1 + draws.below(3))
+                        .map(|_| drawn_field(&mut draws))
+                        .collect(),
                 ),
             };
             let mut read = read_of(&fields);
@@ -444,15 +461,30 @@ async fn zz_probe_random_concepts() -> Result<()> {
             let made = rule(the, cardinality, when);
             let line = format!("{the} {cardinality} <- {}", concept_of(&fields));
             let why = match &made {
-                Ok(rule) => branch.transaction().assert(rule).commit().publish().perform(&session).await.err().map(|error| format!("commit: {error:#}")),
+                Ok(rule) => branch
+                    .transaction()
+                    .assert(rule)
+                    .commit()
+                    .publish()
+                    .perform(&session)
+                    .await
+                    .err()
+                    .map(|error| format!("commit: {error:#}")),
                 Err(error) => Some(format!("compile: {error:#}")),
             };
             let landed = why.is_none();
             if named && at < 2 {
-                *named_rules.entry(format!("{line}: {}", why.clone().unwrap_or_else(|| "taken".into()))).or_insert(0usize) += 1;
+                *named_rules
+                    .entry(format!(
+                        "{line}: {}",
+                        why.clone().unwrap_or_else(|| "taken".into())
+                    ))
+                    .or_insert(0usize) += 1;
             }
             if let Some(why) = why {
-                *reasons.entry(why.chars().take(60).collect::<String>()).or_insert(0usize) += 1;
+                *reasons
+                    .entry(why.chars().take(60).collect::<String>())
+                    .or_insert(0usize) += 1;
             }
             if landed {
                 said.push(line);
@@ -467,7 +499,11 @@ async fn zz_probe_random_concepts() -> Result<()> {
             let whole = Asked::new(&branch, read_of(fields), &NAMES[..=fields.len()])?;
             let mut alone = Vec::new();
             for field in fields {
-                alone.push(Asked::new(&branch, read_of(std::slice::from_ref(field)), &NAMES[..2])?);
+                alone.push(Asked::new(
+                    &branch,
+                    read_of(std::slice::from_ref(field)),
+                    &NAMES[..2],
+                )?);
             }
             asked.push((whole, alone));
         }
@@ -520,7 +556,10 @@ async fn zz_probe_random_concepts() -> Result<()> {
         }
         concluded += usize::from(seed > 0);
     }
-    println!("M programs {concluded} reads {reads} rows {rows_met} refused rules {refused} aside {aside} wrong {}", wrong.len());
+    println!(
+        "M programs {concluded} reads {reads} rows {rows_met} refused rules {refused} aside {aside} wrong {}",
+        wrong.len()
+    );
     println!("M named {named_rules:#?}\nM reasons {reasons:#?}");
     for line in wrong.iter().take(6) {
         println!("M {}", &line[..line.len().min(2500)]);
@@ -535,17 +574,29 @@ async fn zz_probe_ways_trips() -> Result<()> {
     use super::cold_lookup_tests::{REPLICA, entity, replica_of};
     use crate::helpers::Order;
     use crate::{CommitError, LayerDeclaration, LayerType, memory_layer};
-    use dialog_peer::helpers::Seed;
     use dialog_corpus::Statement as _;
+    use dialog_peer::helpers::Seed;
     use dialog_query::attribute::statement::AttributeStatement as Fact;
     use futures_util::TryStreamExt as _;
     type Way = (&'static str, Option<&'static str>);
     let programs: [(&str, [Way; 3]); 5] = [
         ("one way", [("one", None); 3]),
-        ("many as well", [("one", None), ("one", None), ("many", None)]),
-        ("a type as well", [("one", None), ("one", None), ("one", Some("uint"))]),
-        ("three ways", [("one", None), ("one", Some("text")), ("one", Some("uint"))]),
-        ("four ways", [("many", None), ("one", Some("text")), ("one", Some("uint"))]),
+        (
+            "many as well",
+            [("one", None), ("one", None), ("many", None)],
+        ),
+        (
+            "a type as well",
+            [("one", None), ("one", None), ("one", Some("uint"))],
+        ),
+        (
+            "three ways",
+            [("one", None), ("one", Some("text")), ("one", Some("uint"))],
+        ),
+        (
+            "four ways",
+            [("many", None), ("one", Some("text")), ("one", Some("uint"))],
+        ),
     ];
     for layers in [1usize, 3] {
         for (name, ways) in &programs {
@@ -556,8 +607,10 @@ async fn zz_probe_ways_trips() -> Result<()> {
                     upstream
                         .transact(|mut transaction| {
                             for layer in &every[1..] {
-                                transaction = transaction
-                                    .assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+                                transaction = transaction.assert(LayerDeclaration::new(
+                                    layer.clone(),
+                                    LayerType::Branch,
+                                ));
                             }
                             async move { Ok::<_, CommitError>(transaction) }
                         })
@@ -570,7 +623,13 @@ async fn zz_probe_ways_trips() -> Result<()> {
                         read["assert"]["cardinality"] = json!(cardinality);
                         let up = one(&format!("k/up{at}"), "e", typed("y", "entity"));
                         let rule = rule("k/e", "many", vec![up, read])?;
-                        upstream.transaction().assert(&rule).commit().publish().perform(operator).await?;
+                        upstream
+                            .transaction()
+                            .assert(&rule)
+                            .commit()
+                            .publish()
+                            .perform(operator)
+                            .await?;
                     }
                     let stack = upstream.stack().perform(operator).await?;
                     for (nth, layer) in every.iter().enumerate() {
@@ -584,7 +643,12 @@ async fn zz_probe_ways_trips() -> Result<()> {
                             transaction = transaction.assert(held.at(layer.clone()));
                             if at % 30 == nth {
                                 let to = Value::Entity(entity(at + 1).parse()?);
-                                let up = fact(&format!("k/up{}", at / 30 % 3), &entity(at), to, Cardinality::One)?;
+                                let up = fact(
+                                    &format!("k/up{}", at / 30 % 3),
+                                    &entity(at),
+                                    to,
+                                    Cardinality::One,
+                                )?;
                                 transaction = transaction.assert(up.at(layer.clone()));
                             }
                         }
@@ -612,7 +676,9 @@ async fn zz_probe_ways_trips() -> Result<()> {
                     };
                     println!(
                         "T layers {layers}, {name}, {order:?}: {} rows, {} trips, {} blocks, {rounds:?}",
-                        rows?.len(), rounds.len(), rounds.iter().sum::<usize>()
+                        rows?.len(),
+                        rounds.len(),
+                        rounds.iter().sum::<usize>()
                     );
                 }
             }
