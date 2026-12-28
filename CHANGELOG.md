@@ -4674,7 +4674,11 @@ What this changes for you:
   one entity took 5 round trips and 83 requests, and takes 3 and 4.
 - The same read of every entity, `(?x :m/e* {:a ?v})`, fetches that key's
   entries alone, all at once.
-- Neither takes a round trip more than before. An entry can still cost a round
+- Two entries of every entity, `(?x :m/e* {:a ?v}) (?x :m/e* {:b ?w})`, are
+  read side by side, as two relations are. The second was looked up for each
+  entity the first gave.
+- None takes a round trip more than before. A join of one entry with a
+  relation can fetch up to 3 blocks more. An entry can still cost a round
   trip more than the relation of its name, `(?x :m/a* ?v)`: the collection has
   rules of its own to look up.
 - A subscription to one entry no longer wakes when another entry of the
