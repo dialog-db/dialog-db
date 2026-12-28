@@ -75,7 +75,7 @@ const NEARBY: &str = r#"
 
 const AISLE: &str = r#"
 ; The shop this device is in, and what to get there.
-(view/html (app:grocery :grocery/aisle [:aside
+(view/html (app:grocery :grocery/around [:aside
                                         [:h2 "You are at " ?where]
                                         [:ul ... (distinct ?row)]])
   (app:grocery :grocery/here ?shop :in :session)
@@ -186,7 +186,7 @@ async fn it_follows_the_shop_this_device_is_in() -> Result<()> {
 
     let mut page = bob
         .page(
-            "(select (app:grocery :grocery/aisle {:html ?aisle}))",
+            "(select (app:grocery :grocery/around {:html ?aisle}))",
             StringHost::default(),
         )
         .await?;
