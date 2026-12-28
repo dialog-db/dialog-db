@@ -1607,24 +1607,23 @@ where
     // Sorted, those of one leaf are together, up to the separator to its right.
     let mut order: Vec<usize> = (0..ops.len()).collect();
     order.sort_by(|left, right| ops[*left].key.cmp(&ops[*right].key));
-    let mut order = order.into_iter().peekable();
     let mut live = Vec::new();
-    while let Some(at) = order.next() {
-        let landing = Landing::of(root, &ops[at].key);
+    let mut rest = &order[..];
+    while let Some(at) = rest.first() {
+        let landing = Landing::of(root, &ops[*at].key);
         let end = match &landing {
             Ok(landing) => landing.end,
             Err(waits) => waits.and_then(|(_, end)| end),
         };
-        let within = |at: &usize| end.is_none_or(|end| ops[*at].key[..] < *end);
-        let mut landed = vec![at];
-        while let Some(at) = order.next_if(within) {
-            landed.push(at);
-        }
+        let beyond = |at: &usize| end.is_some_and(|end| ops[*at].key[..] >= *end);
+        let count = rest.iter().skip(1).position(beyond);
+        let (landed, after) = rest.split_at(count.map_or(rest.len(), |count| count + 1));
+        rest = after;
         match landing {
             Ok(landing) => live.push((landing, landed)),
             Err(Some((link, end))) => {
                 for at in landed {
-                    ahead.land(at, link, end);
+                    ahead.land(*at, link, end);
                 }
             }
             Err(None) => {}
@@ -1790,10 +1789,14 @@ impl Joins {
         let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
             return;
         };
+        let goes = |key: &Key| {
+            let key = key.as_ref();
+            let from = landed.partition_point(|at| ops[*at].key[..] < *key);
+            let of_key = landed[from..].iter().map(|at| &ops[*at]);
+            let mut of_key = of_key.take_while(|op| op.key[..] == *key);
+            of_key.any(|op| matches!(op.op, NoveltyOp::Retract))
+        };
         let landed = || landed.iter().map(|at| &ops[*at]);
-        let gone = landed().filter(|op| matches!(op.op, NoveltyOp::Retract));
-        let gone: Vec<&[u8]> = gone.map(|op| &op.key[..]).collect();
-        let goes = |key: &Key| gone.binary_search(&key.as_ref()).is_ok();
 
         // The last entry goes, or one that earns no cut comes after it.
         if let Some(end) = end {
