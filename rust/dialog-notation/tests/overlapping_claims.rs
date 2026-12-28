@@ -1,0 +1,414 @@
+//! A claim is refused beside another of its name where a value written for
+//! the one can be taken for the other's (#1187): nothing would say which it is
+//! of. The earlier claim is taken back first, by `(retract claim:…)`. What a
+//! peer claimed is said, and refuses nothing.
+//!
+//! Every scenario that stores runs on the volatile and the filesystem
+//! provider.
+
+use anyhow::{Result, anyhow};
+use dialog_corpus::Changes;
+use dialog_notation::apply::Writer;
+use dialog_notation::phase::claim::Type;
+use dialog_notation::{
+    Analyzer, Declaration, Error, StoredClaim, Syntax, apply, check_forms_on, check_on, compiler,
+    parse,
+};
+use dialog_query::Statement;
+use dialog_repository::{Branch, Download};
+
+#[path = "support/filesystem.rs"]
+#[cfg(not(target_arch = "wasm32"))]
+mod filesystem;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const NATURAL: &str = "(claim :k/a :the xyz.k/a :as natural)";
+const INTEGER: &str = "(claim :k/a :the xyz.k/b :as integer)";
+/// `NATURAL`'s own attribute, under another type.
+const WIDER: &str = "(claim :k/a :the xyz.k/a :as integer)";
+
+/// What the claim `text` is stored as, and its type.
+fn declared(text: &str) -> Result<(StoredClaim, Type)> {
+    let checked = compiler::check(&Analyzer::new()?, text);
+    match checked.declarations() {
+        [Declaration::Claim(claim)] => Ok(((*claim.stored).clone(), claim.claim.value.clone())),
+        other => Err(anyhow!("{text}: {other:?} {:?}", checked.diagnostics())),
+    }
+}
+
+/// The line that takes the claim `text` back.
+fn taking_back(text: &str) -> Result<String> {
+    Ok(format!("(retract {})", declared(text)?.0.this))
+}
+
+fn refusals(checked: &dialog_notation::Checked) -> Vec<Error> {
+    let refused = checked.refusals();
+    refused.filter_map(|one| one.refusal.clone()).collect()
+}
+
+/// Every pair of types: a name is claimed as both unless a value written for
+/// one is taken for the other, and where both stand no value written out is of
+/// both, in either order.
+#[dialog_common::test]
+fn it_refuses_a_claim_a_written_value_could_not_be_told_from() -> Result<()> {
+    let types = [
+        "any",
+        "text",
+        "boolean",
+        "natural",
+        "integer",
+        "float",
+        "natural8",
+        "keyword",
+        "entity",
+        "[:a :b]",
+        "[:b :c]",
+        "[:d]",
+        "{:x natural}",
+        "{:x integer}",
+        "{:x text}",
+        "{:x natural :y text}",
+        "{:x natural :y (option text)}",
+        "{:x natural :z text}",
+        "{:x natural :z (option text)}",
+        "{:y (option text)}",
+        "{:x [:a :b]}",
+        "{:x keyword}",
+        "{:x any}",
+    ];
+    let values = [
+        "\"a\"",
+        "true",
+        "1",
+        "300",
+        "-1",
+        "1.5",
+        ":a",
+        ":b",
+        ":c",
+        ":d",
+        "e:1",
+        "{}",
+        "{:x 1}",
+        "{:x -1}",
+        "{:x \"a\"}",
+        "{:x :a}",
+        "{:x 1 :y \"a\"}",
+        "{:x 1 :z \"a\"}",
+        "{:y \"a\"}",
+    ];
+    let mut wrong = Vec::new();
+    for (at, one) in types.iter().enumerate() {
+        for other in &types[at + 1..] {
+            let first = format!("(claim :k/a :the xyz.k/a :as {one})");
+            let second = format!("(claim :k/a :the xyz.k/b :as {other})");
+            let (a, b) = (declared(&first)?.1, declared(&second)?.1);
+            // A record is written in full for a claim where nothing it asks for
+            // is left out, which is said once the claim is known.
+            let full = |kind: &Type, value: &Syntax| {
+                kind.misfit(value).is_none()
+                    && compiler::check(
+                        &Analyzer::new().expect("an analyzer"),
+                        &match kind == &a {
+                            true => format!("{first} (assert (e:1 :k/a {value}))"),
+                            false => format!("{second} (assert (e:1 :k/a {value}))"),
+                        },
+                    )
+                    .refusals()
+                    .next()
+                    .is_none()
+            };
+            let mut shared = Vec::new();
+            for value in values {
+                let trees = parse(value)?;
+                let [value] = trees.as_slice() else {
+                    return Err(anyhow!("{value} is not one value: {trees:?}"));
+                };
+                if (full(&a, value) && b.misfit(value).is_none())
+                    || (full(&b, value) && a.misfit(value).is_none())
+                {
+                    shared.push(value.to_string());
+                }
+            }
+            let mut said = Vec::new();
+            for text in [format!("{first} {second}"), format!("{second} {first}")] {
+                let refused = refusals(&compiler::check(&Analyzer::new()?, &text));
+                if !refused
+                    .iter()
+                    .all(|error| matches!(error, Error::Overlapping(..)))
+                    || !matches!(refused.len(), 0 | 2)
+                {
+                    wrong.push(format!("{one} and {other}: {refused:?}"));
+                }
+                said.extend(refused);
+            }
+            if said.windows(2).any(|two| two[0] != two[1]) || !matches!(said.len(), 0 | 4) {
+                wrong.push(format!("{one} and {other}, by their order: {said:?}"));
+            }
+            if said.is_empty() != shared.is_empty() {
+                wrong.push(format!(
+                    "{one} and {other}: refused {}, shared {shared:?}",
+                    !said.is_empty()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A replica, and what its author writes on it.
+struct Desk<'a, E> {
+    branch: &'a Branch,
+    operator: &'a E,
+    analyzer: Analyzer,
+}
+
+impl<E: Writer> Desk<'_, E> {
+    /// Evaluate `text`: what it warns of, or what refuses it.
+    async fn submit(&mut self, text: &str) -> Result<Result<Vec<String>, Vec<Error>>> {
+        let checked = check_on(&self.analyzer, self.branch, text, self.operator).await?;
+        if checked.refusals().next().is_some() {
+            return Ok(Err(refusals(&checked)));
+        }
+        let mut said: Vec<String> = checked
+            .diagnostics()
+            .iter()
+            .map(|one| one.message.clone())
+            .collect();
+        let applied = apply(&mut self.analyzer, self.branch, &checked, self.operator).await?;
+        said.extend(
+            applied
+                .report
+                .diagnostics
+                .into_iter()
+                .map(|one| one.message),
+        );
+        for form in applied.answers.forms {
+            form.answered.map_err(|error| anyhow!("{error}"))?;
+        }
+        Ok(Ok(said))
+    }
+
+    /// Evaluate `text`, which nothing is said of.
+    async fn quietly(&mut self, text: &str) -> Result<()> {
+        assert_eq!(self.submit(text).await?, Ok(Vec::new()), "{text}");
+        Ok(())
+    }
+
+    fn reopen(&mut self) -> Result<()> {
+        self.analyzer = Analyzer::new()?;
+        Ok(())
+    }
+}
+
+/// A second claim is refused in the session that made the first, of another
+/// attribute as of its own, naming the line that takes the first back. With
+/// that line, in the text or before it, in the session or in a later one, it is
+/// taken, and the name means it alone.
+async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
+    let back = taking_back(NATURAL)?;
+    for (at, later) in [INTEGER, WIDER].into_iter().enumerate() {
+        let retracting_later = taking_back(later)?;
+        for (nth, texts) in [
+            vec![format!("{back} {later}")],
+            vec![format!("{later} {back}")],
+            vec![back.clone(), later.to_string()],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for anew in [false, true] {
+                let case = format!("{texts:?}, a new session: {anew}");
+                desk.reopen()?;
+                desk.quietly(NATURAL).await?;
+                let refused = desk.submit(later).await?.expect_err(&case);
+                let [Error::Overlapping(name, claims, taking_back)] = refused.as_slice() else {
+                    return Err(anyhow!("{case}: {refused:?}"));
+                };
+                let mut both = vec![NATURAL.to_string(), later.to_string()];
+                both.sort();
+                assert_eq!((name.as_str(), claims), (":k/a", &both), "{case}");
+                assert_eq!(taking_back, &vec![back.clone()], "{case}");
+                // It is refused, and what stands does.
+                desk.quietly("(select (?x :k/a 1))").await?;
+                if anew {
+                    desk.reopen()?;
+                }
+                for text in &texts {
+                    desk.quietly(text).await?;
+                }
+                let subject = format!("e:{at}{nth}{anew}");
+                desk.quietly(&format!("(assert ({subject} :k/a -1))"))
+                    .await?;
+                desk.reopen()?;
+                desk.quietly(&format!("(assert ({subject} :k/a -2))"))
+                    .await?;
+                desk.quietly(&retracting_later).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A text checked form by form that claims a name twice over leaves the
+/// claim of an earlier text as it was.
+async fn a_name_left_open<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
+    desk.quietly("(claim :k/a :the xyz.k/t :as text)").await?;
+    let checked = check_forms_on(
+        &desk.analyzer,
+        desk.branch,
+        &format!("{NATURAL} {INTEGER} (select (?x :k/a 1))"),
+        desk.operator,
+    )
+    .await?;
+    let refused = refusals(&checked);
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [
+                Error::Overlapping(..),
+                Error::Overlapping(..),
+                Error::Contested(..)
+            ]
+        ),
+        "{refused:?}"
+    );
+    desk.analyzer.applied(&checked);
+    desk.quietly("(assert (e:1 :k/a \"a\"))").await?;
+    // A text refused whole takes nothing back either.
+    let back = taking_back("(claim :k/a :the xyz.k/t :as text)")?;
+    let refused = desk
+        .submit(&format!(
+            "{back} (claim :k/a :the xyz.k/u :as any) (select (?x :k/none 1))"
+        ))
+        .await?;
+    assert!(
+        matches!(&refused, Err(errors) if matches!(errors.as_slice(), [Error::Undeclared(_)])),
+        "{refused:?}"
+    );
+    desk.quietly("(assert (e:2 :k/a \"a\"))").await
+}
+
+/// What a peer claimed under a name is said of a document that claims it
+/// otherwise, which is taken as before; and no longer once it is taken back.
+async fn a_peers_claim<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
+    desk.quietly(NATURAL).await?;
+    for theirs in [INTEGER, WIDER] {
+        let mut changes = Changes::new();
+        declared(theirs)?.0.assert(&mut changes);
+        dialog_repository::helpers::arrive(desk.branch, desk.operator, changes).await?;
+        for anew in [false, true] {
+            if anew {
+                desk.reopen()?;
+            }
+            let text = format!("{NATURAL} (assert (e:1 :k/a 1))");
+            let said = desk.submit(&text).await?;
+            let Ok([said]) = said.as_deref() else {
+                return Err(anyhow!("{theirs}, a new session: {anew}: {said:?}"));
+            };
+            let back = taking_back(theirs)?;
+            assert!(
+                said.contains(theirs) && said.contains(&back),
+                "{theirs}: {said}"
+            );
+        }
+        // Said nothing of a claim no value of which is taken for ours.
+        desk.quietly(&taking_back(theirs)?).await?;
+        desk.quietly(NATURAL).await?;
+    }
+    let mut changes = Changes::new();
+    declared("(claim :k/a :the xyz.k/t :as text)")?
+        .0
+        .assert(&mut changes);
+    dialog_repository::helpers::arrive(desk.branch, desk.operator, changes).await?;
+    desk.quietly(NATURAL).await
+}
+
+macro_rules! on_both {
+    ($scenario:ident, $volatile:ident, $filesystem:ident) => {
+        #[dialog_common::test]
+        async fn $volatile() -> Result<()> {
+            let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+            let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let analyzer = Analyzer::new()?;
+            $scenario(Desk {
+                branch: &branch,
+                operator: &operator,
+                analyzer,
+            })
+            .await
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        #[dialog_common::test]
+        async fn $filesystem() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let (operator, branch) = filesystem::branch(root.path()).await?;
+            let analyzer = Analyzer::new()?;
+            $scenario(Desk {
+                branch: &branch,
+                operator: &operator,
+                analyzer,
+            })
+            .await
+        }
+    };
+}
+
+on_both!(
+    a_claim_taken_back,
+    it_takes_a_claim_once_the_other_is_taken_back_on_a_volatile_branch,
+    it_takes_a_claim_once_the_other_is_taken_back_on_a_filesystem_branch
+);
+on_both!(
+    a_name_left_open,
+    it_keeps_the_claim_of_a_name_claimed_twice_later_on_a_volatile_branch,
+    it_keeps_the_claim_of_a_name_claimed_twice_later_on_a_filesystem_branch
+);
+on_both!(
+    a_peers_claim,
+    it_warns_of_what_a_peer_claimed_on_a_volatile_branch,
+    it_warns_of_what_a_peer_claimed_on_a_filesystem_branch
+);
+
+/// A replica that synced both the claim and what took it back reads the name
+/// as the claim that stands, with nothing to say which.
+#[dialog_common::test]
+async fn it_reads_the_claim_that_stands_on_a_replica_that_synced() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+    let ours = repo.branch("main").open().perform(&operator).await?;
+    let theirs = repo.branch("theirs").open().perform(&operator).await?;
+    theirs.set_upstream(&ours).perform(&operator).await?;
+    let mut here = Desk {
+        branch: &ours,
+        operator: &operator,
+        analyzer: Analyzer::new()?,
+    };
+    let mut there = Desk {
+        branch: &theirs,
+        operator: &operator,
+        analyzer: Analyzer::new()?,
+    };
+    here.quietly(&format!("{NATURAL} (assert (e:1 :k/a 1))"))
+        .await?;
+    theirs
+        .pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    there.quietly("(assert (e:2 :k/a 2))").await?;
+    here.quietly(&format!("{} {WIDER}", taking_back(NATURAL)?))
+        .await?;
+    theirs
+        .pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    there.reopen()?;
+    there.quietly("(assert (e:3 :k/a -3))").await?;
+    there.quietly(WIDER).await?;
+    Ok(())
+}

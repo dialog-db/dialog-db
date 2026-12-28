@@ -373,7 +373,16 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
     main.branch.refresh(&main.operator).await?;
     assert_eq!(main.submit(shown).await?.0, bob);
 
-    other.submit(&claim("(option text)")).await?;
+    // The session that made the first claim takes it back to make the member
+    // optional, by the line it is told.
+    let anew = claim("(option text)");
+    let error = refusal(&mut other, &anew).await?;
+    let Error::Overlapping(_, _, taking_back) = &error else {
+        anyhow::bail!("{error}");
+    };
+    other
+        .submit(&format!("{} {anew}", taking_back.join(" ")))
+        .await?;
     assert_eq!(other.submit(shown).await?.0, bob);
     Ok(())
 }

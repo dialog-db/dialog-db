@@ -16,7 +16,7 @@ use session::Notebook;
 
 const CLAIMS: &str = "(claim :c/one :the xyz.c/one :as any)
     (claim :c/any :the xyz.c/any :as any)
-    (claim :c/two :the xyz.c/two :as any)
+    (claim :c/two :the xyz.c/two :as keyword)
     (claim :c/two :the xyz.c/words :as text)
     (claim :c/r :the xyz.c/r :as {:m any})
     (claim :out/v :the xyz.out/v :as any)
@@ -165,7 +165,7 @@ async fn it_chooses_by_the_type_and_then_compares() -> Result<()> {
 #[dialog_common::test]
 fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
     for body in [
-        "(?t :c/two (any ?v)) (?v = :done)",
+        "(?t :c/two (keyword ?v)) (?v = :done)",
         "(?t :c/two (text ?v)) (?v = \"t\")",
         "(?t :c/any (text ?v)) (?v = ?w) (?w = \"t\")",
         "(?t :c/any (text ?v)) (?t :c/one ?v) (?v = \"t\")",

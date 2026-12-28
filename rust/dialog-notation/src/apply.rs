@@ -219,7 +219,8 @@ pub struct DocumentReport {
     /// A report for each form read, in the order written.
     pub forms: Vec<FormReport>,
     /// What is to be said of what the reads left out, a warning at each
-    /// form whose write read less than the store holds.
+    /// form whose write read less than the store holds; and at a claim, that
+    /// the store holds another of its name nothing tells it from.
     pub diagnostics: Vec<Diagnostic>,
     /// The claims of earlier documents that no commit has stored
     /// ([`Analyzer::applied_unsaved`]), staged with this one: once it has
@@ -610,7 +611,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         }
         transaction
     };
-    let mut left: Vec<Diagnostic> = Vec::new();
+    let mut left: Vec<Diagnostic> = standing.overlapping.clone();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);
         let mut did = Vec::new();

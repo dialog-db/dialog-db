@@ -55,7 +55,7 @@ use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
 use crate::parse::parse_document;
-use crate::phase::claim::{Claim, attribute_shape, bare, dialogs};
+use crate::phase::claim::{Claim, attribute_shape, bare, dialogs, overlaps};
 use crate::store::Read;
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
@@ -361,6 +361,9 @@ pub(crate) struct Standing {
     /// What is said of a claim beside it: another name, `@name`, and a
     /// description.
     pub(crate) said: Vec<crate::Meta>,
+    /// A warning for each claim of the document that a value written for one
+    /// the database alone holds can be taken for, or the other way round.
+    pub(crate) overlapping: Vec<Diagnostic>,
 }
 
 /// The claims `checked` makes, and what it says of them, that the primary of
@@ -404,17 +407,29 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         return Standing::default();
     };
     let primary = &primary;
+    let gone = &retracted;
     let held = join_all(claims.iter().map(|claim| async move {
         let stored = &claim.stored;
         // What a session layer holds goes with the session.
         let places = join_all(stored.places().map(|of| async move {
+            let named = claimed::called(&stored.name).as_ref() == Some(&of);
             let values = values_on(of)?.with_layer(Term::from(primary.clone()));
             let values = store.read(values, &[], env).await.ok()?.rows;
-            Some(values.iter().any(|fact| fact.is == stored.value))
+            let holds = values.iter().any(|fact| fact.is == stored.value);
+            let others = match named {
+                true => overlapping(claim, values.into_iter().map(|fact| fact.is), gone),
+                false => Vec::new(),
+            };
+            Some((holds, others))
         }));
+        let places = places.await;
         // Where one of the two is missing, both are written.
-        let holds = places.await.into_iter().all(|holds| holds == Some(true));
-        holds.then(|| (stored.this.clone(), stored.name.clone()))
+        let holds = places.iter().all(|place| matches!(place, Some((true, _))));
+        let others: Vec<Claim> = places.into_iter().flatten().flat_map(|(_, o)| o).collect();
+        (
+            holds.then(|| (stored.this.clone(), stored.name.clone())),
+            others,
+        )
     }));
     let said: Vec<&crate::Meta> = checked
         .steps()
@@ -495,10 +510,11 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         false => Box::pin(async {}),
     };
     let answered = pin!(join3(held, said, ahead));
-    let (claims, said) = match select(answered, commit).await {
+    let (held, said) = match select(answered, commit).await {
         Either::Left(((claims, said, _), commit)) => {
-            let stands =
-                claims.iter().all(Option::is_some) && said.iter().all(Option::is_some) && !writes;
+            let stands = claims.iter().all(|(stands, _)| stands.is_some())
+                && said.iter().all(Option::is_some)
+                && !writes;
             if !stands {
                 commit.await;
             }
@@ -509,10 +525,52 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             (claims, said)
         }
     };
-    Standing {
-        claims: claims.into_iter().flatten().collect(),
+    let mut standing = Standing {
         said: said.into_iter().flatten().collect(),
+        ..Standing::default()
+    };
+    for (claim, (stands, others)) in claims.iter().zip(held) {
+        standing.claims.extend(stands);
+        if !others.is_empty() && standing.overlapping.len() < WARNED {
+            standing.overlapping.push(overlapped(claim, &others));
+        }
     }
+    standing
+}
+
+/// Those of `values`, what the database holds under the name of `claim`, that
+/// are other claims a value of which can be taken for one of `claim`, or the
+/// other way round, but for those `retracted`: in the order of their entities.
+/// What is no claim is no other's.
+fn overlapping(
+    claim: &crate::DeclaredClaim,
+    values: impl Iterator<Item = Value>,
+    retracted: &BTreeSet<&Entity>,
+) -> Vec<Claim> {
+    let stored = &claim.stored;
+    let others: BTreeMap<Entity, Claim> = values
+        .filter_map(|value| {
+            let this = claimed::entity(&value).ok()?;
+            let other = claimed::read(&stored.name, &this, &value).ok()?;
+            Some((this, other))
+        })
+        .filter(|(this, _)| *this != stored.this && !retracted.contains(this))
+        .filter(|(_, other)| overlaps(&other.value, &claim.claim.value))
+        .collect();
+    others.into_values().collect()
+}
+
+/// The warning that `claim` shares its name with `others`, which the database
+/// holds and this document could not have been written beside. It is no
+/// refusal: another replica may have claimed them since.
+fn overlapped(claim: &crate::DeclaredClaim, others: &[Claim]) -> Diagnostic {
+    let mut lines: Vec<String> = others.iter().map(Claim::line).collect();
+    lines.push(claim.claim.line());
+    lines.sort();
+    let taking_back: Vec<String> = others.iter().map(Claim::taking_back).collect();
+    let name = format!(":{}", claim.stored.name);
+    let said = crate::overlapping(&name, &lines, &taking_back);
+    Diagnostic::warned(None, vec![Segment::Item(claim.source.index)], said)
 }
 
 /// Whether `step` writes, whatever is said of a claim aside, which is

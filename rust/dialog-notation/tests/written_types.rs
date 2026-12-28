@@ -41,6 +41,17 @@ fn claims(one: &str, other: &str) -> String {
     )
 }
 
+/// Whether a value written for a claim of `one` can be one of `other`, so that
+/// a name is not claimed as both (`tests/overlapping_claims.rs`).
+fn shares(one: &str, other: &str) -> bool {
+    let kinds = [
+        ["natural", "integer", "float"].as_slice(),
+        &["entity", "keyword"],
+    ];
+    let alike = |kinds: &&[&str]| kinds.contains(&one) && kinds.contains(&other);
+    [one, other].contains(&"any") || kinds.iter().any(alike)
+}
+
 /// The rules `text` compiles to beside `claims`, or what it is refused
 /// with.
 fn rules(claims: &str, text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
@@ -75,6 +86,18 @@ fn it_reads_the_claim_of_the_type_written() -> Result<()> {
                 continue;
             }
             let claims = claims(one, other);
+            if shares(one, other) {
+                let declared = check(&Analyzer::new()?, &claims);
+                let refused = declared.refusals().next();
+                assert!(
+                    matches!(
+                        refused.and_then(|refused| refused.refusal.as_ref()),
+                        Some(Error::Overlapping(..))
+                    ),
+                    "{one} {other}: {refused:?}"
+                );
+                continue;
+            }
             for (bare, typed, named) in [
                 (
                     "(assert (?t :out/v* ?v) (?t :c/v* ?v))".to_string(),
@@ -106,8 +129,8 @@ fn it_reads_the_claim_of_the_type_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
     for (one, value) in TYPES {
-        for (other, beside) in [("text", "\"x\""), ("any", "\"x\""), ("entity", "e:2")] {
-            if one == other {
+        for (other, beside) in [("text", "\"x\""), ("natural", "7"), ("entity", "e:2")] {
+            if one == other || shares(one, other) {
                 continue;
             }
             let mut notebook = Notebook::open().await?;
@@ -217,7 +240,7 @@ fn it_says_the_type_as_written() -> Result<()> {
     Ok(())
 }
 
-/// A claim of the type written, added later, is the one the same text
+/// A claim that takes the place of one taken back is the one the same text
 /// reads: the rule installed before keeps the claim it was written with,
 /// and the text written again is a second rule beside it.
 #[dialog_common::test]
@@ -230,8 +253,17 @@ async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
         .await?;
     notebook.submit(rule).await?;
     notebook.submit("(assert (t:1 :s/v* \"any\"))").await?;
+    let later = "(claim :s/v :the xyz.s/text :as text)";
+    let refused = notebook.submit(later).await.err();
+    let refused = refused.as_ref().and_then(|error| error.downcast_ref());
+    let Some(Error::Overlapping(_, _, taking_back)) = refused else {
+        return Err(anyhow!("{refused:?}"));
+    };
     notebook
-        .submit("(claim :s/v :the xyz.s/text :as text) (claim :s/text :the xyz.s/text :as text)")
+        .submit(&format!(
+            "{} {later} (claim :s/text :the xyz.s/text :as text)",
+            taking_back.join(" ")
+        ))
         .await?;
     notebook.submit("(assert (t:1 :s/text* \"text\"))").await?;
     assert_eq!(notebook.submit(read).await?.0, ["(t:1 :out/v* \"any\")"]);
@@ -364,7 +396,8 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
 /// typed as the one meant is. One without a variable cannot, since each
 /// claim holds the constant however it is typed: its author is told to
 /// claim the attribute meant under a name of its own, and is not told to
-/// type anything.
+/// type anything. Such claims are refused beside each other, and stand where
+/// two documents read apart each made one.
 #[dialog_common::test]
 async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
     for (mine, other, read, typed, written, typed_too) in [
@@ -388,12 +421,12 @@ async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
     ] {
         let mut notebook = Notebook::open().await?;
         let mut analyzer = Analyzer::new()?;
-        for claim in [
+        let claims = [
             format!("(claim :k/a :the xyz.k/a :as {mine})"),
             format!("(claim :k/a :the abc.k/a :as {other})"),
-        ] {
-            notebook.submit(&claim).await?;
-            let declared = check(&analyzer, &claim);
+        ];
+        notebook.submit(&claims[0]).await?;
+        for declared in claims.map(|claim| check(&analyzer, &claim)) {
             analyzer.applied(&declared);
         }
         let refused = |text: String| match check(&analyzer, &text)
@@ -437,10 +470,9 @@ async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
             .await?
             .0;
         assert_eq!(own, [format!("(c:1 :mine/a {written})")]);
-        let read = notebook
-            .submit(&format!("(select (?t :k/a {typed}))"))
-            .await?
-            .0;
+        let typed = format!("(select (?t :k/a {typed}))");
+        assert_eq!(check(&analyzer, &typed).refusals().next(), None, "{typed}");
+        let read = notebook.submit(&typed).await?.0;
         assert_eq!(read, [format!("(c:1 :k/a {written})")]);
     }
     Ok(())

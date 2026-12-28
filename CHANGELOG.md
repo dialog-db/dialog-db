@@ -14,6 +14,47 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a claim is refused beside one that a written value could be of as well
+
+PRLINK, for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
+
+A name may be claimed twice, as `text` and as `natural`, and a use is of the
+claim its value fits. Where the types share values, as `natural` and `integer`
+share `1`, both claims were accepted and then no write of `1` was: it fits both,
+and there is no way to write which. Such a claim is now refused where it is
+declared.
+
+What this changes for you:
+
+- `(claim :k/a :the xyz.k/a :as natural)` beside
+  `(claim :k/a :the xyz.k/b :as integer)` is refused, in one document or in a
+  later one, in either order and in the same words. So is any other pair where a
+  value of one, written out in full, is taken for one of the other:
+  - two number types; `keyword`, `entity` and a listing; two listings that share a
+    case; `any` and anything;
+  - two records, where one has every member the other requires, of types that
+    share values: `{:x natural}` and `{:x natural :y text}`.
+- So is a claim of the same attribute as before under another type that shares
+  values with the first, `:as natural` and later `:as integer`. To change a type,
+  take the first claim back. The refusal says how: `(retract claim:…)`, in the
+  same document, before or after the new claim, or in an earlier one.
+- Claims whose types share no value, `text` and `natural`, stand beside each other
+  as before.
+- Claims that only the database holds refuse nothing, since a peer may have made
+  them. A document that claims such a name is evaluated, with a warning in
+  `DocumentReport::diagnostics` that names the other claim and the line that
+  takes it back. It waits for no round trip more.
+- What was compiled keeps the claim it was compiled with, and nothing stored is
+  rewritten or refused: a replica that holds two such claims reads both, as
+  before.
+- `Error::Overlapping(name, claims, taking_back)` is new, `overlapping` where
+  refusals are named. It takes over from `Error::Supplants` where neither claim is
+  a concept's. `Error::Supplants(claim, relation)` is for a claim that would take
+  the place of a concept's, and has lost its third field, which said so.
+
+Why: what the check accepts has to work. The author learned that two claims could
+not be told apart at some later write, far from the claim that caused it.
+
 ### Breaking: a claim never names its relation in full, with a star or without
 
 [#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -453,7 +494,7 @@ on a use says every value where no star says the last.
 What this changes for you:
 
 - `:x` and `:x*` are names of one relation. Claims of the two, of one type and
-  under different attributes, are refused with `Error::Supplants` in one text:
+  under different attributes, are refused with `Error::Overlapping` in one text:
   rename one. Claims of the two of different types are both of either name, as
   two claims of one name are: a use that fits both says a type, or one is
   renamed.

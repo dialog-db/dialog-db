@@ -2277,6 +2277,7 @@ mod tests {
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
+            Error::Overlapping(..) => "overlapping",
             Error::ClaimlessConcept(..) => "claimless-concept",
             Error::RetractedPart(..) => "retracted-part",
             Error::ByName(..) => "by-name",

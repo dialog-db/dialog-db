@@ -322,6 +322,8 @@ mod optional_layer_live;
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "overlapping_claims.rs"]
+mod overlapping_claims;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]

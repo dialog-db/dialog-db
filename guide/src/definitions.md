@@ -177,6 +177,8 @@ The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `
 
 If a name could mean two claims with different types, the rule is refused, and the error lists them. The author then says which, by writing the type: `(?item :grocery/size (text ?size))`. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
 
+Two claims of one name must differ in more than their attribute. `1` is a `natural` and an `integer`, so with a claim of each nothing could say which of them a written `1` is of. The second claim is refused where it is written, and the error says how to take the first one back.
+
 Beside the form, resolving keeps a list of **uses**: for each short name, the claim it referred to and the part of the form it produced.
 
 ## Compiling

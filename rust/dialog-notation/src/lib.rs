@@ -482,7 +482,8 @@ impl Error {
             Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
-            Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::Supplants(a, b) => Error::Supplants(a, b),
+            Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
@@ -752,25 +753,6 @@ fn by_name(name: &str, rules: &[String]) -> String {
     }
 }
 
-/// What [`Error::Supplants`] says: `claim` would replace `earlier`, a
-/// claim as written, or the relation a concept inferred its claim of.
-fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
-    match concept {
-        true => format!(
-            "{claim} would take the place of the claim a rule for {earlier} gave it: what \
-             reads {earlier} would stop reading what that rule concluded or what was written \
-             under its claim; give the claim another name, or retract the rules for {earlier} and \
-             write the claim and then the rules, in one text or in two, and any rule that \
-             reads {earlier} after them"
-        ),
-        false => format!(
-            "{claim} would take the place of {earlier}, which names another attribute: what \
-             was written under it would stop answering; give the claim another name, or \
-             declare it as before"
-        ),
-    }
-}
-
 /// A write of a relation a view derives, or a concept no claim is declared
 /// for ([`Error::Derived`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -921,6 +903,24 @@ fn dialog_owned(attribute: &str) -> String {
 /// How many claims or definitions a refusal lists: a peer may have written
 /// any number of them.
 const LISTED: usize = 8;
+
+/// What [`Error::Overlapping`] says of the claims of `name`: `claims`, and the
+/// lines that take back those that stand.
+pub(crate) fn overlapping(name: &str, claims: &[String], taking_back: &[String]) -> String {
+    let claims = few(claims, " and as ");
+    let instead = match taking_back.is_empty() {
+        true => String::new(),
+        false => format!(
+            ", or take back what was claimed before, `{}`, in this text or in one before it",
+            few(taking_back, " ")
+        ),
+    };
+    format!(
+        "{name} is claimed as {claims}, and a value written for one can be taken for the \
+         other's, so no use could say which is meant: claim one of them under another name, or \
+         as a type that shares no value with the other's{instead}"
+    )
+}
 
 /// `all` joined by `between`, the first [`LISTED`] of more with how many
 /// are left out.
@@ -1466,15 +1466,24 @@ pub enum Error {
         used = crate::phase::claim::used_by(&crate::phase::claim::to_declare(.1, .2))
     )]
     ClaimlessConcept(String, String, String),
-    /// A claim that would take the place of a claim of its name and value
-    /// naming another attribute, declared by an earlier document or
-    /// earlier in this one, or inferred by a concept: the claim as
-    /// written, the claim it would replace (as written, or the
-    /// concept's relation where a concept inferred it), and whether a
-    /// concept did. Replacing it would cut what was read by the name off
-    /// from what was written or derived under the other attribute.
-    #[error("{}", supplants(.0, .1, *.2))]
-    Supplants(String, String, bool),
+    /// A claim that would take the place of the one a view or a concept has for
+    /// its name: the claim as written, and the relation. What was concluded or
+    /// written under the relation would stop being read by the name.
+    #[error(
+        "{0} would take the place of the claim a rule for {1} gave it: what reads {1} would stop \
+         reading what that rule concluded or what was written under its claim; give the claim \
+         another name, or retract the rules for {1} and write the claim and then the rules, in \
+         one text or in two, and any rule that reads {1} after them"
+    )]
+    Supplants(String, String),
+    /// Claims of one name where a value written for one can be taken for
+    /// another's, as `1` is a `natural` and an `integer`, so that no use could
+    /// say which it is of: the name; the claims, each as a document writes it,
+    /// sorted; and, of those claimed before this document, the lines that take
+    /// them back. Claims whose types share no value stand beside each other,
+    /// and a typed use tells them apart.
+    #[error("{}", overlapping(.0, .1, .2))]
+    Overlapping(String, Vec<String>, Vec<String>),
     /// A retraction, by its entity, of one of several rules a form before
     /// it in the same text stands for, as a macro's that concludes two
     /// concepts: the rule and the relation it derives. A form of a text is

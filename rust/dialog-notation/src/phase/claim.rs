@@ -834,6 +834,17 @@ impl Claim {
         self.value == other.value
     }
 
+    /// Whether this is `other`, declared again: of the same attribute and type,
+    /// in whatever order the type's cases or members are written.
+    fn is_again(&self, other: &Claim) -> bool {
+        self.the == other.the && (self.same_signature(other) || self.refers() == other.refers())
+    }
+
+    /// The line that takes it back, `(retract claim:…)`.
+    pub(crate) fn taking_back(&self) -> String {
+        format!("(retract {})", self.refers())
+    }
+
     /// The selector its facts are read and written through.
     pub fn selector(&self) -> super::primitive::Selector {
         match self.cardinality {
@@ -1635,6 +1646,54 @@ pub(crate) fn meets(one: &Type, other: &Type) -> bool {
     }
 }
 
+/// Whether a value of `one` or of `other`, written out in full, is taken for
+/// one of the other too ([`Type::misfit`]), so that no write of it says which
+/// claim it is of (dialog-db#1187). A record is taken for one of another type
+/// where that type has every member it needs, whatever more it asks for: what
+/// a write leaves out is asked once its claim is known.
+pub(crate) fn overlaps(one: &Type, other: &Type) -> bool {
+    fn taken(one: &Type, other: &Type) -> bool {
+        let needed = |members: &[(String, Field)], alone: Option<&str>| {
+            members
+                .iter()
+                .all(|(name, field)| field.optional || alone == Some(name))
+        };
+        match (one, other) {
+            (Type::Any, _) | (_, Type::Any) => true,
+            (Type::Record(members), Type::Record(others)) => members
+                .iter()
+                .filter(|(_, field)| !field.optional)
+                .all(|(name, field)| {
+                    let beside = others.iter().find(|(other, _)| other == name);
+                    beside.is_some_and(|(_, beside)| taken(&field.kind, &beside.kind))
+                }),
+            // An entry is written as a record of one member is.
+            (Type::Record(members), Type::Keyed { value, .. }) => {
+                members.iter().any(|(name, field)| {
+                    needed(members, Some(name.as_str())) && taken(&field.kind, value)
+                })
+            }
+            (Type::Keyed { key, value }, Type::Record(members)) => {
+                key == "keyword" && members.iter().any(|(_, field)| taken(value, &field.kind))
+            }
+            (Type::Keyed { value, .. }, Type::Keyed { value: beside, .. }) => taken(value, beside),
+            (Type::Word(one), Type::Word(other)) => {
+                // Zero is of every number type.
+                one == other || (number(one) && number(other))
+            }
+            (Type::Enum(cases), Type::Enum(others)) => {
+                cases.iter().any(|case| others.contains(case))
+            }
+            // A keyword is the entity it names.
+            (Type::Keyword | Type::Enum(_), Type::Keyword | Type::Enum(_)) => true,
+            (Type::Keyword | Type::Enum(_), Type::Word(word))
+            | (Type::Word(word), Type::Keyword | Type::Enum(_)) => word == "entity",
+            _ => false,
+        }
+    }
+    taken(one, other) || taken(other, one)
+}
+
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
 /// value or the value itself of a type where `other` has `any`.
 pub(crate) fn refines(typed: &Type, other: &Type) -> bool {
@@ -2147,58 +2206,132 @@ impl Relations {
         Relations::default()
     }
 
-    /// The claim `claim` would take the place of were it declared: one
-    /// of its name and value naming another attribute, or the claim of a
-    /// concept a definition of which a read can be of as well as of `claim`
-    /// ([`meets`]), whatever attribute `claim` names
-    /// ([`crate::Error::Supplants`]): the definition was not checked against
-    /// `claim`, and a read of the value would fit both. A claim of another
-    /// value is kept beside it. Declaring a claim as it was declared before
-    /// replaces no other, whatever documents read apart from its own claimed
-    /// the name for ([`admit`](Self::admit)).
-    pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
-        (claim.names().iter()).find_map(|claim| self.supplanted_of_name(claim))
+    /// The claim of a concept that `claim` would take the place of were it
+    /// declared, whatever attribute `claim` names: one a definition of which a
+    /// read can be of as well as of `claim` ([`meets`]), or that holds a value
+    /// `claim` does ([`overlaps`]). The definition was not checked against
+    /// `claim`, and a use of the value would fit both. Of several, the same
+    /// whichever was told first.
+    fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
+        let of = claim.names();
+        let held = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flatten()
+            .filter(|known| known.concept);
+        let again = held.clone().any(|known| known.the == claim.the);
+        held.filter(|known| {
+            let fits = |value: &Type| meets(value, &claim.value) || overlaps(value, &claim.value);
+            let concept = (known.name.clone(), known.the.clone());
+            if claim.concept {
+                return !again;
+            }
+            match self.defined.get(&concept) {
+                Some(held) => held.iter().any(|held| fits(&held.value)),
+                None => fits(&known.value),
+            }
+        })
+        .min_by_key(|known| known.form.to_string())
     }
 
-    /// [`supplanted`](Self::supplanted), of the claims of `claim`'s own name.
-    fn supplanted_of_name(&self, claim: &Claim) -> Option<&Claim> {
-        let claims = self.claims.get(&claim.name)?;
-        let same = |known: &Claim| match (known.concept, claim.concept) {
-            (false, _) => known.same_signature(claim),
-            (true, concept) => concept,
+    /// The claims `claim` cannot be declared beside: those of its name, held
+    /// here or among `beside`, that hold a value it does ([`overlaps`]), of
+    /// another attribute or of the same one under another type. A claim
+    /// declared again as it was before is beside each held here already,
+    /// whatever documents read apart from its own claimed the name for
+    /// ([`admit`](Self::admit)). What a concept infers for itself is held
+    /// against the claims of other attributes alone: one of its own attribute
+    /// is the claim it stands on.
+    fn overlapped<'a>(
+        &'a self,
+        claim: &Claim,
+        beside: &'a [Claim],
+    ) -> (Vec<&'a Claim>, Vec<&'a Claim>) {
+        let of = claim.names();
+        let held: Vec<&Claim> = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flatten()
+            .filter(|known| !known.concept)
+            .collect();
+        let overlapping = |known: &&Claim| {
+            !known.is_again(claim)
+                && !(claim.concept && known.the == claim.the)
+                && overlaps(&known.value, &claim.value)
         };
-        let again = claims
-            .iter()
-            .any(|known| same(known) && known.the == claim.the);
-        claims
-            .iter()
-            .filter(|known| match (known.concept, claim.concept) {
-                (true, false) => {
-                    let concept = (known.name.clone(), known.the.clone());
-                    match self.defined.get(&concept) {
-                        Some(held) => held.iter().any(|held| meets(&held.value, &claim.value)),
-                        None => meets(&known.value, &claim.value),
-                    }
-                }
-                _ => !again && same(known),
-            })
-            // Of several, the same whichever was told first.
-            .min_by_key(|known| known.form.to_string())
+        let held = match held.iter().any(|known| known.is_again(claim)) {
+            true => Vec::new(),
+            false => held.into_iter().filter(overlapping).collect(),
+        };
+        (held, beside.iter().filter(overlapping).collect())
     }
 
-    /// The refusal of `claim`, written as `form`, where it would take the
-    /// place of a claim ([`Self::supplanted`]).
-    pub(crate) fn supplants(&self, claim: &Claim) -> Option<crate::Error> {
-        let known = self.supplanted(claim)?;
-        let earlier = match known.concept {
-            true => format!(":{}", known.name),
-            false => known.spelled().to_string(),
-        };
-        Some(crate::Error::Supplants(
-            claim.spelled().to_string(),
-            earlier,
-            known.concept,
+    /// The refusal of `claim` where it would take the place of a concept's
+    /// claim ([`crate::Error::Supplants`]), or where nothing would tell it
+    /// from another of its name ([`crate::Error::Overlapping`]), one held here
+    /// or one of `beside`, those its document declares of the name. The claims
+    /// are named sorted, so the refusal is the same whichever of them came
+    /// first.
+    pub(crate) fn conflicting(&self, claim: &Claim, beside: &[Claim]) -> Option<crate::Error> {
+        if let Some(known) = self.supplanted(claim) {
+            return Some(crate::Error::Supplants(
+                claim.spelled().to_string(),
+                format!(":{}", known.name),
+            ));
+        }
+        let (held, beside) = self.overlapped(claim, beside);
+        if held.is_empty() && beside.is_empty() {
+            return None;
+        }
+        let taking_back: BTreeSet<String> = held.iter().map(|held| held.taking_back()).collect();
+        let lines: BTreeSet<String> = held
+            .into_iter()
+            .chain(beside)
+            .chain([claim])
+            .map(Claim::line)
+            .collect();
+        Some(crate::Error::Overlapping(
+            format!(":{}", bare(&claim.name)),
+            lines.into_iter().collect(),
+            taking_back.into_iter().collect(),
         ))
+    }
+
+    /// Let go of each claim among `retracted`, entities the document being read
+    /// retracts, that `claim`, which it declares, could not stand beside: the
+    /// document says the name means `claim` now, wherever in it the two lines
+    /// stand. The others are let go once it is applied
+    /// ([`unclaim`](Self::unclaim)).
+    pub(crate) fn succeed(&mut self, claim: &Claim, retracted: &BTreeSet<String>) {
+        if retracted.is_empty() {
+            return;
+        }
+        let of = claim.names();
+        let gone: Vec<Claim> = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flatten()
+            .filter(|known| !known.concept && overlaps(&known.value, &claim.value))
+            .filter(|known| retracted.contains(&known.refers()))
+            .cloned()
+            .collect();
+        gone.iter().for_each(|claim| self.leave(claim));
+    }
+
+    /// Leave the name of `claims`, those one document declares of it, open
+    /// where two of them overlap: a use of it there is refused naming them, and
+    /// is not read as of either.
+    pub(crate) fn leave_open(&mut self, claims: &[Claim]) {
+        let open = claims.iter().enumerate().any(|(at, one)| {
+            claims[at + 1..]
+                .iter()
+                .any(|other| !one.is_again(other) && overlaps(&one.value, &other.value))
+        });
+        if let (true, Some(claim)) = (open, claims.first()) {
+            let lines: BTreeSet<String> = claims.iter().map(Claim::line).collect();
+            self.contested
+                .insert(bare(&claim.name).to_string(), lines.into_iter().collect());
+        }
     }
 
     /// Declare `claim`: kept beside the claims of its name with another

@@ -90,7 +90,7 @@ fn it_refuses_the_two_names_as_two_relations() -> Result<()> {
     let other = "(claim :grocery/tag* :the demo.grocery/label :as text)";
     let refused = refusal(&format!("{CLAIM} {other}"))?;
     assert!(
-        matches!(&refused, Some(Error::Supplants(..))),
+        matches!(&refused, Some(Error::Overlapping(..))),
         "{refused:?}"
     );
     Ok(())

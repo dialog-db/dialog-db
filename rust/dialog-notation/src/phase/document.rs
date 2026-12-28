@@ -472,6 +472,18 @@ fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
     }
 }
 
+/// The entity of the claim `tree` retracts, `(retract claim:…)`, where it does.
+fn retracted_claim(tree: &Syntax) -> Option<String> {
+    let retracts = matches!(tree.applies(), Some("retract" | crate::compile::UNRULED));
+    let [Syntax::Constant(dialog_corpus::Value::Entity(of))] =
+        tree.operand().filter(|_| retracts)?.items.as_slice()
+    else {
+        return None;
+    };
+    let of = of.to_string();
+    of.starts_with("claim:").then_some(of)
+}
+
 /// [`declare`], expanding by `words`.
 fn declare_with(
     trees: &[Syntax],
@@ -480,22 +492,43 @@ fn declare_with(
     declared: &mut Vec<(usize, Claim)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
+    let mut read = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, words) {
-            let read = Claim::read(&tree);
-            if let Ok(claim) = &read {
-                relations.claim_here(&claim.name);
-            }
-            match read {
-                Ok(claim) => match relations.supplants(&claim) {
-                    Some(error) => refused.push((at, (Vec::new(), error))),
-                    None => {
-                        declared.push((at, claim.clone()));
-                        relations.declare(claim);
-                    }
-                },
+            match Claim::read(&tree) {
+                Ok(claim) => read.push((at, claim)),
                 Err(refusal) => refused.push((at, refusal)),
             }
+        }
+    }
+    // Each claim is held against every other the document has of its name, and
+    // refused alike wherever it stands. A name two of them leave open means
+    // neither.
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
+    let mut named: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
+    for (_, claim) in &read {
+        relations.claim_here(&claim.name);
+        relations.succeed(claim, &retracted);
+        let of = named
+            .entry(super::claim::bare(&claim.name).to_string())
+            .or_default();
+        of.push(claim.clone());
+    }
+    let mut conflicts = BTreeSet::new();
+    for (at, claim) in &read {
+        let beside = &named[super::claim::bare(&claim.name)];
+        if let Some(error) = relations.conflicting(claim, beside) {
+            conflicts.insert(*at);
+            refused.push((*at, (Vec::new(), error)));
+        }
+    }
+    for claims in named.values() {
+        relations.leave_open(claims);
+    }
+    for (at, claim) in read {
+        if !conflicts.contains(&at) {
+            declared.push((at, claim.clone()));
+            relations.declare(claim);
         }
     }
     // What each concept or view declares: the claim it expands to, typed by
@@ -660,6 +693,7 @@ fn infer(
     // wherever in the document it is written: a concept written before
     // the form that declares its claim does not infer a second claim of
     // that name.
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
     for (at, Expanded { cores, claims }) in &expanded {
         for claim in claims.iter().filter(|claim| {
             !cores
@@ -667,10 +701,13 @@ fn infer(
                 .any(|core| owned(claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
-                Ok(declared) => match relations.supplants(&declared) {
-                    Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
-                    None => relations.declare(declared),
-                },
+                Ok(declared) => {
+                    relations.succeed(&declared, &retracted);
+                    match relations.conflicting(&declared, &[]) {
+                        Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
+                        None => relations.declare(declared),
+                    }
+                }
                 Err((_, error)) => refused.push((*at, (vec![Segment::Item(0)], error))),
             }
         }
