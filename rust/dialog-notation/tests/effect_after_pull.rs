@@ -237,6 +237,35 @@ where
     Ok(())
 }
 
+/// Butter was hidden, and is known again once it is not: the effect that runs
+/// for it then runs for a name both had long before the pull, which brings no
+/// fact older than the edit it brings. The edit stays all the same.
+async fn keeps_an_edit_after_an_old_fact<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let hides = r#"(assert (?i :g/known ?n) (?i :g/name ?n) (unless (?i :g/tag "hidden")))
+        (effect (?i :g/known _) (assert (?i :g/aisle "unsorted")))"#;
+    let read = "(select (item:1 :g/aisle* ?a))";
+    let edit = r#"(assert (item:1 :g/aisle "dairy"))"#;
+    for (edits, expected) in [
+        (false, r#"(item:1 :g/aisle* "unsorted")"#),
+        (true, r#"(item:1 :g/aisle* "dairy")"#),
+    ] {
+        let mut both = two(&operator, &repository, hides).await?;
+        let hidden = r#"(assert (item:1 :g/tag "hidden"))
+            (assert (item:1 :g/name "butter"))"#;
+        exchange(&mut both, &[hidden], read, &[], "hidden").await?;
+        let shown = r#"(retract (item:1 :g/tag "hidden"))"#;
+        let steps: &[&str] = if edits { &[shown, edit] } else { &[shown] };
+        exchange(&mut both, steps, read, &[expected], "known again").await?;
+    }
+    Ok(())
+}
+
 /// An edit in the first commit after the pull, the one the effect runs in,
 /// stays too, whatever the effect would write over it or take back. A value
 /// the commit adds beside others leaves what the effect writes there.
@@ -652,6 +681,9 @@ on_both_providers! {
     keeps_an_edit_beside_own_writes:
         it_keeps_an_edit_beside_own_writes_on_a_volatile_branch,
         it_keeps_an_edit_beside_own_writes_on_a_filesystem_branch;
+    keeps_an_edit_after_an_old_fact:
+        it_keeps_an_edit_after_an_old_fact_on_a_volatile_branch,
+        it_keeps_an_edit_after_an_old_fact_on_a_filesystem_branch;
     keeps_an_edit_in_the_same_commit:
         it_keeps_an_edit_in_the_same_commit_on_a_volatile_branch,
         it_keeps_an_edit_in_the_same_commit_on_a_filesystem_branch;

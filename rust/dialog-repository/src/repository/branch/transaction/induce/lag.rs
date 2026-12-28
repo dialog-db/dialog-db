@@ -17,21 +17,25 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, poll_fn, ready};
+use std::iter::once;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::history::{Edition, Version};
-use dialog_corpus::tree::fetch_spilled;
+use dialog_corpus::history::{Edition, REVISION_ATTRIBUTE, RevisionRecord, Version};
+use dialog_corpus::tree::{CorpusNode, fetch_spilled};
 use dialog_corpus::{
     Cardinality, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey, Fact,
-    Instruction, Key, KeyViewConstruct, State, Value,
+    Instruction, Key, KeyViewConstruct, Relation, State, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::selection::Standing;
-use dialog_search_tree::{Change as TreeChange, Prefetch};
+use dialog_search_tree::{Change as TreeChange, Prefetch, nodes};
 use futures_util::TryStreamExt as _;
 use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
 
@@ -153,6 +157,10 @@ struct Difference {
     repointed: BTreeSet<Entity>,
     /// What was done after which of the facts that entered.
     later: Later,
+    /// Whether that asks for the history, which is not read.
+    unread: bool,
+    /// Whether the history is read.
+    told: bool,
 }
 
 /// A durable layer the primary points at a tree the rules have not run over.
@@ -253,22 +261,50 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             return Ok(Difference::default());
         }
         // Where no rule runs, nothing asks what was done after what.
-        let history = async {
+        let rules = async {
             let rules = Dispatch::over(view.clone(), reads.composite, env).await?;
-            if !rules.watches() && OverlayTriggers::scan(changes).on.is_empty() {
-                return Ok(Records::default());
-            }
-            records(&archive, Some(&watermark.tree), &head.tree, &store, store).await
+            let runs = rules.watches() || !OverlayTriggers::scan(changes).on.is_empty();
+            Ok(runs.then_some(rules))
         };
-        let facts = facts(&archive, Some(&watermark.tree), &head.tree, &store, store);
-        let (mut difference, records) =
-            try_join(facts, history)
-                .await
-                .map_err(|error: CommitError| {
-                    CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
-                })?;
-        difference.later.replacing(records);
-        Ok(difference)
+        let trees = Trees {
+            archive: &archive,
+            then: Some(&watermark.tree),
+            now: &head.tree,
+            earlier: &store,
+            store,
+        };
+        let failed = |error: CommitError| {
+            CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
+        };
+        let (mut difference, rules) = trees.difference(rules).await.map_err(failed)?;
+        if let Some(rules) = rules.filter(|_| difference.unread) {
+            // Where it waits for the network, what the effects read is read
+            // beside it, and they find it held. What fails there is left to
+            // the firing, which reads it.
+            let asked = Routes::of(env).asked();
+            let begun = AtomicBool::new(false);
+            let arrived = once((memory_layer(), &difference.rows));
+            let foreseen = Box::pin(async {
+                asked.await;
+                begun.store(true, Ordering::Relaxed);
+                let arrived = beyond(arrived, &[]);
+                foresee(&rules, reads, changes, arrived, env).await
+            });
+            // The history is polled first, so the poll in which it asks
+            // starts the other.
+            let records = match select(Box::pin(trees.records()), foreseen).await {
+                Either::Left((records, foreseen)) => {
+                    if begun.load(Ordering::Relaxed) {
+                        let _ = foreseen.await;
+                    }
+                    records
+                }
+                Either::Right((_, records)) => records.await,
+            };
+            difference.later.replacing(records.map_err(failed)?);
+            (difference.unread, difference.told) = (false, true);
+        }
+        Ok(trees.settled(difference))
     };
     if !reads.stacked {
         let left = |behind| Lagging {
@@ -1404,7 +1440,7 @@ async fn received(
     }
     if let Some(wrote) = &ran.wrote {
         let beneath = ran.beneath.iter();
-        let written = beneath.map(|then| difference(archive, Some(then), wrote, earlier, store));
+        let written = beneath.map(|then| facts(archive, Some(then), wrote, earlier, store));
         let written = try_join_all(written).await?;
         let mut own: Option<Vec<Fact>> = None;
         let mut taken = BTreeSet::new();
@@ -1534,9 +1570,119 @@ fn parted(rows: Vec<Instruction>) -> (Vec<Fact>, Vec<Fact>) {
     (added, removed)
 }
 
+/// Two trees that are compared: `then`, or none, whose nodes are read through
+/// `earlier`, and `now`.
+#[derive(Clone, Copy)]
+struct Trees<'t> {
+    archive: &'t ArchiveScope,
+    then: Option<&'t TreeReference>,
+    now: &'t TreeReference,
+    earlier: &'t dyn TreeEnv,
+    store: &'t dyn TreeEnv,
+}
+
+impl Trees<'_> {
+    async fn records(&self) -> Result<Records, CommitError> {
+        records(self.archive, self.then, self.now, self.earlier, self.store).await
+    }
+
+    /// `difference`, with the history left for an effect to ask for, unless it
+    /// was read.
+    fn settled(&self, mut difference: Difference) -> Difference {
+        if !difference.told {
+            difference.later.leaving(self.then, self.now);
+        }
+        difference
+    }
+
+    /// Have the roots of both at hand, which every comparison begins with, so
+    /// that facts which lie in them wait for nothing after.
+    async fn begin(&self) {
+        let subject = Subject::from(self.archive.subject().clone());
+        // What fails is met again by the comparison, which answers for it.
+        let root = async |tree: &TreeReference, store: &dyn TreeEnv| {
+            let tree = Index::at(subject.clone(), NodeHash::from(*tree.hash()));
+            if let Some(root) = tree.stored_root() {
+                let read = nodes::Read::<CorpusNode>::new(subject.clone(), root.clone());
+                let _ = read.perform(&store).await;
+            }
+        };
+        let then = async {
+            if let Some(then) = self.then {
+                root(then, self.earlier).await;
+            }
+        };
+        join(then, root(self.now, self.store)).await;
+    }
+
+    /// The facts that differ, and what `rules` gives beside them: the rules,
+    /// or none where none runs.
+    ///
+    /// Where the facts wait for the network and a rule runs, the history is
+    /// read beside them, so it costs no round trip: whether it is asked for is
+    /// known only once they are here. Where they do not, it is not read, and
+    /// the difference says if it is asked for.
+    async fn difference<R>(
+        &self,
+        rules: impl Future<Output = Result<Option<R>, CommitError>>,
+    ) -> Result<(Difference, Option<R>), CommitError> {
+        self.begin().await;
+        let routes = Routes::of(self.store);
+        let facts = facts(self.archive, self.then, self.now, self.earlier, self.store);
+        let (mut facts, mut rules) = (pin!(facts), pin!(rules));
+        let mut history = pin!(self.records());
+        let (mut found, mut run, mut said) = (None, None, None);
+        let mut waits = false;
+        poll_fn(|context| {
+            if found.is_none() {
+                let mut asked = pin!(routes.asked());
+                match facts.as_mut().poll(context) {
+                    Poll::Ready(facts) => found = Some(facts?),
+                    Poll::Pending => waits |= asked.as_mut().poll(context).is_ready(),
+                }
+            }
+            if run.is_none()
+                && let Poll::Ready(rules) = rules.as_mut().poll(context)
+            {
+                run = Some(rules?);
+            }
+            let asks = found
+                .as_ref()
+                .is_none_or(|found: &Difference| found.later.asks());
+            let runs = matches!(run, Some(Some(_)));
+            if waits
+                && asks
+                && runs
+                && said.is_none()
+                && let Poll::Ready(records) = history.as_mut().poll(context)
+            {
+                said = Some(records);
+            }
+            let ready = found.is_some() && run.is_some();
+            match ready && (!waits || !asks || !runs || said.is_some()) {
+                true => Poll::Ready(Ok::<_, CommitError>(())),
+                false => Poll::Pending,
+            }
+        })
+        .await?;
+        let mut difference = found.unwrap_or_default();
+        let rules = run.flatten();
+        if difference.later.asks() && rules.is_some() {
+            match said {
+                Some(records) => {
+                    difference.later.replacing(records?);
+                    difference.told = true;
+                }
+                None => difference.unread = true,
+            }
+        }
+        Ok((difference, rules))
+    }
+}
+
 /// What differs between the trees `then`, or none, and `now`, the nodes of
 /// `then` read through `earlier`, and what the history of `now` says was done
-/// after what. The two are read together.
+/// after what, where a fact that arrived asks for it.
 async fn difference(
     archive: &ArchiveScope,
     then: Option<&TreeReference>,
@@ -1544,11 +1690,19 @@ async fn difference(
     earlier: &dyn TreeEnv,
     store: &dyn TreeEnv,
 ) -> Result<Difference, CommitError> {
-    let facts = facts(archive, then, now, earlier, store);
-    let history = records(archive, then, now, earlier, store);
-    let (mut difference, records) = try_join(facts, history).await?;
-    difference.later.replacing(records);
-    Ok(difference)
+    let trees = Trees {
+        archive,
+        then,
+        now,
+        earlier,
+        store,
+    };
+    let (mut difference, _) = trees.difference(ready(Ok(Some(())))).await?;
+    if difference.unread {
+        difference.later.replacing(trees.records().await?);
+        (difference.unread, difference.told) = (false, true);
+    }
+    Ok(trees.settled(difference))
 }
 
 /// The facts that differ between the trees `then`, or none, and `now`, the
@@ -1579,6 +1733,7 @@ async fn facts(
     let mut diff = Box::pin(diff);
 
     let pointer = branch_tree_attr();
+    let revision: Relation = REVISION_ATTRIBUTE.parse()?;
     let mut rows = Vec::new();
     let mut left = Vec::new();
     let mut entered = Vec::new();
@@ -1624,6 +1779,18 @@ async fn facts(
         if induction_ignores(&fact.the.to_string()) {
             if fact.the == pointer {
                 repointed.insert(fact.of);
+            } else if arriving
+                && fact.the == revision
+                && let Value::Record(record) = &fact.is
+            {
+                match RevisionRecord::try_from_bytes(record) {
+                    Ok(record) => later.revision(record.version(), record.parents.len() > 1),
+                    Err(_) => {
+                        for version in datum.versions() {
+                            later.revision(*version, false);
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -1670,5 +1837,6 @@ async fn facts(
         entered,
         repointed,
         later,
+        ..Difference::default()
     })
 }

@@ -79,6 +79,7 @@
 
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;
+use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
@@ -128,7 +129,7 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
-use later::{Brought, Carried, Cause, Later, Order};
+use later::{Brought, Carried, Cause, History, Later, Order};
 use std::fmt::Display;
 use std::iter::{empty, once};
 use std::mem::take;
@@ -545,6 +546,7 @@ where
     // revision something arrived by.
     let mut carried = Carried::default();
     let revisions = OnceLock::new();
+    let history = History::new(ArchiveScope::new(view.subject()), crate::erased(env));
     while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
@@ -1109,6 +1111,7 @@ where
                 let order = effect.as_ref().map(|trigger| {
                     Box::new(Order {
                         later: &later,
+                        history: &history,
                         carried: &carried,
                         trigger,
                         stimulus,
@@ -3240,6 +3243,14 @@ async fn emit_matches<'a>(
         None => vec![None; heads.len()],
     };
     if let Some(order) = emits.order {
+        for (head, cause) in heads.iter().zip(&causes) {
+            let asserts = |(polarity, ..): &WrittenCell| *polarity == Polarity::Assert;
+            if let (Ok(cells), Some(cause)) = (head, cause)
+                && cells.iter().any(asserts)
+            {
+                order.learn(cause).await?;
+            }
+        }
         for (head, cause) in heads.iter_mut().zip(&causes) {
             if let (Ok(cells), Some(cause)) = (head, cause) {
                 cells.retain(|(polarity, of, the, is, _, _, layer)| {
