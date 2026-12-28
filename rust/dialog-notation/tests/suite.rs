@@ -446,8 +446,12 @@ mod star_at_use;
 mod store;
 #[path = "stored_pick.rs"]
 mod stored_pick;
+#[path = "stored_shapes.rs"]
+mod stored_shapes;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "synced_views.rs"]
+mod synced_views;
 #[path = "syntax_approval.rs"]
 mod syntax_approval;
 #[path = "syntax_differential.rs"]

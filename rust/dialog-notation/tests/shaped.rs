@@ -27,6 +27,9 @@ const BOARDS: &str = r#"
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
+/// The boards with lists, read from their views.
+const BUSY: &str = "(assert (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))";
+
 /// Two boards, one with two lists, which stand in the order of their
 /// entities: `l:1`, "To do", before `l:2`, "Done".
 const DATA: &str = r#"
@@ -127,37 +130,34 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
     Ok(())
 }
 
-/// A rule that reads a shaped value for a filter is refused: nothing of a
-/// shaped rule is stored for it to read, and it would read nothing.
+/// A rule that reads a shaped value to filter by reads what the shape is
+/// stored as: board b:2 has no lists.
 #[dialog_common::test]
-async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    checked(&mut analyzer, BOARDS)?;
-    let refused = check(
-        &analyzer,
-        "(assert (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
-    );
-    let refusal = refused
-        .refusals()
-        .next()
-        .and_then(|diagnostic| diagnostic.refusal.clone());
-    assert!(
-        matches!(&refusal, Some(Error::Unsupported(why)) if why.contains("kept as a shape")),
-        "{refusal:?}"
-    );
-    assert!(
-        refused.steps().is_empty(),
-        "a refused rule installs nothing"
-    );
+async fn it_reads_a_shaped_value_for_a_filter() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut analyzer = boards(&env, &stack).await?;
+    let busy = accepted(&analyzer, BUSY)?;
+    let (transaction, _) = stage(stack.transaction(), &analyzer, &busy, &env).await?;
+    transaction.commit().publish().perform(&env).await?;
+    analyzer.applied(&busy);
+    let select = accepted(&analyzer, "(select (?b :board/busy ?v))")?;
+    let mut said = Vec::new();
+    for form in answer(&stack, &select, &env).await.forms {
+        said.extend(form.answered?.iter().map(ToString::to_string));
+    }
+    assert_eq!(said, ["(b:1 :board/busy true)"]);
     Ok(())
 }
 
-/// A concept whose head gathers is a shape too, which no premise joins on.
-/// The refusal says what to write in its place, and that is accepted and
-/// answers, whether what is gathered is the value of a premise, its
+/// A premise joins on what a concept gathers in its head, in a select and in
+/// a rule, and reads what a rule of each value and a premise that gathers
+/// them read, whether what is gathered is the value of a premise, its
 /// subject, a member of its record or a key of its entries (#1568).
 #[dialog_common::test]
-async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
+async fn it_joins_a_premise_on_a_count() -> Result<()> {
     const HELD: &str =
         "(claim :k/on :the app.k/on :as boolean) (claim :k/m :the app.k/m :as natural)
         (claim :k/held :the app.k/held :as any) (claim :k/board :the app.k/board :as entity)
@@ -179,21 +179,6 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
     ] {
         for word in ["count", "distinct"] {
             let gathers = format!("(assert (?x :k/size {{:n ({word} ?v)}}) (?x :k/on _) {reads})");
-            for refused in [
-                "(select (?x :k/on true) (?x :k/size {:n ?n}))",
-                "(assert (?x :k/held* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
-                "(assert (?x :k/one* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
-            ] {
-                let checked = check(&Analyzer::new()?, &format!("{HELD} {gathers} {refused}"));
-                let refusal = checked.refusals().find_map(|said| said.refusal.clone());
-                let each = "`(assert (?s :name/each* ?x) \u{2026})`";
-                let instead = format!("`(?s :name/each* ({word} ?n))`");
-                assert!(
-                    matches!(&refusal, Some(Error::Unsupported(why))
-                        if why.contains(each) && why.contains(&instead)),
-                    "{refused}: {refusal:?}"
-                );
-            }
             let each = format!("(assert (?x :k/each* ?v) {reads})");
             let instead = format!("(?x :k/on true) (?x :k/each* ({word} ?n))");
             for (rules, select) in [
@@ -205,7 +190,22 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
                     format!("{each} (assert (?x :k/held* ?n) {instead})"),
                     "(select (?x :k/held* ?n))".into(),
                 ),
-                // The other way the refusal names, over the concept itself.
+                (
+                    gathers.clone(),
+                    "(select (?x :k/size {:n ?n}) (?x :k/on true))".into(),
+                ),
+                (
+                    format!(
+                        "{gathers} (assert (?x :k/held* ?n) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                    ),
+                    "(select (?x :k/held* ?n))".into(),
+                ),
+                (
+                    format!(
+                        "{gathers} (assert (?x :k/one* ?n) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                    ),
+                    "(select (?x :k/one* ?n))".into(),
+                ),
                 (
                     format!(
                         "{gathers} (assert (?x :k/two {{:n ?n}}) (?x :k/on true) (?x :k/size {{:n ?n}}))"
@@ -236,44 +236,6 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
     Ok(())
 }
 
-/// The refusal of a premise on a shape that gathers by several words names
-/// each, since the premise may read any, and one of a shape whose rows alone
-/// gather names none.
-#[dialog_common::test]
-fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
-    const HELD: &str =
-        "(claim :k/on :the app.k/on :as boolean) (claim :k/m :the app.k/m :as natural)
-        (claim :k/board :the app.k/board :as entity)";
-    let refusal = |claim: &str, head: &str, premises: &str| -> Result<String> {
-        let text = format!(
-            "{HELD} (claim :k/size :the app.k/size :as {claim}) (assert (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
-        );
-        let checked = check(&Analyzer::new()?, &text);
-        match checked.refusals().find_map(|said| said.refusal.clone()) {
-            Some(Error::Unsupported(why)) => Ok(why),
-            other => anyhow::bail!("{head}: {other:?}"),
-        }
-    };
-    let both = refusal(
-        "{:n any :d any}",
-        "{:n (count ?v) :d (distinct ?w)}",
-        "(?x :k/on _) (?x :k/m* ?v) (?x :k/m* ?w)",
-    )?;
-    for word in ["count", "distinct"] {
-        assert!(
-            both.contains(&format!("(?s :name/each* ({word} ?n))")),
-            "{both}"
-        );
-    }
-    let row = refusal(
-        "{:rows any}",
-        "{:rows [... #{{:t ?t :n (count ?v)}}]}",
-        "(?x :k/on _) (?t :k/board ?x) (?t :k/m* ?v)",
-    )?;
-    assert!(!row.contains("name/each"), "{row}");
-    Ok(())
-}
-
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
     let at = BOARDS
@@ -284,7 +246,7 @@ fn boards_with(before: &str) -> String {
 
 /// What a form means does not hang on where it is written: a select of
 /// a shaped rule's relation written before the rule is its subscription,
-/// as one after it is, and a rule reading it for a filter is refused
+/// as one after it is, and a rule reading it for a filter is accepted
 /// there as after.
 #[dialog_common::test]
 fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
@@ -306,65 +268,7 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
     assert_eq!(subscribed, 1, "the select is the shape's subscription");
     assert!(select < shaped, "and stands where it is written");
 
-    let analyzer = Analyzer::new()?;
-    let refused = check(
-        &analyzer,
-        &boards_with(
-            "(assert (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
-        ),
-    );
-    let refusal = refused
-        .refusals()
-        .next()
-        .and_then(|diagnostic| diagnostic.refusal.clone());
-    assert!(
-        matches!(&refusal, Some(Error::Unsupported(why)) if why.contains("kept as a shape")),
-        "{refusal:?}"
-    );
-    assert!(
-        refused.steps().is_empty(),
-        "a refused document installs nothing"
-    );
-    Ok(())
-}
-
-/// A relation a rule kept on the branch reads as stored is not kept as
-/// a shape by a later document: nothing of a shape is stored, so the
-/// kept rule would read nothing. The later document is refused with
-/// `ShapeError::Stored`, and the analyzer keeps no shape of it.
-#[dialog_common::test]
-fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    let at = BOARDS
-        .find("(assert (?b :board/view")
-        .expect("the shaped rule");
-    let claims = &BOARDS[..at];
-    checked(
-        &mut analyzer,
-        &format!("{claims}\n(assert (?b :board/busy true) (?b :board/view ?v))"),
-    )?;
-    let refused = check(&analyzer, &BOARDS[at..]);
-    analyzer.applied(&refused);
-    let refusal = refused
-        .refusals()
-        .next()
-        .and_then(|diagnostic| diagnostic.refusal.clone());
-    assert!(
-        matches!(
-            &refusal,
-            Some(Error::Shape(ShapeError::Stored { relation })) if relation == "app.board/view"
-        ),
-        "{refusal:?}"
-    );
-    assert!(refused.steps().is_empty(), "nothing is installed");
-    let select = check(&analyzer, "(select (b:1 :board/view ?v))");
-    assert!(
-        !select
-            .steps()
-            .iter()
-            .any(|step| matches!(step, Step::Subscribed(_))),
-        "no shape of it is kept"
-    );
+    accepted(&Analyzer::new()?, &boards_with(BUSY))?;
     Ok(())
 }
 
