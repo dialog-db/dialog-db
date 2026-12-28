@@ -74,7 +74,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::mem::take;
 use std::ops::RangeInclusive;
@@ -1188,14 +1188,14 @@ where
     /// How many kept rows the comparisons of re-derived entities and
     /// recomputes have read so far.
     #[cfg(test)]
-    fn kept_reads(&self) -> usize {
+    pub(super) fn kept_reads(&self) -> usize {
         self.results.reads.load(Ordering::Relaxed)
     }
 
     /// How many pairs of rows the comparisons of re-derived entities and
     /// recomputes have told equal or not so far.
     #[cfg(test)]
-    fn kept_comparisons(&self) -> usize {
+    pub(super) fn kept_comparisons(&self) -> usize {
         self.results.compared.load(Ordering::Relaxed)
     }
 
@@ -1397,13 +1397,22 @@ where
         // is dropped before it ends, leaves the rows as they were, and so what
         // is said of them: the next poll finds by it that a layer reads since.
         let report = Report::default();
+        let fixpoint = Continuation::new(self.fixpoint.clone());
         let (results, missing) = self
-            .evaluate(env, &reading, &demand, &self.query, &report)
+            .evaluate(
+                env,
+                &reading,
+                &demand,
+                &self.query,
+                &report,
+                fixpoint.clone(),
+            )
             .await?;
         report.miss(&missing);
         self.recomputes += 1;
 
         let delta = self.results.replace(results);
+        fixpoint.settle();
         self.report = report;
         self.missing = missing;
         self.demand = demand;
@@ -1911,17 +1920,30 @@ where
                     // additions extend semi-naively — rebuilding into
                     // the retained table when either phase declines.
                     drop(query_env);
+                    let mut continuation = Continuation::new(self.fixpoint.clone())
+                        .with_changes(Arc::new(asserted.to_vec()), Arc::new(retracted.to_vec()));
+                    // A field that may be absent answers for one row that
+                    // there is none, so for all the rows at once.
+                    let absent =
+                        |terms: &Parameters| terms.iter().any(|(_, term)| term.is_optional());
+                    if self.query.terms().is_some_and(absent) {
+                        continuation = continuation.whole();
+                    }
                     let (results, missing) = self
-                        .evaluate_with_continuation(
+                        .evaluate(
                             env,
                             reading,
-                            Arc::new(asserted.to_vec()),
-                            Arc::new(retracted.to_vec()),
+                            &self.demand,
+                            &self.query,
+                            &self.report,
+                            continuation.clone(),
                         )
                         .await?;
                     self.missing.extend(missing);
                     self.say_missing();
-                    return Ok(Some(self.results.replace(results)));
+                    let delta = self.take_in(results, continuation.moved());
+                    continuation.settle();
+                    return Ok(Some(delta));
                 }
                 if !self.missing.is_empty() {
                     let rules = rules_about_the_head(Some(&read), None, &query_env).await?;
@@ -2022,7 +2044,8 @@ where
             let reports: Vec<Report> = scoped.iter().map(|_| Report::default()).collect();
             let mut evaluations = Vec::with_capacity(scoped.len());
             for ((_, query), report) in scoped.iter().zip(&reports) {
-                evaluations.push(this.evaluate(env, reading, &demand, query, report));
+                let fixpoint = Continuation::new(self.fixpoint.clone());
+                evaluations.push(this.evaluate(env, reading, &demand, query, report, fixpoint));
             }
             let derived: Vec<(Vec<Q::Conclusion>, Missing)> = stream::iter(evaluations)
                 .buffered(self.window)
@@ -2102,11 +2125,39 @@ where
         Ok(query_env.missing_rows().await)
     }
 
+    /// Keep `rows`, a recursion's answer carried over a change, and say what
+    /// changed. They are every row about each of `moved`, whose kept rows
+    /// they replace, or the whole answer where nothing says what moved.
+    fn take_in(
+        &mut self,
+        rows: Vec<Q::Conclusion>,
+        moved: Option<BTreeSet<Entity>>,
+    ) -> Delta<Q::Conclusion> {
+        let Some(moved) = moved else {
+            return self.results.replace(rows);
+        };
+        let mut about: BTreeMap<Entity, Vec<Q::Conclusion>> = BTreeMap::new();
+        for row in rows {
+            about.entry(row.this().clone()).or_default().push(row);
+        }
+        let (mut asserted, mut retracted) = (Vec::new(), Vec::new());
+        for entity in &moved {
+            let after = about.remove(entity).unwrap_or_default();
+            self.results
+                .rederive(entity, after, &mut asserted, &mut retracted);
+        }
+        Delta {
+            asserted,
+            retracted,
+        }
+    }
+
     /// Evaluate the query against `reading`, recording every
     /// demanded range into `demand` and what is left out into `report`, but
     /// for the rows missing for a value past a limit, which it answers.
     /// Mirrors the ordinary `branch.select(query).perform(env)` path
-    /// with a demand-recording environment.
+    /// with a demand-recording environment. A recursive concept's rows are
+    /// read as `fixpoint` carries them.
     fn evaluate<'a, Env>(
         &'a self,
         env: &'a Env,
@@ -2114,6 +2165,7 @@ where
         demand: &'a Demand,
         query: &'a Q,
         report: &'a Report,
+        fixpoint: Continuation,
     ) -> EvaluationFuture<'a, (Vec<Q::Conclusion>, Missing)>
     where
         Env: Provider<BlobRead>
@@ -2142,11 +2194,10 @@ where
             let mut query_env: QueryEnv<'a> =
                 reading.environment(env, report).with_demand(demand.clone());
             // Recursive concept subscriptions retain their fixpoint
-            // across polls: a recompute rebuilds into the retained
-            // table so a later additions-only poll can extend it.
+            // across polls, and `fixpoint` says how this one is carried
+            // on: one with no changes builds it anew.
             if let Some(concept) = query.concept() {
-                query_env = query_env
-                    .with_fixpoint(concept.this(), Continuation::new(self.fixpoint.clone()));
+                query_env = query_env.with_fixpoint(concept.this(), fixpoint);
             }
             // The evaluation's own stream drives the env's preload
             // queue, so a standing query's cold poll overlaps
@@ -2154,69 +2205,6 @@ where
             // does (see `crate::repository::fetch`).
             let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(query.clone().perform(&query_env));
-            let rows = Driven::new(
-                results,
-                vec![reading.primary.clone()],
-                env,
-                queue,
-                query_env.ahead(),
-            )
-            .try_vec()
-            .await?;
-            Ok((rows, query_env.missing_rows().await))
-        })
-    }
-
-    /// Evaluate the standing query with the retained fixpoint
-    /// attached, seeding a semi-naive continuation from `additions`
-    /// when present. Demand keeps recording into the standing
-    /// cover.
-    fn evaluate_with_continuation<'a, Env>(
-        &'a self,
-        env: &'a Env,
-        reading: &'a Reading<'a>,
-        additions: Arc<Vec<Fact>>,
-        deletions: Arc<Vec<Fact>>,
-    ) -> EvaluationFuture<'a, (Vec<Q::Conclusion>, Missing)>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<Identify>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + Holds
-            + ConditionalSync
-            + 'static,
-    {
-        Box::pin(async move {
-            let concept = self
-                .query
-                .concept()
-                .expect("continuation evaluation requires a concept query");
-            self.demand.anchor_metadata(reading.branch.clone());
-            // Named env lifetime: keeps the poll future Send-general
-            // on native — see the note on `QueryEnv::branches`.
-            let query_env: QueryEnv<'a> = reading
-                .environment(env, &self.report)
-                .with_demand(self.demand.clone())
-                .with_fixpoint(
-                    concept.this(),
-                    Continuation::new(self.fixpoint.clone()).with_changes(additions, deletions),
-                );
-            // Driven for the same reason `evaluate` is: the
-            // continuation's reads warm through the ambient queue.
-            let queue = Provider::<Speculation>::execute(env, ()).await;
-            let results = Box::pin(self.query.clone().perform(&query_env));
             let rows = Driven::new(
                 results,
                 vec![reading.primary.clone()],

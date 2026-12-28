@@ -846,6 +846,22 @@ mod tests {
         );
     }
 
+    /// What tells the rows of a fold apart is said by the rule it was split
+    /// from, and a rule read back from what anyone wrote may say it no more
+    /// than fold at all.
+    #[dialog_common::test]
+    fn it_rejects_a_stored_fold_that_says_what_tells_its_rows_apart() {
+        for told_by in ["salary", "nowhere"] {
+            let mut rule = dept_total_json();
+            rule["reduce"]["total"]["with"] = json!([{ "?": { "name": told_by } }]);
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(rule).unwrap();
+            assert!(matches!(
+                descriptor.compile(),
+                Err(TypeError::ReduceInOpenRule { .. })
+            ));
+        }
+    }
+
     #[dialog_common::test]
     fn it_rejects_unbound_variable_in_negation_on_deserialize() {
         use super::super::DeductiveRule;

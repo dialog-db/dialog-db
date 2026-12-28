@@ -59,7 +59,7 @@ async fn it_refuses_a_collection_claim_naming_an_attribute() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for claim in [
         "(claim :list/item :the app.list/item :as {text entity})",
-        "(claim :list/item* :the app.list/item :as {position entity})",
+        "(claim :list/item :the app.list/item :as {position entity})",
         "(claim :list/item :the app.list/item :as {keyword entity})",
     ] {
         let error = refused(&mut notebook, claim).await;
@@ -89,7 +89,7 @@ async fn it_refuses_a_claim_naming_a_bare_domain() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for claim in [
         "(claim :todo/title :the app.todo :as text)",
-        "(claim :todo/tag* :the app.todo.tag :as text)",
+        "(claim :todo/tag :the app.todo.tag :as text)",
         "(claim :todo/model :the app.todo.model :as {:title text})",
     ] {
         let error = refused(&mut notebook, claim).await;
@@ -152,7 +152,7 @@ async fn a_positional_read_over_a_shared_domain_reads_positions_only() -> Result
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :list/item* :the app.list.item :as {position entity})
+            r#"(claim :list/item :the app.list.item :as {position entity})
 (claim :list/note :the app.list.item/note :as text)
 (claim :list/append :the app.list/append :as {:list entity :item entity})
 (induce {:when   #{(_ :list/append! {:list ?l :item ?t})
