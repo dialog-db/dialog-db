@@ -174,6 +174,8 @@ mod guide_layers;
 mod guide_macros;
 #[path = "guide_model.rs"]
 mod guide_model;
+#[path = "guide_queries.rs"]
+mod guide_queries;
 #[path = "guide_sharing.rs"]
 mod guide_sharing;
 #[path = "guide_view.rs"]
