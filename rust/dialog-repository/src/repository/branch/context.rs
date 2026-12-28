@@ -20,7 +20,7 @@ use dialog_corpus::history::{
     context_of, region_entry, region_in, region_writes,
 };
 use dialog_corpus::merge::history_scope;
-use dialog_corpus::{Datum, DialogCorpusError, Key, State, context_entry};
+use dialog_corpus::{Datum, DialogCorpusError, Key, State, context_entry, context_key};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::{Cache, Change, Prefetch, Wanted};
@@ -453,11 +453,47 @@ pub(crate) struct Successor {
     pub(crate) context: Option<Arc<Context>>,
 }
 
-/// Read ahead the one entry [`successor`] reads of `parent`'s region for a
-/// commit by `origin`, where it reads one: a takeover, of a head whose
-/// context is not remembered. It is known before the commit is, and what the
-/// commit writes does not turn on it, so nothing has to wait for it. A
-/// failure is left for [`successor`] to say.
+/// Whether the entry `tree`, the tree of `head`, holds for the head's own
+/// origin derives the head ([`Revision::context_from_region`]). Where it does
+/// not, the region is one no head writes, and that may be all that says so.
+async fn derives_head<S>(
+    tree: &Index,
+    head: &Revision,
+    store: &S,
+) -> Result<bool, DialogCorpusError>
+where
+    S: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Clone
+        + ConditionalSync,
+{
+    match region_entry(tree, &head.origin(), store).await {
+        Ok(Some(began)) => {
+            let mut region = Context::new();
+            region.set(head.origin(), began);
+            Ok(head.context_from_region(region).is_ok())
+        }
+        Ok(None) | Err(DialogCorpusError::MalformedContext(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// What a commit by `origin` on a head whose region is damaged leaves for its
+/// own entry: a tombstone, which no head writes. An entry that reads would
+/// make the region believed, with whatever writer it leaves out. Leaving the
+/// entry out is not enough: the region may hold one for `origin` that derives
+/// the new head, as one does that puts `origin` at the edition of the head the
+/// commit is on. So the new head reads as damaged too, until a merge mends it
+/// (see [`repaired`](super::repair::repaired)).
+fn still_damaged(origin: &Origin) -> (Key, State<Datum>) {
+    (context_key(origin), State::Removed)
+}
+
+/// Read ahead, together, the two entries [`successor`] reads of `parent`'s
+/// region for a commit by `origin`, where it reads any: a takeover, of a head
+/// whose context is not remembered. They are known before the commit is, and
+/// what the commit writes does not turn on them, so nothing has to wait for
+/// them. A failure is left for [`successor`] to say.
 pub(crate) async fn begin_successor<S>(
     parent: &Revision,
     origin: &Origin,
@@ -476,7 +512,11 @@ pub(crate) async fn begin_successor<S>(
         && contexts.cached(&parent.version()).await.is_none()
     {
         let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
-        let _ = region_entry(&tree, origin, store).await;
+        let _ = join(
+            derives_head(&tree, parent, store),
+            region_entry(&tree, origin, store),
+        )
+        .await;
     }
 }
 
@@ -498,9 +538,12 @@ pub(crate) async fn begin_successor<S>(
 ///   chains change hands: the parent origin's exact watermark, which the
 ///   parent carries, and its own, one past what the parent holds of the
 ///   commit's origin, which one point read of that entry of the parent's
-///   region answers.
+///   region answers. A second, beside it, reads the parent origin's.
 ///
-/// The point read is the only source of that count. The line cannot know
+/// An entry that is replaced is read first, as it may be all that says the
+/// region is damaged: the commit then leaves it so ([`still_damaged`]).
+///
+/// The first point read is the only source of that count. The line cannot know
 /// it from its own history: a head it adopts can hold revisions of its
 /// origin its own head does not, once the line has been reset to an
 /// earlier head, so no record kept on the line is exact for every head it
@@ -568,26 +611,12 @@ where
             });
         }
         let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
-        let (began, held) = join(
-            region_entry(&tree, &parent.origin(), store),
+        let (sound, held) = join(
+            derives_head(&tree, parent, store),
             region_entry(&tree, &version.origin, store),
         )
         .await;
-        // The entry where the chain of the head we take over began, which the
-        // commit is to replace. Where it does not derive that head, the region
-        // is damaged, and nothing else may say so: what the commit wrote over
-        // it would be believed, with whatever writer the region leaves out.
-        // The commit leaves its own entry out then, so its head reads as
-        // damaged too, until a merge mends it.
-        let derives = match began {
-            Ok(Some(began)) => {
-                let mut region = Context::new();
-                region.set(parent.origin(), began);
-                parent.context_from_region(region).is_ok()
-            }
-            Ok(None) | Err(DialogCorpusError::MalformedContext(_)) => false,
-            Err(error) => return Err(error),
-        };
+        let sound = sound?;
         let held = match held {
             // The commit writes this entry anew, so what the others hold can
             // wait for the merge that needs them.
@@ -611,11 +640,13 @@ where
         return Ok(Successor {
             count: ours.count,
             carried,
-            region: [(parent.origin(), theirs)]
-                .into_iter()
-                .chain(derives.then_some((version.origin, ours)))
-                .map(|(origin, watermark)| context_entry(&origin, &watermark))
-                .collect(),
+            region: vec![
+                context_entry(&parent.origin(), &theirs),
+                match sound {
+                    true => context_entry(&version.origin, &ours),
+                    false => still_damaged(&version.origin),
+                },
+            ],
             context: None,
         });
     }
@@ -633,7 +664,12 @@ where
     };
     let mut context = Context::clone(&before);
     let carried = dropped.advance(&mut context, version);
-    let region = region_writes(version, &context, &[held(parent, &before)]);
+    let mut region = region_writes(version, &context, &[held(parent, &before)]);
+    if !sound {
+        let own = context_key(&version.origin);
+        region.retain(|(key, _)| *key != own);
+        region.push(still_damaged(&version.origin));
+    }
     Ok(Successor {
         carried,
         count: context.get(&version.origin).map_or(1, |own| own.count),

@@ -484,6 +484,70 @@ async fn it_keeps_a_retraction_of_a_hidden_writer_on_a_filesystem_replica() -> R
     hidden_retraction_holds(async || directory(&root).await).await
 }
 
+/// A peer's head hides a writer, and holds no entry for its own. It does hold
+/// one for us, as of its own edition, from which our next commit on it would be
+/// derived as we count it. Our head reads as malformed all the same, and what
+/// the hidden writer wrote and the peer retracted stays retracted.
+async fn entry_of_ours_hides_nothing<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", disk().await?).await?;
+    let peer = world.replica("peer", disk().await?).await?;
+    let us = world.replica("us", disk().await?).await?;
+    let sound = world.replica("sound", disk().await?).await?;
+    writer.write("gone").await?;
+    let hidden = writer.head()?.version();
+    writer.push(0).await?;
+    us.pull(0).await?;
+    sound.pull(0).await?;
+    us.write("ours").await?;
+    us.push(0).await?;
+    let origin = us.head()?.origin();
+    peer.pull(0).await?;
+    peer.retract("gone").await?;
+    peer.forget(hidden, Forged::Gone).await?;
+    let ours = Watermark {
+        edition: peer.head()?.edition,
+        count: 1,
+    };
+    let entry = context_entry(&origin, &ours);
+    peer.replant(vec![entry], vec![context_key(&hidden.origin)])
+        .await?;
+    peer.malform(Malformed::Missing).await?;
+    peer.push(0).await?;
+
+    us.pull(0).await?;
+    assert_eq!(us.head()?.version(), peer.head()?.version(), "adopted");
+    us.write("after").await?;
+    let region = us.region().await?;
+    assert!(!region.malformed.is_empty(), "{region:?}");
+
+    sound.write("sound").await?;
+    sound.push(1).await?;
+    us.sync(1).await?;
+    sound.sync(1).await?;
+    for replica in [&us, &sound] {
+        assert_eq!(replica.notes().await?, ["after", "ours", "sound"]);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_hides_no_writer_behind_an_entry_a_peer_made_up_for_us() -> Result<()> {
+    entry_of_ours_hides_nothing(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_hides_no_writer_behind_an_entry_a_peer_made_up_for_us`
+/// pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_hides_no_writer_behind_an_entry_made_up_for_us_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    entry_of_ours_hides_nothing(async || directory(&root).await).await
+}
+
 /// A pull that sets a head aside mints a sound one on top of ours, where ours
 /// is damaged too. That one is believed from then on, so it says that it has
 /// seen a writer whom only the record of a retraction names, and the note that
