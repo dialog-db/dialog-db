@@ -18,7 +18,7 @@
 //! cause of a fact, and whether it was deduced, are compared and not read by,
 //! so two reads that share a variable for either join on it in every order.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ptr;
 use std::rc::Rc;
 
@@ -147,7 +147,8 @@ pub(crate) fn check(premises: &[Premise], types: &TypeEnv) -> Result<(), TypeErr
 
 /// Runs what `search` holds, and refuses the first two by what they read of
 /// which the one says what the other finds, however the premises are ordered.
-fn settle(search: &mut Search<'_>) -> Result<(), UnsettledError> {
+fn settle<'a>(search: &mut Search<'a>) -> Result<(), UnsettledError> {
+    let asking = Asking::over(search.left);
     // What can run and waits.
     let mut waiting: BTreeSet<usize> = BTreeSet::new();
     let mut next: Vec<usize> = (0..search.left.len()).collect();
@@ -157,7 +158,7 @@ fn settle(search: &mut Search<'_>) -> Result<(), UnsettledError> {
         if waiting.is_empty() {
             return Ok(());
         }
-        if let Some(error) = undecided(search, &waiting) {
+        if let Some(error) = undecided(search, &asking, &waiting) {
             return Err(error);
         }
         // None of them decides what another finds, so they run in any order.
@@ -220,7 +221,8 @@ struct Search<'a> {
     names: Vec<BTreeSet<&'a str>>,
     /// How many that have not run name a variable.
     naming: HashMap<&'a str, usize>,
-    /// How often a premise was asked whether it can run.
+    /// How often a premise was looked at: to ask whether it can run, whether
+    /// it ties two variables, or whether it asks for what another binds.
     steps: usize,
 }
 
@@ -372,42 +374,62 @@ type Words<'a> = (&'a str, &'a str, BTreeSet<&'a str>);
 /// which the one would bind what the other asks for, and the other can run
 /// without it: the first such two by what they read.
 ///
-/// Two are tried only where their refusal comes before the first found so
-/// far, and the reads are taken in the order of what they read, so few are.
-fn undecided(search: &mut Search<'_>, waiting: &BTreeSet<usize>) -> Option<UnsettledError> {
+/// A premise is one of `waiting` in one round alone, and is held against the
+/// reads that ask for what running it binds, not against every read left. Two
+/// are tried only where their refusal comes before the first found so far.
+fn undecided<'a>(
+    search: &mut Search<'a>,
+    asking: &Asking<'a>,
+    waiting: &BTreeSet<usize>,
+) -> Option<UnsettledError> {
     let left = search.left;
-    let ties = Ties::of(search);
-    let mut others: Vec<(usize, &Asked<'_>)> = Vec::new();
-    for (at, it) in left.iter().enumerate().filter(|(at, _)| !search.gone[*at]) {
-        others.extend(it.open(&search.bound).map(|asked| (at, asked)));
-    }
+    let mut ties = Ties::default();
     let mut ones: Vec<usize> = waiting.iter().copied().collect();
     ones.sort_by_key(|at| left[*at].asked.iter().map(|it| &it.the).min());
     let mut found: Option<Words<'_>> = None;
     for one in ones {
-        let mut settled: Option<BTreeSet<String>> = None;
+        // Its refusals name a relation it reads and a variable asked for, so
+        // none comes before that of the least it reads beside the least any
+        // reads, in the least variable.
+        let own = left[one].asked.iter().map(|it| it.the.as_str()).min();
+        if let Some((found, own)) = found.as_ref().zip(own)
+            && let Some((least, name)) = asking.least
+            && *found <= (least, own, BTreeSet::from([name]))
+        {
+            break;
+        }
         // Those that cannot run yet, and may without the one.
         let mut later: Vec<(usize, Words<'_>)> = Vec::new();
-        for (at, asked) in &others {
-            let words = ties.words(&left[one], asked, &search.bound);
-            if found.as_ref().is_some_and(|found| *found <= words) {
-                continue;
-            }
-            if *at == one {
-                if left[one].twice.contains(asked.name) {
+        let open: Vec<&Asked<'_>> = left[one].open(&search.bound).collect();
+        for asked in open {
+            if left[one].twice.contains(asked.name) {
+                let words = ties.words(&left[one], asked, search);
+                if found.as_ref().is_none_or(|found| words < *found) {
                     found = Some(words);
                 }
-                continue;
             }
-            let settled = settled.get_or_insert_with(|| {
-                search.after(&[one], None, |_, bound| bound.iter().cloned().collect())
-            });
-            if !settled.contains(asked.name) {
-                continue;
-            }
-            match waiting.contains(at) {
-                true => found = Some(words),
-                false => later.push((*at, words)),
+        }
+        let settled = search.after(&[one], None, |_, bound| bound.to_vec());
+        for name in &settled {
+            for (_, reads) in asking.of.get(name.as_str()).into_iter().flatten() {
+                search.steps += 1;
+                let gone = &search.gone;
+                let reads = reads.iter().filter(|(at, _)| *at != one && !gone[*at]);
+                let reads: Vec<(usize, &Asked<'_>)> = reads.copied().collect();
+                let Some((_, asked)) = reads.first() else {
+                    continue;
+                };
+                // Reads of one relation that ask for one variable are refused
+                // in the same words.
+                let words = ties.words(&left[one], asked, search);
+                if found.as_ref().is_some_and(|found| *found <= words) {
+                    continue;
+                }
+                if reads.iter().any(|(at, _)| waiting.contains(at)) {
+                    found = Some(words);
+                } else {
+                    later.extend(reads.iter().map(|(at, _)| (*at, words.clone())));
+                }
             }
         }
         later.sort_by(|a, b| a.1.cmp(&b.1));
@@ -435,32 +457,53 @@ fn undecided(search: &mut Search<'_>, waiting: &BTreeSet<usize>) -> Option<Unset
     })
 }
 
-/// The variables equalities that have not run tie to each that is asked for.
+/// The reads that ask for each variable, by the relation they read.
+#[derive(Default)]
+struct Asking<'a> {
+    of: HashMap<&'a str, BTreeMap<&'a str, Vec<(usize, &'a Asked<'a>)>>>,
+    /// The least relation any of them reads, and the least variable.
+    least: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Asking<'a> {
+    fn over(left: &'a [Left<'a>]) -> Self {
+        let mut asking = Asking::default();
+        for (at, it) in left.iter().enumerate() {
+            for asked in &it.asked {
+                let of = asking.of.entry(asked.name).or_default();
+                of.entry(asked.the.as_str()).or_default().push((at, asked));
+                let (the, name) = (asked.the.as_str(), asked.name);
+                let least = asking.least.unwrap_or((the, name));
+                asking.least = Some((least.0.min(the), least.1.min(name)));
+            }
+        }
+        asking
+    }
+}
+
+/// The variables equalities that have not run tie to each that is asked for,
+/// found where a refusal needs the words.
+#[derive(Default)]
 struct Ties<'a>(HashMap<&'a str, Rc<BTreeSet<&'a str>>>);
 
 impl<'a> Ties<'a> {
-    fn of(search: &Search<'a>) -> Self {
-        let mut ties = HashMap::new();
-        for at in (0..search.left.len()).filter(|at| !search.gone[*at]) {
-            for asked in search.left[at].open(&search.bound) {
-                if ties.contains_key(asked.name) {
-                    continue;
-                }
-                let (tied, each) = Self::to(asked.name, search);
-                let tied = Rc::new(tied);
-                // Tied each to each, they are found once for all of them.
-                for name in tied.iter().filter(|_| each) {
-                    ties.insert(*name, tied.clone());
-                }
-                ties.insert(asked.name, tied);
-            }
+    fn of(&mut self, name: &'a str, search: &mut Search<'a>) -> Rc<BTreeSet<&'a str>> {
+        if let Some(tied) = self.0.get(name) {
+            return tied.clone();
         }
-        Ties(ties)
+        let (tied, each) = Self::to(name, search);
+        let tied = Rc::new(tied);
+        // Tied each to each, they are found once for all of them.
+        for name in tied.iter().filter(|_| each) {
+            self.0.insert(*name, tied.clone());
+        }
+        self.0.insert(name, tied.clone());
+        tied
     }
 
     /// The variables that are said once `name` is, and whether each of them
     /// says the others too, as where every equality is of two variables.
-    fn to(name: &'a str, search: &Search<'a>) -> (BTreeSet<&'a str>, bool) {
+    fn to(name: &'a str, search: &mut Search<'a>) -> (BTreeSet<&'a str>, bool) {
         let mut tied = BTreeSet::from([name]);
         let mut each = true;
         let mut next = vec![name];
@@ -469,6 +512,7 @@ impl<'a> Ties<'a> {
             bound.add(name);
             for at in search.holding.get(name).into_iter().flatten() {
                 let it = &search.left[*at];
+                search.steps += 1;
                 if search.gone[*at] || !it.equates() || it.needs.feasible(&bound).is_err() {
                     continue;
                 }
@@ -484,9 +528,15 @@ impl<'a> Ties<'a> {
     }
 
     /// The refusal of a read that asks for `asked`, which `one` would bind.
-    fn words<'b>(&self, one: &'b Left<'b>, asked: &'b Asked<'b>, bound: &Environment) -> Words<'b> {
-        let tied = self.0.get(asked.name);
-        let tied = |it: &&Asked<'_>| tied.is_some_and(|tied| tied.contains(it.name));
+    fn words(
+        &mut self,
+        one: &'a Left<'a>,
+        asked: &'a Asked<'a>,
+        search: &mut Search<'a>,
+    ) -> Words<'a> {
+        let tied = self.of(asked.name, search);
+        let tied = |it: &&Asked<'_>| tied.contains(it.name);
+        let bound = &search.bound;
         let mut names: BTreeSet<&str> = one.open(bound).filter(tied).map(|it| it.name).collect();
         names.insert(asked.name);
         // What the one reads: for a read that asks twice, the other of the two.

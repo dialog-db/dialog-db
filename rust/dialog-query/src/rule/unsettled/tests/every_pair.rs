@@ -289,8 +289,8 @@ fn it_refuses_what_trying_every_pair_refuses() {
     assert!(refused > 3_000 && accepted > 3_000, "{refused}, {accepted}");
 }
 
-/// A long rule is asked about each of its premises a few times, however its
-/// reads share their layers: a peer writes the rule, and this replica reads
+/// A long rule is looked at a few times for each of its premises, however its
+/// reads share their layers and in however many rounds they run: a peer writes the rule, and this replica reads
 /// it.
 #[dialog_common::test]
 fn it_asks_little_of_a_long_rule() {
@@ -336,6 +336,17 @@ fn it_asks_little_of_a_long_rule() {
                 vec![
                     may(&the(at), "this", &is(at), &layer(at)),
                     equal(&layer(at), "l"),
+                ]
+            }),
+        ),
+        (
+            "each found by the one before",
+            false,
+            every(&|at| {
+                let (of, found, more) = (is(at), is(at + 1), format!("w{at}"));
+                vec![
+                    may(&the(at), &of, &found, &layer(at)),
+                    may(&format!("person/s{at}"), &found, &more, &layer(at)),
                 ]
             }),
         ),
