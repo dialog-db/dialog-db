@@ -847,3 +847,9 @@ impl Branch {
 /// Leaves out what #1790 adds to a commit, for the program that counts trips.
 pub(crate) static WITHDREW_OFF: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// Trial: read ahead, beside the link's first reads, what `withdrew` reads.
+pub(crate) static WITHDREW_EARLY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub(crate) static WITHDREW_RAN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);

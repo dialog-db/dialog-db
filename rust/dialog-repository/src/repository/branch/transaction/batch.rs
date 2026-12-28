@@ -2306,15 +2306,46 @@ where
     }
     // A rule the link retracts does not fire in it.
     let retracted = withdraw::retracted_rules(&changes);
-    if !retracted.is_empty() {
-        Box::pin(withdraw::withdraw_retracted_rules(
-            &view.to_source(),
-            &retracted,
-            &mut changes,
-            env,
-        ))
-        .await?;
-    }
+    let early = super::WITHDREW_EARLY.load(std::sync::atomic::Ordering::SeqCst);
+    let own = if early {
+        rules_written(&changes, std::slice::from_ref(&shares))
+    } else {
+        Vec::new()
+    };
+    let ahead = async {
+        if own.is_empty() {
+            return;
+        }
+        let durables = stack.map(|stack| &stack.durables[..]).unwrap_or_default();
+        let held = |layer: &Entity| match *layer == memory_layer() {
+            true => view.revision().map(|head| head.tree.clone()),
+            false => {
+                let mut durables = durables.iter();
+                let durable = durables.find(|durable| durable.layer == *layer)?;
+                Some(durable.revision.as_ref()?.tree.clone())
+            }
+        };
+        let archive = ArchiveScope::new(view.subject());
+        let mut none = Outstanding::default();
+        Box::pin(withdrew(&mut none, &own, held, &archive, erased(env))).await;
+    };
+    let source = view.to_source();
+    let first = async {
+        match retracted.is_empty() {
+            true => Ok(()),
+            false => {
+                Box::pin(withdraw::withdraw_retracted_rules(
+                    &source,
+                    &retracted,
+                    &mut changes,
+                    env,
+                ))
+                .await
+            }
+        }
+    };
+    let (first, ()) = futures_util::future::join(first, ahead).await;
+    first?;
     // The link's own writes into layers are its first tick: the rounds
     // read each layer as that tick leaves it, and they are stimulus of
     // the first round, as the link's writes into the primary are.

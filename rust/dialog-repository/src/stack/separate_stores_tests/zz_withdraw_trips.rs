@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::helpers::{Counting, Order};
-use crate::repository::branch::transaction::WITHDREW_OFF;
+use crate::repository::branch::transaction::{WITHDREW_EARLY, WITHDREW_OFF, WITHDREW_RAN};
 use dialog_query::DeductiveRule;
 use std::sync::atomic::Ordering;
 
@@ -18,7 +18,7 @@ fn rule(at: usize) -> Result<DeductiveRule> {
     }))?)
 }
 
-async fn trips(facts: usize, rules: usize, off: bool, at: u64) -> Result<(Vec<usize>, u64)> {
+async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> Result<(Vec<usize>, u64)> {
     let seed = Seed::new(1_790_100 + at);
     let _entropy = seed.entropy();
     let (a, b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
@@ -32,11 +32,18 @@ async fn trips(facts: usize, rules: usize, off: bool, at: u64) -> Result<(Vec<us
     for at in 0..rules {
         rule(at)?.assert(&mut changes);
     }
+    LayerDeclaration::new(notes(), LayerType::Branch).assert(&mut changes);
     a.commit(changes).await?;
+    a.stack.repoint(&a.operator).await?;
     let mut noted_in_layer = Changes::new();
     seen_note()?.assert(&mut noted_in_layer);
     a.commit(noted_in_layer.into_layer(notes())).await?;
+    a.sync(Download::MinimalRanges).await?;
+    b.stack.primary().pull(Download::MinimalRanges).perform(&b.operator).await?;
+    // The mark is set where every layer reads, and what comes after it waits.
+    b.write("b1").await?;
     a.write("a1").await?;
+    a.write("a2").await?;
     a.sync(Download::MinimalRanges).await?;
     b.stack.primary().pull(Download::MinimalRanges).perform(&b.operator).await?;
 
@@ -52,10 +59,15 @@ async fn trips(facts: usize, rules: usize, off: bool, at: u64) -> Result<(Vec<us
     let mut changes = Changes::new();
     rule(rules / 2)?.retract(&mut changes);
     WITHDREW_OFF.store(off, Ordering::SeqCst);
+    WITHDREW_EARLY.store(early, Ordering::SeqCst);
+    let ran = WITHDREW_RAN.load(Ordering::SeqCst);
     let work = stack.transaction().assert(changes).commit().publish().perform(&env);
     let (done, rounds) = env.rounds(Order::Together, work).await;
     WITHDREW_OFF.store(false, Ordering::SeqCst);
+    WITHDREW_EARLY.store(false, Ordering::SeqCst);
+    assert!(WITHDREW_RAN.load(Ordering::SeqCst) > ran, "a rule waits as this one is taken back");
     done?;
+    assert!(failing.failed() > 0, "the layer was tried, and an effect waits");
     Ok((rounds, failing.failed()))
 }
 
@@ -63,10 +75,11 @@ async fn trips(facts: usize, rules: usize, off: bool, at: u64) -> Result<(Vec<us
 async fn zz_trips_of_a_retraction_while_an_effect_waits() -> Result<()> {
     for facts in [10, 300, 2000] {
         for rules in [1, 40] {
-            for at in 0..3 {
-                let with = trips(facts, rules, false, at).await?;
-                let without = trips(facts, rules, true, at).await?;
-                println!("facts {facts} rules {rules} seed {at}: without {without:?} with {with:?}");
+            for at in 0..6 {
+                let with = trips(facts, rules, false, false, at).await?;
+                let without = trips(facts, rules, true, false, at).await?;
+                let early = trips(facts, rules, false, true, at).await?;
+                println!("facts {facts} rules {rules} seed {at}: without {without:?} with {with:?} early {early:?}");
             }
         }
     }
