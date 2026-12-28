@@ -22,6 +22,7 @@ use dialog_query::error::TypeError;
 use dialog_query::query::{Application, Fold, PremiseQuery};
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
 use dialog_query::rule::body::WRITES_FORMAT;
+use dialog_query::rule::canonical::Label;
 use dialog_query::rule::statement::derives_entities;
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::types::Any;
@@ -1122,6 +1123,65 @@ async fn it_commits_beside_a_rule_whose_row_another_premise_leaves_out() -> Resu
         let selector = Selector::new().the(set_aside_attr()).of(rule.this());
         let aside = main.overlay().scan(&selector).len();
         assert_eq!(aside, usize::from(found));
+    }
+    Ok(())
+}
+
+/// A commit whose rounds start again, as an effect has no end (#2270), says
+/// nothing of the rows left out in the rounds it took back: the rule that made
+/// the value too deep reads there only what that effect wrote.
+#[dialog_common::test]
+async fn it_says_nothing_of_rows_left_out_in_rounds_taken_back() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let writing = |the: &str, is: Json, when: Json| -> Result<_> {
+        let rule: InduceDescriptor = serde_json::from_value(json!({
+            "induce": { "assert": [{
+                "attribute": { "the": the, "cardinality": "many" },
+                "of": var("t"),
+                "is": is
+            }] },
+            "when": [when]
+        }))?;
+        Ok(rule.compile()?)
+    };
+    for ends in [false, true] {
+        let repo = test_repo(session, &peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let moving = writing("s/moved", var("n"), read("s/holds", "t", "n"))?;
+        // Without a trigger it derives, and nothing has to end its match.
+        let moving = match ends {
+            true => moving,
+            false => moving.labeled(Label {
+                trigger: Some("s/holds".into()),
+            })?,
+        };
+        let list = writing("log/listed", listing("n"), read("s/moved", "t", "n"))?;
+        let mut rules = Changes::new();
+        moving.clone().assert(&mut rules);
+        list.clone().assert(&mut rules);
+        arrive(&main, session, rules).await?;
+
+        let mut staged = Changes::new();
+        put(&mut staged, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
+        let report = Report::default();
+        main.transaction()
+            .assert(staged)
+            .reporting(&report)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let moved = written(&main, session, "s/moved").await?;
+        assert_eq!(moved.len(), usize::from(ends), "{ends}");
+        let missing = ends.then(|| left_out(Some(&list.this()), ValueLimit::Depth));
+        assert_eq!(report.entries(), Vec::from_iter(missing), "{ends}");
+        let set_aside = |rule: &Entity| {
+            let selector = Selector::new().the(set_aside_attr()).of(rule.clone());
+            main.overlay().scan(&selector).len()
+        };
+        assert_eq!(set_aside(&moving.this()), usize::from(!ends), "{ends}");
+        assert_eq!(set_aside(&list.this()), usize::from(ends), "{ends}");
     }
     Ok(())
 }

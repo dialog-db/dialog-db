@@ -624,6 +624,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            outgrown = Vec::new();
             asserted = Vec::new();
             round = 0;
             continue;
