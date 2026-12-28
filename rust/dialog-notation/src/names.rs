@@ -370,7 +370,8 @@ pub(crate) struct Standing {
 ///
 /// They are asked for together, and beside them what applying the document
 /// and answering its selects read first, so that asking makes no round trip
-/// of its own (`tests/evaluation_trips.rs`). One the document also retracts is not
+/// of its own (`tests/evaluation_trips.rs`). A document that claims nothing
+/// has those reads made too, whether its names were looked up or known. One the document also retracts is not
 /// asked for, nor is one held where the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
@@ -393,13 +394,6 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         })
         .collect();
-    // A document that says all it means, and claims nothing, asks nothing
-    // here. One whose names were looked up asks what is read by the relations
-    // they came to, which nothing could ask before: together, so that the
-    // lookup is paid for.
-    if claims.is_empty() && checked.taken.is_empty() {
-        return Standing::default();
-    }
     let Some(primary) = primary() else {
         return Standing::default();
     };
@@ -485,6 +479,17 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         }));
     }
+    // And of each it writes: the commit looks for what watches them.
+    let wrote = checked.steps().iter().filter_map(|step| match step {
+        Step::Assert(facts) | Step::Retract(facts) | Step::Issue(facts) => Some(&facts.with),
+        _ => None,
+    });
+    on.extend(
+        wrote
+            .flatten()
+            .take(AHEAD)
+            .filter_map(|fact| on_entity(&fact.the)),
+    );
     let asked = join_all(asked.into_iter().map(|query| store.begin(query, env)));
     let ahead = join(warm(on, written, store, env), asked);
     // What a commit reads first whatever it writes, asked beside the rest: a

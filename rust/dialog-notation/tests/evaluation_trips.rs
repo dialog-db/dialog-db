@@ -453,25 +453,51 @@ async fn cost_after(
     Ok(cost)
 }
 
-/// The names of a document are looked up beside what its evaluation reads
-/// first, and what is read by the relations they came to is then asked for
-/// together, so most documents wait no more round trips than with an analyzer
-/// told the names. One that makes a rule of a name waits for one more on a
-/// replica that holds nothing yet: the rule is stored under what it says, the
-/// relation included, and the commit waits for what the effects watch and
-/// read, asked for beside it. With the claims written in the document none
-/// does ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
+/// The round trips each document waits for on a replica that holds nothing,
+/// over one layer and over three: with its names told, and looked up. In the
+/// last column, what it waited for with its names told while what applying it
+/// reads was not asked for ahead (commit `1c3645d70`).
+const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
+    ("claims all", [[8, 8, 8], [11, 11, 11]]),
+    ("one name", [[3, 4, 7], [6, 7, 10]]),
+    ("one name read", [[2, 3, 3], [5, 6, 6]]),
+    ("one name written", [[3, 4, 6], [6, 7, 9]]),
+    ("16 names", [[8, 9, 13], [11, 12, 16]]),
+    ("every fact of one name", [[2, 3, 3], [5, 6, 6]]),
+    ("every fact of 16 names", [[3, 4, 4], [6, 7, 7]]),
+    ("a rule that reads a name", [[4, 5, 4], [7, 8, 7]]),
+    ("rule and effect", [[6, 7, 7], [8, 9, 9]]),
+    ("a stored word and a name", [[3, 3, 7], [6, 6, 10]]),
+];
+
+/// What applying a document reads first is asked for together, its names told
+/// or looked up. A lookup is asked for beside what does not wait for it, so it
+/// is one round trip more at most, and the document waits no longer than it
+/// did when it was told its names and read nothing ahead. One that makes a
+/// rule of a name is the exception, by that one trip: the rule is stored under
+/// what it says, the relation included.
 #[tokio::test(start_paused = true)]
 async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
     let _alone = simulation::counting().await;
-    assert_eq!(
-        dearer(Before::Nothing).await?,
-        [1, 3]
-            .map(|layers| {
-                ["a rule that reads a name", "rule and effect"].map(|name| (layers, name, 1))
-            })
-            .concat()
-    );
+    let mut wrong = Vec::new();
+    for (layers, ahead) in OVER {
+        for ((name, text), (of, waits)) in documents().into_iter().zip(WAITS) {
+            assert_eq!(name, of);
+            let [told, looked_up, before] = waits[usize::from(layers > 1)];
+            for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
+                let cost = cost(&text, names, layers, ahead).await?;
+                // Seen with `--nocapture`.
+                println!("{layers} layers, ahead {ahead}, {name}, {names:?}: {cost:?}");
+                if cost.trips != expected {
+                    wrong.push((layers, ahead, name, names, cost.trips, expected));
+                }
+            }
+            assert!(told <= looked_up && looked_up <= told + 1, "{name}");
+            let more = u128::from(name == "a rule that reads a name");
+            assert!(told <= before && looked_up <= before + more, "{name}");
+        }
+    }
+    assert_eq!(wrong, []);
     Ok(())
 }
 
@@ -516,8 +542,14 @@ async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
     let mut dearer = Vec::new();
     for (layers, ahead) in OVER {
         for (name, claims, without) in claiming() {
-            let without = cost(&without, Names::Told, layers, ahead).await?;
+            let told = cost(&without, Names::Told, layers, ahead).await?;
             for names in [Names::Told, Names::Stored] {
+                // The other name is one the document does not claim: it is
+                // looked up with the claim and without it.
+                let without = match name {
+                    "1 claim, another name read" => cost(&without, names, layers, ahead).await?,
+                    _ => told,
+                };
                 let with = cost(&claims, names, layers, ahead).await?;
                 // Seen with `--nocapture`.
                 println!(
@@ -623,7 +655,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "one fact",
             "(assert (new:7 :k7/v \"new\"))".to_string(),
-            [[6, 4, 5, 0], [9, 4, 8, 0]],
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
             [[7, 5, 5, 0], [9, 4, 8, 0]],
         ),
     ]
