@@ -142,6 +142,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "fold_beside_an_entry.rs"]
+mod fold_beside_an_entry;
 #[path = "folds_over_the_head.rs"]
 mod folds_over_the_head;
 #[path = "form_values.rs"]
@@ -174,6 +176,8 @@ mod guide_layers;
 mod guide_macros;
 #[path = "guide_model.rs"]
 mod guide_model;
+#[path = "guide_queries.rs"]
+mod guide_queries;
 #[path = "guide_sharing.rs"]
 mod guide_sharing;
 #[path = "guide_view.rs"]
@@ -446,8 +450,12 @@ mod star_at_use;
 mod store;
 #[path = "stored_pick.rs"]
 mod stored_pick;
+#[path = "stored_shapes.rs"]
+mod stored_shapes;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "synced_views.rs"]
+mod synced_views;
 #[path = "syntax_approval.rs"]
 mod syntax_approval;
 #[path = "syntax_differential.rs"]
@@ -498,12 +506,18 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "uninstall.rs"]
+mod uninstall;
 #[path = "unless_any_key.rs"]
 mod unless_any_key;
+#[path = "unless_beyond_floats.rs"]
+mod unless_beyond_floats;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unranked_listing.rs"]
+mod unranked_listing;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

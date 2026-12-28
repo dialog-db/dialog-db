@@ -242,6 +242,8 @@ mod other_attribute_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
+mod own_field_tests;
+#[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
@@ -328,6 +330,8 @@ mod subscribe_rule_tests;
 mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
+#[cfg(test)]
+mod tied_beyond_floats_tests;
 #[cfg(test)]
 mod twin_tests;
 #[cfg(test)]

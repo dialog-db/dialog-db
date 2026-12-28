@@ -907,7 +907,10 @@ where
         Value: PartialEq + ConditionalSync,
         D: ConditionalSync,
     {
-        async_stream::try_stream! {
+        // Boxed: a merge wraps this in several streams more, each of which
+        // is built by moving the last one, and a move is a copy on the stack
+        // of whoever polls the merge (#2210).
+        Box::pin(async_stream::try_stream! {
             let difference = TreeDifference::compute_wanted(
                 self,
                 other,
@@ -924,7 +927,7 @@ where
                     yield change?;
                 }
             }
-        }
+        })
     }
 
     /// [`differentiate_within`](Self::differentiate_within), scoped to the

@@ -76,7 +76,7 @@ For a reorder to be a `Place` of the same node, the mount would need:
    already applies as a `Place` of the same node.
 4. **A spelling for it.** Since written as a spread of rows,
    `... {?k X}` ordered by the key of the entry that introduces the row
-   or `... #{X}` by identity (`differential-subscriptions.md`, §3.11);
+   or `... (distinct X)` by identity (`differential-subscriptions.md`, §3.11);
    the retired `(... X)` listed rows by the first keyed read's key or the
    first read's entity.
 
