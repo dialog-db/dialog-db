@@ -583,8 +583,8 @@ impl<P> Counting<P> {
     ///   program, as for a timer, ends a round. Where no read is held then,
     ///   it panics.
     /// - So does a local read that takes 200 ms.
-    /// - Beside an effect the program left, a remote read that takes 4 s loses
-    ///   its turn, and is answered once it is here.
+    /// - A remote read that takes 4 s loses its turn, and is answered once it
+    ///   is here.
     /// - A timer that wakes the program every few milliseconds keeps the
     ///   round open, and the count never ends.
     ///

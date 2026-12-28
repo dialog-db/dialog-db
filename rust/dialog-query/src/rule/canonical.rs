@@ -51,6 +51,9 @@ use std::iter;
 use std::mem;
 use std::slice::from_ref;
 
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
@@ -135,15 +138,86 @@ pub struct Identity {
     pub label: Label,
 }
 
-/// The attribute an inductive rule written as an effect fires on,
-/// `trigger`, a relation's name, `domain/name`: what a writer finds it by
-/// to revoke it. It is not set for a rule written without one, whose
+/// What an inductive rule written as an effect fires on, `trigger`. It is not set for a rule written without one, whose
 /// identity is what it was. What an effect is called is no part of it: a
 /// name is a fact beside the rule, `dialog.meta/name`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Label {
-    /// The attribute the rule fires on, by its identifier.
-    pub trigger: Option<String>,
+    /// What the rule fires on.
+    pub trigger: Option<Trigger>,
+}
+
+/// The relations an effect fires on, each by its name, `domain/name`: one or
+/// several, sorted. It fires when all its premises match and a fact of one of
+/// these is new to the round, whichever that is.
+///
+/// One alone is written as its name, in a rule's stored body and in its
+/// identity, and several as the list of them, so an effect that fires on one
+/// is the rule it was while a trigger was one name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Trigger(BTreeSet<String>);
+
+impl Trigger {
+    /// The trigger of `relations`, or `None` where there is none.
+    pub fn new(relations: impl IntoIterator<Item = String>) -> Option<Self> {
+        let relations: BTreeSet<String> = relations.into_iter().collect();
+        (!relations.is_empty()).then_some(Trigger(relations))
+    }
+
+    /// The relations' names, sorted.
+    pub fn relations(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    /// Whether `relation` is one of them.
+    pub fn contains(&self, relation: &str) -> bool {
+        self.0.contains(relation)
+    }
+
+    /// The relation, where it is one alone.
+    pub fn alone(&self) -> Option<&str> {
+        match self.0.len() {
+            1 => self.relations().next(),
+            _ => None,
+        }
+    }
+}
+
+impl From<&str> for Trigger {
+    fn from(relation: &str) -> Self {
+        Trigger(BTreeSet::from([relation.to_string()]))
+    }
+}
+
+impl From<String> for Trigger {
+    fn from(relation: String) -> Self {
+        Trigger(BTreeSet::from([relation]))
+    }
+}
+
+impl Serialize for Trigger {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.alone() {
+            Some(relation) => relation.serialize(serializer),
+            None => self.0.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Trigger {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            One(String),
+            Several(Vec<String>),
+        }
+        let relations = match Written::deserialize(deserializer)? {
+            Written::One(relation) => return Ok(relation.into()),
+            Written::Several(relations) => relations,
+        };
+        Trigger::new(relations).ok_or_else(|| D::Error::custom("a trigger names a relation"))
+    }
 }
 
 impl Label {
@@ -809,8 +883,9 @@ impl Keyed {
 /// the `subject` of the rule, is a name every spelling has, so it is told
 /// apart from the other variables as a constant is.
 ///
-/// An equality with a map or a list of terms on a side is left as it is
-/// given: the identities that hold one are pinned with the pattern on
+/// A map or a list of constants alone is a constant (see [`valued`]). An
+/// equality with a map or a list that holds a variable on a side is left as
+/// it is given: the identities that hold one are pinned with the pattern on
 /// either side, and the notation gives it one.
 fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, TypeError> {
     let mut turned: Option<Vec<Premise>> = None;
@@ -832,9 +907,46 @@ fn orient(premises: &mut [Premise], subject: bool) -> Result<(), TypeError> {
     Ok(())
 }
 
+/// `premise` as [`oriented`] gives it, where that is not how it is
+/// written: its constants values, and its sides exchanged where it is an
+/// equality whose second side comes first.
+fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+    let valued = self::valued(premise);
+    let exchanged = exchanged(valued.as_ref().unwrap_or(premise), subject)?;
+    Ok(exchanged.or(valued))
+}
+
+/// `premise` with each map or list of constants alone as the one value it
+/// is, where it is an equality that holds one: `[:a 1]` and `[:a 1.0]` are
+/// one. A stored body holds the value, so the rule is spelled from it too:
+/// spelled from the parts, its sides were in another order, and a premise
+/// written twice was not seen to be, and the body read back as another rule.
+fn valued(premise: &Premise) -> Option<Premise> {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    let Proposition::Constraint(Constraint::Equality(equality)) = proposition else {
+        return None;
+    };
+    let value = |side: &Pattern| match side {
+        Pattern::Term(_) => None,
+        composite => composite.as_value().map(Pattern::from),
+    };
+    let (this, is) = (value(&equality.this), value(&equality.is));
+    if this.is_none() && is.is_none() {
+        return None;
+    }
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
+        this: this.unwrap_or_else(|| equality.this.clone()),
+        is: is.unwrap_or_else(|| equality.is.clone()),
+    }));
+    Some(match premise {
+        Premise::Assert(_) => Premise::Assert(proposition),
+        Premise::Unless(_) => Premise::Unless(Negation(proposition)),
+    })
+}
+
 /// `premise` with its sides exchanged, where it is an equality whose
 /// second side comes first (see [`oriented`]).
-fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+fn exchanged(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
     let Some((this, is)) = sides(premise) else {
         return Ok(None);
     };
@@ -955,6 +1067,36 @@ fn attribute_key(write: &Write) -> Result<Vec<u8>, TypeError> {
         Some(Term::Variable { .. }) => encode(&write.attribute.clone().in_layer(Term::var(HOLE))),
         _ => encode(&write.attribute),
     }
+}
+
+/// `writes` with each written once, at its first place: a head is a set of
+/// facts, as a body is a set of premises (see [`distinct`]). Asked before a
+/// head is read as a concept's, which one saying a fact twice is not, while
+/// its stored body, which holds the fact once, is.
+pub(crate) fn written_once(writes: Writes) -> Result<Writes, TypeError> {
+    let shared = |list: &[Write]| {
+        list.iter().enumerate().any(|(at, write)| {
+            let mut earlier = list[..at].iter();
+            earlier.any(|known| known.attribute.the() == write.attribute.the())
+        })
+    };
+    if !shared(&writes.assert) && !shared(&writes.retract) {
+        return Ok(writes);
+    }
+    let once = |polarity: Polarity, list: Vec<Write>| {
+        let mut known = BTreeSet::new();
+        let mut kept = Vec::with_capacity(list.len());
+        for write in list {
+            if known.insert(write_key(polarity, &attribute_key(&write)?, &write)?) {
+                kept.push(write);
+            }
+        }
+        Ok::<_, TypeError>(kept)
+    };
+    Ok(Writes {
+        assert: once(Polarity::Assert, writes.assert)?,
+        retract: once(Polarity::Retract, writes.retract)?,
+    })
 }
 
 /// A write's key under the labelling: its polarity, its attribute's key
@@ -3354,6 +3496,9 @@ fn hash_all(parts: &[Colour]) -> Colour {
     }
     *hasher.finalize().as_bytes()
 }
+
+#[cfg(test)]
+mod constant_tests;
 
 #[cfg(test)]
 mod tests {

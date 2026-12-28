@@ -70,8 +70,9 @@ pub fn type_uri(word: &str) -> String {
 /// The picks a term may be read under: `(:last ?x)`. `last` and `all`
 /// say what a cardinality does, one and many; `max` and `min` are a
 /// concept field's electors, which choose one of the claims a field of
-/// cardinality many holds. Over a listed type they rank by the listing,
-/// written least first.
+/// cardinality many holds. The check refuses them over a listed type
+/// ([`Error::Unranked`](crate::Error::Unranked)); a field compiled with one
+/// ranks by the listing, written least first.
 pub const PICKS: [&str; 4] = ["last", "all", "max", "min"];
 
 /// The electors a concept's head may choose a field's claim by:
@@ -360,9 +361,11 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),
         Syntax::Reference(name) => Term::Symbol(name.clone()),
         application if application.is_formula() => Term::Formula(Box::new(formula(application)?)),
-        Syntax::Map(_) | Syntax::Tuple(_) | Syntax::Constant(Value::Composite(_)) => {
-            Term::Struct(node.clone())
-        }
+        // Bytes are what a compiled view tells a missing value by, inside a
+        // `coalesce`: a document has no way to write them.
+        Syntax::Map(_)
+        | Syntax::Tuple(_)
+        | Syntax::Constant(Value::Composite(_) | Value::Bytes(_)) => Term::Struct(node.clone()),
         // `'(todo ?t)`: the form as data, a value with no variable of the
         // rule's in it.
         // `` `(todo ?t) ``: the same, with the values of its variables in it.
