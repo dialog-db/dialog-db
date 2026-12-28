@@ -2458,7 +2458,7 @@ mod tests {
         assert_eq!(crate::view::text(&decimal(long)), long);
         // A peer's number of more places than one may have has no written form.
         let places = usize::try_from(MAX_DECIMAL_PLACES).expect("a length");
-        let past = decimal(&format!("0.{}1", "0".repeat(places)));
+        let past = decimal(&format!("0.4{}1", "0".repeat(places - 1)));
         assert!(matches!(
             Syntax::Constant(past).printed(),
             Err(Error::Unsupported(_))
