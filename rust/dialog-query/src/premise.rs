@@ -38,14 +38,15 @@ pub enum Premise {
 
 impl Premise {
     /// A slot this premise needs a value of that holds a blank, which binds
-    /// none: the first of a constraint's, or of a formula's by name. A rule
-    /// or a query holding the premise is refused, whatever its other premises
-    /// are.
+    /// none: the first of a constraint's, or of a formula's by name, or the
+    /// entity of an optional read. A rule or a query holding the premise is
+    /// refused, whatever its other premises are.
     pub fn blank_input(&self) -> Option<&str> {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = self;
         match proposition {
             Proposition::Constraint(constraint) => constraint.blank_input(),
             Proposition::Formula(formula) => formula.blank_input(),
+            Proposition::OptionalAttribute(read) => read.blank_input(),
             _ => None,
         }
     }

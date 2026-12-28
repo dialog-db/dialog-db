@@ -246,7 +246,7 @@ pub(crate) fn resolve_written_whole(
     let resolved = Refusals::beside(said, resolve_whole(present, relations, judged))?;
     if judged == Judged::Whole {
         let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
-        let unbound = super::optional::unbound(&premises, &keys);
+        let unbound = super::optional::unbound(&premises, &keys, relations);
         let mut refused: Vec<Refusal> = unbound.into_iter().map(premise).collect();
         if let Some(error) = super::optional::writes_nothing(present) {
             refused.push((present.assert[0].written(&[]), error));

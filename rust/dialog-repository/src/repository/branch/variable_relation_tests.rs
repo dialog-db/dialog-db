@@ -20,10 +20,11 @@ use dialog_query::pattern::Pattern;
 use dialog_query::query::{Output as _, PremiseQuery};
 use dialog_query::rule::statement::derives_entities;
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor, body::WRITES_FORMAT};
+use dialog_query::type_system::{Primitive, Type as Kind};
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeStatement, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Premise,
-    Proposition, Term, TypeError, the,
+    AttributeStatement, ConceptDescriptor, ConceptQuery, DeductiveRule, OptionalAttributeQuery,
+    Parameters, Premise, Proposition, Term, TypeError, the,
 };
 use serde_json::{Value as Json, json};
 
@@ -305,7 +306,8 @@ fn equality(this: impl Into<Pattern>, is: impl Into<Pattern>) -> Json {
 }
 
 /// Bodies holding a constraint with a blank where it needs a value (#1903),
-/// asserted and under `unless`.
+/// asserted and under `unless`, and an optional read of a blank entity
+/// (#2248), of a value a variable holds and of a blank one.
 fn blank_inputs() -> Vec<(String, Json)> {
     let blank = || json!({ "?": {} });
     let one = || Pattern::Term(Term::Constant(Value::UnsignedInt(1)));
@@ -357,6 +359,24 @@ fn blank_inputs() -> Vec<(String, Json)> {
         ),
     ];
     let copy = || field("x/n", "integer:", "v");
+    let optional = |name: &str, is: Term<Any>| {
+        let read = OptionalAttributeQuery::new(
+            Term::from(the!("x/k")),
+            Term::blank(),
+            is.with_kind(Kind::from(Primitive::ALL).optional()),
+            Term::blank(),
+            Some(Cardinality::Many),
+        );
+        let read = serde_json::to_value(Proposition::from(read)).expect("a read is stored");
+        (
+            format!("input-optional-{name}"),
+            concluding(vec![field("x/n", "integer:", "v"), read]),
+        )
+    };
+    let optionals = [
+        optional("variable", Term::var("w")),
+        optional("blank", Term::blank()),
+    ];
     constraints
         .into_iter()
         .flat_map(|(name, constraint, terms)| {
@@ -371,6 +391,7 @@ fn blank_inputs() -> Vec<(String, Json)> {
                 (format!("input-unless-{name}"), unless),
             ]
         })
+        .chain(optionals)
         .collect()
 }
 

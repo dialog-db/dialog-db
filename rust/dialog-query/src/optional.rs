@@ -121,6 +121,13 @@ impl OptionalAttributeQuery {
         self.query.of()
     }
 
+    /// The slot this read needs a value of that holds a blank: its entity,
+    /// which has a row whether it has a value or not, so that the read holds
+    /// of every entity and no premise can say which are meant.
+    pub(crate) fn blank_input(&self) -> Option<&'static str> {
+        self.of().is_blank().then_some("of")
+    }
+
     /// Schema of the wrapped lookup, adjusted for the left-join
     /// contract: the entity slot is hard-required (outside the choice
     /// group; absence is read relative to a known entity), and the

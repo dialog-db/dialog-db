@@ -47,7 +47,8 @@ fn gather(item: &Syntax, at: Path, negated: bool, found: &mut Vec<(Path, Syntax,
 }
 
 /// The refusal of `item`, where it is a premise that needs a value and holds
-/// a `_` there. A fact needs none.
+/// a `_` there. A fact needs none: one that may be missing, of an entity that
+/// is a `_`, is refused for what it is ([`super::optional::unbound`]).
 fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
     let premise = Premise::read(item).ok()?;
     if matches!(premise, Premise::Fact(_)) {

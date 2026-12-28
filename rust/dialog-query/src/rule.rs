@@ -407,16 +407,20 @@ enum Spelling {
     Deferred,
 }
 
-/// Refuses `premises` where one is a constraint holding a blank in a slot it
-/// needs a value of ([`Constraint::blank_input`]). A blank requires no
-/// binding, so the planner orders such a premise anywhere, and evaluating it
-/// would fail every read of what the premises are of.
+/// Refuses `premises` where one is a constraint, or an optional read, holding
+/// a blank in a slot it needs a value of ([`Premise::blank_input`]). A blank
+/// requires no binding, so the planner orders such a premise anywhere, and
+/// evaluating it would fail every read of what the premises are of. A formula
+/// is refused as it is planned.
 pub(crate) fn refuse_blank_inputs(premises: &[Premise]) -> Result<(), TypeError> {
     for premise in premises {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
-        if let Proposition::Constraint(constraint) = proposition
-            && let Some(input) = constraint.blank_input()
-        {
+        let input = match proposition {
+            Proposition::Constraint(constraint) => constraint.blank_input(),
+            Proposition::OptionalAttribute(read) => read.blank_input(),
+            _ => None,
+        };
+        if let Some(input) = input {
             return Err(TypeError::BlankInput {
                 premise: Box::new(premise.clone()),
                 input,

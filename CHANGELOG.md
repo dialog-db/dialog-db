@@ -230,6 +230,30 @@ common case and is not the only fact that can complete a match.
   reads fires on that relation alone, as it did. Write it again to have it fire
   on each, and uninstall the older one.
 
+### An optional read of an entity nothing names is refused where it is written
+
+For [#2248](https://github.com/dialog-db/dialog-db/issues/2248).
+
+An optional read gives every entity a row, with the value or with none, so
+another premise has to say which entities are meant. The notation said so of a
+relation, `(_ :app/nick (option ?n))`, and not of an entry of a keyed
+collection, `(_ :app/note* {"a" (option ?t)})`. The rule was accepted, stored
+and synced, and then every read of what it concludes failed with
+`Unbound variable "of"`.
+
+What this changes for you:
+
+- The notation refuses such an entry with `Error::OnlyOptional`, at the
+  premise, as it does a relation.
+- A rule or a `PremiseQuery` that holds an `OptionalAttributeQuery` whose
+  entity is a blank is refused as it compiles, with `TypeError::BlankInput`, and
+  so is the commit of one.
+- Such a rule that a peer stored is set aside and reported under
+  `dialog.rule/invalid`. What it concludes answers from the other rules.
+- `Premise::blank_input` names the entity of such a read, `of`.
+
+Why: what is accepted has to run, and a rule a peer sends must not stop a read.
+
 ### Breaking: a count where a row stands is refused
 
 For [#2097](https://github.com/dialog-db/dialog-db/issues/2097).
@@ -21091,6 +21115,9 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A stored rule with an optional read of a blank entity.** It failed every
+  read of what it concludes. It is set aside when the release opens the
+  database, and nothing is rewritten.
 - **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
   stored go on working: none holds the word. A macro keeps its template as it was
   written. One that writes an older word is refused where it is used, and one that

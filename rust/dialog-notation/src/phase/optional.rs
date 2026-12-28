@@ -59,13 +59,23 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize,
 /// One whose subject is what another refused one reads follows from that
 /// one, and is not refused, unless that one follows from it too: of two that
 /// name only each other's, each is, whatever else is refused.
-pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Vec<(usize, Error)> {
+///
+/// An entry of a keyed collection, `(_ :app/note* {"a" (option ?t)})`, is a
+/// relation of its own and is read as one.
+pub(crate) fn unbound(
+    premises: &[&Syntax],
+    bound: &[&Syntax],
+    relations: &Relations,
+) -> Vec<(usize, Error)> {
     let mut said: Vec<String> = Vec::new();
     bound.iter().for_each(|node| node.variables(&mut said));
     let mut left = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
         match fact_parts(premise) {
-            Some((Some(subject), _, value)) if option(&value).is_some() => {
+            Some((Some(subject), relation, value))
+                if option(&value).is_some()
+                    || optional_entries(subject, relation, &value, relations) =>
+            {
                 left.push((at, subject, value));
             }
             _ => premise.variables(&mut said),
@@ -117,6 +127,25 @@ pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Vec<(usize, Er
             (*at, error)
         })
         .collect()
+}
+
+/// Whether `value` asks of a keyed collection only entries that may be
+/// missing, `{"a" (option ?t)}`. A record that asks only such members of its
+/// own is no such read: the record itself has to be there.
+fn optional_entries(
+    subject: &Syntax,
+    relation: &Syntax,
+    value: &Syntax,
+    relations: &Relations,
+) -> bool {
+    let (Syntax::Map(entries), Some(label)) = (value, relation.as_label()) else {
+        return false;
+    };
+    !entries.is_empty()
+        && entries.iter().all(|(_, value)| option(value).is_some())
+        && relations
+            .fitting(label, subject, value, false)
+            .is_ok_and(|claim| matches!(claim.value(), Type::Keyed { .. }))
 }
 
 /// The refusal of `premise` where it reads into a plain variable a relation

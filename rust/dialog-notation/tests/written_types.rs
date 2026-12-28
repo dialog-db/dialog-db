@@ -213,7 +213,15 @@ fn it_says_the_type_as_written() -> Result<()> {
             &format!("(rule (deduce (?t :out/v* ?v)) (?t :s/k* {{?k (option {value})}}))"),
         )
     };
-    assert_eq!(entry("(any ?v)")?, entry("?v")?);
+    for value in ["(any ?v)", "?v"] {
+        let (refused, message) = entry(value)?;
+        let written = format!("(?t :s/k* {{?k (option {value})}})");
+        assert!(
+            matches!(&refused, Some(Error::OnlyOptional(said, _)) if *said == written),
+            "{refused:?}"
+        );
+        assert!(message.starts_with(&written), "{message}");
+    }
     Ok(())
 }
 

@@ -18,6 +18,7 @@ const CLAIMS: &str = "\
 (concept :app/mood :the demo.app/mood :as (option [:good :bad]))
 (concept :app/pal :the demo.app/pal :as (option entity))
 (concept :app/title :the demo.app/title :as text)
+(concept :app/note :the demo.app.note :as {keyword any})
 (concept :app/shown :the demo.app/shown :as text)
 (concept :app/seen :the demo.app/seen :as boolean)
 (concept :app/go :the demo.app/go :as {:who entity})";
@@ -176,6 +177,28 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
             );
         }
     }
+    // An entry of a keyed collection is a relation of its own (#2248), and is
+    // refused where it stands.
+    for premise in [
+        "(_ :app/note* {:d (option ?n)})",
+        "(?q :app/note* {:d (option ?n)})",
+        "(_ :app/note* {:d (option _)})",
+        "(_ :app/note* {:d (option ?n)} :in ?w)",
+    ] {
+        for (form, text) in forms(&format!("(?p :app/name _) {premise}")) {
+            let error = refusal(&mut notebook, &text).await?;
+            assert!(
+                matches!(&error, Error::OnlyOptional(said, _) if said == premise),
+                "{form} {premise}: {error}"
+            );
+        }
+    }
+    // One of an entity another premise says gives a row, with a value or none.
+    let rule =
+        "(rule (deduce (?p :app/seen true)) (?p :app/name _) (?p :app/note* {:d (option ?n)}))";
+    notebook.submit(rule).await?;
+    let (seen, _) = notebook.submit("(select (?p :app/seen _))").await?;
+    assert_eq!(seen.len(), 2, "Ada and Bob, who have no note: {seen:?}");
     let error = refusal(&mut notebook, "(select (?p :app/nick (option ?n)))").await?;
     assert_eq!(
         error.to_string(),
