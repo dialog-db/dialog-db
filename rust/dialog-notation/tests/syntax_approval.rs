@@ -531,7 +531,7 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     assert!(checked.refusals().next().is_some(), "{text}");
 
     // What a member claims and writes is theirs, inside a form too.
-    let text = format!("{} (assert (rule:a :app/ok* rule:b))", claims[3]);
+    let text = format!("{} (assert (rule:a :app/ok* rule:b))", claims[2]);
     let mut analyzer = Analyzer::new()?;
     let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
     assert!(

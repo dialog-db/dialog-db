@@ -44,9 +44,8 @@ fn refused(text: &str) -> Result<(String, String)> {
 #[dialog_common::test]
 fn it_reads_the_parts_in_any_order() -> Result<()> {
     let first = claim("(concept :todo/title :the app.todo/title :as text)")?;
-    for text in ["(concept :todo/title :as text :the app.todo/title)"] {
-        assert_eq!(claim(text)?, first, "{text}");
-    }
+    let turned = "(concept :todo/title :as text :the app.todo/title)";
+    assert_eq!(claim(turned)?, first);
     assert_eq!(
         claim("(concept :todo/title :as text :description \"Its name.\" :the app.todo/title)")?,
         claim("; Its name.\n(concept :todo/title :the app.todo/title :as text)")?
