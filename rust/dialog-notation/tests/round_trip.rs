@@ -49,7 +49,7 @@ const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 
 /// The toggle written with its retraction.
 const TOGGLE: &str = "(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done* :the demo.grocery/done :as boolean)
+(claim :grocery/done :the demo.grocery/done :as boolean)
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (induce {:when    #{(_ :grocery/toggle! {:item ?item})
                     (?item :grocery/done* ?done)
@@ -68,21 +68,21 @@ const TREE: &str = "(claim :look/open* :the demo.look/open :as entity)
          :assert #{(?entry :entry/part* ?text)}})";
 
 /// A rule writing two entities from one match.
-const PAIR: &str = r#"(claim :pair/left* :the demo.pair/left :as text)
-(claim :pair/right* :the demo.pair/right :as text)
-(claim :pair/with* :the demo.pair/with :as entity)
+const PAIR: &str = r#"(claim :pair/left :the demo.pair/left :as text)
+(claim :pair/right :the demo.pair/right :as text)
+(claim :pair/with :the demo.pair/with :as entity)
 (induce {:when   #{(?a :pair/with* ?b)}
          :assert #{(?a :pair/right* "seen") (?b :pair/left* "seen")}})"#;
 
 /// A retraction of whatever a cell holds, in the layer it names.
-const CLEAR: &str = "(claim :grocery/done* :the demo.grocery/done :as boolean)
+const CLEAR: &str = "(claim :grocery/done :the demo.grocery/done :as boolean)
 (claim :grocery/clear :the demo.grocery/clear :as {:item entity})
 (induce {:when    #{(_ :grocery/clear! {:item ?item})}
          :retract #{(:memory claim-many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
 const KEYED: &str = "(claim :list/item :the app.list.item :as {text entity})
-(claim :todo/listed* :the app.todo/listed :as text)
+(claim :todo/listed :the app.todo/listed :as text)
 (induce {:when   #{(?list :list/item {?position ?todo})}
          :assert #{(?todo :todo/listed* ?position)}})";
 
@@ -122,7 +122,7 @@ const SIZED: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
 const PING: &str = r#"(claim :demo/ping :the demo.test/ping :as {:n text})
-(claim :demo/heard* :the demo.test/heard :as text)
+(claim :demo/heard :the demo.test/heard :as text)
 (claim :demo/go :the demo.test/go :as text)
 (claim :demo/button :the demo.test/button :as {:html any})
 (induce {:when   #{(?task :demo/ping! {:n ?n})}
@@ -139,7 +139,7 @@ const SCHEDULE: &str = r#"(claim :todo/due :the app.todo/due :as text)
 (claim :todo/plan :the app.todo/plan :as {:todo entity})
 (claim :todo/schedule :the app.todo/schedule
   :as {:todo entity :due (option text)})
-(claim :todo/scheduled* :the app.todo/scheduled :as entity)
+(claim :todo/scheduled :the app.todo/scheduled :as entity)
 (induce {:when   #{(_ :todo/plan! {:todo ?todo})
                    (?todo :todo/due (option ?due))}
          :assert #{(:todo/schedule! {:todo ?todo :due (option ?due)})}})

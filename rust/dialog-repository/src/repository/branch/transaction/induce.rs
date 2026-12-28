@@ -133,7 +133,7 @@ use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -1343,7 +1343,7 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// in memory, as [`held`](Self::held).
 struct Dispatch<'a> {
     view: View<'a>,
-    footprint: TriggerFootprint,
+    footprint: Arc<TriggerFootprint>,
     /// Each durable layer's committed tree, by the layer's name,
     /// dispatched as the primary's is.
     layers: Vec<(Entity, Dispatch<'a>)>,
@@ -1683,7 +1683,7 @@ impl<'a> Dispatch<'a> {
             // A line with no commits has no committed rules.
             return Ok(Dispatch {
                 view,
-                footprint: TriggerFootprint::default(),
+                footprint: Arc::default(),
                 layers: Vec::new(),
                 held: OverlayTriggers::default(),
             });
@@ -1704,6 +1704,7 @@ impl<'a> Dispatch<'a> {
                         footprint.reads.insert(key);
                     }
                 }
+                let footprint = Arc::new(footprint);
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
@@ -3865,6 +3866,9 @@ mod trigger;
 
 #[cfg(test)]
 mod seeded_number_tests;
+
+#[cfg(test)]
+mod footprint_tests;
 
 #[cfg(test)]
 mod subject_tests;
@@ -6040,12 +6044,14 @@ mod tests {
         Ok(())
     }
 
-    /// A rules-free transaction commit carries the trigger footprint
-    /// forward to the head it publishes, so the steady-state no-rules
-    /// commit never re-pays the footprint range scans; a commit that
-    /// installs a rule must NOT carry it (the next dispatch rescans).
+    /// A transaction commit carries the trigger footprint forward to the
+    /// head it publishes, so the steady-state commit never re-pays the
+    /// footprint range scans, whether it installs a rule or not. One that
+    /// withdraws a rule must NOT carry it (the next dispatch rescans), as
+    /// another rule may be filed under the same keys. What is carried is
+    /// held against the tree in `footprint_tests`.
     #[dialog_common::test]
-    async fn it_carries_the_footprint_across_rule_free_commits() -> Result<()> {
+    async fn it_carries_the_footprint_across_commits_that_withdraw_no_rule() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -6086,36 +6092,44 @@ mod tests {
             "the carried footprint keeps riding rules-free commits"
         );
 
-        let stamp: InductiveRule = serde_json::from_value(json!({
-            "assert!": {
-                "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
-            },
-            "when": [{
-                "assert": {
-                    "with": { "target": { "the": "cmd.carry/target", "as": "entity:" } }
+        let stamping = |on: &str| -> InductiveRule {
+            serde_json::from_value(json!({
+                "assert!": {
+                    "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
                 },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "target": { "?": { "name": "target" } }
-                }
-            }]
-        }))
-        .expect("rule compiles");
-        branch
-            .transaction()
-            .assert(stamp)
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
+                "when": [{
+                    "assert": {
+                        "with": { "target": { "the": on, "as": "entity:" } }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "target": { "?": { "name": "target" } }
+                    }
+                }]
+            }))
+            .expect("rule compiles")
+        };
+        let stamp = stamping("cmd.carry/target");
+        let stays = stamping("cmd.stays/target");
+        let install = branch.transaction().assert(stamp.clone()).assert(stays);
+        install.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let head = branch.revision().expect("committed");
+        let carried = branch.rule_cache().footprint(&head);
+        let carried = carried.expect("a commit that installs a rule carries it too");
+        assert!(!carried.on.is_empty(), "with what the rule watches in it");
+
+        let withdraw = branch.transaction().retract(stamp);
+        withdraw.commit().publish().perform(&operator).await?;
         branch.refresh(&operator).await?;
         let head = branch.revision().expect("committed");
         assert!(
             branch.rule_cache().footprint(&head).is_none(),
-            "a rule install invalidates the footprint; the next dispatch rescans"
+            "a withdrawal drops the footprint; the next dispatch rescans"
         );
 
-        // Read ahead of a commit, it is kept for the commit of that head.
+        // Read ahead of a commit, it is kept for the commit of that head,
+        // with what the rule that stays watches.
         branch.transaction().read_ahead(&operator).await;
         let ahead = branch.rule_cache().footprint(&head);
         let ahead = ahead.expect("what was read ahead is kept");
