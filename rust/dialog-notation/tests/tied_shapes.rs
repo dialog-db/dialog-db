@@ -151,12 +151,12 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
                  (claim :o/t :the xyz.o/t :as any) (claim :k/c :the app.k/c :as {{:k any}})
                  (assert (?p :o/r [{member}]) (?p :a/n ?a))
                  (assert (?p :k/c {{:k {member}}}) (?p :a/n ?a))
-                 (effect (?p :a/m _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
+                 (effect (?p :a/m! _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
                  (induce {{:when #{{(?p :a/m _) (?p :a/n ?a)}} :assert #{{(?p :o/i [{member}])}}}})
                  (assert (?p :o/t* 1) (?p :a/n ?a) (?r = [{member}]))
                  (assert (?p :o/t* 2) (?p :a/n ?a) (_ = [{member}]))
                  (assert (t:1 :a/n {stored}))
-                 (assert (t:1 :a/m 1))"
+                 (assert (t:1 :a/m 1)) (assert (t:1 :a/m! 1))"
             ))
             .await?;
         for (read, holds) in [
