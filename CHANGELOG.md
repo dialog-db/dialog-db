@@ -3262,6 +3262,9 @@ What this changes for you:
   before. Into `any` or `float` it is `3.5`.
 - The same holds under `unless`: `(unless (?b :b/two ?n))` with `3` there does
   not leave out a `3.5`.
+- An effect does the same, whichever commit each number came in: `7.5` and
+  `7.25` in two fields of no type set off no rule that reads both as one, also
+  where it writes an `integer:`, which reads each as `7`.
 - What a formula makes is compared so too, also under `unless`: `2` less `1` is
   `1`, so it does not leave out a stored `1.5`, and a `natural` claim then holds
   `1`. Nothing was written there.
@@ -3273,6 +3276,17 @@ What this changes for you:
 
 Why: which rows a rule has is decided by its premises. A type says how a
 reader sees a number, and the reader here is the claim.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and what an older release stored is read as it
+  was. A rule stored before concludes as listed above from the upgrade on.
+- A rule written in the notation that reads a number claimed `any` beside
+  another read of it, a number a premise makes, or an `unless`, is stored under
+  another identity than before. The one an earlier build of the notation stored
+  stays in force beside it: retract it. No release has stored such a rule.
+- An older release that syncs such a rule runs it, and concludes what it did
+  before: it sees the number through the claim first.
 
 ### A number looked up by its value answers in the layer that holds it
 
@@ -3375,8 +3389,9 @@ What this changes for you:
   formula among them or without. A difference of `0.5` that another premise
   reads as `0.5` too is concluded into an `integer:8` as `0`, where the row was
   lost. `200` read as a `natural:8` is not concluded into an `integer:8`, where
-  it was. An effect writes what a rule concludes. Fields of `natural:`,
-  `integer:` and `float:` are as before.
+  it was. An effect writes what a rule concludes. The type of a field of no
+  size, `integer:` say, takes no part either as of
+  [#1944](https://github.com/dialog-db/dialog-db/pull/1944).
 - A number a formula makes before its reader is known finds a stored `0.5`
   that a `natural:8` reads as `0`.
 - A rule that reads a `float:` field of a concept into a `natural:8` field
@@ -3987,9 +4002,9 @@ What this changes for you:
 - Such a rule writes the number whichever commit its rows came in: `7` for
   `7.5` into an `integer:`, and `-8` for `-7.5`, since an integer reads a
   number with a fraction as its floor. Nothing is written twice.
-- Two fields of no type that meet in such a number do so whichever commit each
-  came in: `7.5` and `7.25` are both the `7` of the `integer:` they are written
-  into.
+- Two fields of no type meet where they hold one number, whichever commit each
+  came in: `7.5` and `7.5` write one `7` into an `integer:`. `7.5` and `7.25` do
+  not meet, though each is written as `7`.
 - `-0.0` and `0.0` written into a `float:` are sent as one command, holding
   `0.0`. Where both came in the commit that set the rule off they were two.
 - Nothing stored changes. What an older release did not write stays unwritten

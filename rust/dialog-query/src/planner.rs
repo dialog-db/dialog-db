@@ -376,7 +376,7 @@ impl Planner {
             {
                 let mut required = Environment::new();
                 for name in &needs {
-                    required.add(name.strip_suffix(plan::MET).unwrap_or(name));
+                    required.add(name.trim_end_matches(plan::MET));
                 }
                 return TypeError::RequiredBindings { required };
             }

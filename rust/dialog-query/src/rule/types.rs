@@ -42,6 +42,8 @@ use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
+use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::slice;
@@ -1709,17 +1711,14 @@ impl TypeEnv {
         let read = reads.iter().map(|premise| match premise {
             Premise::Assert(read) | Premise::Unless(Negation(read)) => read,
         });
-        let mut head = head.to_vec();
+        let mut head = Cow::Borrowed(head);
         for (_, pattern) in making.into_iter().filter_map(maker) {
             let members = pattern.terms().into_iter();
-            head.extend(members.filter_map(|term| Some((term.name()?.to_string(), term.kind()?))));
+            let members = members.filter_map(|term| Some((term.name()?.to_string(), term.kind()?)));
+            head.to_mut().extend(members);
         }
-        let head = head.as_slice();
+        let head = head.as_ref();
         let read = Self::number_reads(read);
-        let held = Self::number_reads(reads.iter().filter_map(|premise| match premise {
-            Premise::Assert(read) => Some(read),
-            Premise::Unless(_) => None,
-        }));
         let given: Vec<(&str, &Kind)> = read
             .iter()
             .chain(&made)
@@ -1753,7 +1752,13 @@ impl TypeEnv {
         // A concept read of a `float:` field gives a sized type of whole
         // numbers none of its fractions, so that type sees them after it. A
         // whole type of no size takes no `float:` read, and is refused.
-        let floats = Self::read_as_floats(premises);
+        let floats = LazyCell::new(|| Self::read_as_floats(premises));
+        let held = LazyCell::new(|| {
+            Self::number_reads(reads.iter().filter_map(|premise| match premise {
+                Premise::Assert(read) => Some(read),
+                Premise::Unless(_) => None,
+            }))
+        });
         for (name, declared) in head {
             let Some(own) = declared.number_reading() else {
                 continue;
