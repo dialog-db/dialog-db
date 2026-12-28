@@ -310,8 +310,12 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "negated_patterns.rs"]
+mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_commands.rs"]
+mod node_commands;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]

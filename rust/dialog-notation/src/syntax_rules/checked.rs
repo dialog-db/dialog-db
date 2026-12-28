@@ -355,25 +355,31 @@ async fn check_taken<E: Reader>(
     from_branch: StoredRules<'_>,
     parsed: Parsed,
     env: &E,
-    by: By,
+    how: By,
 ) -> Result<Checked, Error> {
     let asks = |tree: &Syntax| !matches!(tree.applies(), Some("concept" | "retract" | "uninstall"));
     let StoredRules::Of(branch) = from_branch else {
-        return check_as(analyzer, from_branch, parsed, env, by).await;
+        return check_as(analyzer, from_branch, parsed, env, how).await;
     };
     if analyzer.policies().of(UI).is_err() || !parsed.trees.iter().any(asks) {
-        return check_as(analyzer, from_branch, parsed, env, by).await;
+        return check_as(analyzer, from_branch, parsed, env, how).await;
     }
-    let mut checked = check_as(analyzer, from_branch, parsed.clone(), env, by).await?;
+    let mut checked = check_as(analyzer, from_branch, parsed.clone(), env, how).await?;
     let known = synced::known(analyzer, branch, &parsed.trees, &checked, env).await?;
     let Some(known) = known else {
+        checked.views = synced::drawn(analyzer, &checked, Vec::new());
         return Ok(checked);
     };
-    let by_view = check_as(&known.analyzer, from_branch, parsed, env, by).await?;
-    // A view of a peer's refuses nothing the document said without it.
-    if by_view.refusals().count() <= checked.refusals().count() {
-        checked = by_view;
+    let mut by = analyzer;
+    if let Some(with) = &known.analyzer {
+        let by_view = check_as(with, from_branch, parsed, env, how).await?;
+        // A view of a peer's refuses nothing the document said without it.
+        if by_view.refusals().count() <= checked.refusals().count() {
+            checked = by_view;
+            by = with;
+        }
     }
+    checked.views = synced::drawn(by, &checked, known.asked);
     for mut said in known.said {
         said.span = said.place(&checked.written);
         checked.diagnostics.push(said);

@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A pattern under `unless` in a rule is refused with what to write instead
+
+For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
+
+A rule takes no value apart under `unless`, `(unless (?item :grocery/shop {:name "Corner"}))`.
+It was refused in the engine's words, which named no premise of the author's.
+
+What this changes for you:
+
+- The refusal is `Error::NegatedPattern`, code `negated-pattern`, at the fact
+  under `unless`. It says to name the value first, `(?shop = {:name "Corner"})
+  (unless (?item :grocery/shop ?shop))`, or, where the pattern has a `_` or a
+  variable of its own, to ask for it in a rule of its own.
+- In the Rust API it is `TypeError::NegatedPattern`, where it was
+  `TypeError::TypeInference`.
+
+Why: a rule that writes needs an `unless` for what it writes, and that can be a
+record or a list.
+
 ### Breaking: an effect has to end the match it acts on
 
 [#2270](https://github.com/dialog-db/dialog-db/pull/2270), #2240, #2164.
@@ -494,6 +513,36 @@ What this changes for you:
 Why: whether an element is drawn must depend on its value alone, not on how the
 value is read or on what else reads it.
 
+### An open page follows its view as it follows a fact
+
+[#2280](https://github.com/dialog-db/dialog-db/pull/2280), [#2148](https://github.com/dialog-db/dialog-db/issues/2148).
+
+`Live::follow(&analyzer, text, &env)` keeps a select of a view on a page by the
+view the branch holds now. One that another device stores is drawn when it syncs
+in, one defined again replaces what the page shows, and one uninstalled leaves it.
+The same holds for a view placed in another.
+
+What this changes for you:
+
+- A page calls `Live::follow` in place of `check` and `Live::watch`.
+  `Followed::poll` gives a `Shown`: `Unchanged`; `Changed`, a frame for the mount
+  the page has; `Drawn`, the places and the first frame of another view, which the
+  page mounts in place of what it shows; or `Rows`, the answers where no view is
+  drawn.
+- Of several views of one relation the page draws the one stored last, also where
+  its own program defines one. `Followed::said` gives the warnings: that several
+  stand, or that one is not drawn and why.
+- A program that applies its text again stores its view again, and that one is
+  the last from then on.
+- `Live::watch` keeps a select by the view it was checked with, as before.
+- A poll that fails for one list of a page, its blocks out of reach, keeps what
+  the other lists said, and the next poll that does not fail tells it. Before,
+  the page went without that change until the list changed again. This holds for
+  `Live::watch` too.
+
+Why: a view is a rule, and a query follows the rules that answer it as they
+sync. The page read its view once, when it was opened.
+
 ### A rule that rewrites the value it reads is kept
 
 [#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
@@ -599,6 +648,10 @@ is was the exception.
   applied again.
 - An older release has neither formula. It sets a rule that needs one aside and
   answers the rest.
+- How a view becomes rules is a stored format from this release on. A later one
+  that makes other rules of a view writes a `version` with its form. This
+  release answers such a view whole and warns that a newer release wrote it. A
+  view with no `version` is of this release, and a later one can draw it.
 
 ### A rule is taken out of force whatever a peer said of it
 
@@ -1061,6 +1114,29 @@ What this changes for you:
 
 Why: every other kind of value is drawn as it is written.
 
+### A rule invokes the probe and the fetch of a tree node
+
+[#2174](https://github.com/dialog-db/dialog-db/pull/2174), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
+
+```clojure
+(concept :node/fetch :the dialog.node.fetch/node :as entity)
+(induce {:when #{(_ :look/into! ?node)} :assert #{(?node :node/fetch! ?node)}})
+```
+
+What this changes for you:
+
+- An `induce` may invoke `dialog.node.probe/node` and `dialog.node.fetch/node`, the two
+  commands `dialog_repository::holdings` answers, into the channel. It was refused as a
+  write into `dialog.`, `Error::DialogOwned`.
+- Anything else that writes one of the two is refused as before: a deduction, an assert
+  of the document's own, a retraction, a write into a layer that keeps it or into a
+  named channel. So is every other name under `dialog.`.
+- `dialog_corpus::tree::is_answered` says which names these are, beside `NODE_PROBE` and
+  `NODE_FETCH`.
+
+Why: a page that shows a tree has to say which nodes this replica holds without
+fetching the others.
+
 ### A rule and a select read the search tree
 
 [#2145](https://github.com/dialog-db/dialog-db/pull/2145), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
@@ -1420,9 +1496,18 @@ and what they conclude has to have a place a reader can name.
 
 - A rule whose head names no layer keeps its identity and its answers. Nothing
   is rewritten, and there is nothing to run.
-- A rule whose head names a layer, which this release set aside until now and
-  0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
-  aside, `placed`, and answers the rest as before.
+- A rule whose head names a layer, which this release set aside until now, runs
+  once it is read. 0.5.0 commits such a rule too, but passes over the layer and
+  answers in every one. Once `Branch::upgrade_rules` has run, it answers only in
+  the layer its head names: a read of `:memory` no longer finds what a head in
+  `session:` or `memory:b` concludes. If it is to be found there, uninstall the
+  rule and write it again with no layer in its head, or read the layer it names.
+- Three heads that 0.5.0 commits conclude nothing here, and are reported. One in
+  `control:` is set aside (`channel-conclusion`). One in what is no layer, such
+  as `mail:box`, and one in a variable (`:in ?l`), which 0.5.0 did not store
+  whole, are left as they are. Uninstall each and write it again.
+- 0.5.0 reads no rule that this release writes, whatever its head says: rules
+  are stored in format 6, and it reads up to 3.
 
 ### A concept concludes a relation a claim declares
 
@@ -3283,6 +3368,42 @@ read.
   name. One stored before is kept as `(:app/sum ?v)` or `(?w ?v)`, which
   takes no record of a relation, so a form that writes one is refused:
   submit the rule again and retract the old one.
+
+### A rule the upgrade leaves behind says that it has to be written again
+
+[#2150](https://github.com/dialog-db/dialog-db/pull/2150), for [#2057](https://github.com/dialog-db/dialog-db/issues/2057), [#2158](https://github.com/dialog-db/dialog-db/issues/2158) and [#2168](https://github.com/dialog-db/dialog-db/issues/2168).
+
+`Branch::upgrade_rules` cannot carry every rule of an earlier release. One it
+leaves was reported under `dialog.rule/error` as a body that `upgrade_rules`
+rewrites, before the upgrade and after it. And one whose head writes a relation
+under `dialog.`, which no commit takes, stopped the upgrade of every rule on the
+branch.
+
+What this changes for you:
+
+- `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the
+  rule, and to uninstall it and write it again. A rule the upgrade carries is
+  reported as before.
+- `Branch::upgrade_rules` no longer fails for a rule whose head no commit takes:
+  it leaves that rule as it is, lists it in `RulesUpgraded::undecodable`, and
+  moves the others.
+- A commit refuses a rule whose head writes an entry of a collection under
+  `dialog.`, `dialog.db/_` say, as it refuses one that writes a relation there. It
+  took the rule and set every firing aside. The entry `type` of `dialog.layer`,
+  named in the rule, and those of `dialog.site.param` are taken as before.
+- `RuleError::Older`, displayed by itself, names the format and points to
+  `dialog.rule/error`. A read of a relation reports it without working out what
+  the upgrade would do.
+
+Why: advice to run what was just run leaves the rule out of force for good, and
+one rule a peer wrote is not to keep a replica from moving its own.
+
+#### Compatibility and migration
+
+- Nothing stored changes shape. A branch whose upgrade failed over one rule is
+  upgraded by running `Branch::upgrade_rules` again.
+- A stored rule of this release whose head writes such an entry stands as it is,
+  and its firings are set aside as before.
 
 ### A list pattern says what each item of a list is
 
