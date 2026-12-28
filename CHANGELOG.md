@@ -280,6 +280,61 @@ What this changes for you:
 
 Why: a refusal says what its author can do, and that has to be accepted.
 
+### Breaking: a keyword written in a template is drawn without its colon
+
+[#2124](https://github.com/dialog-db/dialog-db/pull/2124), for [#2116](https://github.com/dialog-db/dialog-db/issues/2116).
+
+A constant of a template is drawn as the text the same value draws from a row.
+`[:div {:data-a :app/x :data-b ?k}]`, with `:app/x` in `?k`, drew
+`data-a=":app/x" data-b="app/x"`, and draws `app/x` in both now.
+
+What this changes for you:
+
+- A stylesheet or a script that matches a keyword your template writes, in an
+  attribute or as text, matches it without the colon: `[data-a="app/x"]`.
+- A constant after the fixed start of a URL is percent-encoded as one component of
+  it, as a row's value is: `:href ["/k/" :app/x]` is `/k/app%2Fx`. Write the part as
+  text, `"/k/app/x"`, to keep its slashes.
+- A float written `1.0` is drawn `1`, as a row's is.
+- `true` in an `aria-…` or `data-…` attribute is drawn `"true"`, as a row's is:
+  `[:button {:aria-pressed true}]` drew `aria-pressed=""`. In any other attribute
+  it is the attribute with no value, as it was.
+- `false` in a template was refused, with the advice to leave the attribute out. It
+  is what a row's `false` is now: `"false"` in an `aria-…` or `data-…` attribute,
+  and no attribute anywhere else, `:checked false`.
+
+Why: the colon is how the notation writes a keyword and no part of its name, and a
+page needs one text to match.
+
+### Breaking: a page lists the hyphenated attributes its custom elements take
+
+[#2117](https://github.com/dialog-db/dialog-db/pull/2117), for [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
+
+A view was refused any hyphenated attribute that is not `data-…`, `aria-…` or
+HTML's own, `copy-label` of `<wa-copy-button>` among them. The page that defines
+an element now lists the names it reads:
+
+```rust
+let html = Html::default().listing("wa-copy-button", ["copy-label", "success-label"])?;
+let analyzer = Analyzer::new()?.with_policies(Policies::new().with(UI, html));
+```
+
+What this changes for you:
+
+- A listed name is taken on that element alone, with a constant or a row's value.
+  With no list, `dialog_html::policies()` refuses what it did.
+- The value is written as text and not checked further: list no name whose value
+  the element runs, puts in the page as markup, or loads as a URL.
+- `Html::listing` refuses `x-…`, `hx-…`, `v-…`, `ng-…` and `on-…` names, a name
+  with no hyphen (`style`, `href`), which needs no list, and an element that is
+  not custom. Any other name that a library on the page reads as code, such as
+  `sse-connect`, is yours to leave out.
+- `dialog_html::Html` has a field now and is not `Copy`: write `Html::default()`
+  where you wrote `Html`.
+
+Why: a name that a script library reads as code cannot be told from an element's
+own by its shape, and the page knows which elements it defines.
+
 ### Breaking: a retraction through a plain name takes the last value alone
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
