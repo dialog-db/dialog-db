@@ -152,7 +152,7 @@ async fn it_refuses_a_member_asking_its_own_cycle_what_no_row_keeps() -> Result<
 }
 
 /// So is the rule that closes the cycle over a stored one that asks, and both
-/// in one document.
+/// in one document. Where one is stored, the refusal says how to take it out.
 #[dialog_common::test]
 async fn it_refuses_the_rule_closing_a_cycle_a_stored_member_asks() -> Result<()> {
     for body in asking("via") {
@@ -161,15 +161,22 @@ async fn it_refuses_the_rule_closing_a_cycle_a_stored_member_asks() -> Result<()
         for (first, last) in [(asks.as_str(), VIA), ("", both.as_str())] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(&format!("{LINKS} {first}")).await?;
-            match notebook.submitted(last).await {
+            let said = match notebook.submitted(last).await {
                 Ok(answered) => panic!("{last} after {first} is accepted: {answered:?}"),
-                Err(error) => {
-                    let said = format!("{error:#}");
-                    assert!(said.contains("o/via") && said.contains("cycle"), "{said}");
-                }
-            }
+                Err(error) => format!("{error:#}"),
+            };
+            assert!(said.contains("o/via") && said.contains("cycle"), "{said}");
             assert_eq!(notebook.submit(REACH).await?.0, HOPS, "{last}");
             assert_eq!(notebook.submit(ERRORS).await?.0, Vec::<String>::new());
+            // What it says to submit takes the stored one out, and then the
+            // rule is accepted.
+            if first.is_empty() {
+                continue;
+            }
+            let at = said.find("(uninstall rule:").expect("it says how");
+            let form = &said[at..=at + said[at..].find(')').expect("it is closed")];
+            notebook.submit(form).await?;
+            notebook.submit(last).await?;
         }
     }
     Ok(())
