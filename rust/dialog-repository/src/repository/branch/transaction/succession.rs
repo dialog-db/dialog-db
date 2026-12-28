@@ -40,13 +40,15 @@ use crate::{CommitError, Ephemeral, Staged};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Cause, Change, Changes, Entity, Fact, Pick, Relation as CorpusRelation, Select, Selector, Value,
+    Cause, Change, Changes, Entity, Fact, NameShape, Pick, Relation as CorpusRelation, Select,
+    Selector, Value,
 };
 use dialog_query::Application as _;
-use dialog_query::attribute::{AttributeDescriptor, Relation, The};
+use dialog_query::attribute::{AttributeDescriptor, Keyed, Relation, The};
 use dialog_query::concept::query::Election;
+use dialog_query::error::EvaluationError;
 use dialog_query::query::Output as _;
-use dialog_query::rule::statement::Reach;
+use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
@@ -54,6 +56,7 @@ use dialog_query::{
     Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
+use futures_util::future::try_join;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
@@ -104,7 +107,7 @@ pub(crate) async fn settle(
         }
         if !unseen {
             for the in relations {
-                if rules_derive(&line, the).await? {
+                if rules_derive(&line, the).await?.any() {
                     unseen = true;
                     break;
                 }
@@ -208,20 +211,27 @@ impl ReadSettlement {
                 }
                 self.cells.insert(key.clone(), cell);
             }
-            let derived = match change {
-                Change::Assert(_, policy)
-                    if policy.elects() && self.derives.at(&line, the).await? =>
-                {
-                    let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
-                        .with_layers(vec![self.prefix.clone()]);
-                    let candidates = derived_candidates(&view, the, of).await?;
-                    drop(view);
-                    candidates
-                }
-                _ => Vec::new(),
+            let derives = match change {
+                Change::Assert(_, policy) if policy.elects() => self.derives.at(&line, the).await?,
+                _ => Deriving::default(),
+            };
+            let view = || {
+                QueryEnv::over(composite.clone(), overlay.clone(), env)
+                    .with_layers(vec![self.prefix.clone()])
+            };
+            let derived = match derives.relation {
+                true => derived_candidates(&view(), the, of).await?,
+                false => Vec::new(),
             };
             let cell = self.cells.get_mut(&key).expect("cell loaded above");
-            for written in cell.stage(change, &derived, self.edition)? {
+            let mut settled = cell.stage(change, &derived, self.edition)?;
+            // The cell holds the value as the newest it stores, which a
+            // rule concluding the collection's entries may stand over.
+            if settled.is_empty() && derives.collection {
+                let above = collected_candidates(&view(), the, of).await?;
+                settled = cell.stage_beneath(change, derived, above, self.edition)?;
+            }
+            for written in settled {
                 self.derives.gained(the, &written);
                 self.prefix.apply_change(the, of, &written);
                 cell.settled.push(written);
@@ -385,13 +395,8 @@ pub(crate) async fn stored_claims(
 
 /// The attribute concept over `the`, under which the rules deriving the
 /// relation are found.
-fn relation_predicate(the: &CorpusRelation) -> ConceptDescriptor {
-    let attribute = AttributeDescriptor::over(
-        The::Relation(Relation::from(the.clone())),
-        "",
-        Cardinality::Many,
-        None,
-    );
+fn relation_predicate(the: The) -> ConceptDescriptor {
+    let attribute = AttributeDescriptor::over(the, "", Cardinality::Many, None);
     ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(attribute))
 }
 
@@ -402,17 +407,63 @@ fn relation_predicate(the: &CorpusRelation) -> ConceptDescriptor {
 #[derive(Clone, Default)]
 struct Derives {
     /// Whether the line's rules derive the relation, by attribute.
-    line: HashMap<CorpusRelation, bool>,
+    line: HashMap<CorpusRelation, Deriving>,
     /// The `on:` entities of the rules the prefix installed.
     staged: HashSet<Entity>,
     /// The trigger entities each relation probes, by attribute.
-    probes: HashMap<CorpusRelation, Vec<Entity>>,
+    probes: HashMap<CorpusRelation, Probes>,
+}
+
+/// Whether rules derive a relation: under its own name, or as an entry of
+/// the collection its domain is. A rule that concludes a collection is filed
+/// under the collection and not under any entry.
+#[derive(Clone, Copy, Debug, Default)]
+struct Deriving {
+    relation: bool,
+    collection: bool,
+}
+
+impl Deriving {
+    fn any(self) -> bool {
+        self.relation || self.collection
+    }
+}
+
+/// The `derives` keys a relation is looked up by.
+#[derive(Clone)]
+struct Probes {
+    relation: Option<Entity>,
+    collection: Option<Entity>,
+}
+
+impl Probes {
+    fn of(the: &CorpusRelation) -> Self {
+        Self {
+            relation: on_entity(the),
+            collection: collection_of(the)
+                .and_then(|(collection, _)| Reach::of(&collection).on_entity()),
+        }
+    }
+}
+
+/// The collection `the` is an entry of, and its key there.
+fn collection_of(the: &CorpusRelation) -> Option<(The, String)> {
+    let (domain, name) = the.split().ok()?;
+    let keyed = match name.shape() {
+        NameShape::Position => Keyed::Sequence,
+        NameShape::Symbol => Keyed::Dictionary,
+    };
+    Some((The::collection(domain, keyed), name.as_str().to_string()))
 }
 
 impl Derives {
-    /// Whether some rule derives `the` at this point of the settlement.
-    async fn at(&mut self, line: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-        let known = match self.line.get(the) {
+    /// Which rules derive `the` at this point of the settlement.
+    async fn at(
+        &mut self,
+        line: &QueryEnv<'_>,
+        the: &CorpusRelation,
+    ) -> Result<Deriving, CommitError> {
+        let mut known = match self.line.get(the) {
             Some(known) => *known,
             None => {
                 let known = rules_derive(line, the).await?;
@@ -420,17 +471,17 @@ impl Derives {
                 known
             }
         };
-        if known {
-            return Ok(true);
+        if !self.staged.is_empty() {
+            let probes = self
+                .probes
+                .entry(the.clone())
+                .or_insert_with(|| Probes::of(the));
+            let staged =
+                |on: &Option<Entity>| on.as_ref().is_some_and(|on| self.staged.contains(on));
+            known.relation |= staged(&probes.relation);
+            known.collection |= staged(&probes.collection);
         }
-        if self.staged.is_empty() {
-            return Ok(false);
-        }
-        let probes = self
-            .probes
-            .entry(the.clone())
-            .or_insert_with(|| Reach::of(&The::Relation(Relation::from(the.clone()))).probes());
-        Ok(probes.iter().any(|probe| self.staged.contains(probe)))
+        Ok(known)
     }
 
     /// Note a write the prefix gained: a `derives` fact names a
@@ -444,13 +495,52 @@ impl Derives {
     }
 }
 
-/// Whether some rule `view` knows derives the relation `the` names:
-/// read from the rule index alone, without assembling the relation's
-/// bundle.
-async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    view.rules_derive(the)
+/// Which rules `view` knows derive the relation `the` names: read from the
+/// rule index alone, both keys at once, without assembling a bundle.
+async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<Deriving, CommitError> {
+    let probes = Probes::of(the);
+    let ask = async |on: &Option<Entity>| match on {
+        Some(on) => view.rules_derive(on).await,
+        None => Ok(false),
+    };
+    let (relation, collection) = try_join(ask(&probes.relation), ask(&probes.collection))
         .await
-        .map_err(|error| CommitError::Succession(error.to_string()))
+        .map_err(|error| CommitError::Succession(error.to_string()))?;
+    Ok(Deriving {
+        relation,
+        collection,
+    })
+}
+
+/// What the rules concluding entries of the collection `the` belongs to
+/// conclude for it.
+///
+/// A rule that cannot be evaluated, one that never settles say, answers
+/// nothing here: it must not block a write of an entry. A store that fails
+/// is an error.
+async fn collected_candidates(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+) -> Result<Vec<Candidate>, CommitError> {
+    let Some((collection, key)) = collection_of(the) else {
+        return Ok(Vec::new());
+    };
+    let mut terms = Parameters::new();
+    terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+    terms.insert(
+        ConceptDescriptor::VALUE.to_string(),
+        Term::<Any>::var(ConceptDescriptor::VALUE),
+    );
+    terms.insert(
+        The::key_operand(ConceptDescriptor::VALUE),
+        Term::<Any>::constant(key),
+    );
+    match read_candidates(view, collection, terms).await {
+        Ok(candidates) => Ok(candidates),
+        Err(error @ EvaluationError::Store(_)) => Err(CommitError::Succession(error.to_string())),
+        Err(_) => Ok(Vec::new()),
+    }
 }
 
 /// Every candidate a read of the relation sees for the entity through
@@ -463,7 +553,8 @@ async fn derived_candidates(
     of: &Entity,
 ) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let predicate = relation_predicate(the);
+    let the = The::Relation(Relation::from(the.clone()));
+    let predicate = relation_predicate(the.clone());
     let rules = Provider::<SelectRules>::execute(view, predicate.clone())
         .await
         .map_err(|error| failed(&error))?;
@@ -476,13 +567,24 @@ async fn derived_candidates(
         ConceptDescriptor::VALUE.to_string(),
         Term::<Any>::var(ConceptDescriptor::VALUE),
     );
+    read_candidates(view, the, terms)
+        .await
+        .map_err(|error| failed(&error))
+}
+
+/// The candidates a read of `the` with `terms` sees through `view`.
+async fn read_candidates(
+    view: &QueryEnv<'_>,
+    the: The,
+    terms: Parameters,
+) -> Result<Vec<Candidate>, EvaluationError> {
+    let predicate = relation_predicate(the);
     let rows: Vec<Match> = Box::pin(
         ConceptQuery { terms, predicate }
             .evaluate(Match::new().seed(), view)
             .try_vec(),
     )
-    .await
-    .map_err(|error| failed(&error))?;
+    .await?;
     Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {
@@ -543,6 +645,21 @@ impl Cell {
             self.restaged.push(value.clone());
         }
         Ok(written)
+    }
+
+    /// Settle a write that changes nothing stored once more, with what rules
+    /// conclude `above` it beside the candidates it was settled among: where a
+    /// read returns one of those, the value is asserted again, so that it
+    /// stands past it as the newest.
+    fn stage_beneath(
+        &mut self,
+        change: &Change,
+        mut derived: Vec<Candidate>,
+        above: Vec<Candidate>,
+        edition: Edition,
+    ) -> Result<Vec<Change>, CommitError> {
+        derived.extend(above);
+        self.stage(change, &derived, edition)
     }
 
     /// What the writes settled to, squashed as one commit's writes are:

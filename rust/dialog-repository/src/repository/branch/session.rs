@@ -27,7 +27,6 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
-use dialog_query::rule::statement::on_entity;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::SelectRules;
 use dialog_query::{Claim, DeductiveRule, Negation, Premise, Proposition};
@@ -2378,25 +2377,22 @@ impl<'a> QueryEnv<'a> {
         Ok(head)
     }
 
-    /// Whether some rule derives the relation `the` names, as
+    /// Whether some rule derives what `on` stands for in the rule index, a
+    /// relation or one keyed half of a domain, as
     /// [`resolve_bundle`](Self::resolve_bundle) would find one for the
-    /// attribute concept over it: a built-in, or a rule under the
-    /// relation's `derives` key on any layer. Only the index is read
-    /// from the key the attribute spells; no concept is described or
-    /// hashed and no body is hydrated, which is what a commit asks once
-    /// per relation it writes.
-    pub(crate) async fn rules_derive(&self, the: &CorpusRelation) -> Result<bool, EvaluationError> {
-        let Some(on) = on_entity(the) else {
-            return Ok(false);
-        };
-        if builtin_derives(&on) {
+    /// attribute concept over it: a built-in, or a rule under that
+    /// `derives` key on any layer. Only the index is read; no concept is
+    /// described or hashed and no body is hydrated, which is what a commit
+    /// asks once per relation it writes.
+    pub(crate) async fn rules_derive(&self, on: &Entity) -> Result<bool, EvaluationError> {
+        if builtin_derives(on) {
             return Ok(true);
         }
-        let selector = Index::Deriving.selector(&on);
+        let selector = Index::Deriving.selector(on);
         let manifest = &self.format().await?.manifest;
         for source in &self.sources {
             if !self
-                .durable_rule_entities(source, Index::Deriving, &on)
+                .durable_rule_entities(source, Index::Deriving, on)
                 .await?
                 .is_empty()
             {

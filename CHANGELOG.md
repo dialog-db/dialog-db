@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A dictionary's entry written again over a rule's value is kept
+
+[#2198](https://github.com/dialog-db/dialog-db/pull/2198), for [#1285](https://github.com/dialog-db/dialog-db/issues/1285).
+
+A program saved a value to an entry of a dictionary or a list, a rule then
+concluded a newer value for the same entry, and the program saved its first
+value once more. The commit reported success and wrote nothing, so a read went
+on answering the rule's value. The commit now looks for the rules that
+conclude the whole collection, and writes the value again where one of them
+stands over it.
+
+What this changes for you:
+
+- What you save to an entry is what a read answers next, as for any other
+  attribute.
+- A rule that cannot be evaluated, one that never ends for instance, does not
+  block a save of an entry it concludes.
+- A save made by an inductive rule is as before: it can still be left out
+  where the store holds the same value beneath a newer one.
+
+Why: a rule over a collection is filed under the collection, and the commit
+asked only under the entry's own name.
+
 ### Breaking: a pull between two copies of one folder is refused at any edition
 
 Takes the first part of [#1847](https://github.com/dialog-db/dialog-db/pull/1847), for [#1832](https://github.com/dialog-db/dialog-db/issues/1832).
