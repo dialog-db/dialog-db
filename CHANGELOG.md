@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A pattern under `unless` in a rule is refused with what to write instead
+
+For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
+
+A rule takes no value apart under `unless`, `(unless (?item :grocery/shop {:name "Corner"}))`.
+It was refused in the engine's words, which named no premise of the author's.
+
+What this changes for you:
+
+- The refusal is `Error::NegatedPattern`, code `negated-pattern`, at the fact
+  under `unless`. It says to name the value first, `(?shop = {:name "Corner"})
+  (unless (?item :grocery/shop ?shop))`, or, where the pattern has a `_` or a
+  variable of its own, to ask for it in a rule of its own.
+- In the Rust API it is `TypeError::NegatedPattern`, where it was
+  `TypeError::TypeInference`.
+
+Why: a rule that writes needs an `unless` for what it writes, and that can be a
+record or a list.
+
 ### Breaking: an effect has to end the match it acts on
 
 [#2270](https://github.com/dialog-db/dialog-db/pull/2270), #2240, #2164.
@@ -461,7 +480,8 @@ Why: what a page says in one place does not depend on what stands beside it.
 
 ### An element that shows a missing value is left out however the value is read
 
-[#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118).
+[#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118)
+and [#2228](https://github.com/dialog-db/dialog-db/issues/2228).
 
 An element that shows a missing value is not drawn. Two kinds of view drew it
 empty: one that shows a second optional member of a record, and one where
@@ -485,14 +505,53 @@ What this changes for you:
 - **Results differ**: a missing value that a row of a list shows takes away that
   row. It took the page away where the page's handler sends the value too, or
   where the page shows another member of the same record.
+- **Results differ**: which rows a list has is told by all a row shows, also by
+  what an element shows that may be left out. Two items that both say "Milk", in
+  `[:li ?t [:em ?n ?i]]` with `?n` read `(option ?n)`, are two rows and no longer
+  one with two `<em>`. Records of a field of many are told apart by the members
+  their row shows, whether a member may be missing or not, and a row draws no
+  member of another record. A value of a field of many that may be missing still
+  tells no row apart: an item with two notes is one row with the element twice.
 - **Refused, and accepted before**: a row that shows nothing but optional
   members of a record of a field of many values, `[:li [:u ?n] [:b ?m]]` over
-  `(?p :o/r* {:n (option ?n) :m (option ?m)})`. It is `ShapeError::Unread`, as
-  it is over fields: nothing the row shows says which rows there are. Show a
-  member that is always there.
+  `(?p :o/r* {:n (option ?n) :m (option ?m)})`, as it is over fields: nothing
+  the row shows says which rows there are. Show a member that is always there.
+  Both are `ShapeError::Nameless`, which says so. Over fields it was
+  `ShapeError::Crossed` or `Unread`.
 
 Why: whether an element is drawn must depend on its value alone, not on how the
-value is read or on what else reads it.
+value is read or on what else reads it, and which rows a list has must not
+depend on whether a value may be missing.
+
+### An open page follows its view as it follows a fact
+
+[#2280](https://github.com/dialog-db/dialog-db/pull/2280), [#2148](https://github.com/dialog-db/dialog-db/issues/2148).
+
+`Live::follow(&analyzer, text, &env)` keeps a select of a view on a page by the
+view the branch holds now. One that another device stores is drawn when it syncs
+in, one defined again replaces what the page shows, and one uninstalled leaves it.
+The same holds for a view placed in another.
+
+What this changes for you:
+
+- A page calls `Live::follow` in place of `check` and `Live::watch`.
+  `Followed::poll` gives a `Shown`: `Unchanged`; `Changed`, a frame for the mount
+  the page has; `Drawn`, the places and the first frame of another view, which the
+  page mounts in place of what it shows; or `Rows`, the answers where no view is
+  drawn.
+- Of several views of one relation the page draws the one stored last, also where
+  its own program defines one. `Followed::said` gives the warnings: that several
+  stand, or that one is not drawn and why.
+- A program that applies its text again stores its view again, and that one is
+  the last from then on.
+- `Live::watch` keeps a select by the view it was checked with, as before.
+- A poll that fails for one list of a page, its blocks out of reach, keeps what
+  the other lists said, and the next poll that does not fail tells it. Before,
+  the page went without that change until the list changed again. This holds for
+  `Live::watch` too.
+
+Why: a view is a rule, and a query follows the rules that answer it as they
+sync. The page read its view once, when it was opened.
 
 ### A rule that rewrites the value it reads is kept
 
@@ -599,6 +658,10 @@ is was the exception.
   applied again.
 - An older release has neither formula. It sets a rule that needs one aside and
   answers the rest.
+- How a view becomes rules is a stored format from this release on. A later one
+  that makes other rules of a view writes a `version` with its form. This
+  release answers such a view whole and warns that a newer release wrote it. A
+  view with no `version` is of this release, and a later one can draw it.
 
 ### A rule is taken out of force whatever a peer said of it
 
@@ -1443,9 +1506,18 @@ and what they conclude has to have a place a reader can name.
 
 - A rule whose head names no layer keeps its identity and its answers. Nothing
   is rewritten, and there is nothing to run.
-- A rule whose head names a layer, which this release set aside until now and
-  0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
-  aside, `placed`, and answers the rest as before.
+- A rule whose head names a layer, which this release set aside until now, runs
+  once it is read. 0.5.0 commits such a rule too, but passes over the layer and
+  answers in every one. Once `Branch::upgrade_rules` has run, it answers only in
+  the layer its head names: a read of `:memory` no longer finds what a head in
+  `session:` or `memory:b` concludes. If it is to be found there, uninstall the
+  rule and write it again with no layer in its head, or read the layer it names.
+- Three heads that 0.5.0 commits conclude nothing here, and are reported. One in
+  `control:` is set aside (`channel-conclusion`). One in what is no layer, such
+  as `mail:box`, and one in a variable (`:in ?l`), which 0.5.0 did not store
+  whole, are left as they are. Uninstall each and write it again.
+- 0.5.0 reads no rule that this release writes, whatever its head says: rules
+  are stored in format 6, and it reads up to 3.
 
 ### A concept concludes a relation a claim declares
 
@@ -3307,6 +3379,42 @@ read.
   takes no record of a relation, so a form that writes one is refused:
   submit the rule again and retract the old one.
 
+### A rule the upgrade leaves behind says that it has to be written again
+
+[#2150](https://github.com/dialog-db/dialog-db/pull/2150), for [#2057](https://github.com/dialog-db/dialog-db/issues/2057), [#2158](https://github.com/dialog-db/dialog-db/issues/2158) and [#2168](https://github.com/dialog-db/dialog-db/issues/2168).
+
+`Branch::upgrade_rules` cannot carry every rule of an earlier release. One it
+leaves was reported under `dialog.rule/error` as a body that `upgrade_rules`
+rewrites, before the upgrade and after it. And one whose head writes a relation
+under `dialog.`, which no commit takes, stopped the upgrade of every rule on the
+branch.
+
+What this changes for you:
+
+- `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the
+  rule, and to uninstall it and write it again. A rule the upgrade carries is
+  reported as before.
+- `Branch::upgrade_rules` no longer fails for a rule whose head no commit takes:
+  it leaves that rule as it is, lists it in `RulesUpgraded::undecodable`, and
+  moves the others.
+- A commit refuses a rule whose head writes an entry of a collection under
+  `dialog.`, `dialog.db/_` say, as it refuses one that writes a relation there. It
+  took the rule and set every firing aside. The entry `type` of `dialog.layer`,
+  named in the rule, and those of `dialog.site.param` are taken as before.
+- `RuleError::Older`, displayed by itself, names the format and points to
+  `dialog.rule/error`. A read of a relation reports it without working out what
+  the upgrade would do.
+
+Why: advice to run what was just run leaves the rule out of force for good, and
+one rule a peer wrote is not to keep a replica from moving its own.
+
+#### Compatibility and migration
+
+- Nothing stored changes shape. A branch whose upgrade failed over one rule is
+  upgraded by running `Branch::upgrade_rules` again.
+- A stored rule of this release whose head writes such an entry stands as it is,
+  and its firings are set aside as before.
+
 ### A list pattern says what each item of a list is
 
 A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
@@ -4441,6 +4549,19 @@ A concept of such a name that a replica already holds goes on deriving; a
 document that defines it is refused when it is read again. An effect stored
 while the concept was there goes on firing for what the concept answers, and
 storing it again under its name does not replace it.
+
+### A read over the end of a block waits no more often than one within a block
+
+[#2188](https://github.com/dialog-db/dialog-db/pull/2188)
+
+A replica that holds none of the blocks a read needs waits for them level by level. A read whose range lay over two neighbouring blocks of the tree went down to the first, back up, and down again to the second: one wait more, and two or more where the blocks hang under different nodes. Both are now read together, level by level.
+
+What this changes for you:
+
+- A cold read of a few neighbouring rows takes as many round trips wherever the tree splits: one for each level of the tree and one for the rows.
+- A reader that stops in the first of the two blocks may have asked for the second as well, and does not wait for it. Of a read over three blocks and more it waits for the first alone, as before. It may ask for index nodes further on in the range, and now and then for one block more, where those nodes come sooner than the first block's.
+
+Why: the nodes above say already that the range goes on, so the second wait bought nothing.
 
 ### Breaking: a stack is replicated with its layers, which are merged after each pull
 
