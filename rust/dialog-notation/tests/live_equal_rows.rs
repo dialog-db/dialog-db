@@ -23,7 +23,7 @@ const CLAIMED: &str = "
     (claim :z/title :the app.z/title :as text)
     (claim :z/log :the app.z.log :as {text entity})
     (claim :z/n :the app.z/n :as integer)
-    (claim :z/measure* :the app.z/measure :as any)
+    (claim :z/measure :the app.z/measure :as any)
     (claim :z/on :the app.z/on :as entity)
     (claim :z/entries :the app.z/entries :as natural)
     (claim :z/view :the app.z/view :as {:html any})

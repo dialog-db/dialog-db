@@ -69,7 +69,8 @@ async fn it_reads_both_names_of_one_claim_however_it_is_written() -> Result<()> 
         let mut notebook = Notebook::open().await?;
         for document in &documents {
             let (_, said) = notebook.submit(document).await?;
-            assert!(said.is_empty(), "{document}: {said:?}");
+            // A star in the claim is an older way to write it, and is warned of.
+            assert_eq!(said.is_empty(), document == CLAIM, "{document}: {said:?}");
         }
         for tag in ["dairy", "organic"] {
             notebook

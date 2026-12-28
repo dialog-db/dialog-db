@@ -239,7 +239,7 @@ async fn it_asks_a_type_of_the_number_whichever_read_binds_it() -> Result<()> {
                         }
                         let mut documents = vec![format!(
                             "(claim :a/any :the z.a/any :as any) (claim :b/n :the z.b/n :as {claimed}) \
-                             (claim :o/r* :the z.o/r :as any) (claim :o/d* :the z.o/d :as any) \
+                             (claim :o/r :the z.o/r :as any) (claim :o/d :the z.o/d :as any) \
                              (induce {{:when #{{{body}}} :assert #{{(?p :o/r* ?v)}}}}) \
                              (deduce {{:when #{{{body}}} :assert #{{(?p :o/d* ?v)}}}})"
                         )];

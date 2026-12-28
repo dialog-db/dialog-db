@@ -183,12 +183,12 @@ const SELECT: &str = "(select (?p :z/view {:html ?view}))";
 /// the items under it.
 const CLAIMS: &str = r#"
     (claim :z/title :the xyz.z/title :as text)
-    (claim :z/open* :the xyz.z/open :as entity)
-    (claim :z/done* :the xyz.z/done :as entity)
-    (claim :z/late* :the xyz.z/late :as entity)
+    (claim :z/open :the xyz.z/open :as entity)
+    (claim :z/done :the xyz.z/done :as entity)
+    (claim :z/late :the xyz.z/late :as entity)
     (claim :z/text :the xyz.z/text :as text)
-    (claim :z/note* :the xyz.z/note :as text)
-    (claim :z/part* :the xyz.z/part :as entity)
+    (claim :z/note :the xyz.z/note :as text)
+    (claim :z/part :the xyz.z/part :as entity)
     (claim :z/view :the xyz.z/view :as {:html any})
     (claim :z/finish :the xyz.z/finish :as {:item entity})
     (claim :z/reopen :the xyz.z/reopen :as {:item entity :said text})
