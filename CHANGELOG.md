@@ -680,11 +680,15 @@ What this changes for you:
 
 - Nothing to change: no signature moved.
 - A sync overtaken by commits more than `MAX_RERUNS` times in a row fails with
-  `SyncError::Commit(CommitError::Publish(PublishError::VersionMismatch))`. What
-  it pulled and what was committed stay, and the next sync merges them.
+  `SyncError::Commit(CommitError::Publish(PublishError::VersionMismatch))`.
+- On 0.5, a durable layer of your own that two replicas write into can lose
+  facts for good when one takes changes with a plain pull, or when a sync gives
+  up or fails halfway. Do not rely on one before 0.6
+  ([#2207](https://github.com/dialog-db/dialog-db/issues/2207)).
 - A layer that already reads as empty for this is not repaired.
 
-Why: a commit that has succeeded is kept, and so is what was there before it.
+Why: a commit that lands while a sync merges must not leave the whole layer
+empty.
 
 ### A head states its format level, and a head at a level this release does not read is refused by its level
 
