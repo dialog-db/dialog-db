@@ -34,6 +34,52 @@ What this changes for you:
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
 
+### Breaking: the parts of an `effect` stand in any order
+
+[#2135](https://github.com/dialog-db/dialog-db/pull/2135), for [#2132](https://github.com/dialog-db/dialog-db/issues/2132).
+
+The first fact of an `effect` was its trigger. Written with another read
+first, a toggle did nothing when it was toggled, and nothing was said of it.
+What fires an effect is told from what it reads now, and not from the order:
+
+- the command it reads, wherever it stands. Of two commands it needs both, in
+  one turn;
+- where it reads no command, the one relation it reads, stored or concluded by
+  rules;
+- where it reads no command and several relations, nothing says which. It is
+  refused.
+
+What this changes for you:
+
+- A command, other reads, `(assert …)` and `(retract …)` stand in any order,
+  and each order is one stored rule. `@name` and `:description` follow the
+  first part, as before.
+- An effect that reads several relations and no command is refused where it is
+  written, `Error::SeveralTriggers`. Read a command in it, or conclude what
+  they say together with a rule and read that:
+
+  ```clj
+  (assert (?order :order/ready true) (?order :order/paid true) (?order :order/packed true))
+  (effect (?order :order/ready true) (assert (?order :order/shipped true)))
+  ```
+
+  What stands under `unless` is not counted, nor is an optional read,
+  `(?order :order/note (option ?note))`, beside one that must hold.
+- `(retract (effect COMMAND @name …))` finds an effect that needs two commands
+  by either. It sleeps while the claim of either is revoked, and
+  `dialog.rule/dormant` lists it with each that is.
+- An effect that reads no command and asserts what it reads, as it stands or
+  through a rule, is warned of (`REFIRES`): its own write fires it again. Two
+  effects that fire each other are not told of.
+- An effect with nothing to read, or nothing that must hold, is refused.
+- `effect` expands to an `induce` with `:on _`, and an `induce` may be written
+  so. `InductiveRule::triggers` gives what a revoke finds a rule by.
+
+Why: "you could write assert in the head and command it tail it should not
+matter". This replaces the choice of #1361, that the first relation alone fires
+an effect. Firing on each of several relations is left for after #2128: such a
+rule writes every match again at each change today, and a person's edit is lost.
+
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
 [#2071](https://github.com/dialog-db/dialog-db/pull/2071), for [#1976](https://github.com/dialog-db/dialog-db/issues/1976).
@@ -234,6 +280,61 @@ What this changes for you:
 
 Why: a refusal says what its author can do, and that has to be accepted.
 
+### Breaking: a keyword written in a template is drawn without its colon
+
+[#2124](https://github.com/dialog-db/dialog-db/pull/2124), for [#2116](https://github.com/dialog-db/dialog-db/issues/2116).
+
+A constant of a template is drawn as the text the same value draws from a row.
+`[:div {:data-a :app/x :data-b ?k}]`, with `:app/x` in `?k`, drew
+`data-a=":app/x" data-b="app/x"`, and draws `app/x` in both now.
+
+What this changes for you:
+
+- A stylesheet or a script that matches a keyword your template writes, in an
+  attribute or as text, matches it without the colon: `[data-a="app/x"]`.
+- A constant after the fixed start of a URL is percent-encoded as one component of
+  it, as a row's value is: `:href ["/k/" :app/x]` is `/k/app%2Fx`. Write the part as
+  text, `"/k/app/x"`, to keep its slashes.
+- A float written `1.0` is drawn `1`, as a row's is.
+- `true` in an `aria-…` or `data-…` attribute is drawn `"true"`, as a row's is:
+  `[:button {:aria-pressed true}]` drew `aria-pressed=""`. In any other attribute
+  it is the attribute with no value, as it was.
+- `false` in a template was refused, with the advice to leave the attribute out. It
+  is what a row's `false` is now: `"false"` in an `aria-…` or `data-…` attribute,
+  and no attribute anywhere else, `:checked false`.
+
+Why: the colon is how the notation writes a keyword and no part of its name, and a
+page needs one text to match.
+
+### Breaking: a page lists the hyphenated attributes its custom elements take
+
+[#2117](https://github.com/dialog-db/dialog-db/pull/2117), for [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
+
+A view was refused any hyphenated attribute that is not `data-…`, `aria-…` or
+HTML's own, `copy-label` of `<wa-copy-button>` among them. The page that defines
+an element now lists the names it reads:
+
+```rust
+let html = Html::default().listing("wa-copy-button", ["copy-label", "success-label"])?;
+let analyzer = Analyzer::new()?.with_policies(Policies::new().with(UI, html));
+```
+
+What this changes for you:
+
+- A listed name is taken on that element alone, with a constant or a row's value.
+  With no list, `dialog_html::policies()` refuses what it did.
+- The value is written as text and not checked further: list no name whose value
+  the element runs, puts in the page as markup, or loads as a URL.
+- `Html::listing` refuses `x-…`, `hx-…`, `v-…`, `ng-…` and `on-…` names, a name
+  with no hyphen (`style`, `href`), which needs no list, and an element that is
+  not custom. Any other name that a library on the page reads as code, such as
+  `sse-connect`, is yours to leave out.
+- `dialog_html::Html` has a field now and is not `Copy`: write `Html::default()`
+  where you wrote `Html`.
+
+Why: a name that a script library reads as code cannot be told from an element's
+own by its shape, and the page knows which elements it defines.
+
 ### Breaking: a retraction through a plain name takes the last value alone
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -273,6 +374,16 @@ retraction that named another was the one use that did not.
 
 #### Compatibility and migration
 
+- An `effect` whose first part is its command, or that reads one relation
+  alone, keeps its identity (#2132). One written with a stored read first and
+  its command second has a new one: it was stored as fired by that read. So may
+  one that reads two commands: it is stored with the one that comes first by
+  name. One stored before runs as it did, fired by its first relation alone, an
+  effect of several relations and no command among them, and is not rewritten.
+  Where the new text is submitted beside it both stand, so retract the old one
+  first, `(retract (effect RELATION @name …))` with the relation it was written
+  with first. An older release runs what this one stores. Of two commands it
+  revokes an effect, and lets it sleep, by the one it is stored with alone.
 - Nothing stored is rewritten. A stored rule that retracts through a relation of
   one value now takes the last value alone, by the count it was stored with. To
   have it take any, submit it again with a star.
@@ -3370,6 +3481,61 @@ What this changes for you:
   The nodes it reads and the tree it writes are the same.
 
 Why: which children take writes is known before any of them is read.
+
+### A map, a tuple or a list in a read elects among the values of its shape
+
+[#1850](https://github.com/dialog-db/dialog-db/pull/1850), for
+[#1753](https://github.com/dialog-db/dialog-db/issues/1753).
+
+A field of one value may hold `[4 5]` and, newer, `4`. `(?t :k/e 4)` elects
+among the numbers. `(?t :k/e [4 ?x])` elected among all values, met the `4`, and
+found nothing. Now a shape says what is elected among as a constant does: the
+values that match it once each value written in it is a blank of its type, and
+each variable one of the type it has in the rule.
+
+What this changes for you:
+
+- `[4 5]`, `[4 ?x]`, `{:k 4}` and `(?v = [4 ?x])` pass over a newer value of
+  another kind, of another length, with other keys, or whose members are of
+  other types. It is so in a select, a rule, a concept, an effect, an `induce`
+  and a live query, beside rules that conclude the field, on a cycle of them or
+  not, and for `(unless (?t :k/e ?v))` where `?v` is equal to a shape.
+- A newer value of the same shape still stands and hides the older one: with
+  `[6 5]` newer than `[4 5]`, `[4 ?x]` finds nothing.
+- A type counts: with a newer `[4 "a"]`, `[4 (integer ?x)]` finds the `[4 5]`,
+  as does `[4 ?x]` where another premise makes `?x` an integer. `[4 ?x]` alone
+  elects the `[4 "a"]`.
+- A shape with a rest, `[4 ... ?r]` or `{:k ?x ... _}`, elects among the longer
+  values too. That a variable stands twice, `[?x ?x]`, is no type: a newer
+  `[1 2]` stands and does not match.
+- Each item of a run is asked too: `[... {:a 4}]` passes over a newer
+  `[{:a "b"}]` and a `[{:a 4} 7]`.
+- A set is one of the sets, whatever they hold: `#{4 5}` and `#{4 ... ?r}` pass
+  over a newer `[4 5]`, and a newer `#{"a"}` stands and hides the older set.
+- A member is the number it is: `{:m (natural ?v)}` finds the `{:m 4}` beside a
+  newer `{:m 4.3}`.
+- What a rule writes or ties is as before: a head `[(natural ?a)]` over a
+  stored `4.3` concludes `[4.3]`, though the plain head `(natural ?a)`
+  concludes `4`.
+- Under `unless`, a map or a tuple of a variable that another premise types
+  calls absent only what the read outside `unless` does not find. The plain
+  variable there is still read as of any type (#1851).
+- A fact a peer wrote of a concept's relation, of a value that is no record of
+  the concept, no longer hides the row the concept derives of that subject from
+  a read of the record, `(?t :todo/home {:name ?n})`. A read of any value,
+  `(?t :todo/home ?v)`, still gives the newest of the two, and nothing reports
+  the peer's fact yet.
+- In the Rust API, `Refinement::among` holds an `Among`: the entities of a
+  listing, or shapes.
+
+Why: a read finds the newest value it could be asking for. A value of a shape it
+cannot match is none, and must not make a value that matches unreachable.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and there is nothing to run. Stored rules answer by
+this once this release reads them, so a replica of an older release may derive
+differently until it is upgraded.
 
 ### A report on the rules says which layer it could not read
 
