@@ -3249,6 +3249,7 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
             _ => Ok(()),
         },
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
+        source if crate::compile::cells(source).is_some() => Ok(()),
         "count" => Err(Error::Unsupported(format!(
             "{tree} counts the rows its premises match: a count of rows is a read's term, \
              `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \

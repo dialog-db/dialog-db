@@ -23,6 +23,7 @@
 //! something close.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use dialog_corpus::{Entity, Relation, Value};
 #[cfg(feature = "repository")]
@@ -36,16 +37,18 @@ use dialog_query::query::PremiseQuery;
 use dialog_query::query::PremiseRow;
 use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::type_system::{Primitive, Type as ValueKind};
+use dialog_query::types::Type as CorpusType;
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
     MapPattern, Negation, Parameters as Cells, Pattern, Premise as DialogPremise, Proposition,
-    SetPart, Term as Variable,
+    ResolverQuery, Schema, SetPart, Term as Variable,
 };
 use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::pattern::{REST, rest_of};
+use crate::phase::primitive::RESOLVERS;
 use crate::primitive::{
     Field, Formula, Head, Keyed, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term, sized,
     type_uri,
@@ -2926,6 +2929,72 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 23] = [
 /// {:match ?asserts :rest ?others})`.
 pub(crate) const PARTITION: &str = "collection-partition";
 
+/// The engine's formulas that split the key of a tree's entry and the
+/// separator of one of its spans. Each gives rows of several cells, as a
+/// resolver does, and is written as one is: `({:of ?key} key-part {:kind
+/// ?kind :text ?text})`.
+pub(crate) const KEY_FORMULAS: [&str; 2] = ["key-part", "separator-part"];
+
+/// The engine's own schema of `name`, one of its sources of rows ([`CELLS`]).
+fn source_schema(name: &str) -> Option<Schema> {
+    let engine = engine(name)?;
+    let formula = FormulaQuery::registered()
+        .into_iter()
+        .find_map(|(known, schema)| (known == engine).then_some(schema));
+    formula.or_else(|| {
+        let blank = json!({ "assert": engine, "where": {} });
+        let resolver: ResolverQuery = serde_json::from_value(blank).ok()?;
+        Some(resolver.schema())
+    })
+}
+
+/// The cells of each of the engine's sources of rows a premise names, the
+/// resolvers ([`RESOLVERS`]) and [`KEY_FORMULAS`], by its short name: the
+/// word of each cell's type, as the engine declares it.
+static CELLS: LazyLock<BTreeMap<&'static str, BTreeMap<String, &'static str>>> =
+    LazyLock::new(|| {
+        RESOLVERS
+            .into_iter()
+            .chain(KEY_FORMULAS)
+            .filter_map(|name| {
+                let schema = source_schema(name)?;
+                let cells = schema.iter().filter_map(|(cell, field)| {
+                    let kind = field.content_type()?;
+                    let word = [
+                        ("text", CorpusType::String),
+                        ("natural", CorpusType::UnsignedInt),
+                        ("entity", CorpusType::Entity),
+                        ("bytes", CorpusType::Bytes),
+                        ("boolean", CorpusType::Boolean),
+                    ]
+                    .into_iter()
+                    .find_map(|(word, one)| (*kind == ValueKind::from(one)).then_some(word))?;
+                    Some((cell.to_string(), word))
+                });
+                Some((name, cells.collect()))
+            })
+            .collect()
+    });
+
+/// The cells of `name`, one of the engine's sources of rows ([`CELLS`]),
+/// each with the word of its type, `of` among them, what it reads. `None`
+/// for any other name.
+pub(crate) fn cells(name: &str) -> Option<&'static BTreeMap<String, &'static str>> {
+    CELLS.get(name)
+}
+
+/// The cell of the source of rows `name` ([`cells`]) that holds the entity of
+/// the row itself, made of what is read and the row's place in it: `None`
+/// where there is one row, and for any other name.
+pub(crate) fn row_entity(name: &str) -> Option<&'static str> {
+    match name {
+        "tree-span" => Some("span"),
+        "tree-entry" => Some("entry"),
+        "key-part" | "separator-part" => Some("part"),
+        _ => None,
+    }
+}
+
 /// Whether a struct holds a variable, which a rule binds: a struct with
 /// none is a value.
 fn has_variable(form: &Syntax) -> bool {
@@ -4007,6 +4076,30 @@ impl Scope {
                 // that type carries it, not by its name.
                 let is = crate::phase::engine::kind_json(kind)?;
                 Ok(json!({ "assert": "type", "where": { "of": of, "is": is } }))
+            }
+            // A read of a tree's node, or of a key's parts, by its cells:
+            // a cell not named, or given to `_`, is not read, and the two
+            // are one rule. A formula of the engine says each cell all the
+            // same, and a resolver none it does not read.
+            source if cells(source).is_some() && result.is_none() => {
+                let of = match (&formula.subject, formula.at("of")) {
+                    (Some(of), _) | (None, Some(of)) => self.term(of, None)?,
+                    (None, None) => return Err(missing("`:of` field")),
+                };
+                let mut terms = Map::from_iter([("of".to_string(), of)]);
+                for cell in cells(source).into_iter().flat_map(BTreeMap::keys) {
+                    match formula.at(cell) {
+                        _ if cell == "of" => {}
+                        Some(term) if !matches!(term, Term::Blank) => {
+                            terms.insert(cell.clone(), self.term(term, None)?);
+                        }
+                        _ if KEY_FORMULAS.contains(&source) => {
+                            terms.insert(cell.clone(), self.term(&Term::Blank, None)?);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(json!({ "assert": engine_name(source)?, "where": terms }))
             }
             // One of Dialog-DB's own formulas, by its name: its parts
             // are its cells, the one written before the fields
@@ -5641,6 +5734,22 @@ mod tests {
             steps("(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n _})))")
                 .is_ok()
         );
+    }
+
+    /// A cell of a type the notation has no word for would be left out of what
+    /// a read gives, without a word.
+    #[test]
+    fn it_knows_every_cell_a_source_of_rows_gives() {
+        for name in RESOLVERS.into_iter().chain(KEY_FORMULAS) {
+            let schema = source_schema(name).expect("a schema of the engine");
+            let given: Vec<_> = schema.iter().map(|(cell, _)| cell.to_string()).collect();
+            let known = cells(name).expect("a source of rows");
+            assert!(!given.is_empty(), "{name}");
+            for cell in &given {
+                assert!(known.contains_key(cell), "{name} gives {cell}");
+            }
+            assert_eq!(known.len(), given.len(), "{name}");
+        }
     }
 
     #[test]

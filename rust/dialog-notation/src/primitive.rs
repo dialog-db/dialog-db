@@ -744,11 +744,6 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
         .iter()
         .map(|(label, part)| field(domain, label, part))
         .collect::<Result<Vec<_>, _>>()?;
-    if fields.iter().any(|field| field.label == "of") {
-        return Err(Error::Refused(format!(
-            "{node} says `:of` twice: the part before its fields is its `:of`"
-        )));
-    }
     if fields.is_empty() {
         return Err(Error::Refused(format!("{node} names no field")));
     }
