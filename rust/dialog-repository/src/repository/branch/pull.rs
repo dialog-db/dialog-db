@@ -1,7 +1,7 @@
 use dialog_corpus::history::{
     Record as HistoryRecord, RevisionRecord, TreeHistory, Version, Walked, novelty, recovered,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::mem;
 use std::pin::Pin;
 use std::slice;
@@ -12,7 +12,6 @@ use dialog_capability::Did;
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
-use dialog_common::time;
 use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, ContextCache, Held, History as _, region_writes};
 use dialog_corpus::merge;
@@ -32,7 +31,7 @@ use futures_util::{TryStreamExt as _, poll, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
 use super::fetch::fetch_one;
-use super::held_nowhere::{ASKED_FOR, Answers, Found, HeldNowhere};
+use super::held_nowhere::{Answers, Found, HeldNowhere};
 use super::migrate::aligned;
 use super::resolve::resolve;
 use super::twin::{self, Doubted, Doubts, Side, Twins};
@@ -289,16 +288,17 @@ impl<'a> Pull<'a> {
         })
     }
 
-    /// Make the pull `pulling`, of `upstreams`, and ask again for what is
+    /// Make the pull `pulling`, of `upstreams`, and ask those again for what is
     /// held nowhere, beside the pull's first request: where the pull asks a
     /// remote for its head at once, at once, and else once it asks one for a
-    /// block. A pull that asks nothing asks for this neither.
+    /// block. A pull that asks nothing asks for this neither. What came is off
+    /// the list then; what the pull itself prepared is to heed the answers too.
     async fn asking<Env, T>(
         &self,
         upstreams: &[Upstream],
         pulling: impl Future<Output = T>,
         env: &Env,
-    ) -> Result<T, PullError>
+    ) -> Result<(T, Answers), PullError>
     where
         Env: PullEnv,
     {
@@ -306,31 +306,21 @@ impl<'a> Pull<'a> {
         let asked = crate::Routes::of(env).asked();
         let mut pulling = Box::pin(pulling);
         if branch.writer().held_nowhere().is_empty() {
-            return Ok(pulling.await);
+            return Ok((pulling.await, Answers::default()));
         }
         let remote = |upstream: &Upstream| matches!(upstream.fallback(), RemoteFallback::Remote(_));
         if !self.confirm_upstream || !upstreams.iter().any(remote) {
             pulling = match select(pulling, Box::pin(asked)).await {
-                Either::Left((pulled, _)) => return Ok(pulled),
+                Either::Left((pulled, _)) => return Ok((pulled, Answers::default())),
                 Either::Right(((), pulling)) => pulling,
             };
         }
-        let answers = Mutex::default();
-        let asking = Box::pin(branch.ask_again(self.from.as_ref(), &answers, env));
-        let pulled = match select(pulling, asking).await {
-            Either::Left((pulled, asking)) => {
-                select(asking, Box::pin(time::sleep(ASKED_FOR))).await;
-                pulled
-            }
-            Either::Right(((), pulling)) => pulling.await,
-        };
-        let answers = answers
-            .into_inner()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let asking = Box::pin(branch.ask_again(upstreams, env));
+        let (pulled, answers) = join(pulling, asking).await;
         branch
             .settle_held_nowhere::<_, PullError>(None, &answers, env)
             .await?;
-        Ok(pulled)
+        Ok((pulled, answers))
     }
 
     /// One attempt of [`perform`](Self::perform): prepare and land every
@@ -351,7 +341,9 @@ impl<'a> Pull<'a> {
                 env,
             );
             let asking = self.asking(slice::from_ref(&upstream), preparing, env);
-            let prepared = Box::pin(asking).await??;
+            let (prepared, answers) = Box::pin(asking).await?;
+            let mut prepared = prepared?;
+            prepared.heed(&answers);
             return land(self.branch, upstream, prepared, false, confirm, env).await;
         }
 
@@ -385,7 +377,10 @@ impl<'a> Pull<'a> {
                 env,
             ))
         }));
-        let prepared = Box::pin(self.asking(&upstreams, preparing, env)).await?;
+        let (mut prepared, answers) = Box::pin(self.asking(&upstreams, preparing, env)).await?;
+        for prepared in prepared.iter_mut().flatten() {
+            prepared.heed(&answers);
+        }
         let total = upstreams.len();
         let mut unreached = Vec::new();
         // Like a single pull, answer the merged head, or `None` when no
@@ -442,7 +437,10 @@ impl<'a> Pull<'a> {
             env,
         );
         let asking = self.asking(slice::from_ref(&upstream), preparing, env);
-        Box::pin(asking).await?
+        let (prepared, answers) = Box::pin(asking).await?;
+        let mut prepared = prepared?;
+        prepared.heed(&answers);
+        Ok(prepared)
     }
 
     /// The upstream this pull takes from: the one given, or else the
@@ -2302,6 +2300,16 @@ impl Merged<'_> {
 }
 
 impl PreparedPull<'_> {
+    /// Take note of what the remotes said to what was asked for beside this
+    /// (see [`Pull::asking`]): what came is not held nowhere.
+    fn heed(&mut self, answers: &Answers) {
+        if let PreparedPull::Merged(merged) = self
+            && let Some(found) = &mut merged.found
+        {
+            found.heed(answers);
+        }
+    }
+
     /// The revision [`commit`](Self::commit) will publish, if any — the
     /// merged head a caller can materialize locally BEFORE advancing the
     /// cells, so the branch never points at blocks the store lacks.

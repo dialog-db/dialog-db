@@ -10,8 +10,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result, bail, ensure};
 use dialog_capability::{Command, Fork, Resume, Subject};
-use dialog_common::time::sleep;
+use dialog_common::time::{Duration, sleep};
 use dialog_common::{Blake3Hash, ConditionalSend, Held};
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_corpus::Statement as _;
 use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::{
     ArchiveDelta, Asset, AttributeKey, Cardinality, Datum, Entity, EntityKey, Fact, Instruction,
@@ -28,15 +30,25 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_query::the;
 use dialog_query::{ConceptConclusion, DeductiveRule, InductiveRule};
 use dialog_query::{Parameters, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use futures_util::future::{Either, pending, select};
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::{StreamExt as _, pin_mut};
 use futures_util::{TryStreamExt as _, stream};
 use std::any::type_name;
 use std::collections::{BTreeSet, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::env::temp_dir;
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::{read as read_file, read_dir, remove_file};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -46,10 +58,14 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, connect, reachable_blocks};
 use crate::repository::archive::{erased, persist, write_blob};
 use crate::rules::source_attr;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::stack::sync_race_tests::{held, note, notes};
 use crate::{
     ConnectedBranch, Download, Index, PullError, RemoteSite, Repository, RepositoryExt as _,
     RepositoryMemoryExt as _, SiteAddress, TreeReference,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{LayerDeclaration, LayerType, Replicated};
 
 /// A place that serves the repository, and a branch at it.
 struct Site {
@@ -706,46 +722,53 @@ async fn it_pushes_after_it_retracted_what_is_held_nowhere() -> Result<()> {
 }
 
 /// A pull with something on the list takes the trips of the same pull with
-/// nothing on it, over one remote and over three: what is on it is asked for
-/// beside the pull's first request.
+/// nothing on it, whatever it downloads, over one remote and over three: what
+/// is on it is asked for beside the pull's first request.
 #[dialog_common::test]
 async fn it_asks_again_at_no_trip() -> Result<()> {
+    let mut downloads = promising().to_vec();
+    downloads.extend([Download::MinimalRanges, Download::QueriedRanges]);
     for sites in [1, 3] {
         let rig = Rig::new(test_session_with_peer().await, sites).await?;
+        let gone = fact("doc/body", "doc:1", large("a"))?;
+        rig.publish(slice::from_ref(&gone), 0).await?;
         let mut replicas = Vec::new();
-        for gone in [false, true] {
-            if gone {
-                rig.publish(&[fact("doc/body", "doc:1", large("a"))?], 0)
-                    .await?;
+        for has in [true, false] {
+            for download in &downloads {
+                let (session, peer) = test_session_with_peer().await;
+                let branch = rig.replica(&session, &peer).await?;
+                if has {
+                    let (archive, bytes) = (branch.archive(), gone.is.to_bytes());
+                    write_blob(&session, &archive, &Blake3Hash::hash(&bytes), &bytes).await?;
+                }
+                let pulled = branch.pull(Download::Operational).report(&session).await?;
+                assert_eq!(pulled.held_nowhere.is_empty(), has);
+                replicas.push((branch, session, download.clone()));
             }
-            let (session, peer) = test_session_with_peer().await;
-            let branch = rig.replica(&session, &peer).await?;
-            branch.pull(Download::Operational).perform(&session).await?;
-            replicas.push((branch, session));
         }
-        // The one without a list is brought to the same head by reference.
-        let (bare, session) = &replicas[0];
-        bare.pull(Download::MinimalRanges).perform(session).await?;
-        assert_eq!(bare.revision(), replicas[1].0.revision());
+        let (bare, listing) = replicas.split_at(downloads.len());
 
         for moved in [false, true] {
             if moved {
                 rig.write(vec![fact("note/more", "note:1", text("more"))?])
                     .await?;
             }
-            let mut trips = Vec::new();
-            for (branch, session) in &replicas {
-                let env = Counting::new(session.clone());
-                let pull = branch.pull(Download::MinimalRanges);
-                let pulled = pull.perform(&env).await?;
-                assert_eq!(pulled.is_some(), moved);
-                trips.push(env.fetch_chain());
+            for (without, with) in bare.iter().zip(listing) {
+                let mut trips = Vec::new();
+                for (branch, session, download) in [without, with] {
+                    let env = Counting::new(session.clone());
+                    let pulled = branch.pull(download.clone()).perform(&env).await?;
+                    assert_eq!(pulled.is_some(), moved);
+                    trips.push(env.fetch_chain());
+                }
+                let what = format!("{sites} sites, moved: {moved}, {:?}", with.2);
+                assert_eq!(trips[1], trips[0], "{what}");
             }
-            assert_eq!(trips[1], trips[0], "{sites} sites, moved: {moved}");
         }
-        let (branch, session) = &replicas[1];
-        let list = branch.held_nowhere().perform(session).await?;
-        assert_eq!(named(&list), names(&[("doc/body", "doc:1")]));
+        for (branch, session, _) in listing {
+            let list = branch.held_nowhere().perform(session).await?;
+            assert_eq!(named(&list), names(&[("doc/body", "doc:1")]));
+        }
     }
     Ok(())
 }
@@ -920,7 +943,7 @@ async fn it_pushes_a_value_that_it_wrote_itself() -> Result<()> {
 async fn it_asks_a_remote_added_later() -> Result<()> {
     let mut rig = Rig::new(test_session_with_peer().await, 2).await?;
     let later = rig.sites.pop().context("a second site")?;
-    let gone: Vec<_> = (0..20)
+    let gone: Vec<_> = (0..40)
         .map(|at| {
             fact(
                 "doc/body",
@@ -938,8 +961,10 @@ async fn it_asks_a_remote_added_later() -> Result<()> {
         let (session, peer) = test_session_with_peer().await;
         let branch = rig.replica(&session, &peer).await?;
         let pulled = branch.pull(Download::Operational).report(&session).await?;
-        assert_eq!(named(&pulled.held_nowhere).len(), 20);
+        assert_eq!(named(&pulled.held_nowhere).len(), 40);
         assert_eq!(read(&branch, &session, "doc/body").await?, []);
+        let unasked = pulled.held_nowhere.iter().map(|entry| &entry.unasked);
+        assert_eq!(unasked.max(), Some(&Vec::new()));
 
         for (_, value) in &all {
             let archive = ArchiveScope::new(rig.branch.subject());
@@ -950,6 +975,11 @@ async fn it_asks_a_remote_added_later() -> Result<()> {
         let remote = connect("later", later.address.clone(), of, &session).await?;
         let served = remote.branch("main").open().perform(&session).await?;
         branch.pull_from(served).perform(&session).await?;
+        // The list says that one more remote may hold them.
+        for entry in branch.held_nowhere().perform(&session).await? {
+            assert_eq!(entry.unasked.len(), 1);
+            assert!(entry.to_string().contains(&entry.unasked[0]), "{entry}");
+        }
         if reads {
             assert_eq!(read(&branch, &session, "doc/body").await?, all);
             continue;
@@ -1001,35 +1031,138 @@ where
     }
 }
 
-/// A remote that never answers for what is on the list does not hold up a
-/// pull, and what it said before stands.
+/// A pull asks for what is on the list only at the remote it pulls from. One
+/// that never answers holds up no pull from another, and what it holds comes
+/// with the next pull from it.
 #[dialog_common::test]
-async fn it_does_not_wait_for_a_remote_that_never_answers() -> Result<()> {
-    let rig = Rig::new(test_session_with_peer().await, 1).await?;
+async fn it_waits_for_no_remote_that_it_does_not_pull_from() -> Result<()> {
+    let rig = Rig::new(test_session_with_peer().await, 2).await?;
     let (session, peer) = test_session_with_peer().await;
     let branch = rig.replica(&session, &peer).await?;
-    let gone = [
-        fact("doc/body", "doc:1", large("a"))?,
-        fact("doc/body", "doc:2", large("b"))?,
-    ];
-    rig.publish(&gone, 0).await?;
-    let pulled = branch.pull(Download::Operational).report(&session).await?;
-    assert_eq!(named(&pulled.held_nowhere).len(), 2);
-    for fact in &gone {
-        rig.give(0, &fact.is.to_bytes()).await?;
-    }
+    let gone = fact("doc/body", "doc:1", large("a"))?;
+    rig.publish(slice::from_ref(&gone), 0).await?;
+    let all = branch.pull(Download::Operational).report(&session).await?;
+    assert_eq!(named(&all.held_nowhere).len(), 1);
+    rig.give(1, &gone.is.to_bytes()).await?;
+
+    // The first remote is asked for the value, which is all that is answered.
     rig.write(vec![fact("note/more", "note:1", text("more"))?])
         .await?;
     let env = Silent {
         inner: session.clone(),
         answers: AtomicUsize::new(1),
     };
-    let pull = Box::pin(branch.pull(Download::MinimalRanges).report(&env));
-    let long = Box::pin(sleep(ASKED_FOR * 10));
-    let Either::Left((pulled, _)) = select(pull, long).await else {
-        bail!("the pull waits for a remote that does not answer");
+    let from = |at: usize| rig.sites[at].served.clone();
+    let pull = branch.pull(Download::MinimalRanges).from(from(0));
+    let pull = Box::pin(pull.report(&env));
+    let Either::Left((pulled, _)) = select(pull, Box::pin(sleep(Duration::from_secs(20)))).await
+    else {
+        bail!("the pull waits for a remote that it does not pull from");
     };
-    assert_eq!(named(&pulled?.held_nowhere).len(), 1);
+    assert_eq!(pulled?.held_nowhere, all.held_nowhere);
     assert_eq!(branch.revision(), rig.branch.revision());
+
+    let pull = branch.pull(Download::MinimalRanges).from(from(1));
+    pull.perform(&session).await?;
+    assert_eq!(branch.held_nowhere().perform(&session).await?, []);
+    let read = read(&branch, &session, "doc/body").await?;
+    assert_eq!(read, [("doc:1".to_string(), gone.is)]);
+    Ok(())
+}
+
+/// Remove every file under `at` that holds `bytes`, and say how many.
+#[cfg(not(target_arch = "wasm32"))]
+fn lose(at: &Path, bytes: &[u8]) -> Result<usize> {
+    let mut lost = 0;
+    for entry in read_dir(at)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            lost += lose(&path, bytes)?;
+        } else if read_file(&path)? == bytes {
+            remove_file(&path)?;
+            lost += 1;
+        }
+    }
+    Ok(lost)
+}
+
+/// A value in a durable layer that the remote lost costs only itself in what a
+/// replication of the stack pulls: the layer's two sides are merged, the rest
+/// of both reads, and the list names the fact and the layer. The value comes
+/// once the remote holds it again.
+///
+/// Native only, as the remote loses a file. The web goes the same way, and
+/// `it_costs_what_it_names_and_no_more` covers a value in the head there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_costs_only_itself_in_a_layer_that_is_replicated() -> Result<()> {
+    let rig = Rig::new(test_session_with_peer().await, 1).await?;
+    let declared = LayerDeclaration::new(notes(), LayerType::Branch);
+    let declare = rig.branch.transaction().assert(declared).commit();
+    declare.publish().perform(&rig.owner).await?;
+    rig.branch.push().perform(&rig.owner).await?;
+
+    let (session, peer) = test_session_with_peer().await;
+    let branch = rig.replica(&session, &peer).await?;
+    branch.pull(Download::Operational).perform(&session).await?;
+    let ours = branch.stack().perform(&session).await?;
+    ours.assert(note("ours")).perform(&session).await?;
+
+    let theirs = rig.branch.stack().perform(&rig.owner).await?;
+    let value = large("a");
+    let of = "doc:1".parse::<Entity>()?;
+    let body = the!("doc/body").of(of).is("a".repeat(20_000)).at(notes());
+    theirs.assert(note("theirs")).perform(&rig.owner).await?;
+    theirs.assert(body).perform(&rig.owner).await?;
+    let sync = theirs.sync(Download::MinimalRanges);
+    sync.perform(&rig.owner).await?;
+    let SiteAddress::Fs(address) = &rig.sites[0].address else {
+        bail!("the site is a directory");
+    };
+    let at = temp_dir().join(&address.location().name);
+    assert!(lose(&at, &value.to_bytes())? > 0, "the site held the value");
+
+    for back in [false, true] {
+        if back {
+            rig.give(0, &value.to_bytes()).await?;
+            theirs
+                .sync(Download::MinimalRanges)
+                .perform(&rig.owner)
+                .await?;
+            theirs.assert(note("more")).perform(&rig.owner).await?;
+            theirs
+                .sync(Download::MinimalRanges)
+                .perform(&rig.owner)
+                .await?;
+        }
+        let mut expected = vec!["String(\"ours\")", "String(\"theirs\")"];
+        if back {
+            expected.insert(0, "String(\"more\")");
+        }
+        {
+            let replicate = ours.replicate(Download::Operational);
+            let events = replicate.every(stream::iter([(), ()])).perform(&session);
+            pin_mut!(events);
+            // What the first round merges, it pushes.
+            let mut pushed = back;
+            while !pushed || held(&ours, &session).await? != expected {
+                let late = Box::pin(sleep(Duration::from_secs(20)));
+                let Either::Left((event, _)) = select(events.next(), late).await else {
+                    bail!("the replication stands still, pushed: {pushed}");
+                };
+                let event = event.context("the replication goes on")??;
+                pushed |= matches!(event, Replicated::Pushed(_));
+            }
+        }
+        assert_eq!(held(&ours, &session).await?, expected);
+        assert_eq!(read(&branch, &session, "note/body").await?.len(), 10);
+        let list = branch.held_nowhere().perform(&session).await?;
+        if back {
+            assert_eq!(list, []);
+        } else {
+            assert_eq!(named(&list), names(&[("doc/body", "doc:1")]));
+            assert_eq!(list[0].layer, Some(notes()));
+        }
+    }
     Ok(())
 }
