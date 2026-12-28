@@ -328,7 +328,7 @@ async fn it_answers_as_the_comparison_does_whatever_the_bound() -> Result<()> {
                 let kept = keys.iter().filter(|key| keeps(key, bound)).count();
                 let submitted = book
                     .submit(&format!(
-                        "(claim ({name} {{:k text}}) :eg.q/of-{at}-{by}-{side})
+                        "(concept :q/of-{at}-{by}-{side} :the eg.q/of-{at}-{by}-{side} :as {{:k text}})
                          (rule (deduce (?c {name} {{:k ?k}})) (?c :l/log {{?k ?m}}) {comparison})"
                     ))
                     .await;
