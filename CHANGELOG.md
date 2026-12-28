@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### What `max` and `min` pick is read together with the reads beside it
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
+[#2193](https://github.com/dialog-db/dialog-db/pull/2193), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
 
 A read of the greatest or least value of each entity was looked up beside the
 other reads of a query, a group of entities at a time. The planner now merges
