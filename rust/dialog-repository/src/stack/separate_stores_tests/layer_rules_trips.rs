@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::helpers::{Counting, Order};
-use dialog_query::query::Output as _;
 use dialog_query::{Claim, DeductiveRule};
 
 fn layer(at: usize) -> Entity {
