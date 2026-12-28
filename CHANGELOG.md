@@ -799,6 +799,24 @@ What this changes for you:
 Why: a retraction that does nothing because a `*` is missing looked the same as
 one of a value that was never there.
 
+### A page's first sync reads for each query what that query asks
+
+[#2323](https://github.com/dialog-db/dialog-db/pull/2323), for [#2203](https://github.com/dialog-db/dialog-db/issues/2203).
+
+A live query of a branch that held nothing read every fact the first sync
+brought, and then left out what it had not asked for. With ten queries open, all
+of it was read ten times. Now each reads the part of the tree it asks for.
+
+What this changes for you:
+
+- The first poll after a pull into an empty branch takes 2 ms where it took 150,
+  with 20,000 facts that none of ten open queries reads.
+- In `dialog-search-tree`, `TreeDifference::changes_within` and
+  `changes_covered` pass over what lies outside the ranges they are asked for
+  wherever one of the two trees has nothing beside it.
+
+Why: a page opens its queries before its data has arrived.
+
 ### `max` and `min` in a head pick among their own rule's rows
 
 [#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
