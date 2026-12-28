@@ -504,12 +504,19 @@ impl Definition {
         })
     }
 
-    /// Whether a fact of the relation `attribute` fires it: its trigger
-    /// where it is written with one, `:on`, and any relation its premises
-    /// read where it is not.
+    /// The relations it fires on, `:on`: one, or the members of a set.
+    fn triggers(&self) -> impl Iterator<Item = &str> {
+        let on = self.key("on").into_iter();
+        on.flat_map(|on| super::members(on).unwrap_or_else(|| vec![on]))
+            .filter_map(Syntax::as_label)
+    }
+
+    /// Whether a fact of the relation `attribute` fires it: one of its
+    /// triggers where it is written with any, `:on`, and any relation its
+    /// premises read where it is not.
     fn fires_on(&self, attribute: &str) -> bool {
         match self.key("on") {
-            Some(on) => on.as_label() == Some(attribute),
+            Some(_) => self.triggers().any(|on| on == attribute),
             None => self.read_attributes().any(|read| read == attribute),
         }
     }

@@ -421,7 +421,6 @@ impl Error {
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
-            Error::SeveralTriggers(read) => Error::SeveralTriggers(read),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
@@ -1615,16 +1614,6 @@ pub enum Error {
          relation its premises read, `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
-    /// An effect that reads no command and several relations, each as
-    /// written: which of them would fire it is not said.
-    #[error(
-        "this effect reads no command and several relations, {}: which of them fires it is not \
-         said, and the order of its parts says nothing. Read a command among them, `(_ \
-         :todo/toggle! {{:todo ?todo}})`, or conclude what they say together with a rule, \
-         `(assert (?todo :todo/ready true) …)`, and read that one relation in the effect",
-        .0.join(", ")
-    )]
-    SeveralTriggers(Vec<String>),
     /// An effect's trigger, its `:on` as written, that its premises read
     /// an entry of, `(?x :m/k* {"p" ?v})`, whether it names the collection
     /// or the entry in full, `:app.m.k/p`. The notation writes no effect

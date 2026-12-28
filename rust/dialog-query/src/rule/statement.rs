@@ -77,8 +77,7 @@ pub fn name_attr() -> CorpusRelation {
 
 /// The `dialog.rule/trigger` attribute: the attribute an inductive rule
 /// written as an effect fires on, by its identifier, a symbol, beside its
-/// body, which holds it too. A writer finds an effect to revoke by it
-/// and the name beside it. An effect that needs two commands is under each
+/// body, which holds it too. An effect is listed by it. An effect that needs two commands is under each
 /// of them ([`InductiveRule::triggers`]).
 pub fn trigger_attr() -> CorpusRelation {
     static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/trigger").into());
@@ -410,7 +409,7 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .collect()
 }
 
-/// What a revoke finds an inductive rule by, where it is written with a
+/// What an inductive rule is listed by, where it is written with a
 /// trigger: the values of its `dialog.rule/trigger`, symbols
 /// ([`InductiveRule::triggers`]).
 fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {

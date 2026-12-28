@@ -99,6 +99,18 @@ pub(crate) fn is_marked(name: &str) -> bool {
     unmarked(name).is_some()
 }
 
+/// Whether `on` is what an effect fires on: a relation, or a set of them.
+fn names_relations(on: &Syntax) -> bool {
+    match on {
+        Syntax::Constant(_) => true,
+        on => phase::members(on).is_some_and(|members| {
+            members
+                .iter()
+                .all(|member| matches!(member, Syntax::Constant(_)))
+        }),
+    }
+}
+
 /// `node` with each name in it that `rename` gives another written so: a
 /// keyword, wherever it stands, and the key of a map or of a field.
 fn renamed(node: &Syntax, rename: &mut dyn FnMut(&str) -> Option<String>) -> Syntax {
@@ -982,13 +994,13 @@ impl Meanings {
                             .and_then(|before| operand.items.get(before)))
                         .is_some_and(|before| before.as_label() == Some("on"));
                     items.push(match (trigger, item) {
-                        (true, Syntax::Constant(_)) => renamed(item, named),
+                        (true, on) if names_relations(on) => renamed(item, named),
                         _ => self.place(item, named),
                     });
                 }
                 let terms = operand.terms.iter().map(|(key, term)| {
                     let term = match (key.as_str(), term) {
-                        ("on", Syntax::Constant(_)) => renamed(term, named),
+                        ("on", on) if names_relations(on) => renamed(term, named),
                         _ => self.place(term, named),
                     };
                     let key = self.meaning(key).map_or_else(|| key.clone(), |of| of.0);
@@ -1003,8 +1015,8 @@ impl Meanings {
             Syntax::Map(entries) => Syntax::Map(
                 (entries.iter())
                     .map(|(key, value)| {
-                        let names = matches!(phase::member(key), Some("on"))
-                            && matches!(value, Syntax::Constant(_));
+                        let names =
+                            matches!(phase::member(key), Some("on")) && names_relations(value);
                         let value = match names {
                             true => renamed(value, named),
                             false => self.place(value, named),
