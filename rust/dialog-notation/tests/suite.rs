@@ -628,3 +628,5 @@ fn it_names_every_file() -> anyhow::Result<()> {
     );
     Ok(())
 }
+#[path = "zz_loops.rs"]
+mod zz_loops;
