@@ -221,9 +221,7 @@ fn claims() -> String {
                 "(claim :{source}/{word} :the xyz.{source}/{word} :as {word})\n"
             ));
         }
-        text.push_str(&format!(
-            "(claim :m/{word}* :the xyz.m/{word} :as {word})\n"
-        ));
+        text.push_str(&format!("(claim :m/{word} :the xyz.m/{word} :as {word})\n"));
         text.push_str(&format!(
             "(assert (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
         ));
@@ -366,7 +364,7 @@ impl<E: Writer> Grid<E> {
             let Question { body, subject, .. } = question;
             let other = subject.other();
             install.push_str(&format!(
-                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :j{at}/v* {other})}}}})\n\
+                "(claim :j{at}/v :the xyz.j{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :j{at}/v* {other})}}}})\n\
                  (claim :c{at}/p :the demo.c{at}/p :as {{:x entity}})
                  (assert (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));

@@ -13,7 +13,7 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim :todo/tag* :the app.todo/tag :as text)
+const CLAIMS: &str = "(claim :todo/tag :the app.todo/tag :as text)
                       (claim :todo/title :the app.todo/title :as text)";
 
 /// Two tags and a title on `todo:1`, a tag on `todo:2`.

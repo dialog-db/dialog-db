@@ -48,12 +48,13 @@ pub const DOC: &str = r#"
     (claim :s/inside :the xyz.s/inside :as entity)
     (claim :s/name :the xyz.s/name :as text)
     (claim :s/at :the xyz.s/at :as text)
-    (claim :s/has* :the xyz.s/has :as entity)
-    (claim :s/to* :the xyz.s/to :as entity)
-    (claim :s/block* :the xyz.s/block :as entity)
-    (claim :s/tag* :the xyz.s/tag :as text)
+    (claim :s/has :the xyz.s/has :as entity)
+    (claim :s/to :the xyz.s/to :as entity)
+    (claim :s/block :the xyz.s/block :as entity)
+    (claim :s/tag :the xyz.s/tag :as text)
     (claim :s/log :the xyz.s.log :as {text entity})
     (claim :s/label :the xyz.s.label :as {text text})
+    (claim :s/both :the xyz.s/both :as {:n (option text) :m (option text)})
     (claim :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.

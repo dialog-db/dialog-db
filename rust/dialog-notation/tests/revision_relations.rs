@@ -114,7 +114,7 @@ async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
 
     notebook
         .submit(
-            "(claim :rev/late* :the app.rev/late :as integer)
+            "(claim :rev/late :the app.rev/late :as integer)
              (assert (x:1 :rev/late* ?e) (_ :rev/edition ?e) (?e > 0))",
         )
         .await?;

@@ -649,7 +649,7 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
 /// Tasks with a title, and tags of many values, and the claims a view reads them by.
 const TASKS: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)"#;
+    (claim :task/tag :the xyz.task/tag :as text)"#;
 
 /// The row takes all its tags, a chip each, in a repeat: none is no
 /// chip, and the row stays.
@@ -813,7 +813,7 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
 const BOARD: &str = r#"
     (claim :task/list :the xyz.task/list :as entity)
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)
+    (claim :task/tag :the xyz.task/tag :as text)
     (claim :shelf/name :the xyz.shelf/name :as text)"#;
 
 const BOARD_VIEWS: &str = r#"
@@ -1532,7 +1532,7 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
 /// To-dos with a title and authors of many values, and the claims a view reads them by.
 const AUTHORS: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)"#;
+    (claim :todo/author :the xyz.todo/author :as text)"#;
 
 /// Each view holding the author in its own markup, in a repeat.
 const AUTHORED: &str = r#"
@@ -1717,9 +1717,9 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
 /// values and the title's of one.
 const PEOPLE: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/by* :the xyz.todo/by :as entity)
+    (claim :todo/by :the xyz.todo/by :as entity)
     (claim :person/name :the xyz.person/name :as text)
-    (claim :todo/label* :the xyz.todo/label :as text)"#;
+    (claim :todo/label :the xyz.todo/label :as text)"#;
 
 const PEOPLE_VIEWS: &str = r#"
     ; The author is another entity, and the span shows its name.
@@ -1964,10 +1964,10 @@ const CHANNELS: &str = r#"
     (claim :page/room :the xyz.page.room :as {text entity})
     (claim :room/name :the xyz.room/name :as text)
     (claim :room/log :the xyz.room.log :as {text entity})
-    (claim :room/message* :the xyz.room/message :as entity)
+    (claim :room/message :the xyz.room/message :as entity)
     (claim :message/text :the xyz.message/text :as text)
     (claim :message/by :the xyz.message/by :as entity)
-    (claim :message/tag* :the xyz.message/tag :as text)
+    (claim :message/tag :the xyz.message/tag :as text)
     (claim :page/view :the xyz.page/view :as {:html any})"#;
 
 /// A branch with two rooms on a page, the second empty, and the first
@@ -3852,6 +3852,245 @@ async fn it_writes_beside_a_value_that_may_be_missing_what_the_page_writes() -> 
     Ok(())
 }
 
+/// The outermost element of its layer that shows a missing value is left out,
+/// each value taken by itself on the page as it is written. So the order of
+/// the reads of such values decides nothing, and an element that shows two of
+/// them is taken wherever it stands. On a page opened then as on one open all
+/// along.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> Result<()> {
+    let premises = [
+        "(?p :s/title _)",
+        "(?p :s/name (option ?n))",
+        "(?p :s/at (option ?m))",
+    ];
+    leaves_out_the_same(
+        &premises,
+        &[
+            (
+                "[:main [:em [:u ?n] [:b ?m]]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em><u>N</u><b>M</b></em></main>",
+                    "<main></main>",
+                ],
+            ),
+            (
+                "[:main [:em [:b ?n ?m]]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em><b>NM</b></em></main>",
+                    "<main></main>",
+                ],
+            ),
+            (
+                "[:main [:em ?n [:b ?m]]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em>N<b>M</b></em></main>",
+                    "<main></main>",
+                ],
+            ),
+            (
+                "[:main [:em {:title ?n} [:i [:b ?m]]] [:u ?m]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em title=\"N\"><i><b>M</b></i></em><u>M</u></main>",
+                    "<main><u>M</u></main>",
+                ],
+            ),
+            (
+                "[:main [:u ?n] [:b ?m]]",
+                [
+                    "<main></main>",
+                    "<main><u>N</u></main>",
+                    "<main><u>N</u><b>M</b></main>",
+                    "<main><b>M</b></main>",
+                ],
+            ),
+            (
+                "[:main ?n [:em [:b ?m]]]",
+                ["", "<main>N</main>", "<main>N<em><b>M</b></em></main>", ""],
+            ),
+            (
+                "[:main {:onclick (:s/both! {:n ?n :m ?m})} [:em [:b ?n ?m]] [:i ?m]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em><b>NM</b></em><i>M</i></main>",
+                    "<main><i>M</i></main>",
+                ],
+            ),
+        ],
+    )
+    .await
+}
+
+/// What a page leaves out for a missing value, a row of a list leaves out
+/// inside itself.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_element_of_a_row_in_every_order() -> Result<()> {
+    let premises = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?a)",
+        "(?a :s/name (option ?n))",
+        "(?a :s/at (option ?m))",
+    ];
+    leaves_out_the_same(
+        &premises,
+        &[
+            (
+                "[:main ... (distinct [:li ?a [:em [:u ?n] [:b ?m]]])]",
+                [
+                    "<main><li>e:1</li></main>",
+                    "<main><li>e:1</li></main>",
+                    "<main><li>e:1<em><u>N</u><b>M</b></em></li></main>",
+                    "<main><li>e:1</li></main>",
+                ],
+            ),
+            (
+                "[:main [:ul ... (distinct [:li ?a [:em [:b ?n ?m]]])]]",
+                [
+                    "<main><ul><li>e:1</li></ul></main>",
+                    "<main><ul><li>e:1</li></ul></main>",
+                    "<main><ul><li>e:1<em><b>NM</b></em></li></ul></main>",
+                    "<main><ul><li>e:1</li></ul></main>",
+                ],
+            ),
+        ],
+    )
+    .await
+}
+
+/// Of three values that may be missing, two shown in one element and one of
+/// those in another too, each is taken by itself.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_element_for_three_missing_values_in_every_order() -> Result<()> {
+    let premises = [
+        "(?p :s/one _)",
+        "(?p :s/title (option ?t))",
+        "(?p :s/name (option ?n))",
+        "(?p :s/at (option ?m))",
+    ];
+    leaves_out_the_same(
+        &premises,
+        &[(
+            "[:main [:em [:u ?n] [:b ?t ?m]] [:i ?n]]",
+            [
+                "<main></main>",
+                "<main><i>N</i></main>",
+                "<main><em><u>N</u><b>TM</b></em><i>N</i></main>",
+                "<main></main>",
+            ],
+        )],
+    )
+    .await
+}
+
+/// What a page leaves out for a missing value, a row of a list in a list
+/// leaves out inside itself.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_element_of_an_inner_row_in_every_order() -> Result<()> {
+    let premises = [
+        "(?p :s/title _) (?p :s/has* ?a)",
+        "(?a :s/block* ?b)",
+        "(?b :s/name (option ?n))",
+        "(?b :s/at (option ?m))",
+    ];
+    leaves_out_the_same(
+        &premises,
+        &[(
+            "[:main ... (distinct [:ul ?a ... (distinct [:li ?b [:em [:u ?n] [:b ?m]]])])]",
+            [
+                "<main><ul>e:1<li>e:1</li></ul></main>",
+                "<main><ul>e:1<li>e:1</li></ul></main>",
+                "<main><ul>e:1<li>e:1<em><u>N</u><b>M</b></em></li></ul></main>",
+                "<main><ul>e:1<li>e:1</li></ul></main>",
+            ],
+        )],
+    )
+    .await
+}
+
+/// Whether every view of `shown`, over `premises` with all but the first in
+/// every order, draws what stands beside it: with neither value, with `n`,
+/// with both, and with `m`.
+async fn leaves_out_the_same(premises: &[&str], shown: &[(&str, [&str; 4])]) -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(
+        &mut notebook,
+        r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1))
+           (assert (page:1 :s/one e:1)) (assert (e:1 :s/block* e:1))"#,
+    )
+    .await?;
+    let mut open = Vec::new();
+    for (view, drawn) in shown {
+        for order in orders_of(&premises[1..]) {
+            let written = premises[..1].iter().chain(&order);
+            let mut body: Vec<String> = written.map(ToString::to_string).collect();
+            body.push(format!("(?view = {view})"));
+            let live = model::page(&notebook, &body)
+                .map_err(|refused| anyhow::anyhow!("{body:?}: {refused}"))?;
+            open.push((body, live, drawn));
+        }
+    }
+    let changes = [
+        (0, ""),
+        (
+            1,
+            r#"(assert (page:1 :s/name "N")) (assert (e:1 :s/name "N"))"#,
+        ),
+        (2, r#"(assert (page:1 :s/at "M")) (assert (e:1 :s/at "M"))"#),
+        (
+            3,
+            r#"(retract (page:1 :s/name "N")) (retract (e:1 :s/name "N"))"#,
+        ),
+        (
+            0,
+            r#"(retract (page:1 :s/at "M")) (retract (e:1 :s/at "M"))"#,
+        ),
+    ];
+    for (now, change) in changes {
+        if !change.is_empty() {
+            write(&mut notebook, change).await?;
+        }
+        for (body, live, drawn) in &mut open {
+            live.step(&notebook).await?;
+            let mut fresh = model::page(&notebook, body).map_err(|told| anyhow::anyhow!(told))?;
+            fresh.step(&notebook).await?;
+            for (page, how) in [(&*live, "live"), (&fresh, "fresh")] {
+                assert_eq!(
+                    model::canon(&page.html()),
+                    model::canon(drawn[now]),
+                    "{how}, after {change:?}: {body:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `premises` in every order.
+fn orders_of<'a>(premises: &[&'a str]) -> Vec<Vec<&'a str>> {
+    premises.iter().fold(vec![Vec::new()], |orders, premise| {
+        orders
+            .iter()
+            .flat_map(|order| {
+                (0..=order.len()).map(|at| {
+                    let mut order = order.clone();
+                    order.insert(at, *premise);
+                    order
+                })
+            })
+            .collect()
+    })
+}
+
 /// An `unless` between two lists that stand beside each other takes away the
 /// rows it is about, whether or not the page writes the room that the second
 /// list is reached through, and however far away that room is.
@@ -5212,9 +5451,9 @@ async fn it_draws_the_rows_the_facts_give_of_many_views() -> Result<()> {
 async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
     let document = r#"
         (claim :s/title :the xyz.s/title :as text)
-        (claim :s/has* :the xyz.s/has :as entity)
-        (claim :s/to* :the xyz.s/to :as entity)
-        (claim :s/block* :the xyz.s/block :as entity)
+        (claim :s/has :the xyz.s/has :as entity)
+        (claim :s/to :the xyz.s/to :as entity)
+        (claim :s/block :the xyz.s/block :as entity)
         (claim :s/log :the xyz.s.log :as {text entity})
         (claim :s/view :the xyz.s/view :as {:html any})"#;
     let cases = [
