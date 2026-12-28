@@ -30,6 +30,12 @@ const STILL_RUNNING: usize = 100;
 /// Nothing tells the two apart but time.
 const STILL_MADE: usize = 2000;
 
+/// The same while nothing is held and no effect runs. Then no answer can
+/// come too early, so to look for longer costs a sound program nothing. A
+/// browser checks a signature beside the program, and the gate does not see
+/// it: given up on after [`STILL`] looks, such a program failed its test.
+const STILL_ALONE: usize = 2000;
+
 /// Holds each remote block read until the program can go no further, then
 /// makes all it holds and gives their answers: one round trip. See
 /// [`Counting::rounds`](super::Counting::rounds).
@@ -213,7 +219,9 @@ impl Gate {
             // A read of the round that is being made keeps its turn. One that
             // never began is waited for by nobody who runs.
             let made = round.is_some_and(|all| all.iter().any(Held::is_made));
+            let alone = round.is_none() && !waiting && state.held.is_empty();
             enough = match state.running {
+                0 if alone => STILL_ALONE,
                 0 => STILL,
                 _ if made => STILL_MADE,
                 _ => STILL_RUNNING,
@@ -362,6 +370,16 @@ mod tests {
         };
         let ((), rounds) = gate.rounds(Order::Together, computes).await;
         assert!(rounds.is_empty(), "{rounds:?}");
+    }
+
+    /// A browser checks a signature beside the program, and the gate sees
+    /// neither that it began nor that it ends.
+    #[dialog_common::test]
+    async fn it_waits_for_what_it_does_not_see_where_nothing_is_held() {
+        let gate = Gate::default();
+        let unseen = sleep(Duration::from_millis(200));
+        let ((), rounds) = gate.rounds(Order::Together, unseen).await;
+        assert_eq!(rounds, Vec::<usize>::new());
     }
 
     /// Work beside a fetch may read the local store first, for longer than
