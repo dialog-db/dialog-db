@@ -29,17 +29,17 @@ const SIMPLE: [&str; 7] = [
 /// Values of several parts.
 const PARTS: [&str; 7] = ["[1 2]", "[]", "'(1 2)", "{:k 1}", "{}", "#{1 2}", "#{}"];
 
-fn claims(star: &str, kind: &str) -> String {
-    format!("(claim :c/go :the xyz.c/go :as natural) (claim :c/v{star} :the xyz.c/v :as {kind})")
+fn claims(kind: &str) -> String {
+    format!("(concept :c/go :the xyz.c/go :as natural) (concept :c/v :the xyz.c/v :as {kind})")
 }
 
 /// The ways to write `value` in the relation's own name.
 fn ways(star: &str, value: &str) -> [String; 4] {
     [
         format!("(assert (c:1 :c/v{star} {value}))"),
-        format!("(assert (?e :c/v{star} {value}) (?e :c/go _))"),
+        format!("(rule (deduce (?e :c/v{star} {value})) (?e :c/go _))"),
         format!("(induce {{:when #{{(?e :c/go _)}} :assert #{{(?e :c/v{star} {value})}}}})"),
-        format!("(effect (?e :c/go _) (assert (?e :c/v{star} {value})))"),
+        format!("(rule (?e :c/go _) (assert (?e :c/v{star} {value})))"),
     ]
 }
 
@@ -56,7 +56,7 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 async fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
     for kind in SIMPLE {
         for star in ["", "*"] {
-            let claims = claims(star, kind);
+            let claims = claims(kind);
             for value in PARTS {
                 for write in ways(star, value) {
                     let found = refusals(&format!("{claims} {write}"))?;
@@ -69,7 +69,7 @@ async fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
         }
     }
     let mut notebook = Notebook::open().await?;
-    notebook.submit(&claims("", "natural")).await?;
+    notebook.submit(&claims("natural")).await?;
     for value in PARTS {
         for write in ways("", value) {
             let submitted = notebook
@@ -99,16 +99,13 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
     for value in PARTS {
         let member = format!("{{:x {value}}}");
         for write in ways("", &member) {
-            let found = refusals(&format!("{} {write}", claims("", "{:x natural}")))?;
+            let found = refusals(&format!("{} {write}", claims("{:x natural}")))?;
             assert!(
                 matches!(found.as_slice(), [Error::Refused(_)]),
                 "{write}: {found:?}"
             );
         }
-        let two = format!(
-            "{} (claim :c/v :the xyz.c/w :as text)",
-            claims("", "natural")
-        );
+        let two = format!("{} (concept :c/v :the xyz.c/w :as text)", claims("natural"));
         for write in ways("", value) {
             let found = refusals(&format!("{two} {write}"))?;
             assert!(
@@ -117,10 +114,7 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
             );
         }
     }
-    let found = refusals(&format!(
-        "{} (select (?e :c/v [?a ?b]))",
-        claims("", "natural")
-    ))?;
+    let found = refusals(&format!("{} (select (?e :c/v [?a ?b]))", claims("natural")))?;
     assert!(matches!(found.as_slice(), [Error::Refused(_)]), "{found:?}");
     Ok(())
 }
@@ -130,9 +124,9 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_one_by_a_claim_of_any() -> Result<()> {
     for value in PARTS {
-        for more in ["", "(claim :c/v :the xyz.c/w :as natural)"] {
+        for more in ["", "(concept :c/v :the xyz.c/w :as natural)"] {
             let mut notebook = Notebook::open().await?;
-            let claims = format!("{} {more}", claims("", "any"));
+            let claims = format!("{} {more}", claims("any"));
             notebook
                 .submit(&format!("{claims} (assert (c:1 :c/v {value}))"))
                 .await?;
@@ -150,13 +144,10 @@ async fn it_passes_over_one_that_a_peer_stored() -> Result<()> {
     for value in PARTS {
         let mut opened = Notebook::open_branches(&["main", "other"]).await?;
         let (mut other, mut main) = (opened.remove(1), opened.remove(0));
-        main.submit(&claims("", "natural")).await?;
+        main.submit(&claims("natural")).await?;
         main.submit("(assert (c:2 :c/v 7))").await?;
         other
-            .submit(&format!(
-                "{} (assert (c:1 :c/v {value}))",
-                claims("", "any")
-            ))
+            .submit(&format!("{} (assert (c:1 :c/v {value}))", claims("any")))
             .await?;
         main.branch
             .pull(Download::MinimalRanges)

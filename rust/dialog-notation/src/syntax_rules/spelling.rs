@@ -40,7 +40,7 @@ impl Kept {
     pub(super) fn of<'a>(forms: impl IntoIterator<Item = &'a Syntax>) -> Kept {
         let mut claimed: BTreeMap<String, BTreeSet<Under>> = BTreeMap::new();
         for form in forms {
-            if form.applies() != Some("claim") {
+            if form.applies() != Some("concept") {
                 continue;
             }
             // A use names it with a star or without, whichever the claim is
@@ -339,7 +339,7 @@ mod tests {
         let kept = Kept::of(&forms);
         let rule = forms
             .iter()
-            .find(|form| matches!(form.bare().applies(), Some("assert" | "deduce")))
+            .find(|form| matches!(form.bare().applies(), Some("rule" | "deduce")))
             .expect("a rule is written");
         read(rule, &phase::Words::new())?.canonical(&kept)
     }
@@ -351,19 +351,19 @@ mod tests {
     #[dialog_common::test]
     fn a_rule_as_written_has_one_spelling() -> Result<(), Error> {
         let first = spelled(
-            "(assert (?f :syntax-expansion* `(a/made ?x ?y)) @name :a/one
+            "(rule (deduce (?f :syntax-expansion* `(a/made ?x ?y))) @name :a/one
                (?f :syntax-form `(a/b ?x ?y))
                (?x :a/next ?z)
                (?z :a/next ?y)
                (unless (?f :syntax-form `(a/b :never :never))))",
         )?;
         for text in [
-            "(assert (?g :syntax-expansion* `(a/made ?a ?b)) @name :a/two
+            "(rule (deduce (?g :syntax-expansion* `(a/made ?a ?b))) @name :a/two
                (unless (?g :syntax-form `(a/b :never :never)))
                (?c :a/next ?b)
                (?a :a/next ?c)
                (?g :syntax-form `(a/b ?a ?b)))",
-            "(assert (?f :syntax-expansion* `(a/made ?x ?y))
+            "(rule (deduce (?f :syntax-expansion* `(a/made ?x ?y)))
                (?z :a/next ?y)
                (?f :syntax-form `(a/b ?x ?y))
                (?x :a/next ?z)
@@ -373,13 +373,13 @@ mod tests {
         }
         for text in [
             // The chain the other way round.
-            "(assert (?f :syntax-expansion* `(a/made ?x ?y))
+            "(rule (deduce (?f :syntax-expansion* `(a/made ?x ?y)))
                (?f :syntax-form `(a/b ?x ?y))
                (?y :a/next ?z)
                (?z :a/next ?x)
                (unless (?f :syntax-form `(a/b :never :never))))",
             // Nothing left out.
-            "(assert (?f :syntax-expansion* `(a/made ?x ?y))
+            "(rule (deduce (?f :syntax-expansion* `(a/made ?x ?y)))
                (?f :syntax-form `(a/b ?x ?y))
                (?x :a/next ?z)
                (?z :a/next ?y))",
@@ -395,7 +395,7 @@ mod tests {
     fn the_members_of_a_set_are_in_no_order() -> Result<(), Error> {
         let made_of = |made: &str, pattern: &str| {
             spelled(&format!(
-                "(assert (?f :syntax-expansion* `(a/made {made}))
+                "(rule (deduce (?f :syntax-expansion* `(a/made {made})))
                    (?f :syntax-form `(a/b {pattern})))"
             ))
         };
@@ -423,7 +423,7 @@ mod tests {
         let count = 12;
         let rule = |premises: Vec<String>| {
             spelled(&format!(
-                "(assert (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t))\n{})",
+                "(rule (deduce (?f :syntax-warning* \"W\")) (?f :syntax-form `(a/b ?t))\n{})",
                 premises.join("\n")
             ))
         };
@@ -457,9 +457,10 @@ mod tests {
     #[dialog_common::test]
     fn a_relation_is_spelled_by_its_attribute() -> Result<(), Error> {
         let reading = |name: &str, the: &str| {
+            let bare = name.trim_end_matches('*');
             spelled(&format!(
-                "(claim :{name} :the {the} :as any)
-                 (assert (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t)) (?t :{name} ?z))"
+                "(concept :{bare} :the {the} :as any)
+                 (rule (deduce (?f :syntax-warning* \"W\")) (?f :syntax-form `(a/b ?t)) (?t :{name} ?z))"
             ))
         };
         let one = reading("app/m*", "demo.app/one")?;
@@ -467,9 +468,10 @@ mod tests {
         assert_eq!(reading("app/n*", "demo.app/one")?, one);
         // Inside a backtick a name is syntax, and stands as written.
         let made = |name: &str| {
+            let bare = name.trim_end_matches('*');
             spelled(&format!(
-                "(claim :{name} :the demo.app/one :as any)
-                 (assert (?f :syntax-expansion* `(?t :{name} 1)) (?f :syntax-form `(a/b ?t)))"
+                "(concept :{bare} :the demo.app/one :as any)
+                 (rule (deduce (?f :syntax-expansion* `(?t :{name} 1))) (?f :syntax-form `(a/b ?t)))"
             ))
         };
         assert_ne!(made("app/m*")?, made("app/n*")?);

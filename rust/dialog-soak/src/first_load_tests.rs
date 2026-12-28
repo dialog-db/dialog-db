@@ -126,7 +126,7 @@ fn other(at: usize) -> Result<DeductiveRule> {
 fn about_syntax(count: usize) -> Vec<String> {
     let chain = (0..4).map(|at| {
         let expansion = match at {
-            3 => "(claim :open/y :the demo.open/y :as text)".to_string(),
+            3 => "(concept :open/y :the demo.open/y :as text)".to_string(),
             _ => format!("(chain{}/w ?t)", at + 1),
         };
         format!(
@@ -137,7 +137,7 @@ fn about_syntax(count: usize) -> Vec<String> {
     let each = (0..count).map(|at| {
         format!(
             "(deduce {{:when #{{(?f :syntax-form `(app{}/w{at} {{:title ?t :rank ?r}}))}} \
-             :assert #{{(?f :syntax-expansion* `(claim (:open/title{at} text) :demo.open/t{at}))}}}})",
+             :assert #{{(?f :syntax-expansion* `(concept :open/title{at} :the demo.open/t{at} :as text))}}}})",
             at % 5
         )
     });
