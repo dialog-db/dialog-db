@@ -43,9 +43,12 @@ import subprocess
 import sys
 
 # What follows the word in a rule: a part of it, or a stand-in for its head. In
-# prose, "(concept fields are …)", it is another word.
+# prose, "(concept fields are …)", it is another word, and so it is before a
+# name and what is said of it, `(concept :a/b :the x.a/b :as text)`, or where
+# only the word is meant, `(concept …)`.
 START = re.compile(
-    r"\((?:concept(?=(?:\s|\\n)+(?:[^\w\s]|_|(?:HEAD|head)\b))|deduce\*(?=(?:\s|\\n)+\[)"
+    r"\((?:concept(?!\s+[^\s()]+\s+:(?:the|as|description)\b)(?!\s+(?:…|\.\.\.)\))"
+    r"(?=(?:\s|\\n)+(?:[^\w\s:]|_|(?:HEAD|head)\b))|deduce\*(?=(?:\s|\\n)+\[)"
     r"|deduce(?=(?:\s|\\n)+(?:\(|\#\{)))"
 )
 SPACE = re.compile(r"(?:\s|,|\\n|\\\n|;[^\n]*)+")
