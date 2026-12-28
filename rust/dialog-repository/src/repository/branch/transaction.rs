@@ -843,3 +843,7 @@ impl Branch {
         .await
     }
 }
+
+/// Leaves out what #1790 adds to a commit, for the program that counts trips.
+pub(crate) static WITHDREW_OFF: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
