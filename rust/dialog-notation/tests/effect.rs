@@ -689,7 +689,7 @@ where
     );
     assert!(desk.seen("todo:1").await?);
     assert_eq!(desk.rows(COUNT).await?, ["(todo:1 :todo/count 0)"]);
-    let aside = desk.rows("(select (?r :rule/aside* ?why))").await?;
+    let aside = desk.rows("(select (?r :rule/aside* ?why :in :session))").await?;
     assert_eq!(aside.len(), effects.len(), "{aside:?}");
     for effect in &effects {
         assert!(
