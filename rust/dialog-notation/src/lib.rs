@@ -491,6 +491,7 @@ impl Error {
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Approves => Error::Approves,
+            Error::Unkept(a, b) => Error::Unkept(a, b),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
                 write: say(&derived.write),
                 ..*derived
@@ -1223,6 +1224,15 @@ pub enum Error {
          says it: write it yourself, `(assert (rule:… :syntax-approved-with* rule:…))`"
     )]
     Approves,
+    /// A rule whose stored body reads back as another rule, or as none, which
+    /// a branch would set aside: the rule, and what its body reads back as.
+    /// It is a fault of Dialog-DB's and not of the author's, refused here
+    /// since a commit would refuse it.
+    #[error(
+        "the rule {0} cannot be stored: its body reads back as {1}, and a branch would set it \
+         aside. This is a fault of Dialog-DB's; writing the rule another way may avoid it"
+    )]
+    Unkept(String, String),
     /// A write of a relation a concept derives, `(assert (todo:1
     /// :todo/home {:name "Away"}))`: a concept is read, never written,
     /// as a relation a Datalog rule derives or a SQL view that is not

@@ -6326,6 +6326,46 @@ mod tests {
         Ok(())
     }
 
+    /// [`PersistentTree::asserted_since`] reads what a buffered write brought
+    /// from the two roots, in the range alone, and says so where a flush
+    /// moved it down.
+    #[dialog_common::test]
+    async fn it_reads_what_was_asserted_since_from_the_roots() -> Result<()> {
+        let mut storage = CountingBackend::new();
+        let base = build((0..500u32).map(|i| (i, vec![i as u8])), &mut storage).await?;
+        let key = |last: u8| [0xFFu8, 0xFF, 0xFF, last];
+        let earlier = buffered_keys(&base, &[(key(1), vec![1])], &mut storage).await?;
+        let new = [
+            (key(1), vec![1]),
+            (key(2), vec![2]),
+            (key(3), vec![3]),
+            ([0, 0, 1, 7], vec![7]),
+        ];
+        let tree = buffered_keys(&base, &new, &mut storage).await?;
+        let range = key(0)..=key(9);
+
+        storage.reset();
+        let asserted = tree
+            .asserted_since(&earlier, &range, &storage, &storage)
+            .await?;
+        let expected = vec![(key(2).to_vec(), vec![2]), (key(3).to_vec(), vec![3])];
+        assert_eq!(asserted, Some(expected));
+        assert!(storage.reads() <= 2, "only the roots are read");
+        let none = tree
+            .asserted_since(&tree, &range, &storage, &storage)
+            .await?;
+        assert_eq!(none, Some(Vec::new()), "the same tree");
+
+        let ops: Vec<_> = (0..64u32).map(|i| (true, u32::MAX - i, vec![9])).collect();
+        let flushed = buffered(&base, &ops, 1, &mut storage).await?;
+        let all = [0; 4]..=[0xFF; 4];
+        let asserted = flushed
+            .asserted_since(&base, &all, &storage, &storage)
+            .await?;
+        assert_eq!(asserted, None, "a flush moved some of it down");
+        Ok(())
+    }
+
     /// Two replicas buffering the *same key* with *different values* must still
     /// diff: pruning compares op kinds, not values, so this pins that a
     /// same-key-different-value pair is not silently pruned away.

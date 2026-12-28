@@ -435,10 +435,9 @@ fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
 /// carries a map, so a map asserted one fact at a time is no rule's. What
 /// is said of a definition ([`dialog_corpus::tree::META`]) is written and
 /// withdrawn as the engine's own, so that an upgrade moves it with its
-/// rule. One under any other name the engine writes
-/// ([`dialog_corpus::tree::is_engine_written`]), as its report of a rule
-/// (`dialog.rule/set-aside`) where a peer stored one, is withdrawn as the
-/// engine's own and asserted as an application's. A fact under any other attribute is written as an
+/// rule. The engine's report of a rule (`dialog.rule/set-aside`), where a
+/// peer stored one, is withdrawn as the engine's own and asserted as an
+/// application's. A fact under any other attribute is written as an
 /// application's, so a commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {

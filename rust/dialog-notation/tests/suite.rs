@@ -108,8 +108,12 @@ mod display;
 mod display_macro;
 #[path = "effect.rs"]
 mod effect;
+#[path = "effect_after_pull.rs"]
+mod effect_after_pull;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_shapes.rs"]
+mod elected_shapes;
 #[path = "election.rs"]
 mod election;
 #[path = "engine_rules.rs"]
@@ -180,6 +184,8 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "inert_rule.rs"]
+mod inert_rule;
 #[path = "inferred.rs"]
 mod inferred;
 #[path = "inherited.rs"]
@@ -188,6 +194,8 @@ mod inherited;
 mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+#[path = "kept_rule.rs"]
+mod kept_rule;
 #[path = "key_range_trips.rs"]
 mod key_range_trips;
 #[path = "key_ranges.rs"]
@@ -270,6 +278,8 @@ mod made_numbers;
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "member_election.rs"]
+mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
 #[path = "model.rs"]
@@ -466,6 +476,8 @@ mod syntax_value_cost;
 mod tied_constants;
 #[path = "tied_number_types.rs"]
 mod tied_number_types;
+#[path = "tied_shapes.rs"]
+mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
 #[path = "transaction.rs"]
