@@ -27,25 +27,25 @@ use spellings::orders;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-    (claim :look/open* :the xyz.look/open :as entity)
-    (claim :node/kind :the xyz.node/kind :as text)
-    (claim :node/count :the xyz.node/count :as natural)
-    (claim :node/child* :the xyz.node/child :as entity)
-    (claim :entry/state :the xyz.entry/state :as text)
-    (claim :entry/part* :the xyz.entry/part :as text)
-    (claim :span/part* :the xyz.span/part :as text)
-    (claim :fill/v :the xyz.fill/v :as text)";
+    (concept :look/open :the xyz.look/open :as entity)
+    (concept :node/kind :the xyz.node/kind :as text)
+    (concept :node/count :the xyz.node/count :as natural)
+    (concept :node/child :the xyz.node/child :as entity)
+    (concept :entry/state :the xyz.entry/state :as text)
+    (concept :entry/part :the xyz.entry/part :as text)
+    (concept :span/part :the xyz.span/part :as text)
+    (concept :fill/v :the xyz.fill/v :as text)";
 
 /// The rules a tree is looked at through, each of the nodes open.
 const RULES: &str = "
-    (assert (?n :node/kind ?kind) (_ :look/open* ?n) (?n tree-node {:kind ?kind}))
-    (assert (?n :node/count ?count) (_ :look/open* ?n) ({:of ?n} tree-node {:count ?count}))
-    (assert (?n :node/child* ?child) (_ :look/open* ?n) (?n tree-span {:node ?child}))
-    (assert (?e :entry/state ?state) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?state}))
-    (assert (?e :entry/part* ?text)
+    (rule (deduce (?n :node/kind ?kind)) (_ :look/open* ?n) (?n tree-node {:kind ?kind}))
+    (rule (deduce (?n :node/count ?count)) (_ :look/open* ?n) ({:of ?n} tree-node {:count ?count}))
+    (rule (deduce (?n :node/child* ?child)) (_ :look/open* ?n) (?n tree-span {:node ?child}))
+    (rule (deduce (?e :entry/state ?state)) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?state}))
+    (rule (deduce (?e :entry/part* ?text))
       (_ :look/open* ?n) (?n tree-entry {:entry ?e :key ?key})
       (?key key-part {:kind \"attribute\" :text ?text}))
-    (assert (?s :span/part* ?kind)
+    (rule (deduce (?s :span/part* ?kind))
       (_ :look/open* ?n) (?n tree-span {:span ?s :separator ?from})
       (?from separator-part {:kind ?kind}))";
 
@@ -222,7 +222,10 @@ async fn it_reads_the_same_whatever_order_the_premises_are_in() -> Result<()> {
         .await?;
     let (mut stored, mut answered) = (BTreeSet::new(), BTreeSet::new());
     for order in orders(&premises) {
-        let rule = format!("(assert (?e :entry/part* ?text) {})", order.join(" "));
+        let rule = format!(
+            "(rule (deduce (?e :entry/part* ?text)) {})",
+            order.join(" ")
+        );
         let mut analyzer = Analyzer::new()?;
         let claims = check(&analyzer, CLAIMS);
         analyzer.applied(&claims);
@@ -246,19 +249,19 @@ async fn it_reads_the_same_whatever_order_the_premises_are_in() -> Result<()> {
 fn it_refuses_a_read_of_no_node_named() -> Result<()> {
     for (text, unbound) in [
         (
-            "(assert (?n :node/kind ?k) (?n tree-node {:kind ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (?n tree-node {:kind ?k}))",
             "this:",
         ),
         (
-            "(assert (?c :node/kind \"child\") (?n tree-span {:node ?c}))",
+            "(rule (deduce (?c :node/kind \"child\")) (?n tree-span {:node ?c}))",
             "?n",
         ),
         (
-            "(assert (look:1 :node/child* ?c) (?n tree-span {:node ?c}))",
+            "(rule (deduce (look:1 :node/child* ?c)) (?n tree-span {:node ?c}))",
             "?n",
         ),
         (
-            "(assert (look:1 :entry/part* ?t) (?key key-part {:text ?t}))",
+            "(rule (deduce (look:1 :entry/part* ?t)) (?key key-part {:text ?t}))",
             "?key",
         ),
         (
@@ -278,9 +281,9 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
         "{alone:?}"
     );
     for text in [
-        "(assert (look:1 :node/kind ?k) (_ tree-node {:kind ?k}))",
-        "(assert (look:1 :node/kind ?k) ({:of _} tree-node {:kind ?k}))",
-        "(assert (look:1 :entry/part* ?t) (_ key-part {:text ?t}))",
+        "(rule (deduce (look:1 :node/kind ?k)) (_ tree-node {:kind ?k}))",
+        "(rule (deduce (look:1 :node/kind ?k)) ({:of _} tree-node {:kind ?k}))",
+        "(rule (deduce (look:1 :entry/part* ?t)) (_ key-part {:text ?t}))",
     ] {
         let found = refused(text)?;
         assert!(
@@ -297,36 +300,36 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
 fn it_holds_a_read_to_its_cells_and_their_types() -> Result<()> {
     for (text, said) in [
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) (?n tree-node {:king ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (?n tree-node {:king ?k}))",
             "`:king` is no cell `tree-node` gives: it gives `:anchor-selector`",
         ),
         (
-            "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:kind 1}))",
+            "(rule (deduce (?n :node/child* ?n)) (_ :look/open* ?n) (?n tree-node {:kind 1}))",
             "`:kind` is a value of the type `text`",
         ),
         (
-            "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:size -1}))",
+            "(rule (deduce (?n :node/child* ?n)) (_ :look/open* ?n) (?n tree-node {:size -1}))",
             "`:size` is a value of the type `natural`",
         ),
         // What is read is held to its type as what is given is.
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) (\"hello\" tree-node {:kind ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (\"hello\" tree-node {:kind ?k}))",
             "`:of` is a value of the type `entity`",
         ),
         (
-            "(assert (?n :entry/part* ?t) (_ :look/open* ?n) (1 key-part {:text ?t}))",
+            "(rule (deduce (?n :entry/part* ?t)) (_ :look/open* ?n) (1 key-part {:text ?t}))",
             "`:of` is a value of the type `bytes`",
         ),
         (
-            "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:kind ?a :kind ?b}))",
+            "(rule (deduce (?n :node/child* ?n)) (_ :look/open* ?n) (?n tree-node {:kind ?a :kind ?b}))",
             "gives `:kind` twice",
         ),
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) (?n tree-node ?k))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (?n tree-node ?k))",
             "`:kind`",
         ),
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) ({:at ?n} tree-node {:kind ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) ({:at ?n} tree-node {:kind ?k}))",
             "`:of`",
         ),
     ] {
@@ -336,7 +339,7 @@ fn it_holds_a_read_to_its_cells_and_their_types() -> Result<()> {
             "{text}: {found:?}"
         );
     }
-    let text = "(assert (?n :node/kind ?c) (_ :look/open* ?n) (?n tree-node {:count ?c}))";
+    let text = "(rule (deduce (?n :node/kind ?c)) (_ :look/open* ?n) (?n tree-node {:count ?c}))";
     let found = refused(text)?;
     assert!(
         matches!(found.as_slice(), [Error::Mistyped(misfit)] if misfit.bound.contains("natural")),
@@ -426,7 +429,7 @@ fn it_stores_one_rule_whether_an_unread_cell_is_written() -> Result<()> {
     let mut stored = BTreeSet::new();
     for cells in ["", " :at _"] {
         let rule = format!(
-            "(assert (?e :entry/part* ?text)
+            "(rule (deduce (?e :entry/part* ?text))
                (_ :look/open* ?n) (?n tree-entry {{:entry ?e :key ?key{cells}}})
                (?key key-part {{:kind \"attribute\" :text ?text{cells}}}))"
         );
@@ -449,17 +452,17 @@ fn it_stores_one_rule_whether_an_unread_cell_is_written() -> Result<()> {
 #[dialog_common::test]
 fn it_holds_one_value_of_a_row_and_several_of_a_node() -> Result<()> {
     for text in [
-        "(assert (?n :node/kind ?k) (_ :look/open* ?n) (?n tree-node {:kind ?k}))",
-        "(assert (?s :node/count ?at) (_ :look/open* ?n) (?n tree-span {:span ?s :at ?at}))",
-        "(assert (?e :entry/state ?s) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?s}))",
-        "(assert (?p :entry/state ?t)
+        "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (?n tree-node {:kind ?k}))",
+        "(rule (deduce (?s :node/count ?at)) (_ :look/open* ?n) (?n tree-span {:span ?s :at ?at}))",
+        "(rule (deduce (?e :entry/state ?s)) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?s}))",
+        "(rule (deduce (?p :entry/state ?t))
            (_ :look/open* ?n) (?n tree-entry {:key ?k}) (?k key-part {:part ?p :text ?t}))",
-        "(assert (?n :node/count ?c) (_ :look/open* ?n) (?n tree-span {:at 0 :scale ?c}))",
+        "(rule (deduce (?n :node/count ?c)) (_ :look/open* ?n) (?n tree-span {:at 0 :scale ?c}))",
     ] {
         let found = refused(text)?;
         assert!(found.is_empty(), "{text}: {found:?}");
     }
-    let text = "(assert (?n :node/count ?at) (_ :look/open* ?n) (?n tree-span {:at ?at}))";
+    let text = "(rule (deduce (?n :node/count ?at)) (_ :look/open* ?n) (?n tree-span {:at ?at}))";
     let found = refused(text)?;
     assert!(
         matches!(
@@ -480,10 +483,10 @@ async fn it_reads_a_spilled_value_by_its_entry() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(claim :entry/spill :the xyz.entry/spill :as entity)
-             (assert (?e :entry/spill ?asset)
+            "(concept :entry/spill :the xyz.entry/spill :as entity)
+             (rule (deduce (?e :entry/spill ?asset))
                (_ :look/open* ?n) (?n tree-entry {:entry ?e :spill ?asset}))
-             (assert (?asset :node/child* ?asset)
+             (rule (deduce (?asset :node/child* ?asset))
                (_ :look/open* ?n) (?n tree-entry {:spill ?asset})
                (?asset tree-value {:bytes ?bytes}))",
         )

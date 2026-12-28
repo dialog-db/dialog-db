@@ -1,7 +1,7 @@
 //! `effect`: what is written when the facts it reads come to hold.
 //!
 //! ```clj
-//! (effect (?todo :todo/toggle! {}) @name :app.todo/flip
+//! (rule (?todo :todo/toggle! {}) @name :app.todo/flip
 //!   (?todo :todo/status ?s) (?s boolean-not ?next)
 //!   (assert (?todo :todo/status ?next)))
 //! ```
@@ -24,14 +24,14 @@ use crate::syntax::Syntax;
 
 use super::{Made, Parts, Refused, core, parts, refused, set, unnamed, wrong};
 
-const EMPTY: &str = "reads nothing and writes nothing: an effect is written `(effect (_ \
+const EMPTY: &str = "reads nothing and writes nothing: an effect is written `(rule (_ \
                      :todo/toggle! {:todo ?todo}) (?todo :todo/status ?s) (assert …))`, its parts \
                      in any order";
 
 const UNREAD: &str = "reads nothing, so nothing fires it: write the command or the fact it answers \
                       beside what it writes, `(_ :todo/toggle! {:todo ?todo})`";
 
-/// `(effect part :key value… part…)` as the `induce` it is.
+/// `(rule part :key value… part…)` as the `induce` it is.
 ///
 /// ```clj
 /// (induce {:when    #{(?todo :todo/toggle! {}) (?todo :todo/status ?s) (?s boolean-not ?next)}
