@@ -496,10 +496,8 @@ What this changes for you:
   as a map where the rule concludes several facts, names no entity, has a
   `:name`, or ties a number by `=`.
 - `(assert HEAD … (?n = 4))` puts the number in the place of `?n`, as `concept`
-  did, and a `deduce` keeps the two apart. Under a claim of `integer` a stored
-  `4.3` is found by the `deduce` and not by the `assert`, until
-  [#1592](https://github.com/dialog-db/dialog-db/issues/1592). So such a rule
-  keeps its answers as a map.
+  did, and a `deduce` keeps the two apart. Both find the same rows, since
+  [#1592](https://github.com/dialog-db/dialog-db/issues/1592).
 - `concept` is still read as `assert` is, and each form that writes it is
   warned of. Whoever uses a stored macro whose template writes it is not.
 - `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
@@ -9255,10 +9253,6 @@ What this changes for you:
   it.
 - **A number the type does not hold** is refused where it is written, as
   before: `4.3` under `integer`, `-4` under `natural`.
-- **An `assert`** that ties a number to what it reads, and reads it again under
-  `unless` by a claim that cannot hold it, is accepted, as in a select and a
-  `deduce`: `(?p :a/any ?v) (unless (?p :a/i ?v)) (?v = 4.3)`. The `unless`
-  hides nothing.
 - **What an `assert` concludes** of a number tied to a `float` read is the float
   read, as in a `deduce`: `(assert (?p :k/d {:v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`
   gives `9007199254740992`, where it gave the number as written.

@@ -258,6 +258,9 @@ where
     Goes: Fn(&SortKey, &SortKey) -> Ordering + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
+        // What each input answered while another was waited for: nothing,
+        // and never allocated, until one is.
+        let mut ahead: Vec<Answered> = Vec::new();
         // One head slot per input: the stream's current front row paired
         // with its sort key, computed ONCE per row as the slot fills. The
         // minimum-head scan below compares slots by reference and the
@@ -265,9 +268,6 @@ where
         // (the pre-view code re-encoded each head's value once per
         // competing stream per yielded item; the peekable-based merge
         // after it still cloned the winning key on every beat).
-        // What each input answered while another was waited for: nothing,
-        // and never allocated, until one is.
-        let mut ahead: Vec<Answered> = Vec::new();
         let mut heads = first_heads(&mut streams, keys, &manifest, order, &mut ahead).await?;
 
         // Fingerprints already yielded within the current (the, of) run.

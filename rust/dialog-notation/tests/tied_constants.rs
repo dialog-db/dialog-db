@@ -403,39 +403,32 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
 
 /// A number is read through the type of the claim it is read by, so a
 /// stored 4.3 is 4 to an author who claims the relation as `integer`, and
-/// 4 is found there by `(?n = 4)`. The 4 written into the read is compared
-/// as it is stored, since a stored rule says no type beside a constant: it
-/// finds the number only where the two are the same as they are. Both are
-/// to find what the first does (#1592).
-///
-/// A `concept` puts the number in the place of the variable tied to it and
-/// loses the type with it, so it finds less than a `deduce` or a select of
-/// the same premises. That is the fault of the constant's missing type, and
-/// goes with it.
+/// 4 is found there by `(?n = 4)`. The 4 written into the read is read
+/// through the same type, and finds the same (#1592), in every form.
 #[dialog_common::test]
-async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
+async fn it_finds_a_number_written_or_tied_as_its_claim_reads_it() -> Result<()> {
     // The type claimed, what is stored, the number asked for, and whether
-    // it is found by the tie, and written into the read.
+    // it is found, by the tie and written into the read alike.
     let cases = [
-        ("integer", vec!["4.3"], "4", true, false),
-        ("integer", vec!["4"], "4", true, true),
-        ("integer", vec!["-4.3"], "-5", true, false),
-        ("integer", vec!["-4.3"], "-4", false, false),
-        ("natural8", vec!["4.3"], "4", true, false),
-        ("natural8", vec!["300"], "44", false, false),
-        ("natural8", vec!["300"], "255", false, false),
-        ("float", vec!["4.3"], "4", false, false),
-        ("any", vec!["4.3"], "4", false, false),
-        ("any", vec!["4.3"], "4.3", true, true),
+        ("integer", vec!["4.3"], "4", true),
+        ("integer", vec!["4"], "4", true),
+        ("integer", vec!["-4.3"], "-5", true),
+        ("integer", vec!["-4.3"], "-4", false),
+        ("natural8", vec!["4.3"], "4", true),
+        ("natural8", vec!["300"], "44", false),
+        ("natural8", vec!["300"], "255", false),
+        ("float", vec!["4.3"], "4", false),
+        ("any", vec!["4.3"], "4", false),
+        ("any", vec!["4.3"], "4.3", true),
         // One value is elected among those the type reads.
-        ("integer", vec!["4.3", "\"x\""], "4", true, false),
-        ("integer", vec!["4", "\"x\""], "4", true, true),
-        ("integer", vec!["\"x\"", "4.3"], "4", true, false),
-        ("integer", vec!["4", "7.5"], "4", false, false),
-        ("integer", vec!["4", "7.5"], "7", true, false),
+        ("integer", vec!["4.3", "\"x\""], "4", true),
+        ("integer", vec!["4", "\"x\""], "4", true),
+        ("integer", vec!["\"x\"", "4.3"], "4", true),
+        ("integer", vec!["4", "7.5"], "4", false),
+        ("integer", vec!["4", "7.5"], "7", true),
     ];
     let mut wrong = Vec::new();
-    for (kind, stored, asked, tied, written) in cases {
+    for (kind, stored, asked, expected) in cases {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit("(claim :other/score :the demo.p/score :as any)")
@@ -461,32 +454,21 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
         ] {
             notebook.submit(&line).await?;
         }
-        for (form, select, expected) in [
-            (
-                "deduce, tied",
-                "(select (?p :p/tied* ?is))".to_string(),
-                tied,
-            ),
+        for (form, select) in [
+            ("deduce, tied", "(select (?p :p/tied* ?is))".to_string()),
             (
                 "concept, tied",
                 "(select (?p :p/lifted {:n ?n}))".to_string(),
-                written,
             ),
             (
                 "concept, written",
                 "(select (?p :p/written {:is ?is}))".to_string(),
-                written,
             ),
             (
                 "select, tied",
                 format!("(select (?p :p/score ?n) (?n = {asked}))"),
-                tied,
             ),
-            (
-                "select, written",
-                format!("(select (?p :p/score {asked}))"),
-                written,
-            ),
+            ("select, written", format!("(select (?p :p/score {asked}))")),
         ] {
             if holds(&mut notebook, &select).await? != expected {
                 wrong.push(format!(
@@ -504,12 +486,11 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
     Ok(())
 }
 
-/// A rule with a number written into its read is one rule under two claims
-/// that read numbers differently. A `deduce` with the number tied to the
-/// variable read is two, since the variable has the claim's type; the
-/// `concept` of it is one, as its number is put in the read's place.
+/// A rule that reads a number, written into its read or tied to the variable
+/// read, is two rules under two claims that read numbers differently: the
+/// rule says the type it reads the number through, and answers by it.
 #[dialog_common::test]
-fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
+fn it_names_a_rule_with_a_written_number_by_the_type_it_is_read_through() -> Result<()> {
     let named = |kind: &str, rule: &str| -> Result<Vec<String>> {
         let text = format!(
             "(claim :p/score :the demo.p/score :as {kind}) (claim :p/found :the demo.p/found :as boolean)
@@ -527,31 +508,15 @@ fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
         assert_eq!(rules.len(), 1, "{text}");
         Ok(rules)
     };
-    for (rule, alike) in [
-        (
-            "(claim :p/four :the demo.p/four :as {:is boolean})
+    for rule in [
+        "(claim :p/four :the demo.p/four :as {:is boolean})
           (assert (?p :p/four {:is true}) (?p :p/score 4))",
-            true,
-        ),
-        (
-            "(claim :p/four :the demo.p/four :as {:is boolean})
+        "(claim :p/four :the demo.p/four :as {:is boolean})
              (assert (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
-            true,
-        ),
-        (
-            "(deduce {:when #{(?p :p/score 4)} :assert #{(?p :p/found* true)}})",
-            true,
-        ),
-        (
-            "(deduce {:when #{(?p :p/score ?n) (?n = 4)} :assert #{(?p :p/found* true)}})",
-            false,
-        ),
+        "(deduce {:when #{(?p :p/score 4)} :assert #{(?p :p/found* true)}})",
+        "(deduce {:when #{(?p :p/score ?n) (?n = 4)} :assert #{(?p :p/found* true)}})",
     ] {
-        assert_eq!(
-            named("integer", rule)? == named("any", rule)?,
-            alike,
-            "{rule}"
-        );
+        assert_ne!(named("integer", rule)?, named("any", rule)?, "{rule}");
     }
     Ok(())
 }
@@ -572,8 +537,8 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// A rule written under a claim of `integer`, run over a stored 4.3 on the
 /// replica it is written on and on one that has the rule from it and no
 /// such claim, does the same on both: what the stored rule says is all
-/// either has. A read by a typed variable says the type and finds the 4;
-/// one by a written number does not and finds nothing (#1592). A write says
+/// either has. A read says the type, by a variable and by a written number
+/// alike, and finds the 4 (#1592). A write says
 /// it, of a number and of a variable: a 4 leaves the 4.3, which is what an
 /// integer reads as 4 (`guide/src/facts.md`), and a 5 replaces it (#1510).
 #[dialog_common::test]
@@ -595,12 +560,12 @@ async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by
         (
             "(deduce {:when #{(?p :p/score ?n) (?n = 4)} :assert #{(?p :p/found* true)}})".into(),
             FOUND,
-            found,
+            found.clone(),
         ),
         (
             "(deduce {:when #{(?p :p/score 4)} :assert #{(?p :p/found* true)}})".into(),
             FOUND,
-            vec![],
+            found,
         ),
         (touch("", "4"), STORED, vec!["(p:1 :other/score 4.3)"]),
         (

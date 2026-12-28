@@ -104,6 +104,7 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
             for out in ["a", "b", "u", "e", "h"] {
                 document += &format!("(claim :o/{out}{name} :the nb.o/{out}{name} :as boolean)\n");
             }
+            document += &format!("(claim :k/c{name} :the nb.k/c{name} :as {{:x entity}})\n");
             document += &format!(
                 "(assert (?p :o/a{name} true) {go} {read} {tie})\n\
                  (assert (?p :o/b{name} true) {tie} {read} {go})\n\
@@ -294,33 +295,29 @@ async fn it_finds_an_integer_above_the_greatest_i64() -> Result<()> {
 }
 
 /// A number tied to a variable that some read reads, and read again under
-/// `unless` by a claim whose type holds no such number, hides nothing: no
-/// `integer` is `4.3`. An `assert` answers it as a `deduce` and a select do
-/// (#1592).
+/// `unless` by a claim whose type holds no such number, leaves nothing out:
+/// no `integer` is `4.3`. Each form refuses it alike, and says why.
 #[dialog_common::test]
-async fn it_asks_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()> {
+async fn it_refuses_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()> {
+    const CLAIMS: &str = "(claim :x/int :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)
+        (claim :o/a :the nb.o/a :as boolean) (claim :k/c :the nb.k/c :as {:x number})";
     let body = "(?p :x/all ?v) (unless (?p :x/int ?v)) (?v = 4.3)";
-    let mut notebook = Notebook::open().await?;
-    let (_, said) = notebook
-        .submit(&format!(
-            "(claim :x/int :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)\n\
-             (claim :o/a :the nb.o/a :as boolean)\n\
-             (assert (?p :o/a true) {body}) (assert (?p :k/c {{:x ?v}}) {body})"
-        ))
-        .await?;
-    assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
-    for (at, (number, _)) in STORED.iter().enumerate() {
-        notebook
-            .submit(&format!("(assert (p:{at} :x/all {number}))"))
-            .await?;
-    }
-    for read in [
+    for form in [
         format!("(select {body})"),
-        "(select (?p :o/a true))".to_string(),
-        "(select (?p :k/c {:x ?v}))".to_string(),
+        format!("(assert (?p :o/a true) {body})"),
+        format!("(assert (?p :k/c {{:x ?v}}) {body})"),
     ] {
-        let rows = notebook.submit(&read).await?.0;
-        assert_eq!(entities(&rows), met("any", 4.3), "{read}");
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        let refused = notebook.submit(&form).await;
+        assert!(
+            matches!(
+                refused.as_ref().map_err(|error| error.downcast_ref()),
+                Err(Some(dialog_notation::Error::Refused(why)))
+                    if why.contains("`4.3` is no integer")
+            ),
+            "{form}: {refused:?}"
+        );
     }
     Ok(())
 }
