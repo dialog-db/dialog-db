@@ -12,7 +12,7 @@ pub(super) const THIRD: &str = "memory:third";
 const LOG: &str = "memory:log";
 const FILLER: usize = 1500;
 
-mod claims;
+pub(super) mod claims;
 
 /// An effect on `cmd/done` read in `on`, one effect for each `on`. It
 /// adds the title the primary holds to `memory:log`: a firing that reads every

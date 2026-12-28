@@ -129,7 +129,7 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
-use later::{Brought, Carried, Cause, History, Later, Order};
+use later::{Brought, Carried, Cause, Demand, History, Later, Order};
 use std::fmt::Display;
 use std::iter::{empty, once};
 use std::mem::take;
@@ -183,6 +183,16 @@ pub(crate) struct Reads<'a> {
     /// Where the commit names the rules it set aside for not settling, if
     /// its author asked ([`Staged::report`]).
     pub(crate) report: Option<&'a Report>,
+    /// The histories to read with the facts, once the induction has begun.
+    pub(crate) demand: Option<&'a Demand>,
+}
+
+impl Reads<'_> {
+    /// Whether the history of `layer` is read with its facts, whether or not
+    /// one asks for it.
+    fn told(&self, layer: &Entity) -> bool {
+        self.demand.is_some_and(|demand| demand.is_of(layer))
+    }
 }
 
 /// Whose rules a pass of the first round runs, and over what.
@@ -354,6 +364,69 @@ where
         + ConditionalSync
         + 'static,
 {
+    let demand = Demand::default();
+    let reads = Reads {
+        demand: Some(&demand),
+        ..reads
+    };
+    let mut asked = 0;
+    loop {
+        // Boxed, as it is what is large in a commit.
+        let run = Box::pin(run(
+            view,
+            reads,
+            changes,
+            transients,
+            layers,
+            asked > 0,
+            env,
+        ))
+        .await;
+        let Err(error) = run else {
+            return run;
+        };
+        if demand.asked() == asked {
+            return Err(error);
+        }
+        asked = demand.asked();
+        let Some(started) = demand.again() else {
+            return Err(error);
+        };
+        tracing::debug!(%error, "a history an effect asks for does not read: it is read with the facts");
+        (*changes, transients) = started;
+    }
+}
+
+/// [`induce`], once. `again` says that the commands are marked already.
+async fn run<Env>(
+    view: &View<'_>,
+    reads: Reads<'_>,
+    changes: &mut Changes,
+    mut transients: Changes,
+    layers: Option<Held<'_>>,
+    again: bool,
+    env: &Env,
+) -> Result<Induced, CommitError>
+where
+    Env: Provider<BlobRead>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Resolve>
+        + Provider<Identify>
+        + Provider<ArchiveLoad>
+        + Provider<nodes::Write<CorpusNode>>
+        + ConditionalSync
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Provider<BlobLoad>
+        + Provider<dialog_corpus::Preload>
+        + Provider<dialog_corpus::Speculation>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + Holds
+        + ConditionalSync
+        + 'static,
+{
     let composite = reads.composite;
     let reads_layers = reads.stacked;
     let held_layers = reads.durables;
@@ -372,7 +445,7 @@ where
     // Through a stack, every command is marked in the round it is
     // stimulus of: the first, for the ones dispatched.
     let marks = composite.channels.contains(&channel_layer());
-    if marks {
+    if marks && !again {
         let marked = invoked(&transients, 1);
         transients.merge(marked);
     }
@@ -452,6 +525,9 @@ where
             dated,
             moved,
         });
+    }
+    if let Some(demand) = reads.demand {
+        demand.keep(&later, (changes, &transients));
     }
     Later::own(&mut later, stimulus.placed(&(0..arrived)));
     for (layer, rows) in rows {
@@ -547,10 +623,11 @@ where
     // revision something arrived by.
     let mut carried = Carried::default();
     let revisions = OnceLock::new();
-    // Boxed, as every commit carries it and few ask it.
+    let unasked = Demand::default();
     let history = Box::new(History::new(
         ArchiveScope::new(view.subject()),
         crate::erased(env),
+        reads.demand.unwrap_or(&unasked),
     ));
     while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
@@ -3248,10 +3325,12 @@ async fn emit_matches<'a>(
         None => vec![None; heads.len()],
     };
     if let Some(order) = emits.order {
-        let asserts = |(polarity, ..): &WrittenCell| *polarity == Polarity::Assert;
         let asked = heads.iter().zip(&causes).filter_map(|(head, cause)| {
-            let cells = head.as_ref().ok()?;
-            cause.as_ref().filter(|_| cells.iter().any(asserts))
+            let (cells, cause) = (head.as_ref().ok()?, cause.as_ref()?);
+            let beside = |(polarity, .., layer): &WrittenCell| {
+                *polarity == Polarity::Assert && cause.is_of(layer.as_ref())
+            };
+            cells.iter().any(beside).then_some(cause)
         });
         // Boxed, so a firing nothing asks for does not carry the read.
         Box::pin(order.learn(asked.collect())).await?;
@@ -6472,6 +6551,7 @@ mod tests {
                 restates: false,
                 report: None,
                 declarations: &super::Declarations::none(),
+                demand: None,
             },
             &mut changes,
             transients,

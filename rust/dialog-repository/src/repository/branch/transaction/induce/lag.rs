@@ -272,6 +272,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             now: &head.tree,
             earlier: &store,
             store,
+            told: reads.told(&memory_layer()),
         };
         let failed = |error: CommitError| {
             CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
@@ -677,9 +678,10 @@ async fn turn<Env: RuleEnv>(
     let still = *then == head.tree;
     let gone = AtomicBool::new(false);
     let before = Noting { store, gone: &gone };
+    let told = reads.told(&memory_layer());
     let primary = match still {
         true => Difference::default(),
-        false => match difference(archive, Some(then), &head.tree, &before, store).await {
+        false => match difference(archive, Some(then), &head.tree, (&before, store), told).await {
             Ok(difference) => difference,
             Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
                 tracing::warn!(
@@ -690,7 +692,7 @@ async fn turn<Env: RuleEnv>(
                 return Ok(Turned::Joins);
             }
             Err(error) => {
-                let locally = difference(archive, Some(then), &head.tree, &local, &local);
+                let locally = difference(archive, Some(then), &head.tree, (&local, &local), told);
                 match judge(error, locally).await? {
                     Ok(difference) => difference,
                     Err(why) => {
@@ -925,11 +927,13 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let since = match still || !told {
         true => Difference::default(),
         false => {
-            let read = difference(&archive, then.as_ref(), &head.tree, &store, store).await;
+            let primary = reads.told(&primary);
+            let trees = (then.as_ref(), &head.tree);
+            let read = difference(&archive, trees.0, trees.1, (&store, store), primary).await;
             let read = match read {
                 Ok(read) => Ok(read),
                 Err(error) => {
-                    let locally = difference(&archive, then.as_ref(), &head.tree, &local, &local);
+                    let locally = difference(&archive, trees.0, trees.1, (&local, &local), primary);
                     judge(error, locally).await?
                 }
             };
@@ -1106,7 +1110,8 @@ async fn layers<'a, Env: RuleEnv>(
     let received = reading.iter().map(async |moved| {
         let gone = AtomicBool::new(false);
         let before = Noting { store, gone: &gone };
-        let read = match received(moved, archive, store, &before).await {
+        let told = reads.told(&moved.durable.layer);
+        let read = match received(moved, archive, (&before, store), told).await {
             Ok(received) => Ok(received),
             Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
                 tracing::warn!(
@@ -1116,7 +1121,7 @@ async fn layers<'a, Env: RuleEnv>(
                 );
                 return Ok(Some(Received::default()));
             }
-            Err(error) => judge(error, received(moved, archive, &local, &local)).await?,
+            Err(error) => judge(error, received(moved, archive, (&local, &local), told)).await?,
         };
         Ok::<_, CommitError>(match read {
             Ok(received) => Some(received),
@@ -1377,8 +1382,8 @@ async fn moved<'d>(
 async fn received(
     Moved { durable, ran, .. }: &Moved<'_>,
     archive: &ArchiveScope,
-    store: &dyn TreeEnv,
-    earlier: &dyn TreeEnv,
+    (earlier, store): (&dyn TreeEnv, &dyn TreeEnv),
+    told: bool,
 ) -> Result<Received, CommitError> {
     let before: Vec<&TreeReference> = ran.over().collect();
     let stands = durable.revision.as_ref().map(|revision| &revision.tree);
@@ -1413,7 +1418,7 @@ async fn received(
         };
         let differences = trees
             .into_iter()
-            .map(|then| difference(archive, then, now, earlier, store));
+            .map(|then| difference(archive, then, now, (earlier, store), told));
         let mut every: Option<Vec<Fact>> = None;
         let mut any: Vec<Fact> = Vec::new();
         let differences = try_join_all(differences).await?;
@@ -1579,6 +1584,9 @@ struct Trees<'t> {
     now: &'t TreeReference,
     earlier: &'t dyn TreeEnv,
     store: &'t dyn TreeEnv,
+    /// Whether the history is read whether or not a fact asks for it
+    /// ([`Demand`](super::later::Demand)).
+    told: bool,
 }
 
 impl Trees<'_> {
@@ -1648,7 +1656,7 @@ impl Trees<'_> {
             }
             let asks = found
                 .as_ref()
-                .is_none_or(|found: &Difference| found.later.asks());
+                .is_none_or(|found: &Difference| self.told || found.later.asks());
             let runs = matches!(run, Some(Some(_)));
             if waits
                 && asks
@@ -1667,7 +1675,7 @@ impl Trees<'_> {
         .await?;
         let mut difference = found.unwrap_or_default();
         let rules = run.flatten();
-        if difference.later.asks() && rules.is_some() {
+        if (self.told || difference.later.asks()) && rules.is_some() {
             match said {
                 Some(records) => {
                     difference.later.replacing(records?);
@@ -1682,13 +1690,13 @@ impl Trees<'_> {
 
 /// What differs between the trees `then`, or none, and `now`, the nodes of
 /// `then` read through `earlier`, and what the history of `now` says was done
-/// after what, where a fact that arrived asks for it.
+/// after what, where a fact that arrived asks for it or where it is `told`.
 async fn difference(
     archive: &ArchiveScope,
     then: Option<&TreeReference>,
     now: &TreeReference,
-    earlier: &dyn TreeEnv,
-    store: &dyn TreeEnv,
+    (earlier, store): (&dyn TreeEnv, &dyn TreeEnv),
+    told: bool,
 ) -> Result<Difference, CommitError> {
     let trees = Trees {
         archive,
@@ -1696,6 +1704,7 @@ async fn difference(
         now,
         earlier,
         store,
+        told,
     };
     let (mut difference, _) = trees.difference(ready(Ok(Some(())))).await?;
     if difference.unread {

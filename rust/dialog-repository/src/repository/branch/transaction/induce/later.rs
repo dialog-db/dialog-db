@@ -59,7 +59,7 @@ use futures_util::future::try_join_all;
 use super::trigger::{Rows, Stimulus, Trigger};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::QueryEnv;
-use crate::stack::durable::{Local, judge, read_failure, standing};
+use crate::stack::durable::standing;
 use crate::{CommitError, Index, TreeEnv, TreeReference};
 
 /// When a value of each cell was last replaced or taken back.
@@ -166,6 +166,8 @@ impl Later {
 
     /// Note that a revision of `version` arrived, with whether it is a merge:
     /// one brings together what its parents wrote and replaces nothing.
+    /// A peer's record can claim to be one and hide an edit: an effect then
+    /// writes over it, which that peer could do itself.
     pub(super) fn revision(&mut self, version: Version, merges: bool) {
         if !merges {
             let at = Some(Standing::new(standing(&[version])));
@@ -221,11 +223,10 @@ impl Later {
 
     /// Whether the value `is` of the cell was replaced or taken back by a
     /// later revision than the one that wrote `cause`, or is by the commit.
-    /// `learned` is what the history left unread says, where it was asked: of
-    /// one that does not read, that any older value may have been.
+    /// `learned` is what the history left unread says, where it was asked.
     fn replaced(
         &self,
-        learned: Option<&Option<Replaced>>,
+        learned: Option<&Replaced>,
         cause: &Cause,
         of: &Entity,
         the: &Relation,
@@ -241,12 +242,6 @@ impl Later {
             return true;
         }
         let cell = (of.clone(), the.clone());
-        let learned = match learned {
-            Some(None) if self.unread.iter().any(|unread| unread.is_after(&cause.at)) => {
-                return true;
-            }
-            learned => learned.and_then(Option::as_ref),
-        };
         let mut said = [Some(&self.replaced), learned].into_iter().flatten();
         said.any(|said| {
             let at = said.get(&cell).and_then(|cell| cell.get(&value));
@@ -498,20 +493,65 @@ pub(super) enum Brought<'o> {
     Of(Box<QueryEnv<'o>>, OnceLock<Rows>),
 }
 
+/// The layers whose history is read with the facts, whether or not one asks
+/// for it, and what an induction started from.
+///
+/// What does not read is settled where the facts are read: what a layer
+/// received is passed over and tried again at the next commit, and so are rules
+/// that run behind the others. A history an effect asks for later, and does not
+/// get, is met too late for that. So the induction starts again, with that
+/// history read with the facts.
+#[derive(Default)]
+pub(crate) struct Demand {
+    layers: Mutex<BTreeSet<Entity>>,
+    started: Mutex<Option<(Changes, Changes)>>,
+}
+
+impl Demand {
+    /// Whether the history of `layer` is read with its facts.
+    pub(super) fn is_of(&self, layer: &Entity) -> bool {
+        self.layers.lock().expect("demand lock").contains(layer)
+    }
+
+    /// Keep what the induction starts from, the writes and the commands of the
+    /// commit, where an effect may ask for a history.
+    pub(super) fn keep(
+        &self,
+        later: &BTreeMap<Entity, Later>,
+        (changes, transients): (&Changes, &Changes),
+    ) {
+        if later.values().any(|later| !later.unread.is_empty()) {
+            let started = Some((changes.clone(), transients.clone()));
+            *self.started.lock().expect("demand lock") = started;
+        }
+    }
+
+    /// How many layers' histories did not read when they were asked for.
+    pub(super) fn asked(&self) -> usize {
+        self.layers.lock().expect("demand lock").len()
+    }
+
+    /// What to start again from, where a history asked for did not read.
+    pub(super) fn again(&self) -> Option<(Changes, Changes)> {
+        self.started.lock().expect("demand lock").take()
+    }
+}
+
 /// What the history [`Unread`] says of each layer an effect asked it for, for
 /// the effects after it.
 pub(super) struct History<'o> {
     archive: ArchiveScope,
     store: &'o dyn TreeEnv,
-    /// By the layer: `None` where the history does not read.
-    learned: Mutex<BTreeMap<Entity, Option<Replaced>>>,
+    demand: &'o Demand,
+    learned: Mutex<BTreeMap<Entity, Replaced>>,
 }
 
 impl<'o> History<'o> {
-    pub(super) fn new(archive: ArchiveScope, store: &'o dyn TreeEnv) -> Self {
+    pub(super) fn new(archive: ArchiveScope, store: &'o dyn TreeEnv, demand: &'o Demand) -> Self {
         History {
             archive,
             store,
+            demand,
             learned: Mutex::default(),
         }
     }
@@ -599,9 +639,7 @@ impl Order<'_> {
     /// Read the history that was left unread where it may say that something
     /// was done after one of `causes`.
     ///
-    /// The primary's failing to read fails the commit, as reading the facts
-    /// that arrived does. A layer's is for its peers to break, so nothing is
-    /// written for a fact of it that something may have been done after.
+    /// One that does not read starts the induction again ([`Demand`]).
     pub(super) async fn learn(&self, causes: Vec<&Cause>) -> Result<(), CommitError> {
         for cause in causes {
             self.learn_of(cause).await?;
@@ -613,6 +651,7 @@ impl Order<'_> {
         let History {
             archive,
             store,
+            demand,
             learned,
         } = self.history;
         let Some(later) = self.later.get(&cause.layer) else {
@@ -629,34 +668,19 @@ impl Order<'_> {
         }
         let read = later.unread.iter().map(async |unread| {
             let (then, now) = (unread.then.as_ref(), &unread.now);
-            let error = match Box::pin(records(archive, then, now, store, store)).await {
-                Ok(read) => return Ok(Ok(read)),
-                Err(error) => error,
-            };
-            if cause.layer == memory_layer() {
-                let reason = read_failure(&error);
-                return Err(CommitError::Induction(format!("watermark diff: {reason}")));
-            }
-            let local = Local(*store);
-            judge(error, records(archive, then, now, &local, &local)).await
+            Box::pin(records(archive, then, now, store, store)).await
         });
-        let mut said = Some(Replaced::new());
-        for (read, unread) in try_join_all(read).await?.into_iter().zip(&later.unread) {
-            match read {
-                Ok(read) => {
-                    if let Some(said) = &mut said {
-                        read.replaced(&unread.left, said);
-                    }
-                }
-                Err(why) => {
-                    tracing::warn!(
-                        layer = %cause.layer,
-                        reason = %why.reason,
-                        "the history of what a durable layer received does not read: an effect writes nothing for what may have been replaced since"
-                    );
-                    said = None;
-                }
+        let read = match try_join_all(read).await {
+            Ok(read) => read,
+            Err(error) => {
+                let mut layers = demand.layers.lock().expect("demand lock");
+                layers.insert(cause.layer.clone());
+                return Err(error);
             }
+        };
+        let mut said = Replaced::new();
+        for (read, unread) in read.into_iter().zip(&later.unread) {
+            read.replaced(&unread.left, &mut said);
         }
         let mut learned = learned.lock().expect("history lock");
         learned.insert(cause.layer.clone(), said);

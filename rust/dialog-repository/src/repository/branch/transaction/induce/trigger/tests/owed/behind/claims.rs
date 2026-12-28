@@ -6,7 +6,7 @@ use super::*;
 
 /// [`point_at`] beside the claims the layer has: the pointer as a pull of
 /// another replica's leaves it.
-pub(super) async fn point_beside<S: PeerSpace>(
+pub(in super::super) async fn point_beside<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     layer: &str,

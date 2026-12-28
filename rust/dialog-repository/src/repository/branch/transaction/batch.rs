@@ -2291,6 +2291,7 @@ where
             declarations: written.declarations(),
             restates: written.restates(),
             report: written.report(),
+            demand: None,
         },
         &mut changes,
         transients,
