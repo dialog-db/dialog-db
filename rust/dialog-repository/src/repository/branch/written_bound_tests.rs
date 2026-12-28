@@ -468,7 +468,8 @@ async fn it_holds_a_bound_of_the_floor_of_a_number_with_a_fraction() -> Result<(
     }
 
     // A comparison beside the read hints the same range to its scan.
-    let every = branch.query().select(AttributeQuery::new(
+    let read = branch.query();
+    let every = read.select(AttributeQuery::new(
         Term::from(the.clone()),
         Term::var("this"),
         Term::<Any>::var("value").with_kind(Kind::from(whole)),
@@ -508,7 +509,8 @@ async fn it_holds_a_bound_of_the_floor_of_a_number_with_a_fraction() -> Result<(
         let mut terms = Parameters::new();
         terms.insert("this".into(), Term::var("this"));
         terms.insert("value".into(), Term::var("value"));
-        let asked = branch.query().select(ConceptQuery {
+        let read = branch.query();
+        let asked = read.select(ConceptQuery {
             predicate: serde_json::from_value(kept)?,
             terms,
         });

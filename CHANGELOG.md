@@ -1502,6 +1502,46 @@ What this changes for you:
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
 
+### Breaking: a bound written in a type is held
+
+[#2141](https://github.com/dialog-db/dialog-db/pull/2141), for
+[#1255](https://github.com/dialog-db/dialog-db/issues/1255).
+
+A type may state bounds, `{ "type": { "int": {} }, ">=": 5 }`, in a `type`
+premise or on a variable. They were kept for the planner alone, so a rule
+asking for an integer at least 5 concluded 0 as well as 7. Now such a rule
+concludes 7.
+
+What this changes for you:
+
+- A stored rule that states a bound answers fewer rows: those its text says. It
+  is so for a `type` premise, for a variable or a blank typed where it is read,
+  and for a value typed in the head.
+- The bound is asked of the value that is read. A cell of one value elects it
+  first, so a newest 3 is not replaced by an older 7, and the value is taken as
+  the type reads it: 5.5 read as an integer is 5, and is at least 5.
+- `unless` denies by the values within the bound alone. Under "unless its size
+  is an integer at least 5", a thing of size 3 was held back and is concluded.
+- **A bound that nothing can check is refused**, with
+  `TypeError::UncheckedBound`: on the blank of a retraction, which takes back
+  whatever a cell holds. Read the value in the body, bounded, and retract that.
+- In a head that folds, the bound is of each value folded: a count of values
+  "at least 5" counts those.
+- A query whose terms state a bound holds it too: a `ConceptQuery`, a
+  `PremiseQuery`, and an attribute query run by itself, whose interval was the
+  range it scans and let some values outside it through.
+- An attribute query run by itself for natural and integer together, `<= 5`,
+  left out a stored 5.5, which it reads as 5. It is answered now.
+- A bound speaks of the values it can be ordered with. In a type of numbers and
+  texts, `>= 5` holds back no text.
+- What the planner works out from a comparison stays its own, and the
+  comparison is what filters.
+
+Nothing written in the notation changes: it has no bound inside a type, and
+says one with a comparison.
+
+Why: a rule means what its text says.
+
 ### Breaking: a rule concludes no case that its target does not list
 
 [#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
@@ -1545,46 +1585,6 @@ What this changes for you:
 
 Why: what a listing holds is to be one of its cases. A check reads only the
 definitions its own replica was given, so it cannot promise that alone.
-
-### Breaking: a bound written in a type is held
-
-[#2141](https://github.com/dialog-db/dialog-db/pull/2141), for
-[#1255](https://github.com/dialog-db/dialog-db/issues/1255).
-
-A type may state bounds, `{ "type": { "int": {} }, ">=": 5 }`, in a `type`
-premise or on a variable. They were kept for the planner alone, so a rule
-asking for an integer at least 5 concluded 0 as well as 7. Now such a rule
-concludes 7.
-
-What this changes for you:
-
-- A stored rule that states a bound answers fewer rows: those its text says. It
-  is so for a `type` premise, for a variable or a blank typed where it is read,
-  and for a value typed in the head.
-- The bound is asked of the value that is read. A cell of one value elects it
-  first, so a newest 3 is not replaced by an older 7, and the value is taken as
-  the type reads it: 5.5 read as an integer is 5, and is at least 5.
-- `unless` denies by the values within the bound alone. Under "unless its size
-  is an integer at least 5", a thing of size 3 was held back and is concluded.
-- **A bound that nothing can check is refused**, with
-  `TypeError::UncheckedBound`: on the blank of a retraction, which takes back
-  whatever a cell holds. Read the value in the body, bounded, and retract that.
-- In a head that folds, the bound is of each value folded: a count of values
-  "at least 5" counts those.
-- A query whose terms state a bound holds it too: a `ConceptQuery`, a
-  `PremiseQuery`, and an attribute query run by itself, whose interval was the
-  range it scans and let some values outside it through.
-- An attribute query run by itself for natural and integer together, `<= 5`,
-  left out a stored 5.5, which it reads as 5. It is answered now.
-- A bound speaks of the values it can be ordered with. In a type of numbers and
-  texts, `>= 5` holds back no text.
-- What the planner works out from a comparison stays its own, and the
-  comparison is what filters.
-
-Nothing written in the notation changes: it has no bound inside a type, and
-says one with a comparison.
-
-Why: a rule means what its text says.
 
 ### A sync keeps a commit that lands while it merges a layer
 
