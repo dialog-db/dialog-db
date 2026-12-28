@@ -22,6 +22,7 @@ const CLAIMS: &str = r#"
 (concept :item/price :the app.item/price :as natural)
 (concept :item/log :the app.item.log :as {text entity})
 (concept :item/tag :the app.item/tag :as text)
+(concept :item/part :the app.item/part :as entity)
 (concept :item/rank :the app.item/rank :as any)
 (concept :item/note :the app.item/note :as text)
 (concept :list/shape :the app.list/shape :as any)
@@ -39,6 +40,9 @@ const FACTS: &str = r#"
 (assert (i:1 :item/tag* "cold"))
 (assert (i:1 :item/tag* "white"))
 (assert (i:2 :item/tag* "white"))
+(assert (i:1 :item/part* i:3))
+(assert (i:1 :item/part* i:2))
+(assert (i:3 :item/part* i:1))
 (assert (r:1 :item/list l:1 :item/rank 12))
 (assert (r:2 :item/list l:1 :item/rank -4))
 (assert (r:3 :item/list l:1 :item/rank "last"))
@@ -130,6 +134,8 @@ fn shapes() -> Vec<String> {
         ),
         // Rows that share two values with what they stand under.
         of("{:name ?n :items [... (distinct [?n ?t])]}", ITEMS),
+        // A count beside rows that show the item it reads the titles of.
+        of("{:many (count ?t) :items [... (distinct [?t ?i])]}", ITEMS),
     ]
 }
 
@@ -244,6 +250,11 @@ const STORED: &[&[&str]] = &[
         "rule:8rPHj5kxLdNMrWcnn3Ud7zsEUoievWiaLEEdrwSCkUxa",
         "rule:GQezNnK4ktkJ2S1Dv2zNEsmiPvVEPb6kKbTJ8qQ9Kjwx",
     ],
+    &[
+        "rule:HizciP398Na38x6dMtgN6uHLm3Zmuy6MXWGkde69fLvV",
+        "rule:HsQ53iZXSFMhM3ThJLyL8F6f4o3iuU3cdxsG8LMUDBSw",
+        "rule:6T7q3AJkRsbRGnGLbef8bH7hGYNAC7yuraNorFjbPZ49",
+    ],
 ];
 
 struct Program<'a, E> {
@@ -279,13 +290,17 @@ impl<'a, E: Writer> Program<'a, E> {
         Ok(())
     }
 
-    async fn ask(&self, text: &str) -> Result<Vec<Value>> {
+    async fn rows(&self, text: &str) -> Result<Vec<Syntax>> {
         let checked = self.check(text).await?;
         let mut rows = Vec::new();
         for form in answer(self.branch, &checked, self.env).await.forms {
             rows.extend(form.answered?);
         }
-        values(&rows)
+        Ok(rows)
+    }
+
+    async fn ask(&self, text: &str) -> Result<Vec<Value>> {
+        values(&self.rows(text).await?)
     }
 
     /// `text`, a select of what is stored, kept live.
@@ -486,6 +501,10 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
             for form in answer(&branch, &checked, &env).await.forms {
                 said.extend(form.answered?.iter().map(ToString::to_string));
             }
+            // The rows too are what the program that wrote the rule answers.
+            let whole = "(select (l:1 :list/shape ?value))";
+            let written = author.ask(whole).await?;
+            assert_eq!(written, reader.ask(whole).await?, "{field} beside {rows}");
             assert!(
                 matches!(&said[..], [row] if row.contains(&format!(":x {expected}"))),
                 "{field} beside {rows}: {said:?}"
@@ -543,4 +562,89 @@ fn it_stores_a_shape_alike_whatever_its_variables_are_called() -> Result<()> {
         assert_eq!(rules(&other)?, stored, "{shape}\n{other}");
     }
     Ok(())
+}
+
+/// What stands beside rows says what it says alone: a count, a set or rows of
+/// a variable that the rows beside show with another, which ties both to the
+/// list. Read without what ties them, it is of every list.
+#[dialog_common::test]
+async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
+    let priced = format!("{ITEMS} (?i :item/price ?p)");
+    let tagged = format!("{ITEMS} (?i :item/tag* ?g)");
+    let parted = format!("{ITEMS} (?i :item/part* ?j) (?j :item/title ?u)");
+    let cases = [
+        ("(count ?t)", "[... (distinct [?t ?i])]", ITEMS),
+        ("(count ?i)", "[... (distinct [?t ?i])]", ITEMS),
+        ("(distinct ?t)", "[... (distinct [?t ?i])]", ITEMS),
+        ("[... (distinct ?t)]", "[... (distinct [?t ?i])]", ITEMS),
+        ("[... {?t {:title ?t}}]", "[... (distinct [?t ?i])]", ITEMS),
+        // Of what the rows alone read too: both are of the items that have it.
+        ("(count ?t)", "[... (distinct [?t ?p ?i])]", &*priced),
+        ("(distinct ?p)", "[... (distinct [?t ?p ?i])]", &*priced),
+        (
+            "(count ?g)",
+            "[... (distinct {:item ?i :tag ?g})]",
+            &*tagged,
+        ),
+        // Of rows two levels down.
+        (
+            "(count ?t)",
+            "[... (distinct {:item ?i :tags [... (distinct [?g ?t])]})]",
+            &*tagged,
+        ),
+        // Of an item the rows beside read, and the rows in them.
+        (
+            "[... (distinct [?i ?t])]",
+            "[... (distinct {:title ?t :parts [... (distinct ?u)]})]",
+            &*parted,
+        ),
+    ];
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let beside = "(select (?l :list/shape {:x ?x}))";
+    let alone = "(select (?l :list/read {:x ?x}))";
+    for (at, (field, rows, premises)) in cases.into_iter().enumerate() {
+        let branch = repo.branch(format!("beside{at}")).open().perform(&env);
+        let branch = branch.await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(FACTS).await?;
+        for rule in [
+            format!("(rule (deduce (?l :list/shape {{:rows {rows} :x {field}}})) {premises})"),
+            format!("(rule (deduce (?l :list/read {{:x {field}}})) {premises})"),
+        ] {
+            author.write(&rule).await?;
+        }
+        let reader = Program::open(&branch, &env).await?;
+        let mut live = reader.keep(beside).await?;
+        let mut shown = Vec::new();
+        for change in [""].into_iter().chain(CHANGES) {
+            author.write(change).await?;
+            let said = format!("{field} beside {rows} after {change}");
+            let expected = each(&reader.rows(alone).await?);
+            assert!(!expected.is_empty(), "{said}");
+            assert_eq!(each(&reader.rows(beside).await?), expected, "{said}");
+            assert_eq!(each(&author.rows(beside).await?), expected, "{said}");
+            if let Some(rows) = live.poll(&env).await? {
+                shown = rows;
+            }
+            assert_eq!(each(&shown), expected, "{said}, kept live");
+        }
+    }
+    Ok(())
+}
+
+/// The subject of each of `rows` and what its field `:x` holds, as text.
+fn each(rows: &[Syntax]) -> Vec<String> {
+    let mut each: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let row = row.to_string();
+            let subject = row.split(' ').next().unwrap_or_default();
+            // `:x` is the last field written, whatever stands before it.
+            let field = row.split_once(":x ").map_or("", |(_, field)| field);
+            format!("{subject} {field}")
+        })
+        .collect();
+    each.sort();
+    each
 }
