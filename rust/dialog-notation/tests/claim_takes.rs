@@ -30,16 +30,18 @@ const SIMPLE: [&str; 7] = [
 const PARTS: [&str; 7] = ["[1 2]", "[]", "'(1 2)", "{:k 1}", "{}", "#{1 2}", "#{}"];
 
 fn claims(star: &str, kind: &str) -> String {
-    format!("(claim :c/go :the xyz.c/go :as natural) (claim :c/v{star} :the xyz.c/v :as {kind})")
+    format!(
+        "(concept :c/go :the xyz.c/go :as natural) (concept :c/v{star} :the xyz.c/v :as {kind})"
+    )
 }
 
 /// The ways to write `value` in the relation's own name.
 fn ways(star: &str, value: &str) -> [String; 4] {
     [
         format!("(assert (c:1 :c/v{star} {value}))"),
-        format!("(assert (?e :c/v{star} {value}) (?e :c/go _))"),
+        format!("(rule (deduce (?e :c/v{star} {value})) (?e :c/go _))"),
         format!("(induce {{:when #{{(?e :c/go _)}} :assert #{{(?e :c/v{star} {value})}}}})"),
-        format!("(effect (?e :c/go _) (assert (?e :c/v{star} {value})))"),
+        format!("(rule (?e :c/go _) (assert (?e :c/v{star} {value})))"),
     ]
 }
 
@@ -106,7 +108,7 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
             );
         }
         let two = format!(
-            "{} (claim :c/v :the xyz.c/w :as text)",
+            "{} (concept :c/v :the xyz.c/w :as text)",
             claims("", "natural")
         );
         for write in ways("", value) {

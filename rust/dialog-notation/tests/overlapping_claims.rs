@@ -24,10 +24,10 @@ mod filesystem;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const NATURAL: &str = "(claim :k/a :the xyz.k/a :as natural)";
-const INTEGER: &str = "(claim :k/a :the xyz.k/b :as integer)";
+const NATURAL: &str = "(concept :k/a :the xyz.k/a :as natural)";
+const INTEGER: &str = "(concept :k/a :the xyz.k/b :as integer)";
 /// `NATURAL`'s own attribute, under another type.
-const WIDER: &str = "(claim :k/a :the xyz.k/a :as integer)";
+const WIDER: &str = "(concept :k/a :the xyz.k/a :as integer)";
 
 /// What the claim `text` is stored as, and its type.
 fn declared(text: &str) -> Result<(StoredClaim, Type)> {
@@ -102,8 +102,8 @@ fn it_refuses_a_claim_a_written_value_could_not_be_told_from() -> Result<()> {
     let mut wrong = Vec::new();
     for (at, one) in types.iter().enumerate() {
         for other in &types[at + 1..] {
-            let first = format!("(claim :k/a :the xyz.k/a :as {one})");
-            let second = format!("(claim :k/a :the xyz.k/b :as {other})");
+            let first = format!("(concept :k/a :the xyz.k/a :as {one})");
+            let second = format!("(concept :k/a :the xyz.k/b :as {other})");
             let (a, b) = (declared(&first)?.1, declared(&second)?.1);
             // A record is written in full for a claim where nothing it asks for
             // is left out, which is said once the claim is known.
@@ -372,7 +372,7 @@ async fn a_document_that_keeps_the_claim<E: Writer>(mut desk: Desk<'_, E>) -> Re
 /// A text checked form by form that claims a name twice over leaves the
 /// claim of an earlier text as it was.
 async fn a_name_left_open<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
-    desk.quietly("(claim :k/a :the xyz.k/t :as text)").await?;
+    desk.quietly("(concept :k/a :the xyz.k/t :as text)").await?;
     let checked = check_forms_on(
         &desk.analyzer,
         desk.branch,
@@ -395,10 +395,10 @@ async fn a_name_left_open<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
     desk.analyzer.applied(&checked);
     desk.quietly("(assert (e:1 :k/a \"a\"))").await?;
     // A text refused whole takes nothing back either.
-    let back = taking_back("(claim :k/a :the xyz.k/t :as text)")?;
+    let back = taking_back("(concept :k/a :the xyz.k/t :as text)")?;
     let refused = desk
         .submit(&format!(
-            "{back} (claim :k/a :the xyz.k/u :as any) (select (?x :k/none 1))"
+            "{back} (concept :k/a :the xyz.k/u :as any) (select (?x :k/none 1))"
         ))
         .await?;
     assert!(
@@ -436,7 +436,7 @@ async fn a_peers_claim<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
         desk.quietly(NATURAL).await?;
     }
     let mut changes = Changes::new();
-    declared("(claim :k/a :the xyz.k/t :as text)")?
+    declared("(concept :k/a :the xyz.k/t :as text)")?
         .0
         .assert(&mut changes);
     dialog_repository::helpers::arrive(desk.branch, desk.operator, changes).await?;

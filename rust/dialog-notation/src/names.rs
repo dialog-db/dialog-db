@@ -631,7 +631,7 @@ fn wanted(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
                         used(name);
                     } else if let Syntax::Reference(_) = &**operator {
                         // A word given a relation by its name, `(retract
-                        // (effect :todo/toggle! …))`.
+                        // (rule :todo/toggle! …))`.
                         let names = items.iter().filter_map(Syntax::as_label);
                         names.filter(|name| name.contains('/')).for_each(&mut used);
                     }
