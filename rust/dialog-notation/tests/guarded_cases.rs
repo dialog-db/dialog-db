@@ -109,6 +109,7 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
         (claim :c/none :the xyz.c/none :as [:done :todo])
         (claim :out/s :the xyz.out/s :as [:done :todo])";
     let facts = "(assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\"))
+        (assert (c:1 :c/on! \"a\")) (assert (c:2 :c/on! \"a\"))
         (assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
         (assert (c:1 :c/many* :done)) (assert (c:2 :c/many* :huge))
         (assert (c:1 :c/any {:m :done})) (assert (c:2 :c/any {:m :huge}))
@@ -134,7 +135,7 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
     ] {
         for rule in [
             "(assert (?t :out/s* ?v) (?t :c/on ?on) READ)",
-            "(effect (?t :c/on ?on) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
+            "(effect (?t :c/on! ?on) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
         ] {
             let rule = rule.replace("READ", read);
             let mut notebook = Notebook::open().await?;
@@ -216,7 +217,7 @@ async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<(
     for order in orders(&premises) {
         for rule in [
             "(assert (?t :out/s* ?v) (?t :c/on _) READ)",
-            "(effect (?t :c/on _) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
+            "(effect (?t :c/on! _) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
         ] {
             let mut notebook = Notebook::open().await?;
             notebook
@@ -232,7 +233,8 @@ async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<(
             notebook
                 .submit(
                     "(assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
-                     (assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\")) (assert (c:3 :c/on \"a\"))",
+                     (assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\")) (assert (c:3 :c/on \"a\"))
+                     (assert (c:1 :c/on! \"a\")) (assert (c:2 :c/on! \"a\")) (assert (c:3 :c/on! \"a\"))",
                 )
                 .await?;
             let mut rows = notebook.submitted(READ).await?.0;
