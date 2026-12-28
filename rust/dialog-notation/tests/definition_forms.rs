@@ -33,8 +33,11 @@ const CLAIMS: &str = "
 (claim :task/tag* :the demo.task/tag :as keyword)
 (claim :task/title :the demo.task/title :as text)
 (claim :task/total :the demo.task/total :as natural)
+(claim :task/rename :the demo.task/rename :as {:task entity})
 (claim :task/toggle :the demo.task/toggle :as {:task entity :by (option text)})
 (claim :demo.task/word* :the demo.task/word :as text)
+(claim :look/open* :the demo.look/open :as entity)
+(claim :entry/text* :the demo.entry/text :as text)
 (claim :list/first :the demo.list/first :as {:rank natural})";
 
 /// Of each kind: every premise, conclusion and layer that is stored in a shape
@@ -45,8 +48,14 @@ const DEFINITIONS: &[&str] = &[
      (assert (?t :task/done ?not)))",
     "(effect (_ :task/toggle! {:task ?t :by (option ?who)}) (text ?who) \
      (assert (?t :task/place ?who)))",
-    "(effect (?t :task/done true) (?t :task/rank ?r) (?r > 3) (unless (?t :task/title \"x\")) \
+    "(effect (_ :task/toggle! {:task ?t}) (?t :task/rank ?r) (?r > 3) (unless (?t :task/title \"x\")) \
      (assert (?t :task/note \"big\" :in :session)) (retract (?t :task/tag* :small)))",
+    "(effect (?t :task/done true) (_ :task/toggle! {:task ?t}) (_ :task/rename! {:task ?t}) \
+     (assert (?t :task/done false)))",
+    "(induce {:on _ :when #{(?t :task/done true) (_ :task/toggle! {:task ?t})} \
+     :assert #{(?t :task/tag* :done)}})",
+    "(induce {:on :task/title :when #{(?t :task/title ?x) (?t :task/done true)} \
+     :assert #{(?t :task/place ?x)}})",
     "(effect (?t :task/rank ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
      (assert (?t :task/total ?b)))",
     "(effect (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
@@ -92,6 +101,21 @@ const DEFINITIONS: &[&str] = &[
     "(assert (?t :task/groups* [... ?x]) (?t :task/any [... [\"at\" ?x]]))",
     "(deduce {:when #{(_ claim-many {:the :demo.task/title :of ?t :is (text ?x)})} \
      :assert #{(_ claim-many {:the :demo.task/word :of ?t :is ?x})}})",
+    // Rules that read a form by a pattern, their variables of a type another
+    // part says, or one of their own.
+    "(assert (?t :task/next ?o) (?t :task/any `(task/buy ?o ... _)))",
+    "(assert (?t :task/next ?o) (?t :task/any `(task/buy ?o)))",
+    "(assert (?t :task/title ?x) (?t :task/any `(task/call [_ ?x] {:a _})))",
+    "(assert (?t :task/done true) (?t :task/any `(task/call [_ ?x] {:a _ :b ?r})) (text ?x) \
+     (natural ?r))",
+    "(assert (?t :task/mark* `(task/sell ?o ?x)) (?t :task/next ?o) (?o :task/title ?x))",
+    "(effect (_ :task/toggle! {:task ?t}) (?t :task/any `(task/do ?x ... ?rest)) \
+     (assert (?t :task/title ?x)))",
+    // Rules that read the search tree.
+    "(assert (?e :entry/text* ?text) (_ :look/open* ?n) (?n tree-entry {:entry ?e :key ?key}) \
+     (?key key-part {:kind \"attribute\" :text ?text}))",
+    "(assert (?n :look/open* ?child) (_ :look/open* ?n) (?n tree-node {:kind \"index\"}) \
+     (?n tree-span {:node ?child}))",
     // Macros.
     "(assert (?f :syntax-expansion* `(assert (?who :task/done true))) \
      (?f :syntax-form `(task/finish ?who)))",

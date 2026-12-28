@@ -474,6 +474,10 @@ mod tied_number_types;
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
 #[path = "type_hole.rs"]
 mod type_hole;
 #[path = "typed_blanks.rs"]

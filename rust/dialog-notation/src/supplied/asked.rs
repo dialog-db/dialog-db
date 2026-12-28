@@ -40,8 +40,9 @@ pub(crate) struct Asked {
 pub(crate) enum Of {
     /// Any form this fits: `_`, `?form`, `(refusal ?why)`.
     Form(Syntax),
-    /// One of a word and its parts, in any order after the first: `(effect
-    /// HEAD premise…)`, `(assert HEAD premise…)`, `(claim NAME :key value…)`.
+    /// One of a word and its parts: `(effect premise…)`, in any order, and
+    /// `(assert HEAD premise…)` and `(claim NAME :key value…)`, in any order
+    /// after the first.
     Parts { word: Syntax, parts: Vec<Syntax> },
     /// A rule by its sets, `(deduce {:when #{…} :assert #{…}})`.
     Sets {
@@ -356,7 +357,7 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
 
 fn no_form(pattern: &Syntax) -> Error {
     Error::Unsupported(format!(
-        "{pattern}: no definition is given as such a form. One is `(effect HEAD premise… (assert \
+        "{pattern}: no definition is given as such a form. One is `(effect premise… (assert \
          FACT))`, `(assert HEAD premise…)` for a rule or a macro, or `(claim :todo/title :the \
          app.todo/title :as text)`"
     ))
@@ -387,7 +388,8 @@ fn several(all: Vec<Syntax>) -> Result<Vec<Syntax>, Error> {
 
 /// Refuses a `... x` of `parts` that says nothing, `(effect ... (assert _) ...
 /// _)`: it takes none as well as several, so with `... _` beside it each form
-/// fits. One before every other part would be held to the head too.
+/// fits. One before every other part would be held to the head too, where the
+/// form has one: an effect has none.
 fn says_something(pattern: &Syntax, parts: &[Syntax]) -> Result<(), Error> {
     let each = |part: &Syntax| {
         rest_of(part)
@@ -395,11 +397,12 @@ fn says_something(pattern: &Syntax, parts: &[Syntax]) -> Result<(), Error> {
             .cloned()
     };
     if let Some(held) = parts.first().and_then(each)
+        && pattern.applies() != Some("effect")
         && !matches!(held, Syntax::Variable(_))
     {
         return Err(Error::Unsupported(format!(
             "{pattern}: `... {held}` before the head asks that the head is `{held}` too; write \
-             `_` for the head, `(effect _ {held} ... _)`"
+             `_` for the head, `(assert _ {held} ... _)`"
         )));
     }
     let open = parts

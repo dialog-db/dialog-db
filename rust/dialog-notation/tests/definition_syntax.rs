@@ -30,6 +30,7 @@ const CLAIMS: &str = "
 (claim :item/label :the grocery.item/label :as text)
 (claim :item/card :the grocery.item/card :as {:name text :price (option integer)})
 (claim :item/count :the grocery.item/count :as natural)
+(claim :grocery/share :the demo.grocery/share :as {:item entity})
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity :by (option text)})";
 
 /// The effect most of the patterns look for.
@@ -48,8 +49,8 @@ const DEFINITIONS: [&str; 9] = [
     RENAME,
     LABEL,
     MARK,
-    "(effect (?i :item/bought true) (?i :item/price ?p) (?p > 3) (unless (?i :item/name \"x\")) \
-     (assert (?i :item/label \"big\" :in :session)) (retract (?i :item/tag* :small)))",
+    "(effect (_ :grocery/share! {:item ?i}) (?i :item/price ?p) (?p > 3) \
+     (unless (?i :item/name \"x\")) (assert (?i :item/label \"big\" :in :session)) (retract (?i :item/tag* :small)))",
     "(assert (?i :item/card {:name ?n :price (option ?p)}) (?i :item/name ?n) \
      (?i :item/price (option ?p)))",
     "(assert (?s :item/count (count ?i)) (?i :item/label ?n) (?s :item/name ?n))",
@@ -168,7 +169,7 @@ async fn gives_each_as_its_form<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(CLAIMS).await?;
     desk.submit(&DEFINITIONS.join("\n")).await?;
     let all = desk.found("?form").await?;
-    assert_eq!(all.len(), DEFINITIONS.len() + 8, "{all:#?}");
+    assert_eq!(all.len(), DEFINITIONS.len() + 9, "{all:#?}");
     for (def, form) in &all {
         let word = form.split(' ').next();
         assert!(
@@ -265,6 +266,22 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         .await?;
     assert_eq!(marks.len(), 1);
     assert!(marks[0].0.starts_with("deduce:1:"), "{marks:?}");
+    // An effect that needs two commands is found by either, and by what it
+    // reads beside them: its parts stand in no order.
+    let sent = "(effect (?i :item/bought true) (_ :grocery/toggle! {:item ?i :by \"you\"}) \
+         (_ :grocery/share! {:item ?i}) (assert (?i :item/label \"sent\")))";
+    desk.submit(sent).await?;
+    let sent = desk.entity(sent).await?.to_string();
+    for part in [
+        "(_ :grocery/toggle! _)",
+        "(_ :grocery/share! _)",
+        "(_ :item/bought true)",
+        "(assert (_ :item/label \"sent\"))",
+    ] {
+        let found = desk.entities(&format!("`(effect {part} ... _)")).await?;
+        assert!(found.contains(&sent), "{part}: {found:?}");
+    }
+    desk.submit(&format!("(retract {sent})")).await?;
     // What a variable takes is joined with the rest of the select.
     let rows = desk
         .submit(
@@ -273,7 +290,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
                (?item :item/bought ?is) (?is boolean-not ?not) (assert (?item :item/bought ?not)))
              (select (?def :found/by {:name ?name :then ?then})
                (?def :meta/name ?name)
-               (?def :syntax `(effect ?head (assert ?then) ... _)))",
+               (?def :syntax `(effect (assert ?then) ... _)))",
         )
         .await?;
     let [row] = rows.as_slice() else {
@@ -475,7 +492,7 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         // Each of these would fit nothing, or everything.
         "(select (?def :syntax `(effect _ (app/flip _) ... _)))",
         "(select (?def :syntax `(effect _ (:grocery/toggle! {:item _}) ... _)))",
-        "(select (?def :syntax `(effect ... (assert _))))",
+        "(select (?def :syntax `(assert ... (_ :item/name _))))",
         "(select (?def :syntax `(effect _ ... (assert _) ... _)))",
         "(select (?def :syntax `(effect (_ :grocery/toggle! {?key _ ... _}) ... _)))",
         "(select (?def :syntax `(assert _ (retract _) ... _)))",

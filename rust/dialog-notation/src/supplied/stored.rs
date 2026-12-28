@@ -10,7 +10,7 @@
 //!
 //! | stored | its form |
 //! |---|---|
-//! | an effect | `(effect HEAD premise… (assert FACT) (retract FACT))` |
+//! | an effect | `(effect premise… (assert FACT) (retract FACT))` |
 //! | a rule | `(assert HEAD premise…)` |
 //! | a macro | the same, over `:syntax-form` |
 //! | a claim | `(claim :todo/title :the app.todo/title :as text)`, one for each short name it has |
@@ -43,7 +43,7 @@
 //! What follows the backtick is a pattern ([`super::asked`]), read as one of
 //! `:syntax-form` is. `_` and `... _` take anything, and a variable takes what
 //! stands there: a stored variable and a `_` as well as a constant. `'_` and
-//! `'... _` take a `_` and a `...` of the form alone. Premises fit in any order
+//! `'... _` take a `_` and a `...` of the form alone. Parts fit in any order
 //! ([`fit`]), without `... _` every one is said, and a relation is found by its
 //! short name or its full one.
 
@@ -68,8 +68,10 @@ use crate::phase::claim::{Claim, Field, Type, bare};
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::{Definition, Fact, Premise, Selector as Pick, The};
 use crate::phase::{
-    self, Core, Kind, apply, is_data, keyword, listing, member, option, typed_number, written_type,
+    self, Core, Kind, apply, is_data, keyword, listing, member, option, typed_number, wrapped,
+    written_type,
 };
+use crate::primitive::TYPED;
 use crate::supplied::{asked, parts};
 use crate::syntax::Syntax;
 use crate::syntax_rules;
@@ -223,14 +225,22 @@ fn text(form: &Syntax) -> Option<String> {
 }
 
 /// Why a definition is not given as a form, `(refusal "why")`, with what is
-/// stored where it can be read.
+/// stored where it can be written.
 fn refusal(why: String, stored: Option<Syntax>) -> Syntax {
     let why = Syntax::Constant(Value::String(why));
+    let stored = stored.filter(|stored| text(stored).is_some());
     apply("refusal", std::iter::once(why).chain(stored).collect())
 }
 
-/// Why a stored definition is given as a refusal beside its body.
-const UNSAVED: &str = "this is what is stored, and it can't be saved as shown";
+/// Why the form `stored` is of a definition that no document says: that form,
+/// where it can be written, is given beside the reason.
+fn unsaved(stored: Option<Syntax>) -> Syntax {
+    let why = match stored.as_ref().and_then(text) {
+        Some(_) => "this is what is stored, and it can't be saved as shown",
+        None => "what is stored here has no form a document can write",
+    };
+    refusal(why.into(), stored)
+}
 
 /// The claims a branch stores.
 struct Claims {
@@ -362,7 +372,7 @@ impl Claims {
             .filter_map(|(shown, types)| self.rule(shown, types).form());
         (written.chain(spelled.iter().map(Definition::form)))
             .find(|form| self.saves(form, of))
-            .unwrap_or_else(|| refusal(UNSAVED.into(), spelled.last().map(Definition::form)))
+            .unwrap_or_else(|| unsaved(spelled.last().map(Definition::form)))
     }
 
     /// The form of the macro `of`, and its parts.
@@ -378,7 +388,7 @@ impl Claims {
         let rule = self.macro_rule(&core);
         let form = (rule.form().into_iter().chain([told.clone()]))
             .find(|form| self.saves_macro(form, of))
-            .unwrap_or_else(|| refusal(UNSAVED.into(), Some(told)));
+            .unwrap_or_else(|| unsaved(Some(told)));
         Ok((form, rule))
     }
 
@@ -827,7 +837,64 @@ fn spellings(shown: Definition) -> Vec<Definition> {
         all.extend(change(&all[all.len() - 1]));
     }
     all.reverse();
-    all
+    all.into_iter().flat_map(untagged).collect()
+}
+
+/// `shown` with each variable of a type in a form after a backtick written
+/// bare, as an author writes it: `(text ?x)` there is a form. The type is what
+/// another part of the definition says, or else a premise of its own, `(text
+/// ?x)`, which the second spelling has.
+fn untagged(shown: Definition) -> Vec<Definition> {
+    let mut plain = shown.clone();
+    let mut typed = Vec::new();
+    each_term(&mut plain, &mut |term| *term = bared(term, &mut typed));
+    if typed.is_empty() {
+        return vec![shown];
+    }
+    let mut said = plain.clone();
+    for term in typed {
+        if let Ok(premise @ Premise::Type { .. }) = Premise::read(&term)
+            && !said.when.iter().any(|held| held.form() == term)
+        {
+            said.when.push(premise);
+        }
+    }
+    vec![plain, said]
+}
+
+/// `term` with the variable alone in the place of each [`TYPED`] one, which
+/// `typed` is given as `(text ?x)`.
+fn bared(term: &Syntax, typed: &mut Vec<Syntax>) -> Syntax {
+    if let Some(inner) = wrapped(term, TYPED) {
+        let mut held = Vec::new();
+        inner.variables(&mut held);
+        return match held.pop() {
+            Some(name) => {
+                typed.push(inner.clone());
+                Syntax::Variable(name)
+            }
+            None => Syntax::Blank,
+        };
+    }
+    match term {
+        Syntax::Application(operator, operand) => {
+            let operator = Box::new(bared(operator, typed));
+            let mut operand = operand.clone();
+            for part in operand.items.iter_mut().chain(operand.terms.values_mut()) {
+                *part = bared(part, typed);
+            }
+            Syntax::Application(operator, operand)
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, value)| (key.clone(), bared(value, typed)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| bared(item, typed)).collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// How many times `shown` names the variable `name`.

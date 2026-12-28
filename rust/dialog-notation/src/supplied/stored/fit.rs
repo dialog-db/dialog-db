@@ -1,8 +1,8 @@
 //! How a definition fits a pattern.
 //!
-//! What follows the head of a rule or an effect fits in any order. A stored
-//! body keeps its premises in an order of its own, which the author of a
-//! pattern does not know and which means nothing.
+//! The parts of an effect fit in any order, and so does what follows the head
+//! of a rule. A stored body keeps its premises in an order of its own, which
+//! the author of a pattern does not know and which means nothing.
 //!
 //! A part of a definition is held to a part of the pattern as the pattern
 //! spells it ([`Member::spelled`]): by the name the pattern calls its relation,
@@ -683,10 +683,17 @@ impl Fitting<'_> {
                 }
             }
             Of::Parts { word, parts } => match rule {
+                Some(rule) if rule.writes => {
+                    let parts = Group {
+                        members: rule.parts(),
+                        parts: parts.iter().collect(),
+                    };
+                    self.whole(&[(Syntax::Reference("effect".into()), word)], vec![parts]);
+                }
                 Some(rule) => {
-                    let name = if rule.writes { "effect" } else { "assert" };
-                    for (head, others) in rule.headed() {
-                        self.headed(name, word, vec![head], others, parts);
+                    for head in &rule.assert {
+                        let head = vec![head.clone()];
+                        self.headed("assert", word, head, rule.when.clone(), parts);
                     }
                 }
                 // A claim, or why a definition is not read.
@@ -944,19 +951,8 @@ impl Fitting<'_> {
 }
 
 impl Rule {
-    /// Each fact it may be written with as its head, with its other parts: what
-    /// a rule concludes, or what fires an effect.
-    fn headed(&self) -> Vec<(Member, Vec<Member>)> {
-        let fires = |member: &Member| match (&member.word, &member.written, &self.on) {
-            (None, Some(Written::Fact(said)), Some(on)) => said.the == *on,
-            // One that names no relation is fired by each it reads.
-            (None, Some(Written::Fact(_)), None) => true,
-            _ => false,
-        };
-        if !self.writes {
-            let head = |head: &Member| (head.clone(), self.when.clone());
-            return self.assert.iter().map(head).collect();
-        }
+    /// The parts of an effect, what fires it first. They stand in any order.
+    fn parts(&self) -> Vec<Member> {
         let said = |word, facts: &[Member]| {
             let said = |fact: &Member| Member {
                 word: Some(word),
@@ -964,15 +960,15 @@ impl Rule {
             };
             facts.iter().map(said).collect::<Vec<_>>()
         };
-        let mut heads = Vec::new();
-        for (at, head) in self.when.iter().enumerate().filter(|(_, held)| fires(held)) {
-            let mut others = self.when.clone();
-            others.remove(at);
-            others.extend(said("assert", &self.assert));
-            others.extend(said("retract", &self.retract));
-            heads.push((head.clone(), others));
-        }
-        heads
+        let fires = |member: &Member| match (&member.word, &member.written, &self.on) {
+            (None, Some(Written::Fact(said)), Some(on)) => said.the == *on,
+            _ => false,
+        };
+        let (mut parts, others): (Vec<_>, Vec<_>) = self.when.iter().cloned().partition(fires);
+        parts.extend(others);
+        parts.extend(said("assert", &self.assert));
+        parts.extend(said("retract", &self.retract));
+        parts
     }
 
     /// Its primitive form.
@@ -1015,14 +1011,16 @@ impl Rule {
     /// Its form as an author writes it; `None` where a part of it has none, or
     /// it concludes several relations, or nothing says what fires it.
     pub(super) fn form(&self) -> Option<Syntax> {
-        let word = match self.writes {
-            true if self.on.is_some() => "effect",
-            false if self.assert.len() == 1 => "assert",
+        let (word, parts) = match (self.writes, self.assert.as_slice()) {
+            (true, _) if self.on.is_some() => ("effect", self.parts()),
+            (false, [head]) => {
+                let head = std::iter::once(head.clone());
+                ("assert", head.chain(self.when.iter().cloned()).collect())
+            }
             _ => return None,
         };
         let written = |member: Member| member.written.is_some().then(|| member.form())?;
-        let (head, others) = self.headed().into_iter().next()?;
-        let items = std::iter::once(head).chain(others).map(written);
+        let items = parts.into_iter().map(written);
         Some(apply(word, items.collect::<Option<_>>()?))
     }
 }
