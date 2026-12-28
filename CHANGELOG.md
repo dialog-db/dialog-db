@@ -4668,7 +4668,7 @@ What this changes for you:
 - The rules of the words in all the documents are looked up together, and
   beside them the branch is asked of every form that writes no such word.
   Documents of Dialog's own words look up no rule. A rule about syntax
-  retracted since is refused as any other, and what a form written by it
+  uninstalled since is refused as any other, and what a form written by it
   defined stays in force where a document tells the rule and the branch holds
   no other of the word.
 - A form that uses a name several claims define is read by each, and is in
@@ -4682,7 +4682,7 @@ What this changes for you:
 - Forms that may each have come to the same rules, as where a peer claims your
   names crosswise, are told together: they are in force where each of the
   rules can be of one of them. Where there are more rules than forms, one of
-  them came of a form retracted since, and none is guessed.
+  them came of a form uninstalled since, and none is guessed.
 - A document that only writes facts or asks is never set aside.
 - A rule set aside leaves the name it concludes claimed, so what reads the name
   is in force. A form that reads a view set aside is set aside with it, and
@@ -4693,8 +4693,9 @@ What this changes for you:
 - An effect that writes a relation a concept came to derive after it was
   committed is in force, as it is on the branch.
 - A rule is taken to stand where the branch holds it, not where a text says
-  so. A form whose rules the branch does not hold defines nothing,
-  `Error::Unheld`, which is new. Rules an earlier release stored are held
+  so. A form whose rules the branch does not hold, as of one uninstalled,
+  defines nothing, `Error::Unheld`, which is new. Of a rule of several
+  conclusions each is a rule, and stands or not by itself. Rules an earlier release stored are held
   under other identities: run `Branch::upgrade_rules` first.
 - `landed` asks the branch whether it holds the rules the documents come to,
   and what the effects among them are called, so that `(uninstall …)` with a

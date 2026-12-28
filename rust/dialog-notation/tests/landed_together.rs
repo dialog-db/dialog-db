@@ -669,7 +669,11 @@ async fn it_asks_for_the_names_of_effects_beside_their_rules() -> Result<()> {
             taken(document)?;
         }
         let together = counting.peak_block_reads_in_flight();
-        assert_eq!(together, 2 * told, "{told} told");
+        // Of a rule whose facts cross the end of a block, both blocks.
+        assert!(
+            (2 * told..=3 * told).contains(&together),
+            "{told} told: {together}"
+        );
     }
     Ok(())
 }

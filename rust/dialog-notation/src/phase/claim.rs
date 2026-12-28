@@ -1458,6 +1458,11 @@ impl Claim {
         own.and_then(|own| own.strip_prefix('.')) == Some(bare(&self.name))
     }
 
+    /// Whether it is no claim a view [brought](Self::brought).
+    fn is_written(&self) -> bool {
+        !(self.concept && self.brought())
+    }
+
     /// The claim a view brings, taken from a database, once for each name a
     /// use may give the view's relation, and yielding as one a view of the
     /// document infers does.
@@ -3202,9 +3207,14 @@ impl Relations {
     /// may each claim one.
     pub(crate) fn fits(&self, name: &str, value: &Syntax) -> Option<&Claim> {
         let claims = self.claims(name).iter();
-        let fits: Vec<&Claim> = claims
+        let mut fits: Vec<&Claim> = claims
             .filter(|claim| claim.value.misfit(value).is_none())
             .collect();
+        // What a view brings is what the name means where no claim that is
+        // written holds the value.
+        if fits.iter().any(|claim| claim.is_written()) {
+            fits.retain(|claim| claim.is_written());
+        }
         if let [one] = fits.as_slice() {
             return Some(one);
         }
@@ -3263,15 +3273,15 @@ impl Relations {
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }
-        // What a view brings is what the name means where no claim that is
-        // written holds the value.
-        let own = |claim: &&Claim| !(claim.concept && claim.brought());
+        // As [`fits`](Self::fits) has it of what a view brings.
         let claims = match claims
             .iter()
-            .filter(|claim| own(claim))
+            .filter(|claim| claim.is_written())
             .any(|claim| retracts || claim.value.misfit(value).is_none())
         {
-            true => claims.into_iter().filter(own).collect(),
+            true => (claims.into_iter())
+                .filter(|claim| claim.is_written())
+                .collect(),
             false => claims,
         };
         let written = format!("({subject} :{name} {value})");
@@ -3297,6 +3307,7 @@ impl Relations {
             .collect();
         match (fits.as_slice(), claims.as_slice()) {
             ([], [only]) if retracts => Ok(only),
+            ([only], _) => Ok(only),
             ([], [only]) => {
                 let why = misfit(only).unwrap_or_default();
                 Err((Some(2), Error::Refused(format!("{written} {why}"))))
