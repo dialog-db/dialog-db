@@ -56,7 +56,7 @@ use crate::{Error, Syntax};
 #[cfg(feature = "repository")]
 mod read;
 #[cfg(feature = "repository")]
-pub(crate) use read::{in_full, read};
+pub(crate) use read::read;
 
 /// What texts said of claims that no commit has stored yet: the next commit
 /// takes it along.

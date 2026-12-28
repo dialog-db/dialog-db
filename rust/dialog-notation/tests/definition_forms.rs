@@ -35,7 +35,7 @@ const CLAIMS: &str = "
 (claim :task/total :the demo.task/total :as natural)
 (claim :task/rename :the demo.task/rename :as {:task entity})
 (claim :task/toggle :the demo.task/toggle :as {:task entity :by (option text)})
-(claim :demo.task/word* :the demo.task/word :as text)
+(claim :task/word* :the demo.task/word :as text)
 (claim :look/open* :the demo.look/open :as entity)
 (claim :entry/text* :the demo.entry/text :as text)
 (claim :list/first :the demo.list/first :as {:rank natural})";

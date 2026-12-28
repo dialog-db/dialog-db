@@ -265,8 +265,7 @@ struct Claims {
     stored: Vec<(Entity, Claim)>,
     /// Each claim as a document writes it.
     lines: Vec<Syntax>,
-    /// What gives no name a meaning, by its entity: a claim of its relation in
-    /// full, as a document writes it, and what reads as no claim, as a refusal.
+    /// What reads as no claim, by its entity, as a refusal.
     others: BTreeMap<Entity, Syntax>,
 }
 
@@ -289,11 +288,9 @@ impl Claims {
                     // By its relation's name only where it has no other.
                     let named = claimed::kept_under(&fact.is).as_ref() != Some(&fact.of);
                     if named || !others.contains_key(&this) {
-                        let form = claimed::in_full(name, &fact.is).unwrap_or_else(|| {
-                            let why = "what is stored as the claim";
-                            refusal(format!("{why} `:{name}` reads as no claim"), None)
-                        });
-                        others.insert(this, form);
+                        let why =
+                            format!("what is stored as the claim `:{name}` reads as no claim");
+                        others.insert(this, refusal(why, None));
                     }
                 }
             }
@@ -323,17 +320,11 @@ impl Claims {
         })
     }
 
-    /// Each claim as a document writes it, by each short name it has, or by
-    /// its relation where it has none. One that does not read says so.
+    /// Each claim as a document writes it, by each name it has. One that does
+    /// not read says so.
     fn forms(&self) -> Vec<(Entity, Syntax)> {
-        let short = |claim: &Claim| bare(&claim.name) != claim.the;
-        let named: BTreeSet<&Entity> = (self.stored.iter())
-            .filter(|(_, claim)| short(claim))
-            .map(|(this, _)| this)
-            .collect();
         self.stored
             .iter()
-            .filter(|(this, claim)| short(claim) || !named.contains(this))
             .filter_map(|(this, claim)| Some((this.clone(), line(claim)?)))
             .chain((self.others.iter()).map(|(this, form)| (this.clone(), form.clone())))
             .collect()

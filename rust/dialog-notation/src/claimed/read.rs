@@ -29,17 +29,6 @@ pub(crate) fn read(name: &str, this: &Entity, value: &Value) -> Result<Claim, As
     }
 }
 
-/// The claim stored as `value` on the entity of its own relation, `name`, as a
-/// document writes it: `(claim :app.do/part* :the app.do/part :as text)`, with
-/// a star, since a claim of no short name is refused without one.
-pub(crate) fn in_full(name: &str, value: &Value) -> Option<Syntax> {
-    let claim = Claim::read(&form(&format!("{name}*"), value)?).ok()?;
-    let line = claim.line().replacen(name, &format!("{name}*"), 1);
-    let line = crate::parse(&line).ok()?.pop()?;
-    let again = StoredClaim::of(&Claim::read(&line).ok()?).ok()?;
-    (again.this == super::entity(value).ok()?).then_some(line)
-}
-
 /// The form of the claim `value` is, by the short name `name`: `None`
 /// where it is none.
 fn form(name: &str, value: &Value) -> Option<Syntax> {
