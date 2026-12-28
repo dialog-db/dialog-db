@@ -370,3 +370,80 @@ async fn it_reads_a_value_of_a_type_the_cycle_did_not_conclude_from() -> Result<
     }
     Ok(())
 }
+
+/// Reads of two types of one relation on a cycle each elect their own, live
+/// and anew, beside each other in one session and in one query. What one of
+/// them reads out of the cycle is kept for the query, and never answers the
+/// other. Where a stored value changes that a type alone elects, and the rows
+/// of the cycle do not, the read of that type follows it.
+#[dialog_common::test]
+async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
+    const NATURAL: &str = "(?t :k/e (natural ?n))";
+    const TEXT: &str = "(?t :k/e (text ?s))";
+    let mut notebook = Notebook::open().await?;
+    for line in [
+        "(concept :k/e :the xyz.k/e :as any) (concept :k/x :the xyz.k/x :as any)
+         (concept :k/o :the xyz.k/o :as any)
+         (rule (deduce (?x :k/e ?v)) (?x :k/x ?v)) (rule (deduce (?x :k/x ?v)) (?x :k/e ?v))",
+        // The body of a rule reads both, for each entity it is asked about.
+        "(concept :k/both :the xyz.k/both :as text)
+         (rule (deduce (?t :k/both* ?s)) (?t :k/e (natural ?n)) (?t :k/e (text ?s)))",
+        "(assert (t:0 :k/e 7)) (assert (t:9 :k/e \"z\"))",
+    ] {
+        notebook.submit(line).await?;
+    }
+    // Each read, and whether it holds of `t:1` where a natural stands, and
+    // where a text does.
+    let both = |one: bool, other: bool| one && other;
+    let first = |one: bool, _: bool| one;
+    let second = |_: bool, other: bool| other;
+    type Holds = fn(bool, bool) -> bool;
+    let reads: [(String, Holds); 9] = [
+        ("(t:1 :k/e 1)".into(), first),
+        ("(t:1 :k/e \"x\")".into(), second),
+        ("(t:1 :k/e (natural ?n))".into(), first),
+        ("(t:1 :k/e (text ?s))".into(), second),
+        ("(?t :k/e 1)".into(), first),
+        ("(?t :k/e \"x\")".into(), second),
+        (format!("{NATURAL} {TEXT}"), both),
+        (format!("{TEXT} {NATURAL}"), both),
+        ("(?t :k/both* ?s)".into(), both),
+    ];
+    let mut kept = Vec::new();
+    for (read, holds) in &reads {
+        let select = format!("(select {read})");
+        let query = notebook.select(&select)?;
+        let standing = Live::new(notebook.branch.clone()).standing(&query)?;
+        kept.push((select, standing, *holds, Vec::new()));
+    }
+    let mut wrong = Vec::new();
+    for (write, natural, text) in [
+        ("(assert (t:2 :k/o 1))", false, false),
+        ("(assert (t:1 :k/e 1))", true, false),
+        ("(assert (t:1 :k/e \"x\"))", true, true),
+        // The text is the newest, so the cycle holds it before and after.
+        ("(retract (t:1 :k/e 1))", false, true),
+        ("(assert (t:1 :k/e 1))", true, true),
+        // And here the natural.
+        ("(retract (t:1 :k/e \"x\"))", true, false),
+        ("(assert (t:1 :k/e \"x\"))", true, true),
+        ("(retract (t:1 :k/e \"x\"))", true, false),
+        ("(retract (t:1 :k/e 1))", false, false),
+    ] {
+        notebook.submit(write).await?;
+        for (select, standing, holds, rows) in &mut kept {
+            if let Some(answers) = standing.poll(&notebook.operator).await? {
+                *rows = answers.iter().map(ToString::to_string).collect();
+                rows.sort();
+            }
+            let anew = notebook.submit(select).await?.0;
+            let mut anew: Vec<String> = anew.iter().map(ToString::to_string).collect();
+            anew.sort();
+            if *rows != anew || !anew.is_empty() != holds(natural, text) {
+                wrong.push(format!("{write}: {select} anew {anew:?}, live {rows:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
