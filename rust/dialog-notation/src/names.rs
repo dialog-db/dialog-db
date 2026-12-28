@@ -371,8 +371,9 @@ pub(crate) struct Standing {
 /// They are asked for together, and beside them what applying the document
 /// and answering its selects read first, so that asking makes no round trip
 /// of its own (`tests/evaluation_trips.rs`). A document that claims nothing
-/// has those reads made too, whether its names were looked up or known. One the document also retracts is not
-/// asked for, nor is one held where the read fails: both are written.
+/// has those reads made too, whether its names were looked up or known. A
+/// claim the document also retracts is not asked for, nor is one held where
+/// the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
     store: &S,
