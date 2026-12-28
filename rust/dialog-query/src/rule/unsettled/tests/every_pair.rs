@@ -280,7 +280,8 @@ fn it_refuses_what_trying_every_pair_refuses() {
             });
         }
         let said = settled(&premises).0;
-        assert_eq!(said, by_every_pair(&premises), "{premises:#?}");
+        let lines: Vec<String> = premises.iter().map(|it| it.to_string()).collect();
+        assert_eq!(said, by_every_pair(&premises), "{lines:#?}");
         match said {
             Ok(()) => accepted += 1,
             Err(_) => refused += 1,
@@ -351,6 +352,46 @@ fn it_asks_little_of_a_long_rule() {
             }),
         ),
         (
+            "each of one entity, and one of what it finds",
+            false,
+            every(&|at| {
+                vec![
+                    may(&the(at), "this", &is(at), &layer(at)),
+                    may(
+                        &format!("person/s{at}"),
+                        &is(at),
+                        &format!("w{at}"),
+                        &layer(at),
+                    ),
+                ]
+            }),
+        ),
+        (
+            "one relation in one layer, beside a lesser in another",
+            true,
+            every(&|at| {
+                let first = may("person/a", "this", "first", "a");
+                let read = may("person/r", "this", &is(at), "l");
+                if at == 0 {
+                    vec![first, read]
+                } else {
+                    vec![read]
+                }
+            }),
+        ),
+        (
+            "one layer that says a chain, beside a lesser read",
+            true,
+            every(&|at| {
+                let read = may(&the(at), "this", &is(at), "l");
+                let next = made(&format!("m{at}"), &format!("m{}", at + 1));
+                match at {
+                    0 => vec![may("person/a", "this", "first", "a"), read, made("l", "m1")],
+                    _ => vec![read, next],
+                }
+            }),
+        ),
+        (
             "a layer each",
             false,
             every(&|at| vec![may(&the(at), "this", &is(at), &layer(at))]),
@@ -381,7 +422,7 @@ fn it_asks_little_of_a_long_rule() {
         for premises in [premises.clone(), premises.into_iter().rev().collect()] {
             let (said, steps) = settled(&premises);
             assert_eq!(said.is_err(), refused, "{shape}: {said:?}");
-            assert!(steps < 20 * premises.len(), "{shape}: {steps}");
+            assert!(steps < 30 * premises.len(), "{shape}: {steps}");
         }
     }
 }

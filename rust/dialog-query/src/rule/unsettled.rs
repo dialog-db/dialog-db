@@ -31,6 +31,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
 use crate::corpus::Value;
 use crate::error::TypeError;
+use crate::negation::Negation;
 use crate::planner::{Needs, apply_types};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -127,6 +128,100 @@ fn layers(query: &ConceptQuery) -> Vec<Asked<'_>> {
         .collect()
 }
 
+/// Refuses `query` where two of its fields that may both be missing are read
+/// in one layer that nothing says. It is said by the caller, a constant or a
+/// variable `bound` holds, or by a field that is always there.
+///
+/// A field nothing is asked of says no layer that is not asked for either, and
+/// is not to be read there: `true` where one would be, beside another.
+pub(crate) fn alone(
+    query: &ConceptQuery,
+    bound: impl Fn(&str) -> bool,
+) -> Result<bool, UnsettledError> {
+    let optional = |field: &ConceptFieldDescriptor| {
+        field.is_optional() && field.descriptor().layer().and_then(Term::name).is_some()
+    };
+    // Most concepts have no such field, and every read of one comes here.
+    let fields = query.predicate.with();
+    if query.widens() || fields.iter().filter(|(_, it)| optional(it)).count() < 2 {
+        return Ok(false);
+    }
+    let slot = |field: &ConceptFieldDescriptor| {
+        let layer = field.descriptor().layer().and_then(Term::name);
+        layer.map(str::to_string)
+    };
+    let settled: BTreeSet<String> = fields
+        .iter()
+        .filter(|(_, field)| !field.is_optional())
+        .filter_map(|(_, field)| slot(field))
+        .collect();
+    // The relations read in each layer, by the variable the caller gives it
+    // or by the slot's own name.
+    let mut reads: BTreeMap<(bool, String), Vec<String>> = BTreeMap::new();
+    let mut unasked: BTreeMap<String, usize> = BTreeMap::new();
+    for (name, field) in fields.iter().filter(|(_, field)| field.is_optional()) {
+        let Some(slot) = slot(field).filter(|slot| !settled.contains(slot)) else {
+            continue;
+        };
+        let term = |name: &str| query.terms.get(name).filter(|term| !term.is_blank());
+        let key = match term(&slot) {
+            Some(Term::Constant(_)) => continue,
+            Some(term) => match term.name() {
+                Some(name) if bound(name) => continue,
+                name => (true, name.unwrap_or(&slot).to_string()),
+            },
+            None => {
+                *unasked.entry(slot.clone()).or_default() += 1;
+                if term(name).is_none() {
+                    continue;
+                }
+                (false, slot)
+            }
+        };
+        reads.entry(key).or_default().push(field.the().to_string());
+    }
+    let refusals = reads.into_iter().filter_map(|((_, name), mut reads)| {
+        reads.sort();
+        let mut reads = reads.into_iter();
+        Some((reads.next()?, reads.next()?, name))
+    });
+    match refusals.min() {
+        Some((first, second, name)) => Err(UnsettledError {
+            names: vec![name],
+            first,
+            second,
+        }),
+        None => Ok(unasked.values().any(|reads| *reads > 1)),
+    }
+}
+
+/// Refuses the first by its words of the concepts `premises` read that are
+/// refused [`alone`]: one whose layer the rule does not name, or one under an
+/// `unless` whose layer no other premise names.
+fn each_alone(premises: &[Premise], types: &TypeEnv) -> Result<(), UnsettledError> {
+    let named: BTreeSet<String> = premises
+        .iter()
+        .filter(|premise| matches!(premise, Premise::Assert(_)))
+        .flat_map(|premise| {
+            Needs::of(premise)
+                .names()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let refused = |premise: &Premise| match premise {
+        Premise::Assert(Proposition::Concept(query)) => alone(query, |_| true).err(),
+        Premise::Unless(Negation(Proposition::Concept(query))) => {
+            alone(query, |name| named.contains(name)).err()
+        }
+        _ => None,
+    };
+    let refusals = premises.iter().filter(|premise| refused(premise).is_some());
+    let refusals = refusals.filter_map(|premise| refused(&apply_types(premise.clone(), types)));
+    let words = |it: &UnsettledError| (it.first.clone(), it.second.clone(), it.names.clone());
+    refusals.min_by_key(words).map_or(Ok(()), Err)
+}
+
 /// Refuses `premises`, lowered and typed by `types`, where an answer goes by
 /// which of two optional reads runs first.
 ///
@@ -135,6 +230,7 @@ fn layers(query: &ConceptQuery) -> Vec<Asked<'_>> {
 /// such reads are left, one is refused beside another whose run would bind
 /// what it asks for.
 pub(crate) fn check(premises: &[Premise], types: &TypeEnv) -> Result<(), TypeError> {
+    each_alone(premises, types)?;
     if premises.iter().map(|it| asked(it).len()).sum::<usize>() < 2 {
         return Ok(());
     }
@@ -213,6 +309,8 @@ struct Search<'a> {
     left: &'a [Left<'a>],
     /// Which have run, or are held out.
     gone: Vec<bool>,
+    /// Which do not run by themselves.
+    barred: Vec<bool>,
     bound: Environment,
     /// The premises that hold a variable.
     holding: HashMap<&'a str, Vec<usize>>,
@@ -257,6 +355,7 @@ impl<'a> Search<'a> {
         Search {
             left,
             gone: vec![false; left.len()],
+            barred: vec![false; left.len()],
             bound: Environment::new(),
             holding,
             names,
@@ -282,12 +381,26 @@ impl<'a> Search<'a> {
         })
     }
 
+    /// What the read at `at`, which can run, has in common with those alike.
+    fn alike(&mut self, at: usize) -> Alike<'a> {
+        let left = self.left;
+        let binds = self.binds(at).unwrap_or_default();
+        let held = left[at].needs.held().collect::<BTreeSet<_>>().into_iter();
+        let binds = held.filter(|name| binds.contains(name) && !self.bound.contains(name));
+        let shared = |name: &&str| self.holding[name].iter().any(|it| *it != at);
+        let asked = match left[at].asked.as_slice() {
+            [one] => vec![(one.name, "")],
+            asked => asked.iter().map(|it| (it.name, it.the.as_str())).collect(),
+        };
+        (binds.filter(shared).collect(), asked)
+    }
+
     /// Runs each of `next` that can run and waits for no other, and all that
     /// can run after them.
     fn run(&mut self, mut next: Vec<usize>) -> Trail {
         let mut trail = Trail::default();
         while let Some(at) = next.pop() {
-            if self.gone[at] || self.binds(at).is_none() {
+            if self.gone[at] || self.barred[at] || self.binds(at).is_none() {
                 continue;
             }
             match self.waits(at) {
@@ -386,7 +499,9 @@ fn undecided<'a>(
     let mut ties = Ties::default();
     let mut ones: Vec<usize> = waiting.iter().copied().collect();
     ones.sort_by_key(|at| left[*at].asked.iter().map(|it| &it.the).min());
-    let mut found: Option<Words<'_>> = None;
+    let mut found: Option<Words<'a>> = None;
+    let mut alike: BTreeSet<Alike<'a>> = BTreeSet::new();
+    let mut later: Later<'a> = HashMap::new();
     for one in ones {
         // Its refusals name a relation it reads and a variable asked for, so
         // none comes before that of the least it reads beside the least any
@@ -398,8 +513,9 @@ fn undecided<'a>(
         {
             break;
         }
-        // Those that cannot run yet, and may without the one.
-        let mut later: Vec<(usize, Words<'_>)> = Vec::new();
+        if !alike.insert(search.alike(one)) {
+            continue;
+        }
         let open: Vec<&Asked<'_>> = left[one].open(&search.bound).collect();
         for asked in open {
             if left[one].twice.contains(asked.name) {
@@ -415,7 +531,7 @@ fn undecided<'a>(
                 search.steps += 1;
                 let gone = &search.gone;
                 let reads = reads.iter().filter(|(at, _)| *at != one && !gone[*at]);
-                let reads: Vec<(usize, &Asked<'_>)> = reads.copied().collect();
+                let reads: Reads<'_> = reads.copied().collect();
                 let Some((_, asked)) = reads.first() else {
                     continue;
                 };
@@ -428,27 +544,22 @@ fn undecided<'a>(
                 if reads.iter().any(|(at, _)| waiting.contains(at)) {
                     found = Some(words);
                 } else {
-                    later.extend(reads.iter().map(|(at, _)| (*at, words.clone())));
+                    let reads = reads.iter().map(|(at, _)| (*at, words.clone()));
+                    later.entry(one).or_default().extend(reads);
                 }
             }
         }
-        later.sort_by(|a, b| a.1.cmp(&b.1));
-        later.retain(|(_, words)| found.as_ref().is_none_or(|found| words < found));
-        if later.is_empty() {
-            continue;
-        }
-        let rest: Vec<usize> = waiting.iter().copied().filter(|at| *at != one).collect();
-        let first = search.after(&rest, Some(one), |search, _| {
-            later.into_iter().find(|(at, _)| {
-                search.gone[*at]
-                    || search.binds(*at).is_some()
-                    // Nor does another wait for the read that is asked about.
-                    || search.after(&[], Some(*at), |search, _| search.binds(*at).is_some())
-            })
-        });
-        if let Some((_, words)) = first {
-            found = Some(words);
-        }
+    }
+    for reads in later.values_mut() {
+        reads.sort_by(|a, b| a.1.cmp(&b.1));
+    }
+    let waiting: Vec<usize> = waiting.iter().copied().collect();
+    for at in &waiting {
+        search.barred[*at] = true;
+    }
+    without(search, &waiting, &later, &mut found);
+    for at in &waiting {
+        search.barred[*at] = false;
     }
     found.map(|(first, second, names)| UnsettledError {
         names: names.into_iter().map(String::from).collect(),
@@ -457,10 +568,66 @@ fn undecided<'a>(
     })
 }
 
+/// What two reads that can run have in common where one of them says of the
+/// rule what both do: the variables it binds that another premise holds, and
+/// what it asks for, with the relations where it asks for several layers.
+///
+/// Of two alike, what follows from one follows from the other, and no read
+/// waits for the one alone. So the one that reads the lesser relation is
+/// refused in the lesser words.
+type Alike<'a> = (Vec<&'a str>, Vec<(&'a str, &'a str)>);
+
+/// The reads that cannot run yet and ask for what one that can would bind, in
+/// the order of their refusals.
+type Later<'a> = HashMap<usize, Vec<(usize, Words<'a>)>>;
+
+/// Finds the first refusal of `later`, of a read that can run once all that
+/// wait have but the one it is held against. `ones` are those left to hold it
+/// against, and the others that wait have run.
+///
+/// Each half runs before the other half is asked about, so a premise is run
+/// as often as the ones can be halved, and not once for each of them.
+fn without<'a>(
+    search: &mut Search<'a>,
+    ones: &[usize],
+    later: &Later<'a>,
+    found: &mut Option<Words<'a>>,
+) {
+    if !ones.iter().any(|one| later.contains_key(one)) {
+        return;
+    }
+    if let [one] = ones {
+        let first = search.after(&[], Some(*one), |search, _| {
+            let reads = later[one].iter();
+            let mut reads = reads.take_while(|(_, words)| {
+                let found = found.as_ref();
+                found.is_none_or(|found| words < found)
+            });
+            reads.find(|(at, _)| {
+                search.gone[*at]
+                    || search.binds(*at).is_some()
+                    // Nor does another wait for the read that is asked about.
+                    || search.after(&[], Some(*at), |search, _| search.binds(*at).is_some())
+            })
+        });
+        if let Some((_, words)) = first {
+            *found = Some(words.clone());
+        }
+        return;
+    }
+    let (one, other) = ones.split_at(ones.len() / 2);
+    for (ones, run) in [(one, other), (other, one)] {
+        search.after(run, None, |search, _| without(search, ones, later, found));
+    }
+}
+
+/// Reads, each by where its premise is, and what it asks for.
+type Reads<'a> = Vec<(usize, &'a Asked<'a>)>;
+
 /// The reads that ask for each variable, by the relation they read.
 #[derive(Default)]
 struct Asking<'a> {
-    of: HashMap<&'a str, BTreeMap<&'a str, Vec<(usize, &'a Asked<'a>)>>>,
+    of: HashMap<&'a str, BTreeMap<&'a str, Reads<'a>>>,
     /// The least relation any of them reads, and the least variable.
     least: Option<(&'a str, &'a str)>,
 }
@@ -507,22 +674,28 @@ impl<'a> Ties<'a> {
         let mut tied = BTreeSet::from([name]);
         let mut each = true;
         let mut next = vec![name];
-        let mut bound = search.bound.clone();
+        let mut said = Vec::new();
         while let Some(name) = next.pop() {
-            bound.add(name);
+            if !search.bound.contains(name) {
+                search.bound.add(name);
+                said.push(name);
+            }
             for at in search.holding.get(name).into_iter().flatten() {
                 let it = &search.left[*at];
                 search.steps += 1;
-                if search.gone[*at] || !it.equates() || it.needs.feasible(&bound).is_err() {
+                if search.gone[*at] || !it.equates() || it.needs.feasible(&search.bound).is_err() {
                     continue;
                 }
                 each &= it
                     .needs
                     .held()
                     .all(|name| it.needs.names().any(|it| it == name));
-                let binds = it.needs.held().filter(|name| !bound.contains(name));
+                let binds = it.needs.held().filter(|name| !search.bound.contains(name));
                 next.extend(binds.filter(|name| tied.insert(name)));
             }
+        }
+        for name in said {
+            search.bound.remove(name);
         }
         (tied, each)
     }

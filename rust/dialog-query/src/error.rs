@@ -1038,6 +1038,12 @@ pub enum EvaluationError {
         message: String,
     },
 
+    /// Two fields of a concept that may both be missing are read in one
+    /// layer that nothing says: the concept is not read. A rule that reads
+    /// it so is refused with [`TypeError::Unsettled`].
+    #[error(transparent)]
+    Unsettled(#[from] UnsettledError),
+
     /// An error that occurred during query planning.
     #[error("Planning error: {message}")]
     Planning {

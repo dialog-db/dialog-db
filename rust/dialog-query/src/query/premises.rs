@@ -18,6 +18,7 @@ use crate::premise::Premise;
 use crate::proposition::{Proposition, shaped};
 use crate::rule::refuse_blank_inputs;
 use crate::rule::types::TypeEnv;
+use crate::rule::unsettled;
 use crate::selection::{self, Match};
 use crate::term::Term;
 use crate::types::Any;
@@ -115,6 +116,7 @@ impl PremiseQuery {
             );
         refuse_blank_inputs(&lowered)?;
         let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
+        unsettled::check(&lowered, &types)?;
         let query = Self {
             plan: Arc::new(plan),
             premises: Arc::new(premises),

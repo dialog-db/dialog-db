@@ -39,6 +39,7 @@ use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
 use crate::recall::evaluations;
 use crate::rule::body;
 use crate::rule::deductive::{DeductiveRule, names_onto};
+use crate::rule::unsettled;
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -991,6 +992,13 @@ impl ConceptQuery {
             };
             let first = first?;
 
+            let Some(query) = app.as_ref() else {
+                return;
+            };
+            let bound = |name: &str| first.contains(&Term::<Any>::var(name));
+            if unsettled::alone(query, bound)? {
+                app = app.map(ConceptQuery::narrowed);
+            }
             let Some(query) = app.as_ref() else {
                 return;
             };

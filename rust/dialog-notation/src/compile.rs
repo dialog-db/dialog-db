@@ -4638,7 +4638,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             let written = match written {
                 Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
                 None if variable != field && !crate::syntax::unwritten(&variable) => {
-                    format!("?{variable}")
+                    format!("?{}", variable.trim_start_matches('?'))
                 }
                 _ => "the key".to_string(),
             };

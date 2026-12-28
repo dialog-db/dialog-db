@@ -16,6 +16,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use serde_json::json;
 
 mod every_pair;
+mod one_concept;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

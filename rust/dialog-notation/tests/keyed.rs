@@ -711,7 +711,7 @@ async fn it_refuses_an_entry_at_a_key_that_is_no_text_whatever_its_value() -> Re
     // A listing by text says the type its key has, one by name what a key is.
     let names_the_key = |error: &Error| match error {
         Error::Refused(said) => {
-            said.contains("?b is the key") && said.contains("bind the key from text")
+            said.starts_with("?b is the key") && said.contains("bind the key from text")
         }
         Error::Mistyped(said) => said.variable == "?b" && said.declared == "text",
         _ => false,
