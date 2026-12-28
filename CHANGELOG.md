@@ -549,8 +549,10 @@ What this changes for you:
 - A change that reaches more than one such thing is answered afresh, and the
   rows that came and went are delivered as before.
 - Where one rule computes and another reads facts, the first asking counts what
-  it read, and the rest are given up once they would read more than an answer
-  afresh costs.
+  it read. The rest are given up once they would read more than the last whole
+  answer did and two rows for each row the query keeps. A query counts its whole
+  answers from the first change that is given up on, so that one is answered
+  afresh sooner.
 - `Subscription::recomputes` counts these answers.
 - What `Subscription::rows_read` counts now includes the entries of each node of
   the search tree that a query reads.
