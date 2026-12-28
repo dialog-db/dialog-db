@@ -4649,7 +4649,10 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         // A key the body binds to a value of no text type: the key's
         // operand, `block/key`, is named by what was written for it.
         TypeError::HeadField {
-            field, inferred, ..
+            field,
+            variable,
+            inferred,
+            ..
         } if field.ends_with("/key") => {
             let inferred = inferred
                 .primitive_part()
@@ -4657,12 +4660,22 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                 .map(type_word)
                 .collect::<Vec<_>>()
                 .join(" or ");
+            // A head of facts names the operand by the entry's value, `?r/key`.
+            let holds = |cell: &Field| match &cell.term {
+                Term::Variable(name) => format!("?{}/key", name.trim_start_matches('?')) == field,
+                _ => false,
+            };
             let written = read.fields.iter().find_map(|cell| match &cell.key {
-                Some((term, _)) if format!("{}/key", cell.label) == field => Some(term),
+                Some((term, _)) if format!("{}/key", cell.label) == field || holds(cell) => {
+                    Some(term)
+                }
                 _ => None,
             });
             let written = match written {
                 Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+                None if variable != field && !crate::syntax::unwritten(&variable) => {
+                    format!("?{variable}")
+                }
                 _ => "the key".to_string(),
             };
             Error::Refused(format!(

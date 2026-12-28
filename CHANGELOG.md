@@ -74,6 +74,26 @@ is was the exception.
 - An older release has neither formula. It sets a rule that needs one aside and
   answers the rest.
 
+### Breaking: a claim never names its relation in full, with a star or without
+
+[#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+A claim names a short relation and says the attribute it is kept under. One
+that names it in full, `(claim :app.do/part :the app.do.form/part :as any)`, was
+refused, and with a star on the name it was read.
+
+What this changes for you:
+
+- `(claim :app.do/part* …)` is refused with the claim to write,
+  `(claim :do/part :the app.do.form/part :as any)`. Give it any short name and
+  use that name, `:do/part*`, where the relation is read and written.
+- What a release stored does not change: a rule keeps the attribute, not the
+  name. Claims are stored under their names since #1558, which no release has;
+  one such a check stored under a name in full names nothing now.
+
+Why: the star says how many values a use means, and no longer belongs to a
+claim, so it cannot make a name one a claim may have.
+
 ### Breaking: the parts of an `effect` stand in any order
 
 [#2135](https://github.com/dialog-db/dialog-db/pull/2135), for [#2132](https://github.com/dialog-db/dialog-db/issues/2132).
@@ -119,26 +139,6 @@ Why: "you could write assert in the head and command it tail it should not
 matter". This replaces the choice of #1361, that the first relation alone fires
 an effect. Firing on each of several relations is left for after #2128: such a
 rule writes every match again at each change today, and a person's edit is lost.
-
-### Breaking: a claim never names its relation in full, with a star or without
-
-[#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
-
-A claim names a short relation and says the attribute it is kept under. One
-that names it in full, `(claim :app.do/part :the app.do.form/part :as any)`, was
-refused, and with a star on the name it was read.
-
-What this changes for you:
-
-- `(claim :app.do/part* …)` is refused with the claim to write,
-  `(claim :do/part :the app.do.form/part :as any)`. Give it any short name and
-  use that name, `:do/part*`, where the relation is read and written.
-- What a release stored does not change: a rule keeps the attribute, not the
-  name. Claims are stored under their names since #1558, which no release has;
-  one such a check stored under a name in full names nothing now.
-
-Why: the star says how many values a use means, and no longer belongs to a
-claim, so it cannot make a name one a claim may have.
 
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
@@ -2674,6 +2674,36 @@ What this changes for you:
 
 Why: building the store and naming its rule facts cost more than answering a
 query over a few facts, and neither depends on the facts read.
+### A rule that writes an entry at a key that is no text is refused, whatever the entry's value
+
+[#2155](https://github.com/dialog-db/dialog-db/pull/2155), fixes [#2112](https://github.com/dialog-db/dialog-db/issues/2112).
+
+An entry of a keyed collection is stored under a name, and a name is text. A
+rule that gives another key was refused where the entry's value is a variable
+its premises bind, and accepted where the value is a constant. Every read of
+the collection then failed, with the facts stored in it before.
+
+What this changes for you:
+
+- `(assert (?p :o/i {?b 2}) (?p :k/kw ?b))`, of a keyword `?b`, is refused at
+  the check in the words `{?b ?r}` was, also where `?r` is tied to a constant.
+  In the Rust API it is `TypeError::HeadField`.
+- An `induce` that retracts an entry at such a key is refused too. It was
+  accepted, and no match of it wrote anything, its assertions included.
+- Such a rule that is stored already, or that a peer wrote, is set aside:
+  `dialog.rule/invalid` says why, and the collection's other rules and facts
+  answer.
+- A constant at a key that is text, or that has no declared type, is concluded
+  as before.
+
+Why: a check that accepts a rule promises that it runs, and one a peer wrote
+stops no read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule of this shape concludes nothing
+  after the upgrade, as before it.
+
 ### Breaking: `...` and the form after it are one node wherever they are read
 
 The reader gives `...` and the form it applies to as one node, the
