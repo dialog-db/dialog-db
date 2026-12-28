@@ -456,11 +456,14 @@ async fn cost_after(
 /// The names of a document are looked up beside what its evaluation reads
 /// first, and what is read by the relations they came to is then asked for
 /// together, so most documents wait no more round trips than with an analyzer
-/// told the names. One that makes a rule of a name waits for one more on a
-/// replica that holds nothing yet: the rule is stored under what it says, the
+/// told the names. Two kinds wait for one more on a replica that holds nothing
+/// yet. One makes a rule of a name: the rule is stored under what it says, the
 /// relation included, and the commit waits for what the effects watch and
-/// read, asked for beside it. With the claims written in the document none
-/// does ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
+/// read, asked for beside it. The other writes a value of a name and reads
+/// nothing: its commit waits for the cell of the relation the name comes to,
+/// and with the name told it waits for nothing before that. With the claims
+/// written in the document none does
+/// ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
 #[tokio::test(start_paused = true)]
 async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -468,7 +471,12 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
         dearer(Before::Nothing).await?,
         [1, 3]
             .map(|layers| {
-                ["a rule that reads a name", "rule and effect"].map(|name| (layers, name, 1))
+                [
+                    "one name written",
+                    "a rule that reads a name",
+                    "rule and effect",
+                ]
+                .map(|name| (layers, name, 1))
             })
             .concat()
     );
@@ -623,7 +631,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "one fact",
             "(assert (new:7 :k7/v \"new\"))".to_string(),
-            [[6, 4, 5, 0], [9, 4, 8, 0]],
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
             [[7, 5, 5, 0], [9, 4, 8, 0]],
         ),
     ]
