@@ -39,14 +39,14 @@ struct Program {
 impl Program {
     fn claims(spelling: Spelling) -> String {
         let own = match spelling {
-            Spelling::Entries => "(claim :k/s :the app.ks :as {text text})".to_string(),
+            Spelling::Entries => "(concept :k/s :the app.ks :as {text text})".to_string(),
             Spelling::Relations => KEYS
-                .map(|key| format!("(claim :n/{key} :the app.n/{key} :as text)"))
+                .map(|key| format!("(concept :n/{key} :the app.n/{key} :as text)"))
                 .join(" "),
         };
         format!(
-            "{own} (claim :r/up :the app.r/up :as entity) (claim :r/from :the app.r/from :as text)
-             (claim :r/key :the app.r/key :as text)"
+            "{own} (concept :r/up :the app.r/up :as entity) (concept :r/from :the app.r/from :as text)
+             (concept :r/key :the app.r/key :as text)"
         )
     }
 
@@ -203,8 +203,8 @@ async fn it_reads_a_loop_once_it_is_settled() -> Result<()> {
     let program = Program {
         star: "",
         forms: &[
-            "(assert (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
-            "(assert (?p @d \"yes\") (?p @a \"open\"))",
+            "(rule (deduce (?p @a ?t)) (?p :r/up ?u) (?u @a ?t))",
+            "(rule (deduce (?p @d \"yes\")) (?p @a \"open\"))",
             "(assert (p:2 @a \"open\"))",
             "(assert (p:1 :r/up p:2))",
             "(assert (p:1 @a \"shut\"))",
@@ -232,9 +232,9 @@ async fn it_settles_what_a_loop_starts_from() -> Result<()> {
     let program = Program {
         star: "",
         forms: &[
-            "(assert (?p @b ?t) (?p :r/from ?t))",
-            "(assert (?p @a \"yes\") (?p @b \"open\"))",
-            "(assert (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
+            "(rule (deduce (?p @b ?t)) (?p :r/from ?t))",
+            "(rule (deduce (?p @a \"yes\")) (?p @b \"open\"))",
+            "(rule (deduce (?p @a ?t)) (?p :r/up ?u) (?u @a ?t))",
             "(assert (p:1 :r/up p:2))",
             "(assert (p:2 :r/from \"open\"))",
             "(assert (p:2 @b \"shut\"))",
@@ -255,10 +255,10 @@ async fn it_settles_an_entry_between_two_loops() -> Result<()> {
     let program = Program {
         star: "",
         forms: &[
-            "(assert (?p @c ?t) (?p :r/up ?u) (?u @c ?t))",
-            "(assert (?p @c ?t) (?p @b ?t))",
-            "(assert (?p @b \"yes\") (?p @a \"open\"))",
-            "(assert (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
+            "(rule (deduce (?p @c ?t)) (?p :r/up ?u) (?u @c ?t))",
+            "(rule (deduce (?p @c ?t)) (?p @b ?t))",
+            "(rule (deduce (?p @b \"yes\")) (?p @a \"open\"))",
+            "(rule (deduce (?p @a ?t)) (?p :r/up ?u) (?u @a ?t))",
             "(assert (p:2 @a \"open\"))",
             "(assert (p:1 :r/up p:2))",
             "(assert (p:1 @a \"shut\"))",
@@ -277,9 +277,9 @@ async fn it_runs_the_loops_of_a_collection_apart() -> Result<()> {
     let program = Program {
         star: "",
         forms: &[
-            "(assert (?p @a ?t) (?p :r/up ?u) (?u @b ?t))",
-            "(assert (?p @b ?t) (?p @a ?t))",
-            "(assert (?p @c ?t) (?p :r/up ?u) (?u @c ?t))",
+            "(rule (deduce (?p @a ?t)) (?p :r/up ?u) (?u @b ?t))",
+            "(rule (deduce (?p @b ?t)) (?p @a ?t))",
+            "(rule (deduce (?p @c ?t)) (?p :r/up ?u) (?u @c ?t))",
             "(assert (p:1 :r/up p:2))",
             "(assert (p:3 :r/up p:1))",
             "(assert (p:2 @b \"open\"))",
@@ -299,9 +299,9 @@ async fn it_reads_entries_concluded_at_any_key_beside_a_loop() -> Result<()> {
     let program = Program {
         star: "",
         forms: &[
-            "(assert (?p @? ?t) (?p :r/key* ?k) (?p :r/from ?t))",
-            "(assert (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
-            "(assert (?p @d \"yes\") (?p @a \"open\"))",
+            "(rule (deduce (?p @? ?t)) (?p :r/key* ?k) (?p :r/from ?t))",
+            "(rule (deduce (?p @a ?t)) (?p :r/up ?u) (?u @a ?t))",
+            "(rule (deduce (?p @d \"yes\")) (?p @a \"open\"))",
             "(assert (p:1 :r/up p:2))",
             "(assert (p:2 :r/key* \"a\"))",
             "(assert (p:2 :r/key* \"c\"))",
@@ -321,9 +321,9 @@ async fn it_runs_a_loop_over_every_key() -> Result<()> {
     let program = Program {
         star: "*",
         forms: &[
-            "(assert (?p @? ?t) (?p :r/up ?u) (?u @? ?t))",
-            "(assert (?p @b ?t) (?p @a ?t))",
-            "(assert (?p @c ?t) (?p :r/from ?t))",
+            "(rule (deduce (?p @? ?t)) (?p :r/up ?u) (?u @? ?t))",
+            "(rule (deduce (?p @b ?t)) (?p @a ?t))",
+            "(rule (deduce (?p @c ?t)) (?p :r/from ?t))",
             "(assert (p:1 :r/up p:2))",
             "(assert (p:3 :r/up p:1))",
             "(assert (p:2 @a \"open\"))",
@@ -352,12 +352,12 @@ async fn it_sets_aside_a_decision_between_two_entries_on_a_loop() -> Result<()> 
         for form in [
             "(assert (p:1 @a \"open\"))",
             "(assert (p:1 @c \"shut\"))",
-            "(assert (?p @a ?t) (?p @d ?t))",
-            "(assert (?p @d \"yes\") (?p @a \"open\"))",
+            "(rule (deduce (?p @a ?t)) (?p @d ?t))",
+            "(rule (deduce (?p @d \"yes\")) (?p @a \"open\"))",
         ] {
             notebook.submit(&program.spelled(spelling, form)).await?;
         }
-        let aside = "(claim :rule/quarantined :the dialog.rule/quarantined :as entity)
+        let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
                      (select (?r :rule/quarantined* ?c))";
         assert_eq!(notebook.submit(aside).await?.0.len(), 1, "{spelling:?}");
         left.push(program.answers(spelling, &mut notebook).await?);
@@ -380,10 +380,10 @@ async fn it_runs_a_loop_that_binds_its_layer() -> Result<()> {
                 "(assert (p:3 :r/up p:2))",
                 "(assert (p:1 @a \"open\"))",
                 "(assert (p:1 :r/from \"shut\"))",
-                "(assert (?p @a ?t :in ?l) (?p :r/up ?u) (?u @a ?t :in ?l))",
-                "(assert (?p @a ?t :in :session) (?p :r/from ?t))",
-                "(assert (?p @b ?t) (?p @a ?t :in :session))",
-                "(assert (?p @c ?t :in ?l) (?p @b ?t :in ?l) (?p @a ?t :in :session))",
+                "(rule (deduce (?p @a ?t :in ?l)) (?p :r/up ?u) (?u @a ?t :in ?l))",
+                "(rule (deduce (?p @a ?t :in :session)) (?p :r/from ?t))",
+                "(rule (deduce (?p @b ?t)) (?p @a ?t :in :session))",
+                "(rule (deduce (?p @c ?t :in ?l)) (?p @b ?t :in ?l) (?p @a ?t :in :session))",
             ],
         };
         let answered = program.agrees().await?;
@@ -405,9 +405,9 @@ async fn it_runs_a_loop_over_every_key_that_binds_its_layer() -> Result<()> {
             "(assert (p:3 :r/up p:2))",
             "(assert (p:1 @a \"open\"))",
             "(assert (p:1 :r/from \"shut\"))",
-            "(assert (?p @? ?t :in ?l) (?p :r/up ?u) (?u @? ?t :in ?l))",
-            "(assert (?p @b ?t :in :session) (?p :r/from ?t))",
-            "(assert (?p @c ?t :in ?l) (?p @b ?t :in ?l))",
+            "(rule (deduce (?p @? ?t :in ?l)) (?p :r/up ?u) (?u @? ?t :in ?l))",
+            "(rule (deduce (?p @b ?t :in :session)) (?p :r/from ?t))",
+            "(rule (deduce (?p @c ?t :in ?l)) (?p @b ?t :in ?l))",
         ],
     };
     let answered = program.agrees().await?;
