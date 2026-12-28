@@ -621,7 +621,7 @@ pub enum CommitError {
     /// An effect the commit installs acted on facts that meet it still, with
     /// the same values, once the commit has settled: it would act on them
     /// again for good. An effect an earlier commit installed, this replica's
-    /// or a peer's, is set aside instead and reported under
+    /// or a peer's, is set aside for that match alone and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
     #[error(
         "the effect {effect} acted on {}, and what it reads holds as before. An effect has to \

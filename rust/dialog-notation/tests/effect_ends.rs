@@ -1,8 +1,8 @@
 //! An effect has to end the matches it acts on. Once a commit has settled,
 //! no match an effect acted on in it may still hold with the same values.
 //! Where one does, the commit that installs the effect is refused, and an
-//! effect that was there before is set aside and reported, and the commit
-//! lands without what it wrote.
+//! effect that was there before is set aside for that match and reported: the
+//! commit lands without what it wrote for it.
 //!
 //! An effect ends a match by retracting what it read, or by writing what its
 //! `unless` looks for. A command ends its own, as it is gone with the commit.
@@ -162,6 +162,77 @@ where
     for said in ["(i:milk app.g/title", "holds as before", "unless"] {
         assert!(why.contains(said), "{said}: {why}");
     }
+    Ok(())
+}
+
+/// One match without an end stops no other. An effect moves what is in the
+/// inbox, and a rule keeps one text there, as a peer's may: that one is not
+/// moved and is reported, and the one beside it is. Another replica that
+/// pulls the two does the same.
+async fn stops_nothing_beside_what_has_no_end<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(effect (?m :g/inbox ?text) (assert (?m :g/queue ?text)) (retract (?m :g/inbox ?text)))
+        (assert (?m :g/inbox ?text) (?m :g/note ?text))"#;
+    let queued = "(select (?m :g/queue ?text))";
+    let mut desk = replica(&operator, &repository, rules).await?;
+    desk.submit(r#"(assert (m:b :g/note "b")) (assert (m:a :g/inbox "a"))"#)
+        .await?;
+    assert_eq!(rows(&mut desk, queued).await?, [r#"(m:a :g/queue "a")"#]);
+    assert_eq!(
+        rows(&mut desk, "(select (?m :g/inbox ?text))").await?,
+        [r#"(m:b :g/inbox "b")"#]
+    );
+    let why = aside(&mut desk).await?;
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("(m:b app.g/inbox"), "{why:?}");
+    // It moves once nothing keeps it there but a fact.
+    desk.submit(r#"(retract (m:b :g/note "b")) (assert (m:b :g/inbox "b"))"#)
+        .await?;
+    assert_eq!(rows(&mut desk, queued).await?.len(), 2);
+
+    let [mut theirs, mut ours] = two(&operator, &repository, rules).await?;
+    theirs.submit(r#"(assert (m:b :g/note "b"))"#).await?;
+    ours.submit(r#"(assert (m:a :g/title "a"))"#).await?;
+    pull(&mut ours, &theirs).await?;
+    ours.submit(r#"(assert (m:a :g/inbox "a"))"#).await?;
+    assert_eq!(rows(&mut ours, queued).await?, [r#"(m:a :g/queue "a")"#]);
+    Ok(())
+}
+
+/// A match that names no entity holds as long as any entity meets it: the one
+/// it was read of may be gone.
+async fn holds_by_another_entity<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let copies = "(effect (_ :g/inbox ?text) (assert (x:1 :g/note ?text)))";
+    let takes = "(effect (?m :g/inbox ?text) (?m :g/title _) (retract (?m :g/inbox ?text)))";
+    let mut desk = replica(&operator, &repository, takes).await?;
+    desk.submit(r#"(assert (m:b :g/inbox "hi"))"#).await?;
+    let installed = desk
+        .submit(&format!(
+            r#"{copies} (assert (m:a :g/inbox "hi")) (assert (m:a :g/title "a"))"#
+        ))
+        .await;
+    assert!(is_held(installed));
+    desk.submit(r#"(retract (m:b :g/inbox "hi"))"#).await?;
+    desk.submit(&format!(
+        r#"{copies} (assert (m:a :g/inbox "hi")) (assert (m:a :g/title "a"))"#
+    ))
+    .await?;
+    assert_eq!(
+        rows(&mut desk, "(select (x:1 :g/note ?text))").await?.len(),
+        1
+    );
+    assert!(aside(&mut desk).await?.is_empty());
     Ok(())
 }
 
@@ -585,6 +656,12 @@ on_both_providers! {
     refuses_one_that_never_ends:
         it_refuses_one_that_never_ends_on_a_volatile_branch,
         it_refuses_one_that_never_ends_on_a_filesystem_branch;
+    stops_nothing_beside_what_has_no_end:
+        it_stops_nothing_beside_what_has_no_end_on_a_volatile_branch,
+        it_stops_nothing_beside_what_has_no_end_on_a_filesystem_branch;
+    holds_by_another_entity:
+        it_holds_by_another_entity_on_a_volatile_branch,
+        it_holds_by_another_entity_on_a_filesystem_branch;
     takes_every_way_to_end:
         it_takes_every_way_to_end_on_a_volatile_branch,
         it_takes_every_way_to_end_on_a_filesystem_branch;

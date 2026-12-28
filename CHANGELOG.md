@@ -43,8 +43,9 @@ What this changes for you:
   with the same values. A commit that installs such an effect over facts it
   matches is refused, and nothing is written: `CommitError::EffectHolds`, and
   `Error::Unending` where a document is applied, at the effect's form with the
-  facts it acted on. A commit that finds one stored lands without what it wrote,
-  and `dialog.rule/set-aside` says why.
+  facts it acted on. A commit that finds one stored lands without what it wrote
+  for that match, and `dialog.rule/set-aside` says why. What the effect does for
+  any other match is written.
 - Another effect may end the match a round later, and a match whose values
   change counts as another one. 16 rounds are the limit, as before.
 - An effect fires where an `unless` is lifted, and where an optional read comes
@@ -70,8 +71,8 @@ match is a mistake that showed only as an edit that did not stay.
 #### Compatibility and migration
 
 - Nothing stored or synced changes, nor any identity.
-- A stored effect that ends no match is set aside by each commit it acts in, on
-  every replica with this release, and reported. Write it again with an
+- A stored effect that ends no match writes nothing for it, on every replica
+  with this release, and each commit it acts in reports it. Write it again with an
   `unless`, and uninstall the older one. An older release still runs it.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
   this: it runs as before.

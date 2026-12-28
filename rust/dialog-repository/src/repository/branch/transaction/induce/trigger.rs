@@ -1001,6 +1001,29 @@ enum Unread {
     Evaluation(EvaluationError),
 }
 
+/// What a match binds of the variables an effect names, by their names.
+pub(super) type Bound = Vec<(String, Value)>;
+
+/// The values `matched` has for each variable but those named by the engine,
+/// for a blank a trigger reads (`~is#0`), for a row of a query (`~is`) or for
+/// the cell a retraction reads (`app.x/y#0`): none is said in the effect.
+pub(super) fn bound(matched: &Match) -> Bound {
+    let variables = matched.environment();
+    let mut bound: Vec<_> = variables
+        .iter()
+        .filter(|name| is_said(name))
+        .filter_map(|name| Some((name.to_string(), matched.value_of(name)?.clone())))
+        .collect();
+    bound.sort_by(|one, other| one.0.cmp(&other.0));
+    bound
+}
+
+/// Whether an effect names the variable `name` itself. A variable of a stored
+/// rule is `#0`, and one of a rule being installed may be `~0`.
+fn is_said(name: &str) -> bool {
+    name.starts_with('#') || !(name.contains('#') || matches!(name, "~of" | "~is"))
+}
+
 /// The matches an effect acted on in a commit.
 pub(super) struct Acted {
     pub(super) rule: InductiveRule,
@@ -1012,13 +1035,13 @@ pub(super) struct Acted {
 pub(super) enum Holding {
     /// None it acted on.
     Nothing,
-    /// One it acted on, as the facts it fires on.
-    Match(Vec<Fact>),
+    /// These it acted on, and the facts the first of them fires on.
+    Matches(HashSet<Bound>, Vec<Fact>),
     /// It could not be read, for a reason of the rule's or its data.
     Unread(String),
 }
 
-/// Whether a match `acted` holds in `view`, the state the commit leaves,
+/// The matches of `acted` that hold in `view`, the state the commit leaves,
 /// with each of the effect's variables at the value it had.
 ///
 /// The body is read at the entities the matches read the trigger at, and
@@ -1032,26 +1055,11 @@ pub(super) async fn still_holds(
         trigger,
         matches,
     } = acted;
-    // Of each variable but those named by the engine, for a blank a trigger
-    // reads (`~is#0`), for a row of a query (`~is`) or for the cell a
-    // retraction reads (`app.x/y#0`): none is said in the effect. A variable of
-    // a stored rule is `#0`, and one of a rule being installed may be `~0`.
-    let is_said = |name: &str| {
-        name.starts_with('#') || !(name.contains('#') || matches!(name, "~of" | "~is"))
-    };
-    let bound = |matched: &Match| -> Vec<(String, Value)> {
-        let variables = matched.environment();
-        let mut bound: Vec<_> = variables
-            .iter()
-            .filter(|name| is_said(name))
-            .filter_map(|name| Some((name.to_string(), matched.value_of(name)?.clone())))
-            .collect();
-        bound.sort_by(|one, other| one.0.cmp(&other.0));
-        bound
-    };
-    // Any one read says where to look. An effect that names no entity of its
-    // trigger, or acted at too many to ask for one by one, is read whole.
-    let at = trigger.reads.iter().find_map(|read| {
+    // Any one read whose entity the effect names says where to look: under a
+    // blank, the same match may hold by another entity. An effect that names
+    // none, or acted at too many to ask for one by one, is read whole.
+    let named = |read: &&Read| read.of.is_constant() || read.of.name().is_some_and(is_said);
+    let at = trigger.reads.iter().filter(named).find_map(|read| {
         let of = matches.iter().map(|matched| read.of(matched));
         let of: BTreeSet<Entity> = of.collect::<Option<_>>()?;
         (of.len() <= MOST).then_some((read, of))
@@ -1068,9 +1076,10 @@ pub(super) async fn still_holds(
     };
     // Said by the match read now: it names what the effect reads as a blank.
     let acted: HashSet<_> = matches.iter().map(bound).collect();
-    let held = now.iter().find(|matched| acted.contains(&bound(matched)));
-    Ok(match held {
-        Some(matched) => Holding::Match(trigger.facts(matched)),
+    let holds = |matched: &&Match| acted.contains(&bound(matched));
+    let mut held = now.iter().filter(holds).peekable();
+    Ok(match held.peek().copied() {
+        Some(first) => Holding::Matches(held.map(bound).collect(), trigger.facts(first)),
         None => Holding::Nothing,
     })
 }

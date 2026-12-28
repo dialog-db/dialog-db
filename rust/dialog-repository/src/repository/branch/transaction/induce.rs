@@ -135,8 +135,8 @@ use std::ops::Range;
 use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 use trigger::{
-    Acted, Holding, Stimulus, Trigger, arrivals_undone, before, fire_lifted, fire_triggered,
-    still_holds, triggered_matches,
+    Acted, Bound, Holding, Stimulus, Trigger, arrivals_undone, before, bound, fire_lifted,
+    fire_triggered, still_holds, triggered_matches,
 };
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -535,6 +535,9 @@ where
     let mut previous: Option<(QueryEnv<'_>, usize)> = None;
     // The matches each effect acted on, in any round.
     let mut acted: BTreeMap<Entity, Acted> = BTreeMap::new();
+    // Those a stored effect acts on without an end, each left out of what it
+    // fires on, and how many times the rounds ran again for them.
+    let mut left: BTreeMap<Entity, (u32, HashSet<Bound>)> = BTreeMap::new();
     loop {
         if every.stimulus.is_empty() && behind.is_empty() {
             // The commit has settled: no match an effect acted on may still
@@ -552,35 +555,48 @@ where
             if holding.is_empty() {
                 break;
             }
-            // As where the rounds run out, below: a rule the commit does not
-            // install is set aside before one it installs fails it.
+            // As where the rounds run out, below: what a rule the commit does
+            // not install acts on is left out before one it installs fails it.
+            // The match alone is, and the effect acts on every other: one that
+            // a peer's data keeps from ending stops nothing else. Leaving it
+            // out can keep another from ending, one start again after the
+            // other, so an effect that goes on so is set aside whole.
             let installing = match reads.restates {
                 true => BTreeSet::new(),
                 false => installed_rules(changes),
             };
             let (own, stored): (Vec<_>, Vec<_>) = holding
                 .into_iter()
-                .partition(|(entity, ..)| installing.contains(entity));
+                .partition(|holding| installing.contains(&holding.entity));
             if stored.is_empty()
-                && let Some((_, rule, held)) = own.into_iter().next()
+                && let Some(Unended { rule, held, .. }) = own.into_iter().next()
             {
                 return Err(CommitError::EffectHolds {
                     effect: rule.this(),
                     held,
                 });
             }
-            for (entity, rule, held) in stored {
-                unsettled_reasons.push((
-                    entity.clone(),
-                    format!(
-                        "rule {entity} was set aside: {}",
-                        CommitError::EffectHolds {
-                            effect: rule.this(),
-                            held,
-                        }
-                    ),
-                ));
-                unsettled.insert(entity);
+            for Unended {
+                entity,
+                rule,
+                matches,
+                held,
+            } in stored
+            {
+                let (again, leaves) = left.entry(entity.clone()).or_default();
+                leaves.extend(matches);
+                *again += 1;
+                if *again > MAX_ROUNDS {
+                    unsettled.insert(entity);
+                } else if *again == 1 {
+                    let error = CommitError::EffectHolds {
+                        effect: rule.this(),
+                        held,
+                    };
+                    let reason =
+                        format!("rule {entity} was set aside where it has no end: {error}");
+                    unsettled_reasons.push((entity, reason));
+                }
             }
             // Where no second round ran, none of them changed anything, and
             // there is nothing to take back.
@@ -1156,6 +1172,7 @@ where
                     transients: &mut emitted,
                     judge,
                     aside: &mut reasons,
+                    leaves: left.get(&entity).map(|(_, leaves)| leaves),
                     acted: Vec::new(),
                 };
                 match (full, &trigger) {
@@ -2163,8 +2180,8 @@ impl<'a> Dispatch<'a> {
     }
 
     /// The effects of `acted` that a match they acted on holds for still in
-    /// `settled`, the state the commit leaves, each with the facts it fires
-    /// on. Why one could not be read joins `aside`.
+    /// `settled`, the state the commit leaves. Why one could not be read joins
+    /// `aside`.
     async fn holding<Env: RuleEnv>(
         &self,
         acted: BTreeMap<Entity, Acted>,
@@ -2172,7 +2189,7 @@ impl<'a> Dispatch<'a> {
         changes: &Changes,
         aside: &mut Vec<(Entity, String)>,
         env: &Env,
-    ) -> Result<Vec<(Entity, InductiveRule, Vec<Fact>)>, CommitError> {
+    ) -> Result<Vec<Unended>, CommitError> {
         let overlay = OverlayTriggers::scan(changes);
         let mut holding = Vec::new();
         for (entity, acted) in acted {
@@ -2181,7 +2198,12 @@ impl<'a> Dispatch<'a> {
             }
             match still_holds(&acted, settled).await? {
                 Holding::Nothing => {}
-                Holding::Match(held) => holding.push((entity, acted.rule, held)),
+                Holding::Matches(matches, held) => holding.push(Unended {
+                    entity,
+                    rule: acted.rule,
+                    matches,
+                    held,
+                }),
                 Holding::Unread(reason) => aside.push((entity, reason)),
             }
         }
@@ -2539,6 +2561,16 @@ async fn select<'a>(
         .map_err(|error| CommitError::probing("dispatch", error))
 }
 
+/// An effect, and the matches it acted on that hold once the commit has
+/// settled.
+struct Unended {
+    entity: Entity,
+    rule: InductiveRule,
+    matches: HashSet<Bound>,
+    /// The facts it fires on, of the first of them.
+    held: Vec<Fact>,
+}
+
 /// Where a firing writes what its matches derive, and how each match is
 /// judged: transient heads into `transients`, durable heads
 /// (novelty-checked against the view) into `novelty`, what they say of
@@ -2558,6 +2590,8 @@ struct Emits<'e> {
     judge: Judge<'e>,
     /// Why what was set aside was.
     aside: &'e mut Vec<String>,
+    /// The matches of an effect to write nothing for.
+    leaves: Option<&'e HashSet<Bound>>,
     /// The matches an effect's heads were written for, whether or not they
     /// changed anything.
     acted: Vec<Match>,
@@ -2662,6 +2696,7 @@ impl Scratch {
             transients: &mut self.transients,
             judge: Judge { held: None },
             aside: &mut self.aside,
+            leaves: None,
             acted: Vec::new(),
         }
     }
@@ -3359,10 +3394,13 @@ type WrittenHead = Vec<WrittenCell>;
 async fn emit_matches<'a>(
     rule: &InductiveRule,
     transient_head: bool,
-    matches: Vec<Match>,
+    mut matches: Vec<Match>,
     view: &QueryEnv<'a>,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
+    if let Some(leaves) = emits.leaves {
+        matches.retain(|matched| !leaves.contains(&bound(matched)));
+    }
     let heads = written_heads(rule, &matches);
     if !rule.fires_on().is_empty() {
         emits.acted.extend(matches.iter().cloned());
@@ -4052,6 +4090,7 @@ mod oracle {
                 transients: &mut expected_transients,
                 judge: emits.judge,
                 aside: &mut aside,
+                leaves: emits.leaves,
                 acted: Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
