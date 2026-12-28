@@ -543,3 +543,6 @@ fn it_names_every_file() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[path = "zz_whole.rs"]
+mod zz_whole;
