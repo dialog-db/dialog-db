@@ -12,9 +12,14 @@ use std::sync::Arc;
 use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax, WHILE};
+#[cfg(feature = "repository")]
+use crate::syntax_rules::is_marked;
 use crate::written::{Path, Segment};
 
-use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
+use super::claim::{
+    Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, attribute_shape, misnamed,
+    misspelled,
+};
 use super::expand::{Expanded, Walk, Words, owned, placed, several};
 use super::resolve::Judged;
 use super::{Core, Refusal, Refusals, ask, is_fact, node_at, resolve};
@@ -777,6 +782,12 @@ fn keep_derived(
     relations.derive_fresh(at, derivation);
 }
 
+/// Whether an expansion marked `name`: with no rule about syntax, none did.
+#[cfg(not(feature = "repository"))]
+fn is_marked(_: &str) -> bool {
+    false
+}
+
 /// The claim the rule `core`, of the form `tree`, derives into, as
 /// `relations` type its body: the claim it expands to, `declared`, typed
 /// by its body. A concept of a short name derives into the claim a
@@ -823,8 +834,24 @@ fn declare_concept(
     let members = resolve::concept_members(&concluded, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let claimed = !relations.declared(name).iter().all(|claim| claim.concept);
+    // A name a claim declares was read there. One written in full is spelled
+    // as its attribute is, and one an expansion marked as nobody writes it.
+    if !claimed
+        && !is_marked(name)
+        && let Some(error) = misnamed(name)
+    {
+        return Err(error);
+    }
     let infers = declared.is_some() || !claimed;
     if infers && let Some(error) = resolve::disjoint_member(&concluded, &core.when, relations) {
+        return Err(error);
+    }
+    // With no claim to declare them, the members of its record are declared
+    // by its head.
+    if infers
+        && !view
+        && let Some((_, error)) = misspelled(members.iter().map(|(member, _)| member))
+    {
         return Err(error);
     }
     // What a concept with no claim says to the rules that read it is the
@@ -844,7 +871,6 @@ fn declare_concept(
         _ => Type::Any,
     };
     match declared {
-        // One named in full is its own claim.
         Some(claim) => Relations::concept(&claim, shape(members))
             .map(Some)
             .map_err(|(_, error)| error),
@@ -1678,7 +1704,7 @@ fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
     }
     let attribute = match attributes.as_slice() {
         [one] => one.to_string(),
-        [] if super::claim::attribute_shape(written) => written.to_string(),
+        [] if attribute_shape(written) => written.to_string(),
         [] => return Err((vec![Segment::Item(0)], relations.undeclared(written))),
         several => {
             return Err((
