@@ -207,7 +207,21 @@ struct Device {
 enum Claims {
     None,
     All,
+    /// All of them, and beside them a [`TREE`] of [`NODES`] entities.
+    AndTree,
 }
+
+/// What two rules conclude of who is whose parent: the ancestors of an entity,
+/// by a rule that reads itself, and how many children it has.
+const TREE: &str = "(claim :g/parent :the app.g/parent :as entity)
+    (claim :g/anc :the app.g/anc :as entity)
+    (claim :g/size :the app.g/size :as natural)
+    (assert (?a :g/anc* ?b) (?a :g/parent ?b))
+    (assert (?a :g/anc* ?c) (?a :g/parent ?b) (?b :g/anc* ?c))
+    (assert (?t :g/size (count ?x)) (?x :g/parent ?t))\n";
+
+/// How many entities the tree has, each a child of the one a quarter as far.
+const NODES: usize = 6000;
 
 /// A [`Device`] that holds no block of the tree. `text` was evaluated in the
 /// space elsewhere where `before` says so.
@@ -265,10 +279,13 @@ async fn device_of(
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    let claims: String = (0..HELD).map(claim).collect();
+    let mut claims: String = (0..HELD).map(claim).collect();
+    if stored == Claims::AndTree {
+        claims.push_str(TREE);
+    }
     let mut held = match stored {
         Claims::None => String::new(),
-        Claims::All => claims.clone(),
+        Claims::All | Claims::AndTree => claims.clone(),
     };
     held.push_str("(assert (id:0 :k0/v \"first\"))");
     held.extend(RULES.map(|at| format!("(assert (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")));
@@ -302,6 +319,22 @@ async fn device_of(
                 dialog_corpus::Value::String(format!("{at:0>200}")),
                 dialog_corpus::Cardinality::Many,
             );
+        }
+    }
+    if stored == Claims::AndTree {
+        use dialog_corpus::{Cardinality, Update as _, Value};
+        for at in 0..NODES {
+            let node: dialog_corpus::Entity = format!("g:{at}").parse()?;
+            let mut say = |the: &str, is: Value| -> Result<()> {
+                facts.record(the.parse()?, node.clone(), is, Cardinality::Many);
+                Ok(())
+            };
+            if at > 0 {
+                let parent = format!("g:{}", (at - 1) / 4).parse()?;
+                say("app.g/parent", Value::Entity(parent))?;
+            }
+            say("app.g/note", Value::String(format!("{at:0>300}")))?;
+            say("app.g/tag", Value::String(format!("tag {}", at % 7)))?;
         }
     }
     upstream
@@ -401,12 +434,24 @@ async fn cost_after(
     layers: usize,
     ahead: bool,
 ) -> Result<Cost> {
+    cost_of(Claims::All, before, text, names, layers, ahead).await
+}
+
+/// [`cost_after`], of a space that stores `stored`.
+async fn cost_of(
+    stored: Claims,
+    before: Before,
+    text: &str,
+    names: Names,
+    layers: usize,
+    ahead: bool,
+) -> Result<Cost> {
     let Device {
         session,
         branch,
         claims,
         ..
-    } = device(before, text, layers, ahead).await?;
+    } = device_of(stored, before, text, layers, ahead).await?;
     let mut analyzer = Analyzer::new()?;
     if names == Names::Told {
         let told = compiler::check(&analyzer, &claims);
@@ -532,6 +577,37 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
             assert!(told <= looked_up && looked_up <= told + 1, "{name}");
             let more = u128::from(name == "a rule that reads a name");
             assert!(told <= before && looked_up <= before + more, "{name}");
+        }
+    }
+    assert_eq!(wrong, []);
+    Ok(())
+}
+
+/// A document that only reads what rules conclude, of which no fact is stored,
+/// waits for nothing that was asked for ahead of its answer: with fetching
+/// ahead on, the answer sends for the blocks it comes to need meanwhile. Told
+/// its names it waits as long as it did while nothing was asked for ahead
+/// (commit `43860db2a`). With its names looked up it waited for 69 and for 6
+/// where fetching ahead is on.
+#[tokio::test(start_paused = true)]
+async fn it_waits_for_nothing_asked_ahead_of_what_a_rule_concludes() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut wrong = Vec::new();
+    for (text, waits) in [
+        ("(select (g:17 :g/anc* ?a))", [[68, 69], [67, 68]]),
+        ("(select (?t :g/size ?a))", [[5, 6], [4, 5]]),
+    ] {
+        for ahead in [false, true] {
+            let [told, looked_up] = waits[usize::from(ahead)];
+            for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
+                let cost = cost_of(Claims::AndTree, Before::Nothing, text, names, 1, ahead);
+                let cost = cost.await?;
+                // Seen with `--nocapture`.
+                println!("ahead {ahead}, {text}, {names:?}: {cost:?}");
+                if cost.trips != expected {
+                    wrong.push((text, ahead, names, cost.trips, expected));
+                }
+            }
         }
     }
     assert_eq!(wrong, []);

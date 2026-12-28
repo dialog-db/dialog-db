@@ -370,15 +370,19 @@ pub(crate) struct Standing {
 ///
 /// They are asked for together, and beside them what applying the document
 /// and answering its selects read first, so that asking makes no round trip
-/// of its own (`tests/evaluation_trips.rs`). A document that claims nothing
-/// has those reads made too, whether its names were looked up or known. A
-/// claim the document also retracts is not asked for, nor is one held where
-/// the read fails: both are written.
+/// of its own (`tests/evaluation_trips.rs`). A document that writes and claims
+/// nothing has those reads made too, whether its names were looked up or
+/// known. One that only reads has them made as it is answered ([`begun`]),
+/// and nothing here. A claim the document also retracts is not asked for, nor
+/// is one held where the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
     store: &S,
     env: &E,
 ) -> Standing {
+    if only_reads(checked) {
+        return Standing::default();
+    }
     let retracted: BTreeSet<&Entity> = checked
         .steps()
         .iter()
@@ -467,11 +471,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => Vec::new(),
         })
         .collect();
-    let asked = checked.steps().iter().filter_map(|step| match step {
-        Step::Query(query) => Some(query.scans()),
-        _ => None,
-    });
-    let asked: Vec<AttributeQueryAll> = asked.flatten().take(AHEAD).collect();
+    let asked = scans(checked);
     // The rules of each relation the document claims or, where it claims
     // nothing, reads.
     let mut on: BTreeSet<Entity> = claims
@@ -523,6 +523,44 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     Standing {
         claims: claims.into_iter().flatten().collect(),
         said: said.into_iter().flatten().collect(),
+    }
+}
+
+/// What the selects of `checked` read of the facts stored.
+fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
+    let asked = checked.steps().iter().filter_map(|step| match step {
+        Step::Query(query) => Some(query.scans()),
+        _ => None,
+    });
+    asked.flatten().take(AHEAD).collect()
+}
+
+/// Whether `checked` claims nothing and writes nothing.
+fn only_reads(checked: &Checked) -> bool {
+    let asks = |step: &Step| matches!(step, Step::Query(_) | Step::Subscribed(_));
+    let claims = |declared: &Declaration| matches!(declared, Declaration::Claim(_));
+    checked.steps().iter().all(asks) && !checked.declarations().iter().any(claims)
+}
+
+/// `answers`, the answers of `checked` as they are read from `store`, and, for
+/// a document that only reads, beside them the facts its selects read first. A
+/// select reads the rules of a relation before its facts, and would wait for
+/// one after the other. It waits for nothing here: what a rule derives may
+/// have no fact stored, and is answered meanwhile.
+pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
+    checked: &Checked,
+    store: &S,
+    env: &E,
+    answers: impl Future<Output = T>,
+) -> T {
+    let asked = match only_reads(checked) {
+        true => scans(checked),
+        false => Vec::new(),
+    };
+    let ahead = join_all(asked.into_iter().map(|query| store.begin(query, env)));
+    match select(pin!(answers), ahead).await {
+        Either::Left((answered, _)) => answered,
+        Either::Right((_, answers)) => answers.await,
     }
 }
 
