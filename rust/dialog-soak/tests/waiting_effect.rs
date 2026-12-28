@@ -6,7 +6,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(deprecated)]
 
-use std::fs::{read_dir, remove_file, rename, write as write_file};
+use std::fs::{create_dir, read_dir, remove_dir, remove_file, rename, write as write_file};
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -443,16 +443,26 @@ async fn beside(
     if away.is_none() {
         return Ok(steps);
     }
-    // What the remote sends in place of it is not kept, and fails no sync.
-    for block in &blocks {
-        write_file(block, "something else")?;
+    // What the remote sends in place of it is not kept, and fails no sync. Nor
+    // does a request that fails: here a directory, which no read opens. The
+    // effect waits on through both, and a later sync asks again.
+    for fails in [false, true] {
+        for block in &blocks {
+            match fails {
+                true => create_dir(block)?,
+                false => write_file(block, "something else")?,
+            }
+        }
+        sync(branch, session).await?;
+        for block in &blocks {
+            match fails {
+                true => remove_dir(block)?,
+                false => remove_file(block)?,
+            }
+        }
+        branch.refresh(session).await?;
+        assert_eq!(waiting().await?, 1, "{case}: a request fails: {fails}");
     }
-    sync(branch, session).await?;
-    for block in &blocks {
-        remove_file(block)?;
-    }
-    branch.refresh(session).await?;
-    assert_eq!(waiting().await?, 1, "{case}: sent something else");
 
     let restore = || -> Result<()> {
         for block in &blocks {

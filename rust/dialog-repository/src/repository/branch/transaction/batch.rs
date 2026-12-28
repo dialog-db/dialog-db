@@ -1502,6 +1502,7 @@ impl TransactionCommit<TransactionBatch> {
             };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
+        batch.owing.withdraw(owing.withdrawn);
         batch.owing.woke |= owing.woke;
         batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
@@ -1947,25 +1948,25 @@ fn facts(share: &Changes) -> impl Iterator<Item = (&CorpusRelation, &Change)> {
 pub(super) fn refuse_unwritable<'a>(
     changes: impl Iterator<Item = &'a Change>,
 ) -> Result<(), CommitError> {
-    for change in changes {
-        match change.asserted() {
-            Some(dialog_corpus::Value::Float(float)) if float.is_nan() => {
-                return Err(dialog_corpus::DialogCorpusError::InvalidValue(
-                    "NaN is not a value".into(),
-                )
-                .into());
-            }
-            Some(dialog_corpus::Value::Decimal(decimal)) if decimal.exceeds_decimal_places() => {
-                return Err(dialog_corpus::DialogCorpusError::InvalidValue(format!(
-                    "a decimal has at most {} places after the point",
-                    dialog_corpus::MAX_DECIMAL_PLACES
-                ))
-                .into());
-            }
-            _ => {}
-        }
+    for value in changes.filter_map(Change::asserted) {
+        refuse_unwritable_value(value)?;
     }
     Ok(())
+}
+
+/// Refuse a `value` no commit writes, as [`refuse_unwritable`] does.
+pub(in crate::repository::branch) fn refuse_unwritable_value(
+    value: &dialog_corpus::Value,
+) -> Result<(), CommitError> {
+    let reason = match value {
+        dialog_corpus::Value::Float(float) if float.is_nan() => "NaN is not a value".to_string(),
+        dialog_corpus::Value::Decimal(decimal) if decimal.exceeds_decimal_places() => format!(
+            "a decimal has at most {} places after the point",
+            dialog_corpus::MAX_DECIMAL_PLACES
+        ),
+        _ => return Ok(()),
+    };
+    Err(dialog_corpus::DialogCorpusError::InvalidValue(reason).into())
 }
 
 /// Mint one staged link on `view`, the line at the revision the link
@@ -2290,8 +2291,7 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    // Boxed, as it is most of what a commit holds.
-    let (induced, rounds, ran, mut aside, asserted, owing) = Box::pin(induce(
+    let (induced, rounds, ran, mut aside, asserted, mut owing) = induce(
         &view,
         Reads {
             composite: &composite,
@@ -2311,7 +2311,7 @@ where
             durable: &durable,
         }),
         env,
-    ))
+    )
     .await?;
     // What the rules derived is not checked against the place limit. A
     // rule can copy a peer's decimal past it, and refusing the commit
@@ -2353,6 +2353,12 @@ where
         ))
         .await?;
     }
+    let written_in = shares.iter().chain(ticks.iter().flatten());
+    owing.withdraw(withdraw::withdrawals(
+        &changes,
+        !retracted.is_empty(),
+        written_in,
+    ));
     let machinery = machinery(&changes);
     // The layers the link declares in the primary, looked for only in a
     // link through a stack that writes a declaration at all.

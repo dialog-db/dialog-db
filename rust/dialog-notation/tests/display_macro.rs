@@ -163,7 +163,7 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
     };
     let claims = r#"(claim :app/title :the demo.app/title :as text)
         (claim :app/line :the demo.app/line :as {:lines text})
-        (claim :app/lines* :the demo.app/lines :as {:lines text})"#;
+        (claim :app/lines :the demo.app/lines :as {:lines text})"#;
     let (refusal, steps) = refused(&format!(
         r#"{claims} (view/lines (?p :app/line {{:lines [:line {{:class "big"}} ?t]}}) (?p :app/title ?t))"#
     ))?;
@@ -355,7 +355,7 @@ const PAGE_RULE: &str = r#"(deduce {:when   #{(?f :syntax-form `(app/page ?p ?t 
 async fn it_says_of_a_view_a_rule_wrote_what_is_said_of_the_form() -> Result<()> {
     let claims = "(claim :app/title :the demo.app/title :as text)
         (claim :app/line :the demo.app/line :as {:lines text})
-        (claim :app/copy* :the demo.app/copy :as text)";
+        (claim :app/copy :the demo.app/copy :as text)";
     let view = "(view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))";
     for (beside, named) in [
         ("(assert (app:main :app/title \"Home\"))", 1),
@@ -976,8 +976,8 @@ async fn it_types_a_sent_variable_by_what_binds_it_other_than_a_fact() -> Result
 /// command of each field type, and two relations an election and a fold
 /// read.
 const SENDS: &str = r#"
-(claim :board/score* :the demo.board/score :as text)
-(claim :board/num* :the demo.board/num :as natural)
+(claim :board/score :the demo.board/score :as text)
+(claim :board/num :the demo.board/num :as natural)
 (claim :app/say :the demo.app/say :as {:t text})
 (claim :app/n :the demo.app/n :as {:n natural})
 (claim :app/i :the demo.app/i :as {:n integer})

@@ -9,22 +9,28 @@ use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
 use futures_util::future::{join, join_all};
+use futures_util::{StreamExt as _, stream};
 use thiserror::Error;
 
-use crate::hydrate::fetch_everywhere;
+use crate::hydrate::fetch_from;
 use crate::repository::branch::resolve::resolve;
 use crate::repository::branch::transaction::probe_lines;
+use crate::routes::route_of;
 use crate::stack::durable::{Durables, merge};
 use crate::stack::invoke::MAX_RERUNS;
 
 use crate::{
     Branch, CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
-    ResolveUpstreamsError, Stack, StackEnv,
+    ResolveUpstreamsError, Stack, StackEnv, Upstream,
 };
 
-/// Ask the remotes for what the effects of `primary` wait for, all of it at
-/// once, so that it is held here. What does not come is left: the effects go on
-/// waiting for it.
+/// How many layers a sync merges at once. A peer may declare any number of
+/// them, and each merge holds what it reads until it ends.
+const MERGED_TOGETHER: usize = 32;
+
+/// Ask the remotes `primary` pulls from, and no other, for what its effects wait
+/// for, all of it at once, so that it is held here. What does not come is left:
+/// the effects go on waiting for it.
 async fn ask_lacking<Env: SyncEnv>(primary: &Branch, durables: &Durables, env: &Env) {
     let head = primary.revision();
     let owed = primary.owed();
@@ -38,8 +44,11 @@ async fn ask_lacking<Env: SyncEnv>(primary: &Branch, durables: &Durables, env: &
     // Once each, however many effects wait for it.
     let blocks: HashMap<_, _> = blocks.map(|it| (&it.block, it.value)).collect();
     let archive = durables.archive();
+    let pulls = primary.pulls();
+    let routes = pulls.iter().filter_map(|it| route_of(&it.fallback()));
+    let routes: Vec<_> = routes.collect();
     let blocks = blocks.into_iter();
-    let blocks = blocks.map(|(block, value)| fetch_everywhere(env, &archive, block, value));
+    let blocks = blocks.map(|(block, value)| fetch_from(env, &routes, &archive, block, value));
     join_all(blocks).await;
 }
 
@@ -259,7 +268,7 @@ impl SyncStack<'_> {
         }
         let mut reruns = 0;
         loop {
-            let mut merged = Changes::new();
+            let mut merging = Vec::new();
             for (index, layer) in layers.iter().enumerate() {
                 let claims = after
                     .contested
@@ -288,8 +297,19 @@ impl SyncStack<'_> {
                 if claims.is_empty() || blocked {
                     continue;
                 }
-                let merging = merge(&durables, layer, claims, unread, ours.as_ref(), env);
-                merged.merge(Box::pin(merging).await?);
+                let durables = &durables;
+                merging.push(Box::pin(async move {
+                    merge(durables, layer, claims, unread, ours.as_ref(), env).await
+                }));
+            }
+            // Each layer is merged beside the others: none reads what
+            // another writes, and one that waits for a block would keep the
+            // rest waiting. All are waited for, and the first of the layers
+            // that fails is the failure, whichever answers first.
+            let mut merged = Changes::new();
+            let merging = stream::iter(merging).buffered(MERGED_TOGETHER);
+            for pointers in merging.collect::<Vec<_>>().await {
+                merged.merge(pointers?);
             }
             stack.repoint(env).await?;
             // One dispatch writes the merged pointers and records, in
@@ -326,7 +346,21 @@ impl SyncStack<'_> {
             }
         }
         if !primary.pushes().is_empty() {
-            Box::pin(primary.push().having_served(served.as_ref()).perform(env)).await?;
+            let push = primary.push().having_served(served.as_ref());
+            // The pull asked where each upstream it pulls from stands, so
+            // the push does not ask those again. One that moved meanwhile
+            // refuses the head, as it does whenever one moves after it was
+            // asked.
+            let pulls = primary.pulls();
+            let known = |upstream: &Upstream| {
+                let pulled = pulls.iter().any(|from| from.target() == upstream.target());
+                served.is_some() && pulled
+            };
+            let push = match primary.pushes().iter().all(known) {
+                true => push.assuming_upstream(),
+                false => push,
+            };
+            Box::pin(push.perform(env)).await?;
         }
         if stack.unrecorded() {
             Box::pin(stack.invocation().perform(env)).await?;

@@ -34,9 +34,9 @@ async fn answers<E: Writer>(notebook: &mut Notebook<E>, text: &str) -> Result<Ve
 /// `:in _`, and `:c/nested*` reads `:c/wide*`.
 const WIDE: &str = r#"
 (claim :n/name :the app.n/name :as text)
-(claim :c/wide* :the demo.c/wide :as {:v text})
+(claim :c/wide :the demo.c/wide :as {:v text})
 (assert (?t :c/wide* {:v ?v}) (?t :n/name ?v :in _))
-(claim :c/nested* :the demo.c/nested :as {:v any})
+(claim :c/nested :the demo.c/nested :as {:v any})
 (assert (?t :c/nested* {:v ?v}) (?t :c/wide* {:v ?v}))
 (assert (t:1 :n/name "memory")) (assert (t:2 :n/name "alone"))"#;
 
@@ -90,19 +90,19 @@ async fn it_reads_every_layer_where_a_premise_says_so_on_a_filesystem_branch() -
 const PLACES: &str = r#"
 (claim :n/kind :the app.n/kind :as text)
 (claim :n/name :the app.n/name :as text)
-(claim :n/tag* :the app.n/tag :as text)
+(claim :n/tag :the app.n/tag :as text)
 (claim :probe/go :the app.probe/go :as text)
-(claim :seen/plain* :the app.seen/plain :as text)
-(claim :seen/sent* :the app.seen/sent :as text)
-(claim :seen/tags* :the app.seen/tags :as natural)
-(claim :seen/unnamed* :the app.seen/unnamed :as text)
-(claim :c/plain* :the demo.c/plain :as {:v text})
+(claim :seen/plain :the app.seen/plain :as text)
+(claim :seen/sent :the app.seen/sent :as text)
+(claim :seen/tags :the app.seen/tags :as natural)
+(claim :seen/unnamed :the app.seen/unnamed :as text)
+(claim :c/plain :the demo.c/plain :as {:v text})
 (assert (?t :c/plain* {:v ?v}) (?t :n/name ?v))
-(claim :c/sent* :the demo.c/sent :as {:v text})
+(claim :c/sent :the demo.c/sent :as {:v text})
 (assert (?t :c/sent* {:v ?v}) (?t :n/name! ?v))
-(claim :c/tags* :the demo.c/tags :as {:v natural})
+(claim :c/tags :the demo.c/tags :as {:v natural})
 (assert (?t :c/tags* {:v ?v}) (?t :n/kind _) (?t :n/tag* (count ?v)))
-(claim :c/unnamed* :the demo.c/unnamed :as {:v text})
+(claim :c/unnamed :the demo.c/unnamed :as {:v text})
 (assert (?t :c/unnamed* {:v ?v}) (?t :n/kind ?v) (unless (?t :n/name _)))
 (induce {:when #{(_ :probe/go! _) (?t :c/plain* {:v ?v})} :assert #{(?t :seen/plain* ?v)}})
 (induce {:when #{(_ :probe/go! _) (?t :c/sent* {:v ?v})} :assert #{(?t :seen/sent* ?v)}})
@@ -160,8 +160,8 @@ async fn it_finds_what_is_concluded_in_the_primary_there() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :n/name* :the app.n/name :as text)
-               (claim :n/alias* :the app.n/alias :as text)
+            r#"(claim :n/name :the app.n/name :as text)
+               (claim :n/alias :the app.n/alias :as text)
                (assert (?t :n/name* ?v) (?t :n/alias* ?v))
                (assert (?t :n/name* ?v) (?t :n/alias* ?v :in :session))
                (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))"#,
@@ -203,9 +203,9 @@ async fn it_finds_what_is_concluded_in_a_bound_layer() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :n/name* :the app.n/name :as text)
-               (claim :n/alias* :the app.n/alias :as text)
-               (claim :n/at* :the app.n/at :as entity)
+            r#"(claim :n/name :the app.n/name :as text)
+               (claim :n/alias :the app.n/alias :as text)
+               (claim :n/at :the app.n/at :as entity)
                (assert (?t :n/name* ?v) (?t :n/alias* ?v))
                (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))
                (assert (t:1 :n/at* :memory)) (assert (t:1 :n/at* :session))"#,
@@ -244,7 +244,7 @@ async fn it_finds_what_is_concluded_in_a_bound_layer() -> Result<()> {
     ] {
         notebook
             .submit(&format!(
-                "(claim :s/{relation}* :the app.s/{relation} :as text) (assert (?t :s/{relation}* ?v) {body})"
+                "(claim :s/{relation} :the app.s/{relation} :as text) (assert (?t :s/{relation}* ?v) {body})"
             ))
             .await?;
         let rows = answers(&mut notebook, &format!("(select (?t :s/{relation}* ?v))")).await?;
@@ -265,8 +265,8 @@ async fn it_finds_what_is_derived_in_a_layer_tied_to_the_primary() -> Result<()>
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :n/name* :the app.n/name :as text)
-               (claim :n/alias* :the app.n/alias :as text)
+            r#"(claim :n/name :the app.n/name :as text)
+               (claim :n/alias :the app.n/alias :as text)
                (assert (?t :n/name* ?v) (?t :n/alias* ?v))
                (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))"#,
         )
@@ -297,7 +297,7 @@ async fn it_finds_what_is_derived_in_a_layer_tied_to_the_primary() -> Result<()>
     for (at, body) in bodies.iter().enumerate() {
         notebook
             .submit(&format!(
-                "(claim :s/r{at}* :the app.s/r{at} :as text) (assert (?t :s/r{at}* ?v) {body})"
+                "(claim :s/r{at} :the app.s/r{at} :as text) (assert (?t :s/r{at}* ?v) {body})"
             ))
             .await?;
         let rows = answers(&mut notebook, &format!("(select (?t :s/r{at}* ?v))")).await?;
@@ -327,10 +327,10 @@ async fn it_answers_a_rule_beside_a_fold_as_one_beside_its_value() -> Result<()>
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(&format!(
-                    r#"(claim :k/s* :the app.k/s :as natural)
-                       (claim :k/k* :the app.k/k :as natural)
-                       (claim :k/m* :the app.k/m :as natural)
-                       (claim :k/w* :the app.k/w :as text)
+                    r#"(claim :k/s :the app.k/s :as natural)
+                       (claim :k/k :the app.k/k :as natural)
+                       (claim :k/m :the app.k/m :as natural)
+                       (claim :k/w :the app.k/w :as text)
                        (assert (?f :k/k* ?t) (?f :k/s* ?t {placed}))
                        {fold}
                        (assert (?f :k/w* "W") (?f :k/s* ?t {placed}) (?f :k/m* 1))

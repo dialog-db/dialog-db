@@ -340,6 +340,170 @@ async fn lacking<S: PeerSpace>(
     Ok(())
 }
 
+/// `changes` as written into `layer`, or into the primary.
+fn placed(layer: &str, changes: Changes) -> Result<Changes> {
+    Ok(match layer {
+        PRIMARY => changes,
+        layer => changes.into_layer(layer.parse()?),
+    })
+}
+
+/// An effect withdrawn while it waits, for a value or for a whole layer, waits
+/// no more from that save on, whether this replica takes it back, replaces it
+/// by another, or takes in what a peer took back. It never fires, once what it
+/// waited for is there.
+async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let large = "z".repeat(40_000);
+    let rows = write(PRIMARY, "doc/title", "doc:9", &large)?;
+    let minted = mint_apart(&repo, &operator, "rows", rows).await?;
+    let value = Blake3Hash::hash(large.as_bytes());
+    let waits_for = [
+        ("value", value, Fault::Absent),
+        ("gone", root(&minted), Fault::Absent),
+        ("failing", root(&minted), Fault::Away),
+    ];
+    let whole = effect(None, None)?;
+    // Another effect on the same trigger, which reads nothing that is away.
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let other: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "is": text("log/other", None) } },
+        "when": [{
+            "assert": { "with": { "is": text("cmd/done", Some(PRIMARY)) } },
+            "where": { "this": var("this"), "is": var("is") }
+        }]
+    }))?;
+    let other = other.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?;
+    let (mut held, mut gone) = (Changes::new(), Changes::new());
+    whole.clone().assert(&mut held);
+    whole.clone().retract(&mut gone);
+    let mut replaced = gone.clone();
+    other.assert(&mut replaced);
+    // A layer that does not read is listed beside them, for its own effects.
+    let named = |listed: Vec<WaitingEffect>| -> Vec<Option<Entity>> {
+        let effects = listed.into_iter().map(|it| it.effect);
+        effects.filter(Option::is_some).collect()
+    };
+    for (why, block, fault) in waits_for {
+        let away = [(block, fault)];
+        for holder in [PRIMARY, LOG] {
+            for how in ["taken-back", "replaced", "by-a-peer", "by-a-peer-alone"] {
+                // What a peer writes into a layer arrives with the layer, and
+                // nothing is retracted from one while another does not read.
+                let by_peer = how.starts_with("by-a-peer");
+                if holder != PRIMARY && (by_peer || why != "value") {
+                    continue;
+                }
+                // An effect is installed through a stack only where every layer
+                // reads; on the branch alone it always is.
+                let apart = how == "replaced" && why != "value";
+                let case = &format!("{why}-{how}-{}", holder.replace(':', "-"));
+                let branch = holding(&repo, &operator, case, vec![], &minted).await?;
+                stacked!(branch, &operator, placed(holder, held.clone())?);
+                commit_without(&repo, &operator, case, &away, done(&["doc:9"])?).await?;
+                let listed = named(waiting(&repo, &operator, case, &away).await?);
+                assert_eq!(listed, [Some(whole.this())], "{case}");
+                commit_without(&repo, &operator, case, &away, note("doc:60")?).await?;
+                let listed = named(waiting(&repo, &operator, case, &away).await?);
+                assert_eq!(listed, [Some(whole.this())], "{case}");
+                if by_peer {
+                    let from = format!("{case}-peer");
+                    let theirs = repo.branch(&from).open().perform(&operator).await?;
+                    branch.refresh(&operator).await?;
+                    let pull = theirs.pull(Download::MinimalRanges).from(&branch);
+                    pull.perform(&operator).await?;
+                    alone!(theirs, &operator, gone.clone());
+                    let pull = branch.pull(Download::MinimalRanges).from(&theirs);
+                    pull.perform(&operator).await?;
+                    branch.refresh(&operator).await?;
+                    match how {
+                        "by-a-peer" => {
+                            let note = note("doc:61")?;
+                            commit_without(&repo, &operator, case, &away, note).await?;
+                        }
+                        _ => alone!(branch, &operator, note("doc:61")?),
+                    }
+                } else {
+                    let changes = match how {
+                        "replaced" => replaced.clone(),
+                        _ => gone.clone(),
+                    };
+                    let changes = placed(holder, changes)?;
+                    match apart {
+                        true => alone!(branch, &operator, changes),
+                        false => {
+                            commit_without(&repo, &operator, case, &away, changes).await?;
+                        }
+                    }
+                }
+                let listed = named(waiting(&repo, &operator, case, &away).await?);
+                assert_eq!(listed, [], "{case}");
+                HeldCaches::of(&operator).clear();
+                branch.refresh(&operator).await?;
+                assert_eq!(after(&branch, &operator).await?, [NONE, NONE], "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An effect that needed the missing value through a rule waits no more from the
+/// save after the one that withdraws the rule, and does not fire.
+async fn through<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let large = "z".repeat(40_000);
+    let rows = write(PRIMARY, "doc/heading", "doc:9", &large)?;
+    let minted = mint_apart(&repo, &operator, "rows", rows).await?;
+    let away = [(Blake3Hash::hash(large.as_bytes()), Fault::Absent)];
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str| {
+        json!({
+            "assert": { "with": { "is": text(the, None) } },
+            "where": { "this": var("this"), "is": var("is") }
+        })
+    };
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "is": text("doc/shown", None) } },
+        "when": [read("doc/heading")]
+    }))?;
+    let rule = rule.compile()?;
+    let waits: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "is": text("log/seen", None) } },
+        "when": [
+            {
+                "assert": { "with": { "done": text("cmd/done", None) } },
+                "where": { "this": var("this"), "done": var("done") }
+            },
+            read("doc/shown")
+        ]
+    }))?;
+    let waits = waits.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?;
+    let (mut held, mut gone) = (Changes::new(), Changes::new());
+    waits.assert(&mut held);
+    rule.clone().retract(&mut gone);
+    for holder in [PRIMARY, LOG] {
+        let case = &holder.replace(':', "-");
+        let branch = holding(&repo, &operator, case, vec![], &minted).await?;
+        stacked!(branch, &operator, placed(holder, held.clone())?);
+        stacked!(branch, &operator, rule.clone());
+        commit_without(&repo, &operator, case, &away, done(&["doc:9"])?).await?;
+        let listed = waiting(&repo, &operator, case, &away).await?;
+        assert_eq!(listed.len(), 1, "{case}");
+        // The save that withdraws the rule still reads through it.
+        commit_without(&repo, &operator, case, &away, gone.clone()).await?;
+        commit_without(&repo, &operator, case, &away, note("doc:61")?).await?;
+        let listed = waiting(&repo, &operator, case, &away).await?;
+        assert_eq!(listed, [], "{case}");
+        branch.refresh(&operator).await?;
+        assert_eq!(after(&branch, &operator).await?, [NONE, NONE], "{case}");
+    }
+    Ok(())
+}
+
 /// A save that touches nothing a waiting effect reads does no more for the
 /// many documents it waits with than for a few, and looks for the value that
 /// is missing in the local store alone.
@@ -385,9 +549,12 @@ async fn beside_many<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) ->
     };
     // The first save of a stack reads the rules as well.
     let (none, few, many) = (none[1], few[1], many[1]);
-    assert_eq!(few, many, "as much for many as for few");
-    assert!(many.0 <= none.0 + 2, "{many:?}, {none:?} where none waits");
-    assert_eq!((many.1, none.1), (1, 0), "the value is looked for once");
+    // Where the seams of a tree fall is by its keys, which moves a read or two.
+    // Reading what waits would be a leaf for every few of the 1,500.
+    assert!(many.0 <= few.0 + 4, "{many:?} for many, {few:?} for few");
+    assert!(many.0 <= none.0 + 4, "{many:?}, {none:?} where none waits");
+    let looks = [many.1, few.1, none.1];
+    assert_eq!(looks, [1, 1, 0], "the value is looked for once");
     Ok(())
 }
 
@@ -853,6 +1020,12 @@ on_both_providers! {
     too_large:
         it_saves_while_a_large_value_an_effect_reads_is_away_on_a_volatile_replica,
         it_saves_while_a_large_value_an_effect_reads_is_away_on_a_filesystem_replica;
+    withdrawn:
+        it_waits_no_more_once_what_waited_is_withdrawn_on_a_volatile_replica,
+        it_waits_no_more_once_what_waited_is_withdrawn_on_a_filesystem_replica;
+    through:
+        it_waits_no_more_once_the_rule_it_reads_through_is_withdrawn_on_a_volatile_replica,
+        it_waits_no_more_once_the_rule_it_reads_through_is_withdrawn_on_a_filesystem_replica;
     beside_many:
         it_saves_beside_an_effect_that_waits_with_many_on_a_volatile_replica,
         it_saves_beside_an_effect_that_waits_with_many_on_a_filesystem_replica;

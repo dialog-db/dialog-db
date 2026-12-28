@@ -54,7 +54,7 @@ fn refusal(text: &str) -> Result<(Option<Error>, usize)> {
 /// A board's scores, many a board.
 const SCORES: &str = r#"
 (claim :board/name :the app.board/name :as text)
-(claim :board/score* :the app.board/score :as integer)
+(claim :board/score :the app.board/score :as integer)
 (claim :board/view :the app.board/view :as any)
 (claim :board/page :the app.board/page :as {:html any})"#;
 
@@ -148,7 +148,7 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
     assert_eq!(steps, 0, "nothing is kept");
     let (refused, _) = refusal(&format!(
         "{LAYERED}
-(claim :list/todo* :the app.list/todo :as entity)
+(claim :list/todo :the app.list/todo :as entity)
 (claim :list/view :the app.list/view :as any)
 (claim :list/name :the app.list/name :as text)
 (assert (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
@@ -186,7 +186,7 @@ fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
 fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
     let shaped = shaped(
         "(claim :todo/title :the app.todo/title :as text)
-(claim :list/todo* :the app.list/todo :as entity)
+(claim :list/todo :the app.list/todo :as entity)
 (claim :list/name :the app.list/name :as text)
 (claim :list/view :the app.list/view :as any)
 (assert (?l :list/view {:titles [... #{{:title ?b}}]})
@@ -206,7 +206,7 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_root_showing_a_starred_record() -> Result<()> {
     let (refused, steps) = refusal(
-        "(claim :chat/channels* :the app.chat/channels :as {:name text})
+        "(claim :chat/channels :the app.chat/channels :as {:name text})
 (claim :chat/view :the app.chat/view :as {:html any})
 (claim :chat/title :the app.chat/title :as text)
 (assert (?c :chat/view {:html [:p ?t ?n]})
