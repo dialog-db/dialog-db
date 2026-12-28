@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### A claim's name, and each member's of its record, is lowercase words joined by `-`
+
+[#2071](https://github.com/dialog-db/dialog-db/pull/2071), for [#1976](https://github.com/dialog-db/dialog-db/issues/1976).
+
+A claim took any name, `:t/Todo`, `:t/to_do`, `:t/to--do`, `:t/todo-`, and
+any member, `{:Bad text}`, `{:tags* text}`, where every other name a document
+declares has been held to one spelling: each part between `/` is lowercase
+words of letters and digits joined by one `-`, starting with a letter. A
+claim is now held to it too, and so are a view's name and the members of a
+record written in the head of an `assert` with no claim to declare them.
+
+What this changes for you:
+
+- `(claim :t/Todo :the demo.t/x :as text)` and `(claim :t/a :the demo.t/a :as
+  {:Bad text})` are refused at the check, `Error::Unspelled`, saying which
+  part of which name is wrong. Rename the claim; its facts stay where `:the`
+  says.
+- A member is part of what is stored, so renaming one leaves the records
+  already written under the old member. Read those through a claim that types
+  the value `any`, and write them again.
+- What a claim of `any` holds is free, as a value's own keys are: `{:Bad "x"}`
+  is written and read there. So are those of a record a premise builds or a
+  member holds.
+
+Why: a name accepted by 0.6 has to stay accepted. Holding claims to the rule
+later would have refused text that worked, and a member's name is in stored
+records.
+
 ### The check warns of a claim written in an older way
 
 [#2109](https://github.com/dialog-db/dialog-db/pull/2109), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -6821,6 +6849,40 @@ principles, "What is accepted runs"), never later.
   v0.5.0, and a build of this line from before #1125, cannot read its
   body; they set it aside as `dialog.rule/invalid`, and every other rule
   and fact answers as before.
+
+### A sync that merges a layer reads what the two sides do not share
+
+[#1655](https://github.com/dialog-db/dialog-db/pull/1655), for [#1578](https://github.com/dialog-db/dialog-db/issues/1578).
+
+When two replicas both moved a durable layer, the merge compared the
+upstream's side with an empty tree and so read all of it. It now compares it
+with this replica's own side, and fetches nothing of that side to do so.
+
+What this changes for you:
+
+- A sync that merges a layer fetches a path or two of it, however much it
+  holds: 3 blocks in 3 round trips for a layer of 2,000 notes with one new on
+  each side, where it took 73 blocks in 7, and 3 where it took 7,730 in 500
+  for 200,000.
+- Where one side holds much that the other lacks, it fetches what it did.
+- The merged layer is the same.
+- A stack's sync pushes on what its pull just learned of the remote and does
+  not ask again where it stands, one round trip less for every sync that has
+  something to push. Where another replica publishes in between, the remote
+  refuses the head as before (`PushError::NonFastForward`), after the new
+  blocks were uploaded and not before.
+- The first sync of a large layer no longer downloads all of it, so a later
+  one may fetch a leaf the replica would have held, and wait a round trip
+  longer for it.
+- After such a sync the replica no longer holds the whole layer, so the first
+  read fetches what it needs of the rest: a round trip, whatever the number
+  of layers, and two for a short attribute of 10,000 notes read whole. It
+  waited for nothing before. A live query that is kept waits for none.
+- A sync merges the layers of a stack at once, up to 32 of them, where it
+  waited for one after another.
+
+Why: what a sync fetches should go by what was written since, and a layer
+only grows.
 
 ### Breaking: a document that writes a concept's relation is refused at the check
 
@@ -19604,6 +19666,13 @@ around it, with nothing reported. Setting the rule aside is reported,
 and names the rule.
 
 ### Compatibility and migration
+
+- **A record with a member such as `Bad` or `tags*`** that an older release or
+  a peer stored is kept and read as before; nothing is rewritten. No claim of
+  this release can declare the member, so it is read through a claim typed
+  `any`. A rule about syntax that an unreleased build stored with a claim of
+  such a name goes on expanding. One whose template writes such a claim, or the
+  head of such a record, is refused where it is used: define it again.
 
 - A rule that writes a variable into a listing has a new identity (#1257),
   unless it was written with the listing on its read. A stored one runs as it
