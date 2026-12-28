@@ -504,7 +504,7 @@ async fn defined<S: Read<E>, E: Reader>(
                 _ => None,
             })
         });
-        Some((of, why.or(others)))
+        Some((of.clone(), why.or(others)))
     });
     join_all(held).await.into_iter().flatten().collect()
 }
