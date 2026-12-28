@@ -2,6 +2,8 @@
 //! holds none of the tree than the reads alone: neither where it is merged,
 //! nor where the first read is narrow and the others are looked up for it.
 
+use std::slice::from_ref;
+
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
@@ -201,7 +203,7 @@ async fn it_looks_up_as_far_ahead_beside_a_computation() -> Result<()> {
     let rules = [
         rule(0, &["b", "a", "d"], &[], &[])?,
         rule(1, &["b", "a", "d"], &[], &[five])?,
-        rule(2, &["b", "a", "d"], &[more.clone()], &[])?,
+        rule(2, &["b", "a", "d"], from_ref(&more), &[])?,
         rule(3, &["c", "d", "b", "a"], &[], &[])?,
         rule(4, &["c", "d", "b", "a"], &[more], &[])?,
     ];
@@ -226,7 +228,7 @@ async fn it_looks_up_as_far_ahead_beside_a_computation() -> Result<()> {
 async fn it_weighs_an_optional_relation_beside_the_others() -> Result<()> {
     let twice = sum(var("b"), var("b"), var("s"));
     let rules = [
-        rule(0, &["b", "d?", "c", "e?"], &[twice.clone()], &[])?,
+        rule(0, &["b", "d?", "c", "e?"], from_ref(&twice), &[])?,
         rule(1, &["b", "d?", "c"], &[twice], &[])?,
     ];
     for (found, rows) in rounds(2_000, &rules).await? {
