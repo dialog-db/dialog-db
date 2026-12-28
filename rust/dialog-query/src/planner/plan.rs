@@ -61,7 +61,7 @@ pub struct Header {
     /// Of the step of a loop that first looks an entity up, the lookups the
     /// steps after it make of the same entity ([`Further`]). `None` for every
     /// other step.
-    pub(crate) further: Option<Further>,
+    pub further: Option<Further>,
 }
 
 /// The ranges a rule's comparisons give the reads among its premises. One

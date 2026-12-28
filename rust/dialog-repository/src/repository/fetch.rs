@@ -36,15 +36,14 @@ use std::sync::Arc;
 
 use std::task::{Context, Poll};
 
-use dialog_corpus::selector::Constrained;
-use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
+use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest};
 use futures_util::future::join;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::{UnderAttribute, selector_range};
-use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
+use dialog_search_tree::{DialogSearchTreeError, Relevance, Traversable as _};
 
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::Erased;
@@ -305,6 +304,27 @@ where
     }
 }
 
+/// The keys any selector of a request is after: a subtree is passed over
+/// only where none of them is after a key of it.
+struct SoughtByAny(Vec<UnderAttribute>);
+
+impl SoughtByAny {
+    fn of(request: &PreloadRequest) -> Self {
+        let selectors = iter::once(&request.selector).chain(&request.beside);
+        SoughtByAny(selectors.map(UnderAttribute::of).collect())
+    }
+}
+
+impl Relevance for SoughtByAny {
+    fn may_hold(&self, from: Option<&[u8]>, to: Option<&[u8]>) -> bool {
+        self.0.iter().any(|sought| sought.may_hold(from, to))
+    }
+
+    fn selects(&self) -> bool {
+        self.0.iter().all(UnderAttribute::selects)
+    }
+}
+
 /// Replicate every block the ranges of `request` can touch on `source`, level
 /// by level: each depth's whole frontier fetches concurrently, so a cold
 /// range costs tree-depth round trips instead of block-count round trips
@@ -355,7 +375,8 @@ async fn warm_source(
         })
         .collect();
 
-    let visits = tree.traverse_available_for(&storage, &scope, UnderAttribute::of(selector));
+    let sought = SoughtByAny::of(request);
+    let visits = tree.traverse_available_for(&storage, &scope, sought);
     futures_util::pin_mut!(visits);
     while let Some(visit) = visits.next().await {
         // A present node has landed in the caches, which is the whole
@@ -388,6 +409,7 @@ mod tests {
     use dialog_capability::Provider;
     use dialog_capability::{Capability, Subject};
     use dialog_common::{Held, Holdings, Holds};
+    use dialog_corpus::selector::Constrained;
     use dialog_corpus::tree::CorpusCache;
     use dialog_corpus::tree::CorpusExt as _;
     use dialog_corpus::{

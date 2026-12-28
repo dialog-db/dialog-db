@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### The fields of an entity are fetched in one round trip, however many blocks hold them
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1649](https://github.com/dialog-db/dialog-db/issues/1649).
+
+A replica that holds none of an entity's facts fetches the blocks they lie in.
+Where a few fields of one entity lay in several blocks, a query asked for the
+second block once it had read the first, and for the third once it had read the
+second. It now asks for all of them at once.
+
+What this changes for you:
+
+- A cold query over several fields of an entity whose facts fill more than a
+  block waits for fewer round trips: three instead of five for three fields of
+  one entity, and one to three fewer for forty such entities. Entities that fit
+  in a block take as many as before.
+- A query fetches the same blocks as before, but where entities lack a field it
+  reads first: it asks for the blocks of their other fields too, which it does
+  not need.
+- `PreloadRequest` has a new field, `beside`: more selectors fetched with the
+  first. `Vec::new()` is what a request was before.
+- `Outlook` has a new field, `fetched`: whether anything the evaluation read
+  had to be fetched. `PreloadQueue::next` returns the `PreloadRequest`, not its
+  selector and likelihood.
+
+Why: each field of a query is a step of its own, and a step offered its own
+lookups ahead of time and not those of the steps after it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### Breaking: a claim never names its relation in full, with a star or without
 
 [#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

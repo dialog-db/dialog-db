@@ -105,7 +105,7 @@ impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
 ///
 /// [`Header::further`]: crate::planner::Header::further
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Further(Arc<[DynamicAttributeQuery]>);
+pub struct Further(Arc<[DynamicAttributeQuery]>);
 
 impl Further {
     /// The lookups `fields` make, `None` where there are none.
