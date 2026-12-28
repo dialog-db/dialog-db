@@ -34,6 +34,13 @@
 //! reads it again on its side with what the change bound and binds
 //! the rest of it: a target concept's fields.
 //!
+//! A premise may name no entity: `(_ :game/top ?n)` finds a derived row by
+//! its value. There is then no variable to bind a moved row's entity to, so
+//! the body is read once with the entity named, and the heads kept are those
+//! whose row came through one that moved. Where the premise is negated, they
+//! are those that stand and that a row of one that moved denied on the other
+//! side (#2233).
+//!
 //! The discovery over-approximates but never misses: a fact bound
 //! into a premise it merely *could* match yields candidate heads,
 //! and re-derivation settles the truth per head. `None` means the
@@ -49,7 +56,8 @@ use std::pin::pin;
 use std::slice;
 
 use dialog_capability::Provider;
-use dialog_common::ConditionalSync;
+use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_corpus::encode_value_owned;
 use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
 
@@ -58,8 +66,9 @@ use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::concept::query::fixpoint::bind_changed;
-use crate::corpus::{CorpusRelation, Fact};
+use crate::corpus::{CorpusRelation, Fact, Type};
 use crate::error::EvaluationError;
+use crate::formula::number::Numeric;
 use crate::negation::Negation;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
@@ -355,103 +364,155 @@ where
     /// the premise at `at`, which names no entity. Every row of `body` is
     /// read, and those that hold through one that moved are kept: that reads
     /// what the last answer read, where to look up the entity that moved, and
-    /// then its values, reads blocks no answer did.
-    ///
-    /// A negated premise is read as what it denies, the other negated ones
-    /// left out, as they may have moved too. What it denied on one side is
-    /// reached where it stands on the other, and not where something else
-    /// denies it still: to ask for that reads blocks no answer did either.
-    /// `None` as for [`joined`](Self::joined).
+    /// then its values, reads blocks no answer did. `None` as for
+    /// [`joined`](Self::joined).
     async fn nameless(
         &self,
         body: Body<'_>,
         at: usize,
-        negated: bool,
         moved: &Heads,
     ) -> Result<Option<Heads>, EvaluationError> {
         let Some(named) = asserted_of(&body.premises()[at], Term::var(MOVED)) else {
             return Ok(None);
         };
-        let others = body
-            .premises()
-            .iter()
-            .enumerate()
-            .filter(|(other, premise)| {
-                *other != at && !(negated && matches!(premise, Premise::Unless(_)))
-            });
-        let premises = others.map(|(_, premise)| premise.clone());
-        let premises = premises.chain(iter::once(named)).collect();
+        let mut premises = body.premises().to_vec();
+        premises[at] = named;
         let planner = Planner::with_types(premises, body.types().clone());
         let Ok(plan) = planner.plan(&Environment::new()) else {
             return Ok(None);
         };
-        let (head, through) = (Term::var(body.head()), Term::var(MOVED));
-        let read = async |side: Side, moved: &BTreeSet<Entity>| {
+        let head = Term::<Any>::var(body.head());
+        let through = async |side: Side, moved: &BTreeSet<Entity>| {
             let mut heads = BTreeSet::new();
             if moved.is_empty() {
                 return Ok(Some(heads));
             }
-            let env = match side {
-                Side::Before => (self.before)(),
-                Side::After => Some(self.after),
-            };
-            let Some(env) = env else {
-                return Ok(None);
-            };
-            let mut rows = pin!(plan.clone().evaluate(Match::new().seed(), env));
-            loop {
-                let row = match (side, rows.try_next().await) {
-                    (_, Ok(Some(row))) => row,
-                    (_, Ok(None)) => return Ok(Some(heads)),
-                    // As in `joined`: what is wrong there is not this query's.
-                    (Side::Before, Err(_)) => return Ok(None),
-                    (Side::After, Err(error)) => return Err(error),
-                };
-                match row.lookup(&through) {
-                    Ok(Binding::Present(Value::Entity(entity))) if moved.contains(&entity) => {}
-                    Ok(Binding::Present(Value::Entity(_))) => continue,
-                    _ => return Ok(None),
+            let read = self.each_row(side, &plan, |row| {
+                if came_through(row, moved)? {
+                    heads.insert(entity_of(row, &head)?);
                 }
-                let Ok(Binding::Present(Value::Entity(entity))) = row.lookup(&head) else {
-                    return Ok(None);
-                };
-                heads.insert(entity);
-                if self.most.is_some_and(|most| heads.len() > most) {
-                    return Ok(None);
-                }
-            }
-        };
-        let standing = async {
-            if !negated {
-                return Ok(None);
-            }
-            let sides = moved.sides().filter(|(_, moved)| !moved.is_empty());
-            let whole = sides.map(|(side, _)| Join {
-                side: side.derivation(negated),
-                matched: Match::new(),
-                scope: Environment::new(),
+                self.most
+                    .is_none_or(|most| heads.len() <= most)
+                    .then_some(())
             });
-            self.joined(body, whole.collect()).await
+            let whole = read.await?;
+            Ok::<_, EvaluationError>(whole.map(|()| heads))
         };
-        let ((before, after), standing) = try_join(
-            try_join(
-                read(Side::Before, &moved.before),
-                read(Side::After, &moved.after),
-            ),
-            standing,
+        let (before, after) = try_join(
+            through(Side::Before, &moved.before),
+            through(Side::After, &moved.after),
         )
         .await?;
         let (Some(before), Some(after)) = (before, after) else {
             return Ok(None);
         };
-        let mut heads = Heads::default();
-        heads.on(Side::Before.derivation(negated)).extend(before);
-        heads.on(Side::After.derivation(negated)).extend(after);
-        if let Some(standing) = standing {
-            heads.before.retain(|head| standing.before.contains(head));
-            heads.after.retain(|head| standing.after.contains(head));
+        Ok(Some(Heads { before, after }))
+    }
+
+    /// The heads a derived row that moved, at one of `moved`, reaches through
+    /// the negated premise at `at`, which names no entity: those that stand
+    /// on one side and that a row of an entity that moved denied on the
+    /// other. What stands and what denied are each read as the last answer
+    /// read them, and matched here: to join them reads, for each row that
+    /// stands, a block where its values are. `None` as for
+    /// [`joined`](Self::joined).
+    async fn denied(
+        &self,
+        body: Body<'_>,
+        at: usize,
+        moved: &Heads,
+    ) -> Result<Option<Heads>, EvaluationError> {
+        let Some(named) = asserted_of(&body.premises()[at], Term::var(MOVED)) else {
+            return Ok(None);
+        };
+        let others = body.premises().iter();
+        let bound: HashSet<String> = others
+            .filter(|premise| !matches!(premise, Premise::Unless(_)))
+            .flat_map(names)
+            .collect();
+        let shared: BTreeSet<String> = names(&named)
+            .into_iter()
+            .filter(|name| bound.contains(name))
+            .collect();
+        let types = body.types().clone();
+        let planner = Planner::with_types(vec![named], types.clone());
+        let denies = planner.plan(&Environment::new());
+        let planner = Planner::with_types(body.premises().to_vec(), types);
+        let stands = planner.plan(&Environment::new());
+        let (Ok(denies), Ok(stands)) = (denies, stands) else {
+            return Ok(None);
+        };
+        let head = Term::<Any>::var(body.head());
+        let on = async |side: Side, moved: &BTreeSet<Entity>| {
+            if moved.is_empty() {
+                return Ok(Some(BTreeSet::new()));
+            }
+            let mut denied = HashSet::new();
+            let mut standing = Vec::new();
+            let (denials, rows) = try_join(
+                self.each_row(side, &denies, |row| {
+                    if came_through(row, moved)? {
+                        denied.insert(held(row, &shared));
+                    }
+                    Some(())
+                }),
+                self.each_row(side.derivation(true), &stands, |row| {
+                    standing.push((entity_of(row, &head)?, held(row, &shared)));
+                    Some(())
+                }),
+            )
+            .await?;
+            if denials.is_none() || rows.is_none() {
+                return Ok(None);
+            }
+            // A row with nothing in a place says nothing of what stands
+            // in that place on the other side: it may be reached.
+            let any = denied.contains(&None);
+            let reached = standing
+                .into_iter()
+                .filter(|(_, held)| any || held.is_none() || denied.contains(held));
+            let heads: BTreeSet<_> = reached.map(|(entity, _)| entity).collect();
+            let within = self.most.is_none_or(|most| heads.len() <= most);
+            Ok::<_, EvaluationError>(within.then_some(heads))
+        };
+        let (after, before) = try_join(
+            on(Side::Before, &moved.before),
+            on(Side::After, &moved.after),
+        )
+        .await?;
+        let (Some(before), Some(after)) = (before, after) else {
+            return Ok(None);
+        };
+        Ok(Some(Heads { before, after }))
+    }
+
+    /// Hand `each` every row of `plan` on `side`, for as long as it takes
+    /// them. `None` where it stopped, and as for [`joined`](Self::joined).
+    async fn each_row(
+        &self,
+        side: Side,
+        plan: &Conjunction,
+        mut each: impl FnMut(&Match) -> Option<()> + ConditionalSend,
+    ) -> Result<Option<()>, EvaluationError> {
+        let env = match side {
+            Side::Before => (self.before)(),
+            Side::After => Some(self.after),
+        };
+        let Some(env) = env else {
+            return Ok(None);
+        };
+        let mut rows = pin!(plan.clone().evaluate(Match::new().seed(), env));
+        loop {
+            let row = match (side, rows.try_next().await) {
+                (_, Ok(Some(row))) => row,
+                (_, Ok(None)) => return Ok(Some(())),
+                (Side::Before, Err(_)) => return Ok(None),
+                (Side::After, Err(error)) => return Err(error),
+            };
+            if each(&row).is_none() {
+                return Ok(None);
+            }
         }
-        Ok(Some(heads))
     }
 
     /// The heads `body` has from each of `joins` ([`sideways_heads`]), asked
@@ -546,6 +607,45 @@ fn asserted_of(premise: &Premise, entity: Term<Entity>) -> Option<Premise> {
         _ => return None,
     };
     Some(Premise::Assert(proposition))
+}
+
+/// The entity `row` holds in `term`'s place.
+fn entity_of(row: &Match, term: &Term<Any>) -> Option<Entity> {
+    match row.lookup(term) {
+        Ok(Binding::Present(Value::Entity(entity))) => Some(entity),
+        _ => None,
+    }
+}
+
+/// Whether the entity that `row` holds through is one of `moved`.
+fn came_through(row: &Match, moved: &BTreeSet<Entity>) -> Option<bool> {
+    Some(moved.contains(&entity_of(row, &Term::var(MOVED))?))
+}
+
+/// The variables `premise` names, also within a pattern.
+fn names(premise: &Premise) -> Vec<String> {
+    let parameters = premise.parameters();
+    let names = parameters.leaves().filter_map(Term::name);
+    names.map(str::to_string).collect()
+}
+
+/// What `row` holds in each of `places`, equal for two rows that agree: a
+/// number is held by its value, whatever type it was written as. `None`
+/// where some place holds nothing.
+fn held(row: &Match, places: &BTreeSet<String>) -> Option<Vec<Vec<u8>>> {
+    let value = |place: &String| {
+        let value = row.get(place)?.as_value()?;
+        let number = Numeric::try_from(value.clone()).ok();
+        let exact = number.and_then(|number| {
+            [Type::UnsignedInt, Type::SignedInt, Type::Float]
+                .into_iter()
+                .find_map(|kind| number.instantiate(kind))
+        });
+        Some(encode_value_owned(
+            &exact.map_or_else(|| value.clone(), Value::from),
+        ))
+    };
+    places.iter().map(value).collect()
 }
 
 /// What a change bound into one premise of a body, for the rest to be joined
@@ -1225,7 +1325,10 @@ where
         }
     }
 
-    let through = |(at, negated, moved_heads)| states.nameless(body, at, negated, moved_heads);
+    let through = async |(at, negated, moved): (usize, bool, &Heads)| match negated {
+        true => states.denied(body, at, moved).await,
+        false => states.nameless(body, at, moved).await,
+    };
     let (joined, through) = try_join(
         states.joined(body, joins),
         try_join_all(nameless.into_iter().map(through)),
@@ -1926,6 +2029,8 @@ mod tests {
         )));
         let by_concept = Proposition::Concept(application(&resulted, &[("result", "at")]));
 
+        let by_stored = Proposition::Concept(application(&scored, &[("score", "at")]));
+
         for others in [3, 30, 200] {
             let (operator, profile) = test_session_with_peer().await;
             let repo = test_repo(&operator, &profile).await;
@@ -1965,7 +2070,7 @@ mod tests {
             let asserted = [moved_to(1)?];
             let retracted = [moved_to(0)?];
             let moved = BTreeSet::from([prizes[0].clone(), prizes[1].clone()]);
-            for read in [&by_relation, &by_concept] {
+            for read in [&by_relation, &by_concept, &by_stored] {
                 for premise_read in [
                     Premise::Assert(read.clone()),
                     Premise::Unless(Negation(read.clone())),
