@@ -4701,6 +4701,13 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                  {instead} in place of that `(option …)`, to read only what holds a value"
             ))
         }
+        TypeError::Unsettled(shared) => {
+            // One the author ties to another by an equality is either.
+            let named = |name: &&String| !crate::syntax::unwritten(name.trim_start_matches('?'));
+            let name = shared.names.iter().find(named);
+            let name = name.map_or("_", |name| name.trim_start_matches('?'));
+            Error::SharedOptional(format!(":in ?{name}"), shared.first, shared.second)
+        }
         error => refused("the rule", error),
     }
 }
