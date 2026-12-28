@@ -34,6 +34,8 @@ mod any_as_stored;
 mod apply;
 #[path = "assert_rule.rs"]
 mod assert_rule;
+#[path = "attribute_named_of.rs"]
+mod attribute_named_of;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -260,6 +262,8 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "live_recursion_in_layers.rs"]
+mod live_recursion_in_layers;
 #[path = "lone_of_member.rs"]
 mod lone_of_member;
 #[path = "lower.rs"]
@@ -294,6 +298,8 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+#[path = "number_verdicts.rs"]
+mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
 #[path = "older_reports.rs"]
