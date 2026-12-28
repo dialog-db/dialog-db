@@ -27,6 +27,9 @@ pub const REGISTRY: &str = "meta";
 mod retract;
 pub use retract::*;
 
+#[cfg(test)]
+pub(crate) mod answers_tests;
+
 /// Extension trait for repository memory navigation.
 ///
 /// Extends [`MemoryExt`] with repository-specific helpers for

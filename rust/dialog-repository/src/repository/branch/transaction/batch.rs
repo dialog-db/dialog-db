@@ -402,7 +402,9 @@ impl BatchPublish {
                     written.merge(induced);
                     land_in(&channels, written);
                     if let Some(recording) = &revisions {
-                        record_revisions(recording, &memories, &channels, &tip)?;
+                        let head = cell.content();
+                        let tip = head.as_ref().unwrap_or(&tip);
+                        record_revisions(recording, &memories, &channels, tip)?;
                     }
                     Ok(())
                 }
@@ -414,7 +416,14 @@ impl BatchPublish {
         // primary's publish has won they stand there, and a lost one
         // leaves them pointed where they were, the minted trees an orphan
         // block set nothing names.
+        // Another caller of the stack can have published on top of this
+        // chain before its own publish was answered: the stack stands at
+        // that head then, and nothing takes it back to this one.
+        let passed = |tip: &Revision| cell.content().is_some_and(|head| head != *tip);
         let settle = |tip: &Revision| {
+            if passed(tip) {
+                return;
+            }
             if let Some((state, mut pinned)) = pinned {
                 for (layer, revision) in durables {
                     if let Some(at) = state.layers().iter().position(|held| *held == layer) {

@@ -838,6 +838,9 @@ impl Stack {
 }
 
 #[cfg(test)]
+mod late_answers_tests;
+
+#[cfg(test)]
 mod sync_race_tests;
 
 #[cfg(test)]
