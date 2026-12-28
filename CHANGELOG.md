@@ -96,6 +96,25 @@ match is a mistake that showed only as an edit that did not stay.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
   this: it runs as before.
 
+### An `unless` over many rows asks for nothing the replica holds
+
+For [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
+
+From 16 rows on, an `unless` reads its relation once for all of them. It did so
+too where the replica had just fetched, with each row, the fact the `unless`
+asks for, and then waited for the relation's own blocks as well.
+
+What this changes for you:
+
+- An `unless` over 16 to 128 rows takes 1 to 2 round trips fewer where what it
+  asks of each row is already here. Such are most effects that a guard ends:
+  `(unless (?doc :log/seen ?kind))` beside `(?doc :doc/kind ?kind)`.
+- Where some of it is not here, over more rows, or over a relation a rule
+  derives, it reads as before. What it answers is the same in every case.
+
+Why: since [#2270](https://github.com/dialog-db/dialog-db/pull/2270) an effect
+over lasting facts ends its match with an `unless`, so many commits have one.
+
 ### The definitions a database stores can be asked for by their form
 
 [#2166](https://github.com/dialog-db/dialog-db/pull/2166), for [#2147](https://github.com/dialog-db/dialog-db/issues/2147).

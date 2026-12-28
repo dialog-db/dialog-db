@@ -15,10 +15,12 @@ use crate::planner::Planner;
 use crate::proposition::Proposition;
 use crate::recall::Recall;
 use crate::resolver::ResolverQuery;
+use crate::rule::statement::{Reach, direct_reach};
 use crate::rule::types::TypeEnv;
 use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
+use crate::source::DerivesRelation;
 use crate::try_stream;
 use crate::type_system::Type as Kind;
 use crate::type_system::{Among, Primitive};
@@ -26,6 +28,8 @@ use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
+use dialog_capability::Provider;
+use dialog_corpus::{AtHand, Selector};
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -441,6 +445,13 @@ const BULK_NEGATION: usize = 16;
 /// beside the candidates and probing them is the cheaper join.
 const BULK_NEGATION_READ_FACTOR: usize = 16;
 
+/// Up to how many candidates a negation asks whether the replica holds what
+/// each of them needs, before it reads the relation once for all of them.
+/// The question costs about as much as the lookup it is about, and on a
+/// replica that never reads the relation it is asked every time: some 4 ms
+/// at this many candidates and 25 ms at 1,000, to spare a round trip once.
+const PROBED_AT_HAND: usize = 128;
+
 fn negate<'a, Env, M: Selection + 'a>(
     inner: Plan,
     selection: M,
@@ -469,7 +480,9 @@ where
         if candidates.is_empty() {
             return;
         }
-        let bulk = if candidates.len() >= BULK_NEGATION {
+        let bulk = if candidates.len() >= BULK_NEGATION
+            && !only_probes_at_hand(&inner, &candidates, env).await?
+        {
             negate_in_bulk(&inner, &candidates, env, &descent).await?
         } else {
             None
@@ -520,6 +533,63 @@ where
             yield Arc::try_unwrap(caller).unwrap_or_else(|shared| (*shared).clone());
         }
     }
+}
+
+/// Whether asking `inner` for each of `candidates` fetches nothing while
+/// reading its relation once would. A replica that read a fact of an entity
+/// often holds the entity's others beside it, and none of the relation's own
+/// leaves. More than [`PROBED_AT_HAND`] candidates are not looked at, and nor
+/// is a relation some rule derives, since the rule reads others.
+async fn only_probes_at_hand<'a, Env>(
+    inner: &Plan,
+    candidates: &[Match],
+    env: &'a Env,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    if candidates.len() > PROBED_AT_HAND {
+        return Ok(false);
+    }
+    let Premise::Assert(proposition) = inner.as_premise() else {
+        return Ok(false);
+    };
+    let (reach, entity) = match &proposition {
+        Proposition::Attribute(query) => (
+            direct_reach(&proposition),
+            Some(Term::<Any>::from(query.of().clone())),
+        ),
+        Proposition::Concept(query) => (
+            query
+                .predicate
+                .attribute_field()
+                .map(|(_, field)| Reach::of(field.the())),
+            query.terms.get("this").cloned(),
+        ),
+        _ => return Ok(false),
+    };
+    let (Some(Reach::Relation(the)), Some(entity)) = (reach, entity) else {
+        return Ok(false);
+    };
+    let relation = Selector::new().the(the.clone());
+    if Provider::<AtHand>::execute(env, relation.clone()).await
+        || Provider::<DerivesRelation>::execute(env, Reach::Relation(the)).await?
+    {
+        return Ok(false);
+    }
+    for candidate in candidates {
+        let of = match entity.as_constant() {
+            Some(of) => Some(of),
+            None => entity.name().and_then(|name| candidate.value_of(name)),
+        };
+        let Some(Value::Entity(of)) = of else {
+            return Ok(false);
+        };
+        if !Provider::<AtHand>::execute(env, relation.clone().of(of.clone())).await {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
