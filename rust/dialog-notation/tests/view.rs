@@ -3088,21 +3088,21 @@ async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> R
     (assert (m:2 :s/name "two"))
     (assert (m:3 :s/name "three"))"#;
     let row = [
-        ("#{[:p ?x]}", "<p>one</p>", "<p>two</p>"),
+        ("(distinct [:p ?x])", "<p>one</p>", "<p>two</p>"),
         // A topic beside the names, on their way to the room.
         (
-            "#{[:p ?x]}] [:div ... (distinct [:p ?t])",
+            "(distinct [:p ?x])] [:div ... (distinct [:p ?t])",
             "<p>one</p></div><div><p>t:1</p>",
             "<p>two</p></div><div><p>t:2</p>",
         ),
         (
-            "#{[:p ?m]}] [:div ... (distinct [:p ?t])",
+            "(distinct [:p ?m])] [:div ... (distinct [:p ?t])",
             "<p>m:1</p></div><div><p>t:1</p>",
             "<p>m:2</p></div><div><p>t:2</p>",
         ),
         // And inside each: a name holds on to the room by it.
         (
-            "#{[:p ?x [:div ... (distinct [:p ?t])]]}",
+            "(distinct [:p ?x [:div ... (distinct [:p ?t])]])",
             "<p>one<div><p>t:1</p></div></p>",
             "<p>two<div><p>t:2</p></div></p>",
         ),
@@ -3492,7 +3492,11 @@ async fn asks_a_row_of_a_key_what_is_said_of_its_entry(mut part: Part) -> Result
         ("(?m :s/name _)", &named[..]),
         ("(unless (?m :s/name _))", &hidden),
     ] {
-        for (spread, entry) in [("#{ROW}", false), ("#{ROW}", true), ("{?k ROW}", false)] {
+        for (spread, entry) in [
+            ("(distinct ROW)", false),
+            ("(distinct ROW)", true),
+            ("{?k ROW}", false),
+        ] {
             for counts in [false, true] {
                 let inner = match counts {
                     true => "[:b (count ?t)]",
