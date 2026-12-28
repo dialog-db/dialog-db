@@ -106,11 +106,14 @@ async fn it_finds_the_number_a_premise_writes() -> Result<()> {
             format!("(?p :s/v ?x) (unless (?x = {float}))"),
             format!("(?p :s/v ?x) (?x <= {written}) (?x >= {written})"),
         ] {
-            let rows = after(&[&facts], &format!("(select {body})")).await?;
-            assert!(
-                matches!(rows.as_slice(), [row] if row.starts_with("(x:1 ")),
-                "{body}: {rows:?}"
-            );
+            // A select shows the fact it begins with, so it begins with one.
+            if body.starts_with("(?p ") {
+                let rows = after(&[&facts], &format!("(select {body})")).await?;
+                assert!(
+                    matches!(rows.as_slice(), [row] if row.starts_with("(x:1 ")),
+                    "{body}: {rows:?}"
+                );
+            }
             for rule in [
                 format!("(rule (deduce (?p :o/v 1)) {body})"),
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
