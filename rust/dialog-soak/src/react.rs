@@ -122,7 +122,8 @@ impl Shape {
         Ok(rule.compile()?)
     }
 
-    /// On `doc/label`, copies the document's kind.
+    /// On `doc/label`, copies the document's kind, unless it is copied: what
+    /// it writes ends its match.
     fn effect(self) -> Result<InductiveRule> {
         let mut on = read("doc/label", "text:", "this", "on");
         if self == Shape::Counted {
@@ -130,7 +131,8 @@ impl Shape {
         }
         let rule: InductiveRule = serde_json::from_value(json!({
             "assert!": { "with": { "seen": { "the": "log/seen", "as": "text:" } } },
-            "when": [on, read("doc/kind", "text:", "this", "seen")]
+            "when": [on, read("doc/kind", "text:", "this", "seen")],
+            "unless": [read("log/seen", "text:", "this", "seen")]
         }))?;
         Ok(rule.labeled(Label {
             trigger: Some("doc/label".into()),
