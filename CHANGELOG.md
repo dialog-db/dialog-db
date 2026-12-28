@@ -43,7 +43,7 @@ What this changes for you:
   reported and passed over. A document that uninstalls many leaves out those a person
   has taken out already.
 - Only the facts a definition is indexed by are withdrawn: `dialog.rule/derives`,
-  `conclusion`, `reads`, `on`, `induces` and `operator`. `dialog.rule/source`, its name
+  `conclusion`, `reads`, `on`, `trigger`, `induces` and `operator`. `dialog.rule/source`, its name
   and what was said of it stay. A definition without them is not reported by
   `dialog.rule/invalid`, `dialog.rule/error` or `dialog.rule/quarantined`.
 - A definition uninstalled does nothing in the document that uninstalls it either: an

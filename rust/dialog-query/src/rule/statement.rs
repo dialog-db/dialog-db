@@ -126,13 +126,14 @@ pub fn finding_attrs() -> [CorpusRelation; 3] {
 /// The attributes a stored rule is indexed by: every fact a rule is stored as
 /// but its body. A document's `(uninstall rule:…)` takes these alone. The body
 /// stays to be read, and no read, dispatch or compile comes to it.
-pub fn index_attrs() -> [CorpusRelation; 6] {
+pub fn index_attrs() -> [CorpusRelation; 7] {
     [
         conclusion_attr(),
         derives_attr(),
         reads_attr(),
         induces_attr(),
         on_attr(),
+        trigger_attr(),
         operator_attr(),
     ]
 }

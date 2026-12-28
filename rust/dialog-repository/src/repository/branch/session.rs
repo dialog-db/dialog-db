@@ -5522,10 +5522,11 @@ impl<'a> QueryEnv<'a> {
         take(scanned(&|asked| self.overlay.scan(asked)), false);
         bodies.retain(|(rule, body, _)| {
             found.contains(rule)
-                || !match body {
-                    Value::Bytes(bytes) => judge(rule, bytes).is_ok(),
-                    body => judge_definition(rule, body).is_ok(),
+                || match body {
+                    Value::Bytes(bytes) => judge(rule, bytes).err(),
+                    body => judge_definition(rule, body).err(),
                 }
+                .is_some_and(|error| !error.of_own_body())
         });
         Ok(bodies)
     }

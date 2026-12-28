@@ -696,9 +696,19 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 let indexes = indexes.map(dialog_query::Relation::from);
                 let found = facts.iter().filter(|claim| indexes.contains(claim.the()));
                 let mut found: Vec<_> = found.collect();
+                // An index of no body, which only a peer writes, names no
+                // definition unless a read would come to it.
+                let finding = dialog_query::rule::statement::finding_attrs();
+                let finding = finding.map(dialog_query::Relation::from);
+                let body = dialog_query::rule::statement::source_attr();
+                let body = dialog_query::Relation::from(body);
+                let bodied = facts.iter().any(|claim| *claim.the() == body);
+                if !bodied && !found.iter().any(|claim| finding.contains(claim.the())) {
+                    found.clear();
+                }
                 // A body that is no rule of the entity, a peer's, is found by
                 // nothing and reported. It goes whole.
-                if found.is_empty() && !facts.iter().any(|claim| is_rule(rule, claim)) {
+                if bodied && found.is_empty() && !facts.iter().any(|claim| is_rule(rule, claim)) {
                     let stored = |claim: &&dialog_query::Claim| {
                         claim.the().to_string().starts_with(RULE_FACTS)
                     };

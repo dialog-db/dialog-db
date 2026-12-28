@@ -482,8 +482,8 @@ fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
 /// before this one wrote it: encoding the rule again gives other bytes,
 /// and still the engine's retraction of the rule withdraws every body
 /// stored for it, the earlier one too, so nothing is left behind, as
-/// this pins. Uninstalled by `(uninstall rule:…)`, it stays out of force
-/// over `Branch::upgrade_rules`, which leaves its body as it is.
+/// this pins. Uninstalled by `(uninstall rule:…)`, the earlier body goes too,
+/// and the rule stays out of force over `Branch::upgrade_rules`.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -545,7 +545,8 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         "the engine's retraction leaves no body behind"
     );
 
-    // Uninstalled, the rule leaves that body, which nothing finds.
+    // Uninstalled, the rule leaves no body an upgrade would write anew, which
+    // would put it back in force, and the rule derives nothing after it.
     branch
         .transact(|transaction| {
             let (current, earlier) = (current.clone(), earlier.clone());
@@ -564,9 +565,10 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         &format!("(uninstall {rule})"),
     )
     .await?;
-    out_of_force(&mut analyzer, branch, operator, &rule).await?;
-    // An upgrade writes no body of a rule out of force, which would put it
-    // back in force, and the rule derives nothing after it.
+    assert_eq!(
+        stored(&mut analyzer, branch, operator, &rule).await?,
+        Vec::<String>::new()
+    );
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
@@ -1084,7 +1086,7 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
             let before = notebook.branch.revision();
             // The first `uninstall` finds what was in force before, or what a
             // form before it writes.
-            let applies = held || forms == [W, r];
+            let applies = held || forms[0] == W;
             let submitted = notebook.submit(&text).await;
             assert_eq!(submitted.is_ok(), applies, "{text}, held before: {held}");
             if !applies {
