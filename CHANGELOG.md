@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### An effect a pull fires leaves alone what was changed after its fact
 
-For [#2164](https://github.com/dialog-db/dialog-db/issues/2164).
+[#2186](https://github.com/dialog-db/dialog-db/pull/2186), for [#2164](https://github.com/dialog-db/dialog-db/issues/2164).
 
 An effect on a stored fact runs on every replica the fact reaches. When a pull
 brings the fact, the effect no longer writes a value that somebody replaced or
@@ -49,6 +49,26 @@ said so.
 - Nothing stored or synced changes. A replica on an older release still writes
   the value again for what it pulls, and its write reaches the others as an
   edit does.
+
+### Breaking: a claim never names its relation in full, with a star or without
+
+[#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+A claim names a short relation and says the attribute it is kept under. One
+that names it in full, `(claim :app.do/part :the app.do.form/part :as any)`, was
+refused, and with a star on the name it was read.
+
+What this changes for you:
+
+- `(claim :app.do/part* …)` is refused with the claim to write,
+  `(claim :do/part :the app.do.form/part :as any)`. Give it any short name and
+  use that name, `:do/part*`, where the relation is read and written.
+- What a release stored does not change: a rule keeps the attribute, not the
+  name. Claims are stored under their names since #1558, which no release has;
+  one such a check stored under a name in full names nothing now.
+
+Why: the star says how many values a use means, and no longer belongs to a
+claim, so it cannot make a name one a claim may have.
 
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
@@ -94,8 +114,6 @@ What this changes for you:
 
 - `scripts/respell-claims.py` rewrites all three. The claim, its reference and
   what is stored stay the same.
-- A name whose domain has a dot keeps its star, `(claim :app.do/part* …)`: with
-  none it reads as a relation named in full, which a claim refuses.
 - A document that uses one is accepted as before, with one more diagnostic, a
   warning.
 
@@ -1303,6 +1321,24 @@ What this changes for you:
 - No API changes.
 
 Why: on a cold replica each round trip is a wait for the network.
+
+### An attribute named `of` can be claimed
+
+[#2127](https://github.com/dialog-db/dialog-db/pull/2127), for [#2094](https://github.com/dialog-db/dialog-db/issues/2094).
+
+`(claim :a/of :the xyz.a/of :as text)` was refused with "says `:of` twice", and
+so was a fact of the attribute in the primitive form. It is claimed, written and
+read as an attribute of any other name.
+
+What this changes for you:
+
+- Facts stored under such an attribute, as 0.5 or another program writes them,
+  can be read and written in the notation.
+- No rule's identity changes: a stored rule keeps the attribute and the entity
+  apart, whatever the attribute is called.
+
+Why: the name was taken for the `:of` that says what a fact is about, and the
+data that has it could not be said.
 
 ### Breaking: a number is written through its claim's type
 
@@ -3089,6 +3125,20 @@ Why: how many rows there are is not part of the question.
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
 
+### A commit that installs a rule no longer makes the next one read every rule's index
+
+([#2064](https://github.com/dialog-db/dialog-db/pull/2064)) A commit asks which
+relations any rule watches before it looks for rules to run. A commit that installs a
+rule now carries the answer to the head it mints, with the rule's own relations added,
+where the next commit read both rule indexes again. One that withdraws a rule still
+leaves it to be read, as another rule may watch the same relation.
+
+What this changes for you: a commit after one that installs a rule costs about a third of what
+it did where the branch holds 1,000 rules. No result changes, and nothing stored does.
+
+Why: an application that installs its rules one by one, or a rule that installs another,
+paid for every rule held at each of them.
+
 ### A rule costs the same to run however it is written and whatever it is called
 
 [#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
@@ -3802,6 +3852,37 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### A delegation this replica cannot read costs itself and no other
+
+[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
+
+A peer, or a newer release, can store a fact on a delegation that this replica
+cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
+DID. `Delegations::prove` stopped at the first one it met, though another grant
+proved the claim. It also followed every way through the delegations, so that 64
+sound ones could hold up a refusal for half a minute.
+
+What this changes for you:
+
+- `prove` skips such a delegation as a whole and goes on. With no other grant it
+  answers `AuthorizeError::UnprovenSubject`, where it was `Malformed`.
+- `issued_by` and `issued_to` pass over such a fact, and `retained` finds a
+  certificate behind one.
+- `prove` reads the `dialog.ucan/*` facts of a delegation and nothing else on its
+  entity, and fetches no value too large for its key. Such a value costs no round
+  trip, whether a remote holds it or not.
+- `prove` expands each audience once, the shortest chains first. The verdict is
+  the same. Where several chains prove a claim, the one it returns can be
+  another than before, and with it the time the proof holds for.
+- `prove` looks up all grantors that are as many links away together. A cold
+  proof with up to 16 grantors takes about the round trips of its links alone:
+  with eight grantors and chains of four links 14, where it took 44. It asks for
+  more at once: at most 16 audiences and the facts of 16 delegations, then 16
+  envelopes.
+- A store that does not answer for the tree is an error, as before.
+
+Why: what one peer writes may not take the grants of a holder away, or the time to
+prove them.
 ### Breaking: what a formula makes is compared by its value, and has no operand's size
 
 [#1883](https://github.com/dialog-db/dialog-db/pull/1883), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
