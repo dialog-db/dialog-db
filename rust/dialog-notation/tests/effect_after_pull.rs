@@ -650,6 +650,84 @@ where
     Ok(())
 }
 
+/// What stands in the cell is not always an edit: a value a person writes that
+/// is the effect's answer all the same is written again with it, what another
+/// effect wrote for a newer fact stays, and an effect that writes only where
+/// nothing stands finds the edit itself.
+async fn tells_whose_value_stands<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let product = "(assert (?i :g/sum ?s) (?i :g/price ?p) (?i :g/items ?q) ({:of ?p :times ?q} math-product ?s))
+        (effect (?i :g/sum ?s) (assert (?i :g/total ?s)))";
+    let stocks = format!(r#"{FILES} (effect (?i :g/stock _) (assert (?i :g/aisle "stocked")))"#);
+    let empty = r#"(effect (?i :g/name _) (unless (?i :g/aisle _))
+        (assert (?i :g/aisle "unsorted")))"#;
+    let name: &[&str] = &[r#"(assert (item:1 :g/name "butter"))"#];
+    let mut wrong = Vec::new();
+    for (what, rules, [here, there], read, expected) in [
+        (
+            "typed",
+            product,
+            [
+                &[
+                    "(assert (item:1 :g/price 3)) (assert (item:1 :g/items 2))",
+                    "(assert (item:1 :g/total 6))",
+                ][..],
+                &["(assert (item:1 :g/items 5)) (assert (item:1 :g/price 4))"],
+            ],
+            "(select (item:1 :g/total ?n))",
+            None,
+        ),
+        (
+            "another effect",
+            stocks.as_str(),
+            [&[r#"(assert (item:1 :g/stock "full"))"#], name],
+            "(select (item:1 :g/aisle ?a))",
+            Some(r#"(item:1 :g/aisle "stocked")"#),
+        ),
+        (
+            "where nothing stands",
+            empty,
+            [&[r#"(assert (item:1 :g/aisle "dairy"))"#], name],
+            "(select (item:1 :g/aisle ?a))",
+            Some(r#"(item:1 :g/aisle "dairy")"#),
+        ),
+    ] {
+        for turned in [false, true] {
+            let [mut ours, mut theirs] = two(&operator, &repository, rules).await?;
+            let sides = match turned {
+                true => [(0, there), (4, here)],
+                false => [(4, here), (0, there)],
+            };
+            let mut reads = apart([&mut ours, &mut theirs], sides, false, read)
+                .await?
+                .to_vec();
+            let expected = match expected {
+                Some(expected) => vec![expected.to_string()],
+                // The product of what stands.
+                None => {
+                    let sum = rows(&mut ours, "(select (item:1 :g/sum ?n))").await?;
+                    sum.iter()
+                        .map(|row| row.replace(":g/sum", ":g/total"))
+                        .collect()
+                }
+            };
+            reads.retain(|read| *read != expected);
+            if !reads.is_empty() {
+                wrong.push(format!(
+                    "{what}, turned {turned}: {reads:?} for {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// An effect only the replica that pulls holds still fires for what arrives.
 async fn fires_for_who_has_none<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
@@ -918,6 +996,9 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    tells_whose_value_stands:
+        it_tells_whose_value_stands_on_a_volatile_branch,
+        it_tells_whose_value_stands_on_a_filesystem_branch;
     counts_in_a_layer:
         it_counts_in_a_layer_on_a_volatile_branch,
         it_counts_in_a_layer_on_a_filesystem_branch;

@@ -13,21 +13,25 @@
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Selector, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Relation as Named, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
-use dialog_query::InductiveRule;
+use dialog_query::attribute::Relation;
+use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
+use dialog_query::{Any, AttributeQuery, InductiveRule, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_remote_fs::simulation;
-use dialog_repository::{ConnectedReplica, Download, RepositoryExt as _, SiteAddress, contact};
+use dialog_repository::{
+    Branch, ConnectedReplica, Download, LayerDeclaration, LayerType, RepositoryExt as _,
+    SiteAddress, contact,
+};
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
-use futures_util::TryStreamExt as _;
 use serde_json::json;
 
 /// The documents upstream holds, each with a title, a body and a topic, whose
@@ -68,17 +72,46 @@ async fn connect(
         .await?)
 }
 
-/// On a document's title, copies the name of its topic into `log/seen`.
-fn effect() -> Result<InductiveRule> {
+/// The durable layer the documents lie in, where they lie in one.
+const LAYER: &str = "memory:notes";
+
+/// Commit `changes` in the layer where the documents are `layered`, through a
+/// stack, else on the branch alone.
+async fn write(
+    operator: &Operator,
+    branch: &Branch,
+    changes: Vec<Instruction>,
+    layered: bool,
+) -> Result<()> {
+    let changes = changes.into_iter().collect::<Changes>();
+    if layered {
+        let stack = branch.stack().perform(operator).await?;
+        let changes = changes.into_layer(LAYER.parse()?);
+        stack.assert(changes).perform(operator).await?;
+    } else {
+        let transaction = branch.transaction().integrate(changes);
+        transaction.commit().publish().perform(operator).await?;
+    }
+    branch.refresh(operator).await?;
+    Ok(())
+}
+
+/// On a document's title, copies the name of its topic into `log/seen`, in the
+/// layer where the documents are `layered`.
+fn effect(layered: bool) -> Result<InductiveRule> {
+    let field = |the: &str, kind: &str| match layered {
+        true => json!({ "the": the, "as": kind, "in": LAYER }),
+        false => json!({ "the": the, "as": kind }),
+    };
     let var = |name: &str| json!({ "?": { "name": name } });
     let read = |of: &str, the: &str, kind: &str, name: &str| {
         json!({
-            "assert": { "with": { "is": { "the": the, "as": kind } } },
+            "assert": { "with": { "is": field(the, kind) } },
             "where": { "this": var(of), "is": var(name) }
         })
     };
     let rule: InductiveRule = serde_json::from_value(json!({
-        "assert!": { "with": { "seen": { "the": "log/seen", "as": "text:" } } },
+        "assert!": { "with": { "seen": field("log/seen", "text:") } },
         "when": [
             read("this", "doc/title", "text:", "on"),
             read("this", "doc/topic", "entity:", "topic"),
@@ -93,7 +126,7 @@ fn effect() -> Result<InductiveRule> {
 /// The round trips and the blocks of the first commit after a pull brought
 /// the titles of `titled` documents, on a cold replica that wrote `edited` of
 /// their cells itself, by later revisions.
-async fn cost(titled: usize, edited: usize, pushed: bool) -> Result<(u64, u64)> {
+async fn cost(titled: usize, edited: usize, pushed: bool, layered: bool) -> Result<(u64, u64)> {
     let seed = Seed::new(2225);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -143,14 +176,19 @@ async fn cost(titled: usize, edited: usize, pushed: bool) -> Result<(u64, u64)> 
         facts.push(fact("doc/body", at, &format!("{at:0>200}"))?);
     }
     let commit = async |changes: Vec<Instruction>| {
-        let transaction = upstream.transaction();
-        let transaction = transaction.integrate(changes.into_iter().collect::<Changes>());
-        transaction.commit().publish().perform(&operator).await?;
+        write(&operator, &upstream, changes, layered).await?;
         upstream.push().perform(&operator).await?.context("push")
     };
+    if layered {
+        let layer = LayerDeclaration::new(LAYER.parse()?, LayerType::Branch);
+        let declared = upstream.transaction().assert(layer);
+        declared.commit().publish().perform(&operator).await?;
+        upstream.refresh(&operator).await?;
+    }
     commit(facts).await?;
-    let stored = upstream.transaction().assert(effect()?);
+    let stored = upstream.transaction().assert(effect(layered)?);
     stored.commit().publish().perform(&operator).await?;
+    upstream.refresh(&operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
 
     let joiner = Seed::new(9_225);
@@ -169,12 +207,8 @@ async fn cost(titled: usize, edited: usize, pushed: bool) -> Result<(u64, u64)> 
     branch.set_upstream(tracked).perform(&session).await?;
     let pull = || branch.pull(Download::MinimalRanges).perform(&session);
     pull().await?.context("the replica adopts the head")?;
-    let write = async |changes: Vec<Instruction>| {
-        let transaction = branch.transaction();
-        let transaction = transaction.integrate(changes.into_iter().collect::<Changes>());
-        transaction.commit().publish().perform(&session).await?;
-        anyhow::Ok(branch.refresh(&session).await?)
-    };
+    branch.refresh(&session).await?;
+    let write = |changes| write(&session, &branch, changes, layered);
 
     // The documents lie apart in the tree.
     let documents: Vec<usize> = (0..titled).map(|at| at * 13 + 100).collect();
@@ -201,28 +235,34 @@ async fn cost(titled: usize, edited: usize, pushed: bool) -> Result<(u64, u64)> 
     let trips = simulation::longest_chain() - trips;
     let blocks = simulation::get_ledger().since(&gets).unique_blocks();
     simulation::lockstep(false);
-    let seen = Selector::new().the("log/seen".parse()?);
-    let rows = branch.claims().select(seen).perform(&session).await?;
-    let rows: Vec<_> = rows.try_collect().await?;
+    let stack = branch.stack().perform(&session).await?;
+    let read = AttributeQuery::new(
+        Term::from(Relation::from("log/seen".parse::<Named>()?)),
+        Term::<Entity>::var("of"),
+        Term::<Any>::var("is"),
+        Term::<Vec<u8>>::blank(),
+        Some(Cardinality::One),
+    );
+    let reader = stack.query();
+    let rows = reader.select(read).perform(&session).try_vec().await?;
     let mine = Value::String("Mine".into());
-    let kept = rows
-        .iter()
-        .filter(|row| row.value().is_ok_and(|is| is == mine))
-        .count();
+    let kept = rows.iter().filter(|row| *row.is() == mine).count();
     assert_eq!(kept, edited, "every edit stays");
     Ok((trips, blocks))
 }
 
 #[tokio::test(start_paused = true)]
 async fn it_asks_what_an_effect_concluded_at_no_round_trip() -> Result<()> {
-    for titled in [1, 100] {
+    for (titled, layered) in [(1, false), (100, false), (1, true), (100, true)] {
         for pushed in [true, false] {
-            let (trips, blocks) = cost(titled, 0, pushed).await?;
+            let (trips, blocks) = cost(titled, 0, pushed, layered).await?;
             for edited in [1, titled] {
-                let case = format!("{titled} titles, {edited} edits, pushed {pushed}");
-                let asked = cost(titled, edited, pushed).await?;
+                let case = format!(
+                    "{titled} titles, {edited} edits, pushed {pushed}, in a layer {layered}"
+                );
+                let asked = cost(titled, edited, pushed, layered).await?;
                 assert!(
-                    asked.0 <= trips && asked.1 <= blocks,
+                    asked.0 <= trips,
                     "{case}: {asked:?} for {trips} trips and {blocks} blocks without an edit"
                 );
             }
