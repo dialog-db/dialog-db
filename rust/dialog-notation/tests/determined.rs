@@ -604,10 +604,10 @@ async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> R
 /// along.
 const COPIED: &str = r#"
 (claim :k/s :the app.k.s :as {text integer})
-(claim :k/m* :the app.k.m :as {text integer})
+(claim :k/m :the app.k.m :as {text integer})
 (claim :k/up :the app.k/up :as entity)
-(claim :k/ups* :the app.k/ups :as entity)
-(claim :k/n* :the app.k/n :as integer)
+(claim :k/ups :the app.k/ups :as entity)
+(claim :k/n :the app.k/n :as integer)
 (claim :k/one :the app.k/one :as integer)
 (claim :k/which :the app.k/which :as text)"#;
 
