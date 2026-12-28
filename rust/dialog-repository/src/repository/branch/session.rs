@@ -2491,7 +2491,7 @@ impl<'a> QueryEnv<'a> {
                 return Ok(bundle.with_exact(Exact {
                     rule: covering,
                     attributes: vec![attribute],
-                    source: source.held_under(),
+                    source: vec![source.clone()],
                 }));
             }
             return Ok(bundle);
@@ -2602,7 +2602,7 @@ impl<'a> QueryEnv<'a> {
                             source.covering(descriptor).map(|rule| Exact {
                                 rule,
                                 attributes,
-                                source: source.held_under(),
+                                source: vec![source.clone()],
                             })
                         }
                         None => None,

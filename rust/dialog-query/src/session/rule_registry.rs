@@ -270,7 +270,7 @@ impl RuleRegistry {
         // analysis names them by.
         let mut source = Vec::with_capacity(installed.len());
         for head in &installed {
-            source.extend(reading_derived(head, &derived)?.try_this());
+            source.push(reading_derived(head, &derived)?);
         }
         Ok(Some(Exact {
             rule,
