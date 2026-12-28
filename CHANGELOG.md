@@ -58,6 +58,7 @@ set aside is judged anew by each replica from the rules it holds, so a replica
 on an older release may set aside others than one on this does. An induction that
 read a wrong entry may have stored what it concluded: that stays until it is
 retracted.
+
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
