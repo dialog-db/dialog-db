@@ -109,25 +109,19 @@ A rule describes. An effect changes. Neither is a procedure that some code has t
 
 An effect may read two commands. It runs in the turn that holds both. A command is gone after its turn, so one tap now and the other a moment later run nothing.
 
-An effect may also read a stored relation and no command. It runs whenever that relation is written, whoever wrote it. That suits what should be noted down whenever something is stored.
-
-Where it takes several facts together, a rule says what they come to, and the effect waits for that one fact. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
+An effect may also read stored relations and no command. It runs when all its conditions match, whichever fact came last and whoever wrote it. That suits what should be noted down whenever something is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
 
 ```clj
-(claim :grocery/bought :the demo.grocery/bought :as {:shop entity})
 (claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
 
-(assert (?item :grocery/bought {:shop ?shop})
-  (?item :grocery/done true)
-  (?item :grocery/shop ?shop))
-
-(effect (?item :grocery/bought {:shop ?shop})
+(effect (?item :grocery/done true)
+  (?item :grocery/shop ?shop)
   (assert (?item :grocery/last-shop ?shop)))
 ```
 
-It makes no difference which came first, the tick or the shop. An effect that reads both relations itself, and no command, is refused where it is written: nothing in it says which of the two it waits for.
+It makes no difference which came first, the tick or the shop.
 
-Such an effect must not write what it reads. "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its own write makes it run again:
+An effect usually writes something that ends the match, or reads a command, which is gone after its turn. So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions match again after each flip:
 
 ```clj
 (effect (?item :grocery/done ?done)
