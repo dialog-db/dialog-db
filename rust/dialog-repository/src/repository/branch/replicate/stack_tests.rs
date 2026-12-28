@@ -19,6 +19,8 @@ use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt as _, pin_mut, stream};
 #[cfg(not(target_arch = "wasm32"))]
 use parking_lot::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::{spawn, task::yield_now};
 
 use super::{Merged, Replicated, Step, Take, pass};
 #[cfg(not(target_arch = "wasm32"))]
@@ -440,9 +442,9 @@ async fn it_merges_what_another_handle_pulls_as_a_merge_ends() -> Result<()> {
                 Box::pin(async move {
                     // Beside the write, whose writer holds the branch.
                     let other = async move { pulled_by_another(&one, &two, &own).await };
-                    *handle.lock() = Some(tokio::spawn(other));
+                    *handle.lock() = Some(spawn(other));
                     for _ in 0..(at % 7) * 5 {
-                        tokio::task::yield_now().await;
+                        yield_now().await;
                     }
                 })
             });
@@ -519,19 +521,6 @@ async fn it_takes_the_round_trips_of_a_merge_off_the_next_commit() -> Result<()>
         let (merge, after, unmerged) = one;
         assert!(merge <= unmerged && after == 0, "{size} rows: {one:?}");
         assert_eq!(trips(size, 3).await?, one, "{size} rows in each of 3");
-    }
-    Ok(())
-}
-
-#[dialog_common::test]
-async fn zz_wide() -> Result<()> {
-    for size in [1, 1_500] {
-        for layers in [1, 32, 33, 64, 65] {
-            println!(
-                "ZW {size} rows, {layers} layers: {:?}",
-                trips(size, layers).await?
-            );
-        }
     }
     Ok(())
 }
