@@ -373,6 +373,7 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
@@ -1034,6 +1035,18 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
+    /// A `select` that begins with a premise that is no fact, given as
+    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the first fact
+    /// among its premises, where one is: a select shows the fact it begins
+    /// with, so this one says nothing to show.
+    #[error(
+        "a select shows the fact it begins with, and `{0}` is no fact: {first}",
+        first = match .1 {
+            Some(fact) => format!("write the fact to show first, as `{fact}`"),
+            None => "begin it with the fact to show, `(?t :rel ?v)`".to_string(),
+        }
+    )]
+    Unshown(String, Option<String>),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
