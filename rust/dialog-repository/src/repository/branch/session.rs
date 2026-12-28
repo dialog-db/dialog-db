@@ -1095,6 +1095,13 @@ pub(crate) struct QueryEnv<'a> {
     env: &'a Erased,
 }
 
+/// Counts a commit, a pull or a push among what is under way in `env`, until
+/// what this returns is dropped, so that a recursion beside it takes no place
+/// at the remote from what it reads ([`Ahead::is_alone`]).
+pub(crate) async fn under_way<Env: Provider<Speculation>>(env: &Env) -> Evaluating {
+    Provider::<Speculation>::execute(env, ()).await.evaluate()
+}
+
 /// What a query asks for ahead of reading it.
 #[derive(Debug, Default)]
 pub(crate) struct Ahead {
@@ -1139,8 +1146,8 @@ impl Ahead {
         let _ = self.ambient.set(ambient);
     }
 
-    /// Whether the query's rows are driven and no other query is under way in
-    /// the env.
+    /// Whether the query's rows are driven and no other query, commit, pull or
+    /// push is under way in the env.
     fn is_alone(&self) -> bool {
         self.evaluating.get().is_some_and(Evaluating::is_alone)
     }

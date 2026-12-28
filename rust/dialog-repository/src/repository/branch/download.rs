@@ -29,6 +29,7 @@ use dialog_corpus::history::{TreeHistory, extend_skips};
 
 use crate::HeldCaches;
 use crate::repository::archive::{erased, routes};
+use crate::repository::branch::session::under_way;
 use crate::repository::snapshot::Snapshot;
 use crate::{Branch, DownloadError, RemoteFallback, RemoteSite, Revision, TreeReference, Upstream};
 
@@ -199,6 +200,7 @@ impl<'a> DownloadBranch<'a> {
             + ConditionalSync
             + 'static,
     {
+        let _under_way = under_way(env).await;
         if let Some(revision) = &self.revision {
             super::readable_head(revision)?;
         }

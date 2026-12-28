@@ -44,7 +44,9 @@ use crate::repository::branch::induction::{
     Alone, Asleep, Before, CellBeside, Inherited, NameHead, Outstanding, OwedCell,
 };
 use crate::repository::branch::resolve_readable;
-use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
+use crate::repository::branch::session::{
+    Composite, Erased, QueryEnv, leaves, shared_metadata, under_way,
+};
 use crate::repository::branch::shown::Shown;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::branch::upstream::Bases;
@@ -1067,6 +1069,7 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
+        let _under_way = under_way(env).await;
         let branch = self.commit.line;
         let names = CellBeside {
             owed: branch.owed(),
@@ -1178,6 +1181,7 @@ impl TransactionCommit<&Branch> {
             + ConditionalSync
             + 'static,
     {
+        let _under_way = under_way(env).await;
         let branch = self.line;
         let mut batch = Box::pin(self.stage(None, env)).await?;
         batch.snapshot.stage_on(branch);
@@ -1443,6 +1447,7 @@ impl TransactionCommit<TransactionBatch> {
             + ConditionalSync
             + 'static,
     {
+        let _under_way = under_way(env).await;
         let mut batch = self.line;
         let (base, lineage) = batch.snapshot.head();
         let line = lineage.expect("a transaction batch's line is seeded at construction");

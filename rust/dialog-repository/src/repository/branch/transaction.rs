@@ -44,7 +44,7 @@ use crate::origin_of;
 use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
 use crate::repository::branch::commit::{Minted, Outcome};
 use crate::repository::branch::context::begin_successor;
-use crate::repository::branch::session::Composite;
+use crate::repository::branch::session::{Composite, under_way};
 use crate::repository::source::{Live, View};
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
 pub(crate) use crate::stack::durable::DurableLayer;
@@ -616,6 +616,7 @@ impl TransactionCommit<&Snapshot> {
             + ConditionalSync
             + 'static,
     {
+        let _under_way = under_way(env).await;
         let snapshot = self.line;
         // The revision the transaction opened at: what it read, and
         // what the commit builds on. A commit through the same handle
