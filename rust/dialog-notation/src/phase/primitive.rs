@@ -298,7 +298,7 @@ pub enum Premise {
         of: Syntax,
     },
     /// A resolver, a read of content-addressed storage:
-    /// `({:of ?n} tree-node {:kind ?k})`.
+    /// `(?n tree-node {:kind ?k})`.
     Resolver {
         /// Its input.
         input: Syntax,

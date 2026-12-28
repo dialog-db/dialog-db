@@ -33,7 +33,9 @@ impl OpenRepository {
     {
         let repository = match self.0.clone().load().perform(env).await {
             Ok(credential) => upgraded(credential, env).await?,
-            Err(_) => match self.0.clone().create().perform(env).await {
+            // Only a name that nothing is known of is created. Any other
+            // failure is of a space there is, which a new one would hide.
+            Err(StorageError::NotFound(_)) => match self.0.clone().create().perform(env).await {
                 Ok(credential) => {
                     let repository = Repository::from(credential);
                     stamp(&repository.subject(), env)
@@ -42,14 +44,14 @@ impl OpenRepository {
                     repository
                 }
                 // There is one after all: another process or tab made it
-                // meanwhile, or it could not be read, which the second load
-                // then says.
+                // meanwhile.
                 Err(StorageError::AlreadyExists(_)) => {
                     let credential = self.0.load().perform(env).await?;
                     upgraded(credential, env).await?
                 }
                 Err(error) => return Err(error.into()),
             },
+            Err(error) => return Err(error.into()),
         };
 
         repository.subject().registry().open().perform(env).await?;
