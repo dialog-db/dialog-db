@@ -18,37 +18,37 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/n8 :the xyz.a/n8 :as natural8)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/f2 :the xyz.a/f2 :as float)
-(claim :a/any :the xyz.a/any :as any)
-(claim :r/n :the xyz.r/n :as natural)
-(claim :r/n8 :the xyz.r/n8 :as natural8)
-(claim :r/i :the xyz.r/i :as integer)
-(claim :r/f :the xyz.r/f :as float)
-(claim :r/f2 :the xyz.r/f2 :as float)
-(claim :a/n16 :the xyz.a/n16 :as natural16)
-(claim :a/i8 :the xyz.a/i8 :as integer8)
-(claim :b/f2 :the xyz.b/f2 :as float)
-(claim :c/n8 :the xyz.c/n8 :as natural8)
-(claim :c/n16 :the xyz.c/n16 :as natural16)
-(claim :c/n :the xyz.c/n :as natural)
-(claim :c/i :the xyz.c/i :as integer)
-(claim :c/i8 :the xyz.c/i8 :as integer8)
-(claim :c/f :the xyz.c/f :as float)
-(claim :c/f2 :the xyz.c/f2 :as float)
-(claim :c/n8-any :the xyz.c/n8 :as any)
-(claim :c/rec :the xyz.c/rec :as {:v natural8})
-(claim :c/recn :the xyz.c/recn :as {:v natural})
-(claim :c/k :the xyz.c/k :as {:v natural})
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/n :the xyz.app/n :as {:n natural})
-(claim :app/n8 :the xyz.app/n8 :as {:n natural8})
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :item/page :the xyz.item/page :as {:html any})"#;
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/any :the xyz.a/any :as any)
+(concept :r/n :the xyz.r/n :as natural)
+(concept :r/n8 :the xyz.r/n8 :as natural8)
+(concept :r/i :the xyz.r/i :as integer)
+(concept :r/f :the xyz.r/f :as float)
+(concept :r/f2 :the xyz.r/f2 :as float)
+(concept :a/n16 :the xyz.a/n16 :as natural16)
+(concept :a/i8 :the xyz.a/i8 :as integer8)
+(concept :b/f2 :the xyz.b/f2 :as float)
+(concept :c/n8 :the xyz.c/n8 :as natural8)
+(concept :c/n16 :the xyz.c/n16 :as natural16)
+(concept :c/n :the xyz.c/n :as natural)
+(concept :c/i :the xyz.c/i :as integer)
+(concept :c/i8 :the xyz.c/i8 :as integer8)
+(concept :c/f :the xyz.c/f :as float)
+(concept :c/f2 :the xyz.c/f2 :as float)
+(concept :c/n8-any :the xyz.c/n8 :as any)
+(concept :c/rec :the xyz.c/rec :as {:v natural8})
+(concept :c/recn :the xyz.c/recn :as {:v natural})
+(concept :c/k :the xyz.c/k :as {:v natural})
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/n :the xyz.app/n :as {:n natural})
+(concept :app/n8 :the xyz.app/n8 :as {:n natural8})
+(concept :dst/any :the xyz.dst/any :as any)
+(concept :item/page :the xyz.item/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -545,27 +545,27 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
-            "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(rule (deduce (?p :c/n8 ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
             "(select (?p :c/n8-any ?v))",
             vec!["(x:2 :c/n8-any 120)"],
         ),
         (
-            "(assert (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))",
+            "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))",
             "(select (?p :c/rec ?v))",
             vec!["x:2"],
         ),
         (
-            "(assert (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ({:of ?x :with 100} math-sum ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:3", "x:2"],
         ),
         (
-            "(assert (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :subtract 100} math-difference ?r))",
+            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ({:of ?x :subtract 100} math-difference ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:1", "x:3"],
         ),
         (
-            "(assert (?p :c/n16 ?r) (?p :a/n16 ?x) ({:of ?x :with 10000} math-sum ?r))",
+            "(rule (deduce (?p :c/n16 ?r)) (?p :a/n16 ?x) ({:of ?x :with 10000} math-sum ?r))",
             "(select (?p :c/n16 ?v))",
             vec!["x:2"],
         ),
@@ -673,7 +673,8 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(assert (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))";
+    let rule =
+        "(rule (deduce (?p :c/n ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))";
     if refused_at_check(&refusals(rule)) {
         return Ok(());
     }
@@ -699,7 +700,8 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(assert (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))";
+    let rule =
+        "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))";
     anyhow::ensure!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
     let mut wrong = Vec::new();

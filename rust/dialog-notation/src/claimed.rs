@@ -21,7 +21,7 @@
 //! written. `tests/claimed_names.rs` holds the entity of a claim of each
 //! type, spelled out.
 //!
-//! It is stored under its short name: one fact, `dialog.claim/value`, whose
+//! It is stored under its short name: one fact, `dialog.concept/value`, whose
 //! entity is the name, `todo/title:`, with neither the star nor the `!` of the
 //! channel, which a use of it says, and whose value is the map. So one read
 //! by the name gives every claim of it, and nothing says which claim a name

@@ -644,13 +644,13 @@ fn identities(text: &str) -> Result<Vec<Entity>> {
 /// deduction folding the rows into `:list/rows`, and a view reading them.
 /// The rows hold no handler: markup a rule computes as a value is drawn
 /// by nothing, so a handler in it is refused (`Error::Handler`).
-const HAND_WRITTEN: &str = r#"(claim :list/rows :the app.list/rows :as any)
+const HAND_WRITTEN: &str = r#"(concept :list/rows :the app.list/rows :as any)
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
                             [:button "Done"]])}
          :assert #{(?list :list/rows (list ?row :by ?position))}})
-(claim :list/view :the app.list/view :as {:html any})
+(concept :list/view :the app.list/view :as {:html any})
 (view/html (?list :list/view ?view)
   (?list :list/name ?name)
   (?list :list/rows ?rows)
@@ -663,7 +663,7 @@ const HAND_WRITTEN: &str = r#"(claim :list/rows :the app.list/rows :as any)
 #[dialog_common::test]
 fn it_stores_the_same_rules_of_a_view_however_its_variables_are_named() -> Result<()> {
     let view = view()?.to_string();
-    let claim = "(claim :list/view :the app.list/view :as {:html any})";
+    let claim = "(concept :list/view :the app.list/view :as {:html any})";
     let stored = identities(&format!("{claim}\n{view}"))?;
     assert_eq!(stored.len(), 2, "{stored:?}");
     let respelled = [
@@ -699,7 +699,7 @@ async fn it_keeps_a_variable_written_apart_from_one_a_call_makes() -> Result<()>
         &mut analyzer,
         &branch,
         &operator,
-        "(claim :list/screen :the app.list/screen :as {:html any})
+        "(concept :list/screen :the app.list/screen :as {:html any})
          (view/html (?list :list/screen ?html)
            (?list :list/view {:html ?shown})
            (?list :list/name ?title-call1)
@@ -743,7 +743,7 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 /// two repeats side by side over the same premises, each the same rows.
 #[dialog_common::test]
 async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
-    let claim = "(claim :list/view :the app.list/view :as {:html any})";
+    let claim = "(concept :list/view :the app.list/view :as {:html any})";
     let two = "(view/html (?list :list/view ?view)
                  (?list :list/name ?name)
                  (?list :list/item {?position ?todo})
@@ -794,7 +794,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(claim :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
+                "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -842,7 +842,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
 /// a row each.
 #[dialog_common::test]
 async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
-    let claim = "(claim :list/view :the app.list/view :as {:html any})";
+    let claim = "(concept :list/view :the app.list/view :as {:html any})";
     let viewed = |markup: &str| {
         format!(
             "(view/html (?list :list/view ?view)
@@ -881,7 +881,7 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(claim :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
+                "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -939,13 +939,13 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
 
 /// A board's lists, kept as a shape, for the rules below to read.
 const BOARD_LISTS: &str = r#"
-(claim :board/name :the app.board/name :as text)
-(claim :board/open :the app.board/open :as boolean)
-(claim :list/board :the app.list/board :as entity)
-(claim :list/name :the app.list/name :as text)
-(claim :board/lists :the app.board/lists :as any)
-(claim :board/page :the app.board/page :as any)
-(assert (?b :board/lists {:lists [... (distinct {:name ?ln})]})
+(concept :board/name :the app.board/name :as text)
+(concept :board/open :the app.board/open :as boolean)
+(concept :list/board :the app.list/board :as entity)
+(concept :list/name :the app.list/name :as text)
+(concept :board/lists :the app.board/lists :as any)
+(concept :board/page :the app.board/page :as any)
+(rule (deduce (?b :board/lists {:lists [... (distinct {:name ?ln})]}))
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
@@ -961,11 +961,11 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let own = "(assert (?b :board/page {:title ?bn :seen [... (distinct {:title ?t})]})
+    let own = "(rule (deduce (?b :board/page {:title ?bn :seen [... (distinct {:title ?t})]}))
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
-    let page = "(assert (?b :board/page {:lists [... (distinct {:name ?ln})]})
+    let page = "(rule (deduce (?b :board/page {:lists [... (distinct {:name ?ln})]}))
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let other = "(assert (?b :board/page {:names [... (distinct ?ln)]})
+    let other = "(rule (deduce (?b :board/page {:names [... (distinct ?ln)]}))
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
         _ if text == own => matches!(refused,
@@ -1005,7 +1005,7 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(claim :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
+                "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
             )
             .await?
             .0,

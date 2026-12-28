@@ -15,14 +15,14 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const FACTS: &str = r#"
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/n8 :the xyz.a/n8 :as natural8)
-(claim :a/i8 :the xyz.a/i8 :as integer8)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/t :the xyz.a/t :as text)
-(claim :o/v :the xyz.o/v :as any)
-(claim :o/k :the xyz.o/k :as {:x any})
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/i8 :the xyz.a/i8 :as integer8)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/t :the xyz.a/t :as text)
+(concept :o/v :the xyz.o/v :as any)
+(concept :o/k :the xyz.o/k :as {:x any})
 (assert (x:1 :a/n 3))
 (assert (x:1 :a/i 3))
 (assert (x:1 :a/n8 255))
@@ -70,13 +70,13 @@ fn forms(premises: &[&str]) -> Vec<(String, Option<&'static str>)> {
     }
     for body in orders(premises, true) {
         let relation = Some("(select (?p :o/v ?v))");
-        forms.push((format!("(assert (?p :o/v ?x) {body})"), relation));
+        forms.push((format!("(rule (deduce (?p :o/v ?x)) {body})"), relation));
         forms.push((
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v ?x)}}}})"),
             relation,
         ));
         forms.push((
-            format!("(assert (?p :o/k {{:x ?x}}) {body})"),
+            format!("(rule (deduce (?p :o/k {{:x ?x}})) {body})"),
             Some("(select (?p :o/k ?v))"),
         ));
     }
@@ -434,7 +434,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         }
     }
     // Said where it is written, under `unless` too.
-    let form = "(assert (?p :o/v ?x) (?p :a/t ?x) (unless (?x text-length 3.5)))";
+    let form = "(rule (deduce (?p :o/v ?x)) (?p :a/t ?x) (unless (?x text-length 3.5)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(FACTS).await?;
     let said = format!("{:#}", notebook.submit(form).await.expect_err(form));
@@ -466,13 +466,13 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
         let relation = Some("(select (?p :o/v ?v))");
         for (form, ask) in [
             (format!("(select {body})"), None),
-            (format!("(assert (?p :o/v ?x) {body})"), relation),
+            (format!("(rule (deduce (?p :o/v ?x)) {body})"), relation),
             (
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v ?x)}}}})"),
                 relation,
             ),
             (
-                format!("(assert (?p :o/k {{:x ?x}}) {body})"),
+                format!("(rule (deduce (?p :o/k {{:x ?x}})) {body})"),
                 Some("(select (?p :o/k ?v))"),
             ),
         ] {
@@ -494,9 +494,9 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
 /// `least`.
 fn sized(word: &str, most: &str, least: &str) -> String {
     format!(
-        "(claim :s/v :the xyz.s/v :as {word})
-         (claim :o/v :the xyz.o/v :as any)
-         (claim :o/k :the xyz.o/k :as {{:x any}})
+        "(concept :s/v :the xyz.s/v :as {word})
+         (concept :o/v :the xyz.o/v :as any)
+         (concept :o/k :the xyz.o/k :as {{:x any}})
          (assert (x:1 :s/v {most}))
          (assert (x:2 :s/v {least}))"
     )
