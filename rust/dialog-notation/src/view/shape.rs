@@ -617,7 +617,7 @@ pub(crate) fn elided(
             if !is_own(&value, variable) {
                 let renamed = BTreeMap::from([(
                     variable.clone(),
-                    Syntax::Variable(crate::syntax::tagged(variable, "shown")),
+                    Syntax::Variable(crate::syntax::tagged(variable, SHOWN)),
                 )]);
                 let (shown, touched) = lifted(&value, variable, true, &renamed);
                 // A record beside what shows it holds it too, missing or not.
@@ -627,6 +627,9 @@ pub(crate) fn elided(
                 {
                     value = shown;
                     premises.push(read.again(premise, &renamed));
+                    if read.is_told(premise) {
+                        premises.extend(renamed.iter().map(|(from, to)| same(from, to)));
+                    }
                     required.extend(renamed.values().flat_map(names));
                     continue;
                 }
@@ -698,6 +701,20 @@ impl Optional {
                 .any(|(other, premise)| other != at && names(premise).contains(&self.variable))
     }
 
+    /// Whether the record this is a member of is one of several its subject
+    /// has, so that what it holds says which it is. Two of them can be alike
+    /// in all but this member, and one that lacks it would find the other's.
+    fn is_told(&self, premise: &Syntax) -> bool {
+        let Syntax::Application(_, operand) = premise else {
+            return false;
+        };
+        self.member.is_some()
+            && operand
+                .terms
+                .get(&self.label)
+                .is_some_and(|term| !is_one(term))
+    }
+
     /// `premise`, read again for this value alone: required, its variable
     /// named as `renamed` says. The subject of a record of a field of one
     /// value tells which record it is, so its other members have names of
@@ -730,6 +747,50 @@ impl Optional {
         }
         read
     }
+}
+
+/// What tells the variable an element shows from the one its rows have,
+/// where the value may be missing.
+const SHOWN: &str = "shown";
+
+/// The premise that the variable `name` holds `value`, `(== ?name is: value)`.
+/// A missing value is the same as none.
+fn same(name: &str, value: &Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(Syntax::Reference("==".into())),
+        Parameters {
+            items: vec![Syntax::Variable(name.into())],
+            terms: BTreeMap::from([("is".into(), value.clone())]),
+        },
+    )
+}
+
+/// Whether `premise` is one [`same`] gives of one of `required`. It gives
+/// neither variable a value: a read of each does.
+fn is_same(premise: &Syntax, required: &BTreeSet<String>) -> bool {
+    let Syntax::Application(_, operand) = premise else {
+        return false;
+    };
+    match (
+        premise.applies(),
+        operand.items.as_slice(),
+        operand.terms.get("is"),
+    ) {
+        (Some("=="), [Syntax::Variable(name)], Some(Syntax::Variable(shown))) => {
+            required.contains(shown) && *shown == crate::syntax::tagged(name, SHOWN)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `term` reads the one value of a field, `(:one …)`, under the layer
+/// it names where it names one.
+fn is_one(term: &Syntax) -> bool {
+    let Syntax::Application(operator, wrapper) = term else {
+        return false;
+    };
+    operator.as_label() == Some("one")
+        || matches!(wrapper.items.as_slice(), [inner] if is_one(inner))
 }
 
 /// `term`, a field read optional, read as required: `(:optional …)` taken
@@ -1250,12 +1311,22 @@ impl Reading {
     }
 }
 
-/// The variables a shape shows, outside the repeats in it.
+/// The variables a shape shows, outside the repeats in it, in the order they
+/// are written. A record has none: its members are in the order of their
+/// names, as in the form stored beside a rule, which has to come to the same
+/// rule.
 fn shown(shape: &Shape, into: &mut Vec<String>) {
     match shape {
         Shape::Hole(name) if !into.contains(name) => into.push(name.clone()),
         Shape::Hole(_) | Shape::Literal(_) | Shape::Repeat(_) | Shape::Gathered(_) => {}
-        Shape::Record(entries) => entries.iter().for_each(|(_, value)| shown(value, into)),
+        Shape::Record(entries) => {
+            let mut entries: Vec<_> = entries
+                .iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect();
+            entries.sort_by(|(one, _), (other, _)| one.cmp(other));
+            entries.iter().for_each(|(_, value)| shown(value, into));
+        }
         Shape::Tuple(items) => items.iter().for_each(|item| shown(item, into)),
         Shape::Apply(_, items, terms) => {
             items.iter().for_each(|item| shown(item, into));
@@ -2885,6 +2956,7 @@ fn assign(
         .collect();
     let given = Ways::new(premises, &read, required).give(parts, &shown, &writes, &subject_names);
     if let Some(crossed) = (0..premises.len())
+        .filter(|premise| !is_same(&premises[*premise], required))
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
         return Err(ShapeError::Crossed {
@@ -3036,16 +3108,17 @@ fn assign(
         // determine; the layer of a read `:in ?layer` of a subject told
         // apart comes first, since with it the read holds one value and
         // determines it (one row a layer, its value set in place), then
-        // what the row shows, in the order it is written, then what holds
-        // that. An entity goes before a value it may hold.
+        // what the row shows, in the order of its holes, then what holds
+        // that, in the order of its names. An entity goes before a value it may hold.
         let entity = |name: &String| is_entity(&line_reads, name);
         let mut pending: Vec<String> = Vec::new();
         let hidden = given[at]
             .tells
             .iter()
             .filter(|name| !shown[at].contains(*name));
+        let introduced: BTreeSet<&String> = introduced[at].iter().collect();
         for entities in [true, false] {
-            let order = parts[at].holes.iter().chain(&introduced[at]);
+            let order = parts[at].holes.iter().chain(introduced.iter().copied());
             for name in order.chain(hidden.clone()) {
                 if own(name) && entity(name) == entities && !pending.contains(name) {
                     pending.push(name.clone());

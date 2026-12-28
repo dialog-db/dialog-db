@@ -327,41 +327,119 @@ async fn it_draws_a_view_that_came_by_a_sync() -> Result<()> {
     Ok(())
 }
 
-/// A list told apart by a value some rows do not have, here a member of
-/// records a list has many of, is drawn on a replica as its author draws it.
+/// A list of records that may lack a member is drawn on a replica as its
+/// author draws it. One that lacks the member shows no other's, though the two
+/// are alike in all they have, and a count beside the list takes in each.
 #[dialog_common::test]
 async fn it_draws_a_list_of_records_that_lack_a_member_after_a_sync() -> Result<()> {
     const CARDS: &str = r#"
 (claim :list/cards :the app.list/cards :as {:text text :note (option text)})
 "#;
-    let origin = Origin::new().await?;
-    let mut author = Program::open(&origin.branch, &origin.writer).await?;
-    author.write(CARDS).await?;
-    author
-        .write(
-            r#"(view/html (?l :list/view [:ul ... #{[:li ?t [:b ?n]]}])
-                 (?l :list/name _) (?l :list/cards* {:text ?t :note (option ?n)}))"#,
-        )
-        .await?;
-    author.write(FACTS).await?;
-    author
-        .write(
-            r#"(assert (l:1 :list/cards* {:text "Milk" :note "fat"})
-                       (l:1 :list/cards* {:text "Eggs"}))"#,
-        )
-        .await?;
+    let views = [
+        (
+            "[:ul ... #{[:li ?t [:b ?n]]}]",
+            r#"[:ul [:li "Eggs"] [:li "Milk"] [:li "Milk" [:b "fat"]]]"#,
+        ),
+        (
+            "[:ul [:p (count ?t)] ... (distinct [:li ?t [:b ?n]])]",
+            r#"[:ul [:p 2] [:li "Eggs"] [:li "Milk"] [:li "Milk" [:b "fat"]]]"#,
+        ),
+        (
+            "[:ul [:p (count ?t)] ... (distinct [:li ?t ?n])]",
+            r#"[:ul [:p 2] [:li "Milk" "fat"]]"#,
+        ),
+        (
+            "[:ul [:p (count ?t)] ... (distinct [:li ?n])]",
+            r#"[:ul [:p 2] [:li "fat"]]"#,
+        ),
+    ];
+    for (view, shows) in views {
+        let origin = Origin::new().await?;
+        let mut author = Program::open(&origin.branch, &origin.writer).await?;
+        let premises = "(?l :list/name _) (?l :list/cards* {:text ?t :note (option ?n)})";
+        let view = format!("(view/html (?l :list/view {view}) {premises})");
+        let cards = r#"(assert (l:1 :list/cards* {:text "Milk" :note "fat"}))
+                       (assert (l:1 :list/cards* {:text "Milk"}))
+                       (assert (l:1 :list/cards* {:text "Eggs"}))"#;
+        for text in [CARDS, &view, FACTS, cards] {
+            author.write(text).await?;
+        }
 
-    let (env, branch) = origin.replica().await?;
-    let mut reader = Program::open(&branch, &env).await?;
-    reader.write(CARDS).await?;
-    let (rows, drawn, said) = reader.ask(SHOWN).await?;
-    assert!(drawn && said.is_empty(), "{said:?}");
-    assert_eq!(rows, author.ask(SHOWN).await?.0);
-    assert_eq!(rows.len(), 1);
-    assert!(
-        rows[0].contains(r#"[:li "Milk" [:b "fat"]]"#) && rows[0].contains(r#"[:li "Eggs"]"#),
-        "{rows:?}"
-    );
+        let (env, branch) = origin.replica().await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(CARDS).await?;
+        let (rows, drawn, said) = reader.ask(SHOWN).await?;
+        assert!(drawn && said.is_empty(), "{view}: {said:?}");
+        assert_eq!(
+            rows,
+            [format!("(l:1 :list/view {{:html {shows}}})")],
+            "{view}"
+        );
+        assert_eq!(rows, author.ask(SHOWN).await?.0, "{view}");
+    }
+    Ok(())
+}
+
+/// Another program draws a view whose premises name the members of a record
+/// in another order than that of their names, wherever the value shows them:
+/// the form stored beside the rule sorts them, and reads as the same rule.
+#[dialog_common::test]
+async fn it_draws_a_view_that_reads_members_in_any_order() -> Result<()> {
+    const CLAIMS: &str = r#"
+(claim :list/cards :the app.list/cards :as {:text text :note text :by text})
+(claim :list/notes :the app.list/notes :as {:text text :note (option text) :by (option text)})
+(claim :list/row :the app.list.row :as {text entity})
+(claim :row/card :the app.row/card :as {:text text :note text :by text})
+"#;
+    let views = [
+        "[:ul ... (distinct [:li ?t ?n])]",
+        "[:ul ... (distinct [:li ?n ?t])]",
+        "[:ul ... (distinct [:li ?t ?b ?n])]",
+        "[:ul ... (distinct [:li {:title ?t :class ?n} ?b])]",
+        "[:ul ... {?n [:li ?t]}]",
+        "[:ul ... {?t [:li ?n]}]",
+        "[:ul ... {?t [:li ?n ?b]}]",
+        "[:ul ... (distinct [:li ?t [:ul ... (distinct [:b ?n])]])]",
+        "[:ul ... (distinct [:li ?t [:ul ... (distinct [:b ?n ?b])]])]",
+        "[:main [:p (count ?t)] ... (distinct [:li ?n])]",
+        "[:main ... (distinct [:li ?t ?n]) ... (distinct [:b ?b])]",
+    ];
+    let premises = [
+        "(?l :list/name _) (?l :list/cards* {:text ?t :note ?n :by ?b})",
+        "(?l :list/name _) (?l :list/notes* {:text ?t :note (option ?n) :by (option ?b)})",
+        "(?l :list/name _) (?l :list/row {?at ?i}) (?i :row/card {:text ?t :note ?n :by ?b})",
+    ];
+    let mut differ = Vec::new();
+    let texts = premises.iter().flat_map(|premises| {
+        let text = |view| format!("(view/html (?l :list/view {view}) {premises})");
+        views.map(text)
+    });
+    for text in texts {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = Program::open(&branch, &env).await?;
+        for text in [CLAIMS, &text, FACTS] {
+            author.write(text).await?;
+        }
+        let facts = r#"
+            (assert (l:1 :list/cards* {:text "Milk" :note "fat" :by "Bob"}))
+            (assert (l:1 :list/cards* {:text "Eggs" :note "six" :by "Ann"}))
+            (assert (l:1 :list/notes* {:text "Milk" :note "fat"}))
+            (assert (l:1 :list/notes* {:text "Eggs" :by "Ann"}))
+            (assert (l:1 :list/row {"b" r:1})) (assert (l:1 :list/row {"a" r:2}))
+            (assert (r:1 :row/card {:text "Tea" :note "hot" :by "Ann"}))
+            (assert (r:2 :row/card {:text "Ale" :note "cold" :by "Bob"}))"#;
+        author.write(facts).await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(CLAIMS).await?;
+        let (rows, drawn, said) = reader.ask(SHOWN).await?;
+        let same = reader.whole(SHOWN).await? == author.whole(SHOWN).await?;
+        if !(drawn && said.is_empty() && same && rows.len() == 1) {
+            differ.push(format!("{text}\n  {drawn} {rows:?} {said:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
     Ok(())
 }
 
