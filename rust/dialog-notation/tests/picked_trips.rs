@@ -28,8 +28,8 @@ use dialog_varsig::Principal as _;
 const ENTITIES: usize = 1_500;
 
 const CLAIMS: &str = "
-(claim :p/n :the app.p/n :as natural)
-(claim :p/m* :the app.p/m :as natural)
+(concept :p/n :the app.p/n :as natural)
+(concept :p/m :the app.p/m :as natural)
 ";
 
 /// The round trips each of `selects` waits for one after another, each on a

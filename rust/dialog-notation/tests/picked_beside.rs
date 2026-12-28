@@ -26,12 +26,12 @@ const ENTITIES: usize = 330;
 const KINDS: usize = 11;
 
 const CLAIMS: &str = "
-(claim :o/n :the app.o/n :as natural)
-(claim :o/other :the app.o/other :as natural)
-(claim :o/m* :the app.o/m :as any)
-(claim :o/seed :the app.o/seed :as natural)
-(claim :o/drawn* :the app.o/drawn :as natural)
-(assert (?c :o/drawn* ?v) (?c :o/seed ?v))
+(concept :o/n :the app.o/n :as natural)
+(concept :o/other :the app.o/other :as natural)
+(concept :o/m :the app.o/m :as any)
+(concept :o/seed :the app.o/seed :as natural)
+(concept :o/drawn :the app.o/drawn :as natural)
+(rule (deduce (?c :o/drawn* ?v)) (?c :o/seed ?v))
 ";
 
 struct Replica {
@@ -157,8 +157,8 @@ async fn held() -> Result<Replica> {
 async fn both(replica: &mut Replica, at: usize, premises: &str) -> Result<Vec<String>> {
     let name = format!(":o/both{at}");
     let concept = format!(
-        "(claim {name} :the app.o/both{at} :as {{:beside any :picked any}})
-         (assert (?c {name} {{:beside ?k :picked ?v}}) {premises})"
+        "(concept {name} :the app.o/both{at} :as {{:beside any :picked any}})
+         (rule (deduce (?c {name} {{:beside ?k :picked ?v}})) {premises})"
     );
     replica.write(&concept).await?;
     let select = format!("(select (?c {name} {{:beside ?k :picked ?v}}))");

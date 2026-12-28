@@ -43,7 +43,7 @@ pub const FORM: &str = "dialog.syntax/form";
 /// The relations of syntax a rule may conclude.
 pub const CONCLUDED: [&str; 6] = [
     "dialog.syntax/expansion",
-    "dialog.syntax/claim",
+    "dialog.syntax/concept",
     "dialog.syntax/induction",
     "dialog.syntax/deduction",
     "dialog.syntax/error",
@@ -54,7 +54,7 @@ pub const CONCLUDED: [&str; 6] = [
 /// conclude of a form, and which rule concluded it.
 pub const FOLLOWED: [&str; 7] = [
     "dialog.syntax/expansion",
-    "dialog.syntax/claim",
+    "dialog.syntax/concept",
     "dialog.syntax/induction",
     "dialog.syntax/deduction",
     "dialog.syntax/error",
