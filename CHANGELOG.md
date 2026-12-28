@@ -37,7 +37,7 @@ came back stays until it is retracted again.
   of them;
 - you retract one of several values that one commit wrote;
 - you commit while a sync is merging a layer that two replicas write into
-  (with three or more a note can still be lost, though seldom: see "What to
+  (with three or more, facts can still be lost, though seldom: see "What to
   look out for");
 - your program saves a dictionary's entry that a rule also gives a value (a
   save an effect makes can still be left out);
@@ -87,9 +87,9 @@ came back stays until it is retracted again.
 - **Do not rely on a durable layer of your own before 0.6.** On 0.5, one that
   two replicas write into can lose facts for good when one takes changes with
   a plain pull, or when a sync gives up or fails halfway (#2207). Where three
-  or more write into it, a fact committed while a sync runs can be lost too
-  (#2284). That happened in 31 of 2,500 random runs; with 0.5.0 it was 401 of
-  the same 2,500.
+  or more write into it, a commit that lands while a sync runs can lose facts
+  too, the committed one or earlier ones of that replica (#2284). That happened
+  in 31 of 2,500 random runs; with 0.5.0 it was 401 of the same 2,500.
 - When one commit wrote two values of an attribute, and a later write replaces
   one of them, a merge can still take out both (#1419). Written in two
   commits, both are safe.
@@ -810,8 +810,9 @@ What this changes for you:
   facts for good when one takes changes with a plain pull, or when a sync gives
   up or fails halfway. Do not rely on one before 0.6
   ([#2207](https://github.com/dialog-db/dialog-db/issues/2207)).
-- Where three or more replicas write into one layer, a fact committed into it
-  while a sync runs can still be lost, seldom
+- Where three or more replicas write into one layer, a commit into it that
+  lands while a sync runs can still, seldom, lose facts: the committed one or
+  earlier ones of that replica
   ([#2284](https://github.com/dialog-db/dialog-db/issues/2284)).
 - A layer that already reads as empty for this is not repaired.
 
