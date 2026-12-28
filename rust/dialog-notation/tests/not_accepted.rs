@@ -179,7 +179,7 @@ async fn it_refuses_the_older_rule_about_syntax() -> Result<()> {
     let case = "(rule (?form :syntax-expansion* `(assert ?f)) (?form :syntax-form `(put ?f)))";
     let refusal = refused(case, TITLES).await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == case),
+        matches!(&refusal, Error::Refused(why) if why.contains("concludes nothing")),
         "{refusal:?}"
     );
     Ok(())
@@ -188,43 +188,56 @@ async fn it_refuses_the_older_rule_about_syntax() -> Result<()> {
 /// L8: `rule` with a name or a wrapper as its head.
 #[dialog_common::test]
 async fn it_refuses_the_older_rule() -> Result<()> {
-    for case in [
-        "(rule (todo/count-open ?l (count ?t)) (?t :todo/list ?l))",
-        r#"(rule (assert (todo:1 :todo/title "x")))"#,
-        r#"(rule (retract (todo:9 :todo/title "beside")))"#,
-        "(rule (report (?t :todo/title ?x)) (?t :todo/title ?x))",
+    for (case, why) in [
+        (
+            "(rule (todo/count-open ?l (count ?t)) (?t :todo/list ?l))",
+            "concludes nothing",
+        ),
+        (
+            r#"(rule (assert (todo:1 :todo/title "x")))"#,
+            "reads nothing",
+        ),
+        (
+            r#"(rule (retract (todo:9 :todo/title "beside")))"#,
+            "reads nothing",
+        ),
+        (
+            "(rule (report (?t :todo/title ?x)) (?t :todo/title ?x))",
+            "concludes nothing",
+        ),
     ] {
         let refusal = refused(case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Unknown(form) if form == case),
+            matches!(&refusal, Error::Refused(said) if said.contains(why)),
             "{case}: {refusal:?}"
         );
     }
     Ok(())
 }
 
-/// L9: `rule` with a fact as its head, the older word for `deduce`.
+/// L9: `rule` with a fact as its head, which says neither that it concludes
+/// the fact nor that it writes it.
 #[dialog_common::test]
 async fn it_refuses_rule_with_a_fact_head() -> Result<()> {
     let case = "(rule (?t :todo/count 1) (?t :todo/title ?x))";
     let refusal = refused(case, "(select (?t :todo/count ?n))").await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == case),
+        matches!(&refusal, Error::Refused(why) if why.contains("concludes nothing")),
         "{refusal:?}"
     );
     Ok(())
 }
 
-/// L10: the claim head `(entity :name type)`, refused as any head that
-/// is no short name applied to a type.
+/// L10: the claim head `(entity :name type)`, refused as any claim that
+/// doesn't name its parts.
 #[dialog_common::test]
 async fn it_refuses_the_entity_claim_head() -> Result<()> {
     for word in ["entity", "frob"] {
-        let case = format!("(claim ({word} :grocery/done boolean) :xyz.grocery/done)");
+        let case = format!("(concept ({word} :grocery/done boolean) :the xyz.grocery/done)");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why.starts_with(&format!("{case} is of {word}: a claim says its short name"))),
+                if why.starts_with(&format!("{case} is no concept"))),
             "{case}: {refusal:?}"
         );
     }
@@ -299,15 +312,15 @@ async fn it_refuses_id() -> Result<()> {
     Ok(())
 }
 
-/// L14: a write with premises that runs once. The older `rule` is
-/// unknown; and `{:once true}` after the fact of an `assert` is a premise,
-/// which it is not, as the `{:foo 2}` of a `deduce` is not.
+/// L14: a write with premises that runs once. `{:once true}` beside what a
+/// `rule` writes is a premise, which it is not, as the `{:foo 2}` of a
+/// `deduce` is not.
 #[dialog_common::test]
 async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     let case = r#"(rule (assert (todo:1 :todo/title "x")) (?l :todo/list _) {:once true})"#;
     let refusal = refused(case, TITLES).await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == case),
+        matches!(&refusal, Error::Refused(why) if why.contains("{:once true} is no fact")),
         "{refusal:?}"
     );
     // A struct after the fact is a part as any other, and here a premise.

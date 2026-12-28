@@ -299,7 +299,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Resu
     let text = r#"
 (rule (deduce (?f :syntax-expansion* `(app/made ?x))) @name :app/expand
   (?f :syntax-form `(app/expand ?x)))
-(rule (deduce (?f :syntax-concept* `(claim (?name text) ?the))) @name :app/claim
+(rule (deduce (?f :syntax-concept* `(concept ?name :the ?the :as text))) @name :app/claim
   (?f :syntax-form `(app/text ?name ?the)))
 (rule (deduce (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))) @name :app/induce
   (?f :syntax-form `(app/when ?when ?then)))
@@ -314,7 +314,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Resu
 "#;
     let forms = [
         "(app/expand 1)",
-        "(app/text :item/name :demo.item/name)",
+        "(app/text :item/name demo.item/name)",
         "(app/when (?i :item/name ?n) (?i :item/label ?n))",
         "(app/no 1)",
         "(app/old 1)",
@@ -324,7 +324,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Resu
         let entities = told(text, eval)?;
         let names = [
             "expand",
-            "claim",
+            "concept",
             "induce",
             "deduce",
             "no",
@@ -353,7 +353,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Resu
             kinds,
             BTreeSet::from([
                 (forms[0].to_string(), "expansion", rule("expand")?),
-                (forms[1].to_string(), "claim", rule("claim")?),
+                (forms[1].to_string(), "concept", rule("concept")?),
                 (forms[2].to_string(), "induction", rule("induce")?),
                 (forms[2].to_string(), "deduction", rule("deduce")?),
                 (forms[3].to_string(), "error", rule("no")?),
@@ -1132,7 +1132,7 @@ async fn two_rules_that_differ_are_warned_of_and_nothing_else_is() -> Result<()>
             "a claim and a deduction",
             format!(
                 "{}\n{}",
-                rule("a", "claim", "`(claim (:a/one any))"),
+                rule("a", "concept", "`(concept :a/one :the xyz.a/one :as any)"),
                 rule(
                     "b",
                     "deduction",
@@ -1278,20 +1278,15 @@ async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
   (?f :syntax-form `(app/overdue ?t))
   (?f :app/b* ?made))
 (app/overdue todo:1)"#;
-    // The claims' names may have a star or none.
-    let starred = text.replace(" :the demo.app", "* :the demo.app");
-    for text in [text, &starred] {
-        let checked =
-            dialog_notation::syntax_rules::check_written(&Analyzer::new()?, text, &operator)
-                .await?;
-        let said: Vec<&str> = checked
-            .diagnostics()
-            .iter()
-            .map(|diagnostic| diagnostic.message.as_str())
-            .collect();
-        assert!(checked.refusals().next().is_none(), "{said:?}");
-        assert!(said.contains(&"W"), "{said:?}");
-    }
+    let checked =
+        dialog_notation::syntax_rules::check_written(&Analyzer::new()?, text, &operator).await?;
+    let said: Vec<&str> = checked
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert!(checked.refusals().next().is_none(), "{said:?}");
+    assert!(said.contains(&"W"), "{said:?}");
     Ok(())
 }
 

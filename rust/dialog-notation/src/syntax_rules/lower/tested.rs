@@ -49,7 +49,11 @@ pub(in crate::syntax_rules) fn attribute(kind: &str) -> String {
 
 /// The claim of the relation [`attribute`] is of.
 pub(in crate::syntax_rules) fn claim(kind: &str) -> String {
-    format!("(claim (:{} any) :{})", relation(kind), attribute(kind))
+    format!(
+        "(concept :{} :the {} :as any)",
+        relation(kind).trim_end_matches('*'),
+        attribute(kind)
+    )
 }
 
 /// What a rule asks of one part of a form.
