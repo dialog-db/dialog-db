@@ -17,7 +17,7 @@ const CLAIMS: &str = r#"
 (claim :todo/title :the demo.todo/title :as text)
 (claim :todo/done :the demo.todo/done :as boolean)
 (claim :todo/dropped :the demo.todo/dropped :as boolean)
-(claim :todo/tag* :the demo.todo/tag :as text)
+(claim :todo/tag :the demo.todo/tag :as text)
 (claim :todo/size :the demo.todo/size :as integer)
 (claim :todo/exact :the demo.todo/size :as any)
 (claim :todo/most :the demo.todo/most :as integer)

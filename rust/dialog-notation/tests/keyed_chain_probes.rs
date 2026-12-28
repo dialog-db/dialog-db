@@ -47,7 +47,7 @@ fn keyed_chain(depth: usize) -> String {
     let mut text = String::new();
     for at in 0..depth {
         text.push_str(&format!(
-            "(claim :k{at}/item* :the xyz.k{at}.item :as {{text text}})\n"
+            "(claim :k{at}/item :the xyz.k{at}.item :as {{text text}})\n"
         ));
     }
     text.push_str("(assert (list:a :k0/item* {\"x\" \"one\"}))\n");
@@ -78,7 +78,7 @@ async fn a_keyed_chain_answers(depth: usize) -> Result<()> {
     submitted(
         &mut notebook,
         &format!(
-            "(claim :probe/at* :the demo.probe/at :as {{:v text}})
+            "(claim :probe/at :the demo.probe/at :as {{:v text}})
                   (assert (?l :probe/at* {{:v ?v}})\n  (?l :k{last}/item* {{\"x\" ?v}}))"
         ),
     )
@@ -117,13 +117,13 @@ fn mixed_chain(depth: usize) -> String {
             _ => read(at - 1),
         };
         match at % 3 {
-            0 => text.push_str(&format!("(claim :m/c{at}* :the xyz.m/c{at} :as {{:v text}})
+            0 => text.push_str(&format!("(claim :m/c{at} :the xyz.m/c{at} :as {{:v text}})
              (assert (?x :m/c{at}* {{:v ?v}})\n  {premise})\n")),
             1 => text.push_str(&format!(
-                "(claim :m/a{at}* :the xyz.m/a{at} :as text)\n(assert (?x :m/a{at}* ?v)\n  {premise})\n"
+                "(claim :m/a{at} :the xyz.m/a{at} :as text)\n(assert (?x :m/a{at}* ?v)\n  {premise})\n"
             )),
             _ => text.push_str(&format!(
-                "(claim :m{at}/item* :the xyz.m{at}.item :as {{text text}})\n(assert (?x :m{at}/item* {{\"k\" ?v}})\n  {premise})\n"
+                "(claim :m{at}/item :the xyz.m{at}.item :as {{text text}})\n(assert (?x :m{at}/item* {{\"k\" ?v}})\n  {premise})\n"
             )),
         }
     }
@@ -165,14 +165,14 @@ fn wide(width: usize, deep: usize) -> String {
                 _ => format!("(?x :w/c{column}x{}* {{:v ?v}})", at - 1),
             };
             text.push_str(&format!(
-                "(claim :w/c{column}x{at}* :the xyz.w/c{column}x{at} :as {{:v any}})
+                "(claim :w/c{column}x{at} :the xyz.w/c{column}x{at} :as {{:v any}})
                  (assert (?x :w/c{column}x{at}* {{:v ?v}})\n  {premise})\n"
             ));
         }
         body.push_str(&format!("  (?x :w/c{column}x{}* {{:v ?v}})\n", deep - 1));
     }
     text.push_str(&format!(
-        "(claim :w/top* :the xyz.w/top :as {{:v any}})
+        "(claim :w/top :the xyz.w/top :as {{:v any}})
                             (assert (?x :w/top* {{:v ?v}})\n{body})\n"
     ));
     text
@@ -195,7 +195,7 @@ async fn a_wide_body_of_chains_answers() -> Result<()> {
 /// one path, through a different key each time.
 fn helper_chain(depth: usize) -> String {
     let mut text = String::from(
-        "(claim :h/base :the xyz.h/base :as text)\n(claim :h/tag* :the xyz.h/tag :as text)\n(assert (node:a :h/base \"one\"))\n(claim :h/helper* :the xyz.h/helper :as {:tag text})
+        "(claim :h/base :the xyz.h/base :as text)\n(claim :h/tag :the xyz.h/tag :as text)\n(assert (node:a :h/base \"one\"))\n(claim :h/helper :the xyz.h/helper :as {:tag text})
          (assert (?x :h/helper* {:tag ?t})\n  (?x :h/tag* ?t))\n",
     );
     for at in 0..depth {
@@ -205,7 +205,7 @@ fn helper_chain(depth: usize) -> String {
             _ => format!("(?x :h/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(claim :h/c{at}* :the xyz.h/c{at} :as {{:v any}})
+            "(claim :h/c{at} :the xyz.h/c{at} :as {{:v any}})
              (assert (?x :h/c{at}* {{:v ?v}})\n  {premise}\n  (?x :h/helper* {{:tag \"t{at}\"}}))\n"
         ));
     }
@@ -235,7 +235,7 @@ async fn a_deep_chain_reading_one_helper_at_every_link_answers() -> Result<()> {
 /// the helper reads sit under the chain's links, deep on the descent.
 fn helper_chain_deep_helper(depth: usize, inner: usize) -> String {
     let mut text = String::from(
-        "(claim :g/base :the xyz.g/base :as text)\n(claim :g/tag* :the xyz.g/tag :as text)\n(assert (node:a :g/base \"one\"))\n",
+        "(claim :g/base :the xyz.g/base :as text)\n(claim :g/tag :the xyz.g/tag :as text)\n(assert (node:a :g/base \"one\"))\n",
     );
     for at in 0..inner {
         let premise = match at {
@@ -243,7 +243,7 @@ fn helper_chain_deep_helper(depth: usize, inner: usize) -> String {
             _ => format!("(?x :g/h{}* {{:tag ?t}})", at - 1),
         };
         text.push_str(&format!(
-            "(claim :g/h{at}* :the xyz.g/h{at} :as {{:tag any}})
+            "(claim :g/h{at} :the xyz.g/h{at} :as {{:tag any}})
              (assert (?x :g/h{at}* {{:tag ?t}})\n  {premise})\n"
         ));
     }
@@ -254,7 +254,7 @@ fn helper_chain_deep_helper(depth: usize, inner: usize) -> String {
             _ => format!("(?x :g/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(claim :g/c{at}* :the xyz.g/c{at} :as {{:v any}})
+            "(claim :g/c{at} :the xyz.g/c{at} :as {{:v any}})
              (assert (?x :g/c{at}* {{:v ?v}})\n  {premise}\n  (?x :g/h{}* {{:tag \"t{at}\"}}))\n",
             inner - 1
         ));
@@ -282,7 +282,7 @@ async fn a_deep_chain_reading_a_deep_helper_at_every_link_answers() -> Result<()
 /// of `depth` concepts.
 fn recursion_under_chain(edges: usize, depth: usize) -> String {
     let mut text = String::from(
-        "(claim :r/edge :the xyz.r/edge :as entity)\n(claim :r/reach* :the xyz.r/reach :as {:to entity})
+        "(claim :r/edge :the xyz.r/edge :as entity)\n(claim :r/reach :the xyz.r/reach :as {:to entity})
          (assert (?x :r/reach* {:to ?y})\n  (?x :r/edge ?y))\n(assert (?x :r/reach* {:to ?z})\n  (?x :r/reach* {:to ?y})\n  (?y :r/edge ?z))\n",
     );
     for at in 0..edges {
@@ -294,7 +294,7 @@ fn recursion_under_chain(edges: usize, depth: usize) -> String {
             _ => format!("(?x :r/c{}* {{:to ?y}})", at - 1),
         };
         text.push_str(&format!(
-            "(claim :r/c{at}* :the xyz.r/c{at} :as {{:to any}})
+            "(claim :r/c{at} :the xyz.r/c{at} :as {{:to any}})
              (assert (?x :r/c{at}* {{:to ?y}})\n  {premise})\n"
         ));
     }
@@ -318,7 +318,7 @@ async fn a_recursion_over_a_long_path_under_a_deep_chain_answers() -> Result<()>
 /// data, a positive recursion over the collection in its rules.
 fn keyed_recursion(depth: usize) -> String {
     let mut text = String::from(
-        "(claim :q/item* :the xyz.q.item :as {text text})\n(assert (list:a :q/item* {\"k0\" \"one\"}))\n",
+        "(claim :q/item :the xyz.q.item :as {text text})\n(assert (list:a :q/item* {\"k0\" \"one\"}))\n",
     );
     for at in 1..depth {
         text.push_str(&format!(
@@ -337,7 +337,7 @@ async fn a_recursion_of_keys_through_one_collection_answers() -> Result<()> {
     submitted(
         &mut notebook,
         &format!(
-            "(claim :probe/last* :the demo.probe/last :as {{:v text}})
+            "(claim :probe/last :the demo.probe/last :as {{:v text}})
              (assert (?l :probe/last* {{:v ?v}})\n  (?l :q/item* {{\"k{}\" ?v}}))",
             depth - 1
         ),
@@ -418,7 +418,7 @@ async fn a_chain_through_options_answers() -> Result<()> {
 /// it makes meet the helper on the descent as inputs.
 fn helper_chain_rows(depth: usize, rows: usize) -> String {
     let mut text = String::from(
-        "(claim :hr/base :the xyz.hr/base :as text)\n(claim :hr/tag* :the xyz.hr/tag :as text)\n(claim :hr/helper* :the xyz.hr/helper :as {:tag text})
+        "(claim :hr/base :the xyz.hr/base :as text)\n(claim :hr/tag :the xyz.hr/tag :as text)\n(claim :hr/helper :the xyz.hr/helper :as {:tag text})
          (assert (?x :hr/helper* {:tag ?t})\n  (?x :hr/tag* ?t))\n",
     );
     for row in 0..rows {
@@ -433,7 +433,7 @@ fn helper_chain_rows(depth: usize, rows: usize) -> String {
             _ => format!("(?x :hr/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(claim :hr/c{at}* :the xyz.hr/c{at} :as {{:v any}})
+            "(claim :hr/c{at} :the xyz.hr/c{at} :as {{:v any}})
              (assert (?x :hr/c{at}* {{:v ?v}})\n  (?x :hr/helper* {{:tag \"t{at}\"}})\n  {premise}\n  (?x :hr/helper* {{:tag \"t{}\"}}))\n",
             at / 2
         ));
@@ -574,7 +574,7 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
 /// key maps to, `depth` keys long.
 fn keyed_successor_recursion(depth: usize) -> String {
     let mut text = String::from(
-        "(claim :s/item* :the xyz.s.item :as {text text})\n(claim :s/next* :the xyz.s.next :as {text text})\n(assert (list:a :s/item* {\"k0\" \"one\"}))\n(assert (?l :s/item* {?n ?v})\n  (?l :s/item* {?k ?v})\n  (list:keys :s/next* {?k ?n}))\n",
+        "(claim :s/item :the xyz.s.item :as {text text})\n(claim :s/next :the xyz.s.next :as {text text})\n(assert (list:a :s/item* {\"k0\" \"one\"}))\n(assert (?l :s/item* {?n ?v})\n  (?l :s/item* {?k ?v})\n  (list:keys :s/next* {?k ?n}))\n",
     );
     for at in 1..depth {
         text.push_str(&format!(

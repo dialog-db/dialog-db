@@ -52,7 +52,7 @@ fn landed(analyzer: &mut Analyzer, text: &str) -> Checked {
 
 /// The claim that reads the rule index `attribute`, every value of it.
 fn index_claim(attribute: &str) -> String {
-    format!("(claim :rule/{attribute}* :the dialog.rule/{attribute} :as any)")
+    format!("(claim :rule/{attribute} :the dialog.rule/{attribute} :as any)")
 }
 
 /// Every attribute a rule is stored under.
@@ -872,7 +872,7 @@ const KEPT: &str = r#"
     (claim :c/any :the xyz.c/any :as any)
     (claim :c/k :the xyz.c/k :as text)
     (claim :c/n :the xyz.c/n :as integer)
-    (claim :o/v* :the xyz.o/v :as any)
+    (claim :o/v :the xyz.o/v :as any)
     (assert (x:1 :c/k "a")) (assert (x:1 :c/n 3)) (assert (x:1 :c/any "z"))
     (assert (x:2 :c/k "b"))"#;
 /// A concept written in full, which no claim is written for.
@@ -1271,7 +1271,7 @@ fn it_retracts_no_claim() -> Result<()> {
 /// the definitions came; retracting those takes the concept away.
 #[dialog_common::test]
 async fn it_refuses_a_retract_by_a_name() -> Result<()> {
-    let claim = "(claim :k/w* :the xyz.k/w :as text)";
+    let claim = "(claim :k/w :the xyz.k/w :as text)";
     let one = "(assert (?t :k/w* ?x) (?t :todo/title ?x))";
     let other = "(assert (?t :k/w* ?x) (?t :todo/seen ?x))";
     let mut told = Vec::new();

@@ -188,7 +188,7 @@ async fn it_saves_what_ran_before() -> Result<()> {
     // absence is tested on another.
     let mut book = Notebook::open().await?;
     for text in [
-        "(claim :k/s* :the app.k/s :as any)\n(claim :k/i :the app.k/i :as integer)\n\
+        "(claim :k/s :the app.k/s :as any)\n(claim :k/i :the app.k/i :as integer)\n\
          (claim :k/q :the app.k/q :as any)",
         "(assert (?t :k/s* {:b {:c ?x}}) (?t :k/s* {:a ?x}))",
         "(assert (?t :k/i 1) (?t :k/s* _))",
@@ -198,7 +198,7 @@ async fn it_saves_what_ran_before() -> Result<()> {
     }
 
     let mut book = Notebook::open().await?;
-    book.submit("(claim :k/n* :the app.k/n :as any)\n(assert (t:1 :k/n* 3))")
+    book.submit("(claim :k/n :the app.k/n :as any)\n(assert (t:1 :k/n* 3))")
         .await?;
     book.submit("(assert (?t :k/n* {:left ?n}) (?t :k/n* ?n))")
         .await?;
@@ -232,7 +232,7 @@ async fn it_takes_a_concept_that_reads_the_member_it_concludes() -> Result<()> {
             notebook.submit(&saved).await?;
             let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
             assert_eq!(rows, [format!("(t:1 :k/n {value})")], "{claim} {together}");
-            let errors = "(claim :rule/error* :the dialog.rule/error :as text)";
+            let errors = "(claim :rule/error :the dialog.rule/error :as text)";
             notebook.submit(errors).await?;
             let (errors, _) = notebook.submit("(select (?r :rule/error* ?e))").await?;
             assert!(errors.is_empty(), "{claim} {together}: {errors:?}");

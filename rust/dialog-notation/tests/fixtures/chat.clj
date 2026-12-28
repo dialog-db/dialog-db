@@ -176,7 +176,7 @@
 ; row a line; here the rows are records, a concept of many a page, and
 ; one page holds them.
 
-(claim :chat/visible* :the xyz.chat/visible :as {:author text :key text :text text})
+(claim :chat/visible :the xyz.chat/visible :as {:author text :key text :text text})
 ; The entries of the channel a page shows that its window holds: each
 ; key, who posted it and what it says. The window's bounds are facts on
 ; the page, in `session:`, which the premises read.
