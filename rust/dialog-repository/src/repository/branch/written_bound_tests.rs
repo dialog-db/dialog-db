@@ -466,6 +466,68 @@ async fn it_holds_a_bound_of_the_floor_of_a_number_with_a_fraction() -> Result<(
             }
         }
     }
+
+    // A comparison beside the read hints the same range to its scan.
+    let every = branch.query().select(AttributeQuery::new(
+        Term::from(the.clone()),
+        Term::var("this"),
+        Term::<Any>::var("value").with_kind(Kind::from(whole)),
+        Term::blank(),
+        Some(Cardinality::Many),
+    ));
+    let every = untyped(every.perform(&session).try_vec()).await?;
+    for (at, (sign, bound)) in [("<=", 5.0), ("<", 5.5), ("<", 5.0), (">=", -5.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let kept = json!({ "with": { "value": {
+            "the": format!("demo.t/kept-{at}"), "cardinality": "many"
+        } } });
+        let variable = json!({ "?": { "name": "value" } });
+        let rule = serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+            "deduce": kept,
+            "when": [
+                {
+                    "assert": { "with": { "value": {
+                        "the": "demo.t/value", "cardinality": "many"
+                    } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "value": { "?": {
+                            "name": "value", "type": { "int": {}, "uint": {} }
+                        } }
+                    }
+                },
+                { "assert": sign, "where": { "of": variable, "with": bound } }
+            ]
+        }))?;
+        let mut changes = Changes::new();
+        rule.compile()?.assert(&mut changes);
+        untyped(arrive(&branch, &session, changes)).await?;
+        untyped(branch.refresh(&session)).await?;
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("value".into(), Term::var("value"));
+        let asked = branch.query().select(ConceptQuery {
+            predicate: serde_json::from_value(kept)?,
+            terms,
+        });
+        let answered = untyped(asked.perform(&session).try_vec()).await?;
+        let expected: BTreeSet<String> = every
+            .iter()
+            .filter(|claim| match sign {
+                "<" => number(claim) < bound,
+                "<=" => number(claim) <= bound,
+                _ => number(claim) >= bound,
+            })
+            .map(|claim| claim.of().to_string())
+            .collect();
+        let answered: BTreeSet<String> = answered
+            .iter()
+            .map(|row| row.entity().to_string())
+            .collect();
+        assert_eq!(answered, expected, "a comparison, {sign} {bound}");
+    }
     Ok(())
 }
 
