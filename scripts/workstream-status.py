@@ -370,6 +370,9 @@ def render(milestones, tasks, delivered, untracked, loose, head):
         if merged:
             done += f". Merged into integration without a task: {merged}"
         out.append(f"{done}. The [milestone](https://github.com/{REPO}/milestone/{m['number']}?closed=1) lists them.")
+        unclosed = sorted(t["number"] for t in mine if t["status"] == "done" and t["state"] == "open")
+        if unclosed:
+            out += ["", "Merged, with the issue still open: " + ", ".join(f"#{n}" for n in unclosed) + "."]
     out += ["", "## Pull requests into integration with no task", ""]
     out += [f"- #{pr['number']}" for pr in sorted(loose, key=lambda p: p["number"])] or ["None."]
     return "\n".join(out) + "\n"
@@ -386,8 +389,7 @@ def main(argv):
             text=True,
         ).stdout
         # GitHub answers 200 to a body past its limit, and keeps the old one.
-        stamp = next(line for line in body.splitlines() if line.startswith("Generated "))
-        if stamp not in (json.loads(written)["body"] or ""):
+        if (json.loads(written)["body"] or "").strip() != body.strip():
             sys.exit(f"#{argv[2]} was not written: GitHub kept the old body, and this one has {len(body.encode())} bytes")
         print(f"wrote #{argv[2]}")
     elif len(argv) == 1:
