@@ -152,15 +152,15 @@ fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
 /// is where nothing elects. Read by the cases, each is taken.
 #[dialog_common::test]
 fn it_refuses_an_entity_as_a_head_that_elects_nothing_does() -> Result<()> {
-    for head in [
-        "(?s :s/pick {:rank ?r :state ?c})",
-        "(?s :s/pick {:rank (min ?r) :state ?c})",
-        "(?s :s/pick {:rank (max ?r) :state ?c})",
-        "(?s :s/one ?c)",
-        "(?s :s/one (min ?c :by ?r))",
-        "(?s :s/one (max ?c :by ?r))",
+    for (head, open) in [
+        ("(?s :s/pick {:rank ?r :state ?c})", ":s/open"),
+        ("(?s :s/pick {:rank (min ?r) :state ?c})", ":s/open*"),
+        ("(?s :s/pick {:rank (max ?r) :state ?c})", ":s/open*"),
+        ("(?s :s/one ?c)", ":s/open"),
+        ("(?s :s/one (min ?c :by ?r))", ":s/open*"),
+        ("(?s :s/one (max ?c :by ?r))", ":s/open*"),
     ] {
-        let rule = format!("(assert {head} (?s :s/open* {{:rank ?r :state ?c}}))");
+        let rule = format!("(assert {head} (?s {open} {{:rank ?r :state ?c}}))");
         let said = refused(&rule)?;
         let [Error::Unlisted(unlisted)] = said.as_slice() else {
             panic!("{rule}: {said:#?}");
@@ -168,7 +168,7 @@ fn it_refuses_an_entity_as_a_head_that_elects_nothing_does() -> Result<()> {
         assert_eq!(unlisted.variable, "?c", "{rule}");
         assert_eq!(unlisted.bound, "entity", "{rule}");
         assert_eq!(unlisted.listing, "[:a :b]", "{rule}");
-        let rule = format!("(assert {head} (?s :s/open* {{:rank ?r :state ([:a :b] ?c)}}))");
+        let rule = format!("(assert {head} (?s {open} {{:rank ?r :state ([:a :b] ?c)}}))");
         assert_eq!(refused(&rule)?, [], "{rule}");
     }
     Ok(())
