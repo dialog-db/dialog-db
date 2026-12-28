@@ -587,6 +587,13 @@ where
                 leaves.extend(matches);
                 *again += 1;
                 if *again > MAX_ROUNDS {
+                    // What was said of its first match is no longer all of it.
+                    unsettled_reasons.retain(|(of, _)| *of != entity);
+                    let reason = format!(
+                        "rule {entity} was set aside: each time the matches it has no end for \
+                         were left out, another had none, {MAX_ROUNDS} times over"
+                    );
+                    unsettled_reasons.push((entity.clone(), reason));
                     unsettled.insert(entity);
                 } else if *again == 1 {
                     let error = CommitError::EffectHolds {

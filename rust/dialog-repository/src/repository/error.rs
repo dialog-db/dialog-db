@@ -624,7 +624,7 @@ pub enum CommitError {
     /// or a peer's, is set aside for that match alone and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
     #[error(
-        "the effect {effect} acted on {}, and what it reads holds as before. An effect has to \
+        "the rule {effect} acted on {}, and what it reads holds as before. A rule that writes has to \
          end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \
          left to do. A fact that should hold only while others do is deduced, not asserted", said(.held)
     )]

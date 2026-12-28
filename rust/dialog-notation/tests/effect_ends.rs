@@ -39,6 +39,7 @@ const CLAIMS: &str = r#"(concept :g/title :the app.g/title :as text)
 (concept :g/ready :the app.g/ready :as text)
 (concept :g/note :the app.g/note :as text)
 (concept :g/other :the app.g/other :as text)
+(concept :g/next :the app.g/next :as entity)
 (concept :g/add :the app.g/add :as {:item entity :title text})
 (concept :g/ask :the app.g/ask :as {:item entity :title text})
 (concept :g/asked :the app.g/asked :as text)
@@ -201,6 +202,36 @@ where
     pull(&mut ours, &theirs).await?;
     ours.submit(r#"(assert (m:a :g/inbox "a"))"#).await?;
     assert_eq!(rows(&mut ours, queued).await?, [r#"(m:a :g/queue "a")"#]);
+    Ok(())
+}
+
+/// Leaving a match out can keep the next from ending: each item of a chain
+/// readies the one after it, and nothing readies the first. A chain of a few is
+/// left out one after the other. One longer than the rounds go on for sets the
+/// effect aside whole, and says so, and the commit lands.
+async fn leaves_out_a_chain<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(rule (?i :g/next ?after) (unless (?i :g/ready "yes"))
+        (assert (?after :g/ready "yes")))"#;
+    for (length, whole) in [(4, false), (24, true)] {
+        let mut desk = replica(&operator, &repository, rules).await?;
+        let chain: Vec<String> = (0..length)
+            .map(|at| format!("(assert (i:{at} :g/next i:{}))", at + 1))
+            .collect();
+        desk.submit(&chain.join(" ")).await?;
+        let linked = rows(&mut desk, "(select (?i :g/next ?after))").await?;
+        assert_eq!(linked.len(), length, "the commit lands");
+        let ready = rows(&mut desk, "(select (?i :g/ready ?ready))").await?;
+        assert!(ready.is_empty(), "{length}: {ready:?}");
+        let why = aside(&mut desk).await?;
+        assert_eq!(why.len(), 1, "{length}: {why:?}");
+        assert_eq!(why[0].contains("16 times over"), whole, "{why:?}");
+    }
     Ok(())
 }
 
@@ -660,6 +691,9 @@ on_both_providers! {
     stops_nothing_beside_what_has_no_end:
         it_stops_nothing_beside_what_has_no_end_on_a_volatile_branch,
         it_stops_nothing_beside_what_has_no_end_on_a_filesystem_branch;
+    leaves_out_a_chain:
+        it_leaves_out_a_chain_on_a_volatile_branch,
+        it_leaves_out_a_chain_on_a_filesystem_branch;
     holds_by_another_entity:
         it_holds_by_another_entity_on_a_volatile_branch,
         it_holds_by_another_entity_on_a_filesystem_branch;

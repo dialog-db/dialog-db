@@ -1649,7 +1649,7 @@ pub enum Error {
     /// match by retracting a fact it reads, or by an `unless` its own write
     /// meets. A command ends by itself.
     #[error(
-        "this effect acted on {0}, and everything it reads holds as before: it would act again \
+        "this rule acted on {0}, and everything it reads holds as before: it would act again \
          for good. Have it retract a fact it reads, `(retract (?m :app/inbox ?text))`, or say \
          when nothing is left to do, `(unless (?m :app/queued _))`. If a fact should \
          hold only while others do, write `deduce` in place of `assert`, `(rule (deduce FACT) \
