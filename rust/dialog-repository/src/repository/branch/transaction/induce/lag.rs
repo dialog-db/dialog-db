@@ -356,13 +356,13 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             let (lagging, _) = Box::pin(lag).await?;
             arrivals.owing.behind.push(lagging);
         }
-        arrivals.stand = reads.stacked.then_some(now);
+        arrivals.stand = Some(now);
         return Ok(arrivals);
     };
     let still = watermark.tree == head.tree;
     if still && owes.is_empty() && !reads.durables.iter().any(in_part) {
         return Ok(Arrivals {
-            stand: reads.stacked.then(|| Stand {
+            stand: Some(Stand {
                 at: watermark,
                 owed: Vec::new(),
             }),
@@ -396,6 +396,10 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         };
         let primary = Box::pin(primary).await?;
         let dated = installs(from_ref(&primary));
+        let stand = Stand {
+            at: watermark.clone(),
+            owed: owed.clone(),
+        };
         let owing = Box::pin(left_owed(
             owed,
             primary.repointed,
@@ -420,6 +424,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
                     .collect(),
                 ..Outstanding::default()
             },
+            stand: Some(stand),
             ..Arrivals::default()
         };
         Box::pin(arrivals.leave(head, &archive, store)).await?;

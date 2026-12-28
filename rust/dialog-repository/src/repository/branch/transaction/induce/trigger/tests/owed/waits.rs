@@ -21,7 +21,7 @@ const SESSION: &str = "session:";
 
 /// The branch `name` with titles for `documents`, `effects` in the primary,
 /// and `memory:other` at `minted`, all of it run over.
-async fn holding<S: PeerSpace>(
+pub(super) async fn holding<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,
@@ -61,7 +61,7 @@ async fn after<S: PeerSpace>(
 
 /// What a stack opened anew on the branch `name`, where `faults` stand in the
 /// way, says waits.
-async fn waiting<S: PeerSpace>(
+pub(super) async fn waiting<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,
@@ -1391,7 +1391,7 @@ async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
 
 /// The values of `the` in the primary, and why the effects of the branch that
 /// were set aside were.
-async fn stands<S: PeerSpace>(
+pub(super) async fn stands<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     the: &str,
@@ -1422,7 +1422,7 @@ async fn stands<S: PeerSpace>(
 }
 
 /// `rule`, which fires on `trigger`: only one that says so is held to its end.
-fn named(rule: InductiveRule, trigger: &str) -> Result<InductiveRule> {
+pub(super) fn named(rule: InductiveRule, trigger: &str) -> Result<InductiveRule> {
     Ok(rule.labeled(Label {
         trigger: Some(trigger.into()),
     })?)

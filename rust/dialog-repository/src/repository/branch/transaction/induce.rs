@@ -110,7 +110,7 @@ use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::Moment;
 use crate::placement::{
-    channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
+    channel_layer, is_channel, is_layer, is_session, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
@@ -422,6 +422,7 @@ where
     let composite = reads.composite;
     let given = &reads;
     let reads_layers = reads.stacked;
+    let unstacked = !reads_layers;
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
@@ -697,9 +698,11 @@ where
             let (mut holding, unread) = holding.await?;
             let start = first.as_ref();
             // What the effects that wait here lack, where some do.
+            // On the branch alone what ends a match may lie in a layer, and none
+            // is read: that is told at the next commit through a stack.
             let awaits = match holding.is_empty() {
                 true => None,
-                false => awaited(&postponed, &asleep, &owing),
+                false => awaited(&postponed, &asleep, &owing).or(unstacked.then(Vec::new)),
             };
             // An effect whose body does not read any more, by what the commit
             // wrote, waits as where its firing had met that. So does one that
@@ -757,10 +760,19 @@ where
                 {
                     return Err(unread);
                 }
+                if unstacked && let Some((attribute, layer)) = written_layer(&rule) {
+                    let (attribute, layer) = (attribute.to_string(), layer.to_string());
+                    return Err(CommitError::UnboundLayer { attribute, layer });
+                }
                 return Err(CommitError::EffectHolds {
                     effect: rule.this(),
                     held,
                 });
+            }
+            // One that wrote nothing on the branch alone lost nothing, and
+            // whether it has an end is not known there.
+            if unstacked && start.is_none() {
+                break;
             }
             for Unended {
                 entity,
@@ -786,8 +798,12 @@ where
                         effect: rule.this(),
                         held,
                     };
-                    let reason =
-                        format!("rule {entity} was set aside where it has no end: {error}");
+                    let reason = match unstacked {
+                        true => unended_alone(&entity),
+                        false => {
+                            format!("rule {entity} was set aside where it has no end: {error}")
+                        }
+                    };
                     unsettled_reasons.push((entity, reason));
                 }
             }
@@ -1332,7 +1348,7 @@ where
                         installing.contains(&entity) || dispatch.held.sources.contains_key(&entity);
                     if installs
                         || transient_head
-                        || !lands(&rule, given.durables)
+                        || !(lands(&rule, given.durables) || unstacked && lands_stacked(&rule))
                         || passing().wakes(&rule, &expanded)
                     {
                         return None;
@@ -1387,8 +1403,11 @@ where
                     },
                 }
                 // One that writes into a layer that does not read waits for it,
-                // as the write would be refused, and the commit with it.
-                if writes_unread(&rule, given.durables)
+                // as the write would be refused, and the commit with it. So
+                // does one that writes into any on the branch alone, which
+                // holds none: its write would be left out.
+                let away = writes_unread(&rule, given.durables);
+                if (away || unstacked && written_layer(&rule).is_some())
                     && let Some(waits) = postponable()
                 {
                     postponed.insert(entity, waits);
@@ -1843,6 +1862,37 @@ fn lands(rule: &InductiveRule, durables: &[DurableLayer]) -> bool {
                 layer == memory_layer() || durables.iter().any(|durable| durable.layer == layer)
             })
     })
+}
+
+/// Whether a stack may hold all that `rule` derives, for a rule that runs where
+/// there is none: it lands in the primary or in a layer the rule itself names,
+/// and in none whose rows go with a session or a channel.
+fn lands_stacked(rule: &InductiveRule) -> bool {
+    rule.conclusion().with().iter().all(|(_, field)| {
+        let descriptor = field.descriptor();
+        let stays = |layer: Entity| !is_channel(&layer) && !is_session(&layer);
+        descriptor.layer().is_none() || descriptor.constant_layer().is_some_and(stays)
+    })
+}
+
+/// The first layer other than the primary that `rule` names to write into, and
+/// what it writes there.
+fn written_layer(rule: &InductiveRule) -> Option<(Relation, Entity)> {
+    rule.conclusion().with().iter().find_map(|(_, field)| {
+        let descriptor = field.descriptor();
+        let layer = descriptor.constant_layer()?;
+        (layer != memory_layer()).then(|| (descriptor.the().clone(), layer))
+    })
+}
+
+/// Why the effect `rule` is set aside where a match of it holds on and it may
+/// not wait, on the branch alone.
+fn unended_alone(rule: &Entity) -> String {
+    format!(
+        "rule {rule} was set aside on a branch with no stack, which reads no layer: a match it \
+         acted on holds there, and what ends it may be in one. It fired on rows that are gone \
+         with this commit, so it does not act on them later"
+    )
 }
 
 /// Whether `rule` names a layer it writes into that does not read.

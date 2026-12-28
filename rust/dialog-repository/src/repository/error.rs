@@ -746,7 +746,9 @@ pub enum CommitError {
     /// A write is placed on a layer there is nowhere to land: a durable
     /// layer, `memory:<name>`, the primary declares nowhere, or a named
     /// session layer written on a branch alone, which holds no session
-    /// layer but its own `session:`.
+    /// layer but its own `session:`. So is what an effect writes that the
+    /// commit installs on the branch alone beside what wakes it: installed
+    /// before that, it waits for a commit through a stack.
     #[error("Attribute {attribute} is placed on layer {layer}, which this stack does not hold")]
     UnboundLayer {
         /// The attribute written.
