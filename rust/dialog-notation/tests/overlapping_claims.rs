@@ -237,15 +237,14 @@ async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
                 desk.reopen()?;
                 desk.quietly(NATURAL).await?;
                 let refused = desk.submit(later).await?.expect_err(&case);
-                let [Error::Overlapping(name, claims, taking_back, again)] = refused.as_slice()
-                else {
+                let [Error::Overlapping(name, claims, taking_back)] = refused.as_slice() else {
                     return Err(anyhow!("{case}: {refused:?}"));
                 };
                 let mut both = vec![NATURAL.to_string(), later.to_string()];
                 both.sort();
                 assert_eq!((name.as_str(), claims), (":k/a", &both), "{case}");
-                assert_eq!(taking_back, &vec![back.clone()], "{case}");
-                assert!(again.is_empty(), "{case}: {again:?}");
+                assert_eq!(taking_back.before, std::slice::from_ref(&back), "{case}");
+                assert!(taking_back.again.is_empty(), "{case}: {taking_back:?}");
                 // It is refused, and what stands does.
                 desk.quietly("(select (?x :k/a 1))").await?;
                 if anew {
@@ -327,9 +326,11 @@ async fn a_document_that_keeps_the_claim<E: Writer>(mut desk: Desk<'_, E>) -> Re
     for later in [INTEGER, WIDER] {
         let retracting_later = taking_back(later)?;
         let said = |refused: Vec<Error>| match refused.as_slice() {
-            [Error::Overlapping(_, _, before, again), other] if other == &refused[0] => {
-                Ok((before.clone(), again.clone(), refused[0].to_string()))
-            }
+            [Error::Overlapping(_, _, lines), other] if other == &refused[0] => Ok((
+                lines.before.clone(),
+                lines.again.clone(),
+                refused[0].to_string(),
+            )),
             _ => Err(anyhow!("{later}: {refused:?}")),
         };
         desk.reopen()?;
@@ -341,7 +342,7 @@ async fn a_document_that_keeps_the_claim<E: Writer>(mut desk: Desk<'_, E>) -> Re
         ] {
             let (before, again, words) = said(desk.submit(&text).await?.expect_err(&text))?;
             assert!(before.is_empty(), "{text}: {before:?}");
-            assert_eq!(again, [back.clone()], "{text}");
+            assert_eq!(again, std::slice::from_ref(&back), "{text}");
             assert!(
                 words.contains(&format!("below it, `{back}`, in this text")),
                 "{words}"

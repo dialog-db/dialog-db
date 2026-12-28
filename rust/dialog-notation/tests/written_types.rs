@@ -256,13 +256,13 @@ async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
     let later = "(concept :s/v :the xyz.s/text :as text)";
     let refused = notebook.submit(later).await.err();
     let refused = refused.as_ref().and_then(|error| error.downcast_ref());
-    let Some(Error::Overlapping(_, _, taking_back, _)) = refused else {
+    let Some(Error::Overlapping(_, _, taking_back)) = refused else {
         return Err(anyhow!("{refused:?}"));
     };
     notebook
         .submit(&format!(
             "{} {later} (concept :s/text :the xyz.s/text :as text)",
-            taking_back.join(" ")
+            taking_back.before.join(" ")
         ))
         .await?;
     notebook.submit("(assert (t:1 :s/text* \"text\"))").await?;

@@ -577,7 +577,14 @@ fn overlapped(claim: &crate::DeclaredClaim, others: &[Claim]) -> Diagnostic {
     lines.sort();
     let taking_back: Vec<String> = others.iter().map(Claim::taking_back).collect();
     let name = format!(":{}", claim.stored.name);
-    let said = crate::overlapping(&name, &lines, &taking_back, &[]);
+    let said = crate::overlapping(
+        &name,
+        &lines,
+        &crate::TakingBack {
+            before: taking_back,
+            ..Default::default()
+        },
+    );
     Diagnostic::warned(None, vec![Segment::Item(claim.source.index)], said)
 }
 

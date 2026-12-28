@@ -484,7 +484,7 @@ impl Error {
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b) => Error::Supplants(a, b),
-            Error::Overlapping(a, b, c, d) => Error::Overlapping(a, b, c, d),
+            Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
@@ -910,16 +910,21 @@ fn dialog_owned(attribute: &str) -> String {
 /// any number of them.
 const LISTED: usize = 8;
 
+/// The lines that take back the claims a refused one cannot stand beside
+/// ([`Error::Overlapping`]), each as a document writes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TakingBack {
+    /// Of the claims made before the document: they may stand anywhere in it.
+    pub before: Vec<String>,
+    /// Of the claims the document makes again: they do so where they stand
+    /// below the claim.
+    pub again: Vec<String>,
+}
+
 /// What [`Error::Overlapping`] says of the claims of `name`: `claims`, and the
-/// lines that take back those that stand: `before` of those claimed before the
-/// document, which may stand anywhere in it, and `again` of those it makes
-/// itself, which has them claimed anew unless the line stands below.
-pub(crate) fn overlapping(
-    name: &str,
-    claims: &[String],
-    before: &[String],
-    again: &[String],
-) -> String {
+/// lines that take back those that stand.
+fn overlapping(name: &str, claims: &[String], taking_back: &TakingBack) -> String {
+    let TakingBack { before, again } = taking_back;
     let claims = few(claims, " and as ");
     let mut instead = String::new();
     if !before.is_empty() {
@@ -1527,12 +1532,10 @@ pub enum Error {
     /// Claims of one name where a value written for one can be taken for
     /// another's, as `1` is a `natural` and an `integer`, so that no use could
     /// say which it is of: the name; the claims, each as a document writes it,
-    /// sorted; the lines that take back those claimed before this document; and
-    /// the lines that take back those this document makes again, which do so
-    /// where they stand below the claim. Claims whose types share no value stand
+    /// sorted; and the lines that take back those that stand. Claims whose types share no value stand
     /// beside each other, and a typed use tells them apart.
-    #[error("{}", overlapping(.0, .1, .2, .3))]
-    Overlapping(String, Vec<String>, Vec<String>, Vec<String>),
+    #[error("{}", overlapping(.0, .1, .2))]
+    Overlapping(String, Vec<String>, Box<TakingBack>),
     /// A retraction, by its entity, of one of several rules a form before
     /// it in the same text stands for, as a macro's that concludes two
     /// concepts: the rule and the relation it derives. A form of a text is

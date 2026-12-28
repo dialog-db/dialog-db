@@ -2259,8 +2259,10 @@ impl Relations {
         Some(crate::Error::Overlapping(
             format!(":{}", bare(&claim.name)),
             lines.into_iter().collect(),
-            before.into_iter().collect(),
-            again.into_iter().collect(),
+            Box::new(crate::TakingBack {
+                before: before.into_iter().collect(),
+                again: again.into_iter().collect(),
+            }),
         ))
     }
 

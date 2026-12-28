@@ -50,8 +50,9 @@ What this changes for you:
 - What was compiled keeps the claim it was compiled with, and nothing stored is
   rewritten or refused: a replica that holds two such claims reads both, as
   before.
-- `Error::Overlapping(name, claims, taking_back, again)` is new, `overlapping` where
-  refusals are named. It takes over from `Error::Supplants` where neither claim is
+- `Error::Overlapping(name, claims, taking_back)` is new, `overlapping` where
+  refusals are named, with the lines that take the other back in a `TakingBack`:
+  `before`, which may stand anywhere, and `again`, which stand below. It takes over from `Error::Supplants` where neither claim is
   a concept's. `Error::Supplants(claim, relation)` is for a claim that would take
   the place of a concept's, and has lost its third field, which said so.
 
