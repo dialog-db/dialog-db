@@ -294,9 +294,10 @@ async fn scenario<S: PeerSpace>(
 
     // Another open finds the routes there are, and leaves them so.
     let before = first.routes().to(first.of());
-    assert!(!before.is_empty(), "the branch has a remote to fetch from");
+    anyhow::ensure!(!before.is_empty(), "no remote to fetch from");
     drop(open().await?);
-    assert_eq!(first.routes().to(first.of()), before);
+    let after = first.routes().to(first.of());
+    anyhow::ensure!(after == before, "{before:?} became {after:?}");
 
     let (used, more) = env
         .rounds(Order::Together, async {
