@@ -1504,8 +1504,9 @@ What this changes for you:
 - A query whose terms state a bound holds it too: a `ConceptQuery`, a
   `PremiseQuery`, and an attribute query run by itself, whose interval was the
   range it scans and let some values outside it through.
-- An attribute query run by itself for natural and integer together, `<= 5`,
-  left out a stored 5.5, which it reads as 5. It is answered now.
+- A read of natural and integer together takes a stored 5.5 as 5, and one with
+  `<= 5`, written in its type or as a comparison beside it, left that 5 out. It
+  is answered now.
 - A bound speaks of the values it can be ordered with. In a type of numbers and
   texts, `>= 5` holds back no text.
 - What the planner works out from a comparison stays its own, and the
