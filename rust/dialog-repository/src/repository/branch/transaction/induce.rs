@@ -114,7 +114,7 @@ use crate::placement::{
 };
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand};
+use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand, Withdrew};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
@@ -128,6 +128,7 @@ use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
+pub(super) use lag::withdrew;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
 use std::iter::once;
@@ -177,6 +178,8 @@ pub(crate) struct Reads<'a> {
     pub(crate) state: Option<&'a Durables>,
     /// The layers whose rules an earlier link of the chain left behind.
     pub(crate) asleep: &'a [Asleep],
+    /// The rules this replica took back while others waited.
+    pub(crate) withdrew: &'a [Withdrew],
     /// What the commit declares, withdraws and revokes.
     pub(crate) declarations: &'a Declarations,
     /// Whether the commit writes rules the line holds in another form
@@ -6788,6 +6791,7 @@ mod tests {
                 stacked: false,
                 state: None,
                 asleep: &[],
+                withdrew: &[],
                 restates: false,
                 report: None,
                 declarations: &super::Declarations::none(),
