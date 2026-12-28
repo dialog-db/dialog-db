@@ -30,7 +30,7 @@ use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
-use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
+use dialog_query::rule::statement::{Reach, derives_entities, finding_attrs, on_entity};
 use dialog_query::selection::Match;
 use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
@@ -5164,8 +5164,8 @@ impl<'a> QueryEnv<'a> {
     /// beside a rule that is evaluated among them ([`RuleError::Beside`]),
     /// and each rule the program analysis sets aside for closing a cycle.
     pub(crate) async fn rule_errors(&self) -> Result<Vec<(Entity, RuleError)>, EvaluationError> {
-        self.read_every_rule().await?;
-        let bodies = self.rule_bodies_held().await?;
+        // Read together: neither read says what the other asks for.
+        let (_, bodies) = try_join(self.read_every_rule(), self.rule_bodies_held()).await?;
         // What is said of one rule waits for nothing another's reads find.
         let said = try_join_all(self.held_rules(bodies).into_iter().map(
             |HeldRule {
@@ -5307,10 +5307,10 @@ impl<'a> QueryEnv<'a> {
         // cycle that no read of this one goes round (a keyed collection's
         // rules, which a read of one of its entries by relation runs none
         // of), and says nothing of what this one answers.
-        self.read_every_rule().await?;
+        let (_, every) = try_join(self.read_every_rule(), self.every_rule()).await?;
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut concluded: Vec<ConceptDescriptor> = Vec::new();
-        for rule in self.every_rule().await? {
+        for rule in every {
             for (_, field) in rule.conclusion().with().iter() {
                 let descriptor = ConceptDescriptor::of_attribute(field);
                 if seen.insert(descriptor.this()) {
@@ -5455,44 +5455,73 @@ impl<'a> QueryEnv<'a> {
     /// where a rule concluding a relation only the notation lays is no
     /// rule ([`stored`]), and not laid on an overlay.
     ///
+    /// A rule no layer holds a fact of that finds it ([`finding_attrs`]) is
+    /// uninstalled: its body stays to be read, and is no rule held. A body that
+    /// is no rule of its entity is held whatever is stored beside it, so that a
+    /// report says it.
+    ///
     /// Each line is recorded, so a subscription re-evaluates when a durable
     /// layer is read at another tree.
     async fn rule_bodies_held(&self) -> Result<Vec<HeldSource>, EvaluationError> {
-        let attribute = source_attr();
-        let selector = Selector::new().the(attribute.clone());
+        let source = source_attr();
+        let selectors: Vec<_> = once(source.clone())
+            .chain(finding_attrs())
+            .map(|the| Selector::new().the(the))
+            .collect();
         let manifest = &self.format().await?.manifest;
         let mut bodies: Vec<HeldSource> = Vec::new();
+        let mut found: HashSet<Entity> = HashSet::new();
         // The report covers every layer, one declared later included.
         if let Some(demand) = &self.demand {
             demand.record_layer(None, manifest);
         }
         let mut take = |facts: Vec<Fact>, held: bool| {
-            bodies.extend(facts.into_iter().map(|fact| (fact.of, fact.is, held)));
+            for fact in facts {
+                match fact.the == source {
+                    true => bodies.push((fact.of, fact.is, held)),
+                    false => {
+                        found.insert(fact.of);
+                    }
+                }
+            }
+        };
+        let scanned = |layer: &dyn Fn(&Selector<Constrained>) -> Vec<Fact>| -> Vec<Fact> {
+            selectors.iter().flat_map(layer).collect()
         };
         // The lines are read together and taken in their order, as
         // [`gather_rules`](Self::gather_rules) does.
         let lines = of_each(&self.sources, |_, source| {
-            self.select_tree(source, selector.clone())
+            try_join_all((selectors.iter()).map(|asked| self.select_tree(source, asked.clone())))
         })
         .await;
         for (index, line) in lines.into_iter().enumerate() {
             self.record_line(index, manifest);
-            take(
-                line.map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?,
-                true,
-            );
-            self.read_rules(&selector, manifest);
-            take(self.line_overlay(index).scan(&selector), false);
+            let line =
+                line.map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?;
+            take(line.into_iter().flatten().collect(), true);
+            for asked in &selectors {
+                self.read_rules(asked, manifest);
+            }
+            let overlay = self.line_overlay(index);
+            take(scanned(&|asked| overlay.scan(asked)), false);
         }
         // The session layers, which rules run from as they do from the
         // lines ([`resolve_rules`](Self::resolve_rules)).
         for (_, memory) in self.memories() {
-            take(memory.scan(&selector), false);
+            take(scanned(&|asked| memory.scan(asked)), false);
         }
         for layer in self.rule_layers() {
-            take(layer.scan(&selector), true);
+            take(scanned(&|asked| layer.scan(asked)), true);
         }
-        take(self.overlay.scan(&selector), false);
+        take(scanned(&|asked| self.overlay.scan(asked)), false);
+        bodies.retain(|(rule, body, _)| {
+            found.contains(rule)
+                || match body {
+                    Value::Bytes(bytes) => judge(rule, bytes).err(),
+                    body => judge_definition(rule, body).err(),
+                }
+                .is_some_and(|error| !error.of_own_body())
+        });
         Ok(bodies)
     }
 

@@ -59,7 +59,7 @@ A relation is a name and nothing more. It does not say what type its values have
 - the **value type**, such as `text:` or `boolean:`;
 - a **cardinality**: how many of an entity's facts in the relation the attribute holds.
 
-The cardinality an attribute gets unless it says otherwise is one: a read returns the newest fact, so the attribute reads one value. Cardinality many reads every fact, so the attribute reads many. A grocery item has one name and one done flag, and any number of tags: the name and the done flag have cardinality one, the tags cardinality many. A read can also pick by rank, the greatest or the least (see [Queries](./queries.md#cardinality)).
+The cardinality an attribute gets unless it says otherwise is one: a read returns the newest fact, so the attribute reads one value. Cardinality many reads every fact, so the attribute reads many. A grocery item has one name and one done flag, and any number of tags: the name and the done flag have cardinality one, the tags cardinality many. A read can also pick by rank, the greatest or the least (see [Queries](./queries.md#one-value-or-every-one)).
 
 Two apps can declare different attributes over the same relation, one reading a quantity as a whole number and another as it is. The facts do not change. Most of this guide can say attribute for both, since the grocery list reads each relation one way. The indexes in the next chapter do too: the relation's place in a key is called the attribute, which is where EAV, AEV and VAE get their A.
 
