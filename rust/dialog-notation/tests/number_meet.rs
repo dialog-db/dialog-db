@@ -438,10 +438,10 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
                     let k = format!(":k{rule}/v");
                     for install in [
                         format!(
-                            "(claim ({k}* any) :xyz.k{rule}/v)\n(rule (deduce (?q {k}* ?p)) {body})"
+                            "(concept {k} :the xyz.k{rule}/v :as any)\n(rule (deduce (?q {k}* ?p)) {body})"
                         ),
                         format!(
-                            "(claim ({k}r any) :xyz.k{rule}/vr)\n(rule (deduce (?q {k}r ?y)) {body})"
+                            "(concept {k}r :the xyz.k{rule}/vr :as any)\n(rule (deduce (?q {k}r ?y)) {body})"
                         ),
                         format!(
                             "(concept :c{rule}/k :the demo.c{rule}/k :as {{:y any}})

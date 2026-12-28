@@ -79,16 +79,32 @@ pub async fn check_written<E: Reader>(
     text: &str,
     env: &E,
 ) -> Result<Checked, Error> {
+    let mut parsed = parse_document(text);
+    let taken = crate::rule::take(&mut parsed);
+    let Some(mut checked) = check_beside(analyzer, parsed, env).await? else {
+        return Ok(compiler::check(analyzer, text));
+    };
+    checked.of_text(taken);
+    Ok(checked)
+}
+
+/// What the forms of `parsed` come to by the rules about syntax among them:
+/// nothing where there are none, or the reader refused the text.
+async fn check_beside<E: Reader>(
+    analyzer: &Analyzer,
+    parsed: Parsed,
+    env: &E,
+) -> Result<Option<Checked>, Error> {
     let Parsed {
         trees,
         written,
         diagnostics,
-    } = parse_document(text);
+    } = parsed;
     if diagnostics
         .iter()
         .any(|diagnostic| diagnostic.severity() == Severity::Error)
     {
-        return Ok(compiler::check(analyzer, text));
+        return Ok(None);
     }
 
     let Parted {
@@ -98,20 +114,20 @@ pub async fn check_written<E: Reader>(
         others,
     } = parted(&trees);
     if about.is_empty() {
-        return Ok(compiler::check(analyzer, text));
+        return Ok(None);
     }
     // A text that defines rules about syntax names none of the relations
     // the driver keeps for itself, in a rule or anywhere else: each form
     // that does is refused where it is written, and the text with it.
     let owned = owned(&trees);
     if !owned.is_empty() {
-        return Ok(refused(analyzer, owned, written));
+        return Ok(Some(refused(analyzer, owned, written)));
     }
 
     // Each says what its names mean, as it does where it is stored.
     let known = relations(analyzer, &trees);
     let theirs = theirs.iter().map(|tree| match tree.applies() {
-        Some("claim") => Ok(tree.clone()),
+        Some("concept") => Ok(tree.clone()),
         _ => saying_names(&one_spelling(tree)?, &known),
     });
     let theirs = theirs.collect::<Result<Vec<_>, _>>()?;
@@ -126,7 +142,7 @@ pub async fn check_written<E: Reader>(
             let path = vec![Segment::Item(at)];
             Diagnostic::refused(Some(trees[at].clone()), path, error)
         });
-        return Ok(refused(analyzer, said.collect(), written));
+        return Ok(Some(refused(analyzer, said.collect(), written)));
     }
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
     let approvals =
@@ -141,7 +157,7 @@ pub async fn check_written<E: Reader>(
                 at.map(Segment::Item).into_iter().collect(),
                 Error::Unsettled(rule, why),
             );
-            return Ok(refused(analyzer, vec![said], written));
+            return Ok(Some(refused(analyzer, vec![said], written)));
         }
         expanded => expanded?,
     };
@@ -158,7 +174,7 @@ pub async fn check_written<E: Reader>(
     // among them: the rows of this compile, handed on with what it made.
     checked.origin = Origins::of(rules, rows);
     placed(&mut checked, written);
-    Ok(checked)
+    Ok(Some(checked))
 }
 
 /// The rules about syntax a document is checked by, beside those it defines
@@ -300,11 +316,46 @@ async fn check_as<E: Reader>(
 async fn check_drawn<E: Reader>(
     analyzer: &Analyzer,
     from_branch: StoredRules<'_>,
+    mut parsed: Parsed,
+    env: &E,
+    by: By,
+) -> Result<Checked, Error> {
+    let taken = crate::rule::take(&mut parsed);
+    // The refusals of a rule of several conclusions, which is refused with any
+    // of them, and its forms: they are read again as if it was not written.
+    let mut said: Vec<Diagnostic> = Vec::new();
+    let mut gone: BTreeSet<usize> = BTreeSet::new();
+    let mut checked = loop {
+        let mut checked = check_taken(analyzer, from_branch, parsed.clone(), env, by).await?;
+        checked.leave_out(&gone);
+        let refused = checked.refused_forms();
+        let beside = taken.beside(&refused);
+        if by == By::Whole || beside.is_empty() {
+            break checked;
+        }
+        let of = beside.iter().map(|at| taken.form(*at)).collect();
+        let of = taken.of(&of);
+        let theirs = |said: &Diagnostic| refused_at(said).is_some_and(|at| of.contains(&at));
+        said.extend(checked.diagnostics.into_iter().filter(theirs));
+        for at in &of {
+            parsed.trees[*at] = Syntax::Blank;
+        }
+        gone.extend(of);
+    };
+    checked.diagnostics.extend(said);
+    checked.of_text(taken);
+    Ok(checked)
+}
+
+/// [`check_drawn`], each rule among the forms read.
+async fn check_taken<E: Reader>(
+    analyzer: &Analyzer,
+    from_branch: StoredRules<'_>,
     parsed: Parsed,
     env: &E,
     by: By,
 ) -> Result<Checked, Error> {
-    let asks = |tree: &Syntax| !matches!(tree.applies(), Some("claim" | "retract" | "uninstall"));
+    let asks = |tree: &Syntax| !matches!(tree.applies(), Some("concept" | "retract" | "uninstall"));
     let StoredRules::Of(branch) = from_branch else {
         return check_as(analyzer, from_branch, parsed, env, by).await;
     };
@@ -707,7 +758,7 @@ impl Own {
         let known = relations(analyzer, &standing);
         let claims: Vec<Syntax> = standing
             .into_iter()
-            .filter(|tree| tree.applies() == Some("claim"))
+            .filter(|tree| tree.applies() == Some("concept"))
             .collect();
         let beside: Vec<Syntax> = (place.iter().filter(|at| !about.contains(at)))
             .map(|at| trees[*at].bare().clone())
@@ -797,7 +848,6 @@ impl Expansion {
         });
         let mut said = Vec::new();
         for (at, rule) in &own {
-            said.extend(compiler::older_word(&trees[*at], *at));
             if let Some(why) = aside(rule.entity()) {
                 said.push(Diagnostic::refused(
                     Some(trees[*at].clone()),
@@ -858,7 +908,7 @@ pub(crate) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
     let mut relations = analyzer.relations().clone();
     trees
         .iter()
-        .filter(|tree| tree.applies() == Some("claim"))
+        .filter(|tree| tree.applies() == Some("concept"))
         // One misspelled is refused where it is read as the document's.
         .filter_map(|tree| Claim::marked(tree).ok())
         .for_each(|(claim, _)| relations.declare(claim));
@@ -997,7 +1047,7 @@ fn parted(trees: &[Syntax]) -> Parted {
     let mut from = Vec::new();
     let mut others = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
-        let claims = (tree.applies() == Some("claim"))
+        let claims = (tree.applies() == Some("concept"))
             .then(|| claimed(tree))
             .flatten()
             .map(|relation| relation.trim_end_matches('*'));
@@ -1249,16 +1299,6 @@ fn compiled(
         written_at(again);
         written_at(first);
     }
-    // The older word in what a rule made is the template's, which whoever
-    // uses the rule did not write.
-    checked.diagnostics.retain(|diagnostic| {
-        let Some(Segment::Item(at)) = diagnostic.path.first() else {
-            return true;
-        };
-        matches!(origin.get(*at), None | Some((_, true)))
-            || compiler::older_word(&made[*at], *at)
-                .is_none_or(|older| older.message != diagnostic.message)
-    });
     for diagnostic in &mut checked.diagnostics {
         let Some(Segment::Item(at)) = diagnostic.path.first().cloned() else {
             continue;
@@ -1679,8 +1719,8 @@ fn is_definition(form: &Syntax, words: &phase::Words) -> bool {
     if let Some(parts) = phase::expand::several(form) {
         return parts.iter().any(|part| is_definition(part, words));
     }
-    match form.word() {
-        Some("deduce" | "deduce*" | "induce" | "effect" | WHILE | "claim") => true,
+    match form.applies() {
+        Some("deduce" | "deduce*" | "induce" | "rule" | WHILE | "concept") => true,
         Some(word) if words.builtins().any(|own| own == word) => {
             let made = words.steps(form).ok();
             let made = made.and_then(|mut steps| steps.pop());
