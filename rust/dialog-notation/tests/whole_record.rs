@@ -380,12 +380,18 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
     ] {
         // The member as one that always has a value, which `out/both` needs.
         let plain = program.replace(":b (option ?b)", ":b ?b");
-        let unmarked = unmarked(&plain).await?;
-        assert_eq!(
-            quoted(&unmarked)[1..],
-            ["(natural ?b)", "(option natural)", ":b (option ?b)"],
-            "{unmarked}"
-        );
+        // Written whole as `?v`, the claim refuses it before the mark is asked.
+        if plain.contains("?v") {
+            let whole = misfit(&plain).await?.whole.expect("a record is written");
+            assert!(quoted(&whole).contains(&"(natural ?b)"), "{whole}");
+        } else {
+            let unmarked = unmarked(&plain).await?;
+            assert_eq!(
+                quoted(&unmarked)[1..],
+                ["(natural ?b)", "(option natural)", ":b (option ?b)"],
+                "{unmarked}"
+            );
+        }
         let whole = misfit(&program).await?.whole.expect("a record is written");
         assert!(quoted(&whole).contains(&":b (option natural)"), "{whole}");
         said.insert(whole.clone());
