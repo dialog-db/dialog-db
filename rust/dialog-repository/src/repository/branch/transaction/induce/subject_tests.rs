@@ -397,3 +397,133 @@ async fn it_still_fires_in_full_for_every_match() -> Result<()> {
     );
     Ok(())
 }
+
+/// The labels as `line` reads them, in `layer` or the primary.
+async fn labels(line: &Branch, layer: Option<&str>, env: &Operator) -> Result<Vec<String>> {
+    use dialog_query::query::Output as _;
+    line.refresh(env).await?;
+    let mut terms = dialog_query::Parameters::new();
+    terms.insert("this".into(), dialog_query::Term::var("this"));
+    terms.insert("label".into(), dialog_query::Term::var("label"));
+    let mut label = json!({ "the": "app.u/label", "as": "text:", "cardinality": "many" });
+    if let Some(layer) = layer {
+        label["in"] = json!(layer);
+    }
+    let stack = line.stack().perform(env).await?;
+    let rows: Vec<dialog_query::ConceptConclusion> = stack
+        .query()
+        .select(dialog_query::ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": { "label": label } }))?,
+            terms,
+        })
+        .perform(env)
+        .try_vec()
+        .await?;
+    let mut found: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            format!("{:?}", row.view("label").flatten().map(|is| is.to_owned()))
+        })
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+#[dialog_common::test]
+async fn zz_edit() -> Result<()> {
+    for layer in [None, Some("memory:notes")] {
+        for effect in [true, false] {
+            for own in [false, true] {
+                for stacked in [true, false] {
+                    if !stacked && layer.is_some() {
+                        continue;
+                    }
+                    let (env, profile) = test_session_with_peer().await;
+                    let env = &env;
+                    let repo = test_repo(env, &profile).await;
+                    let upstream = repo.branch("upstream").open().perform(env).await?;
+                    let put = |the: &str, of: &str, is: &str| {
+                        let mut changes = Changes::new();
+                        write(&mut changes, the, of, text(is));
+                        match layer {
+                            Some(layer) => changes.into_layer(entity(layer)),
+                            None => changes,
+                        }
+                    };
+                    let mut start = Changes::new();
+                    write(&mut start, "app.u/first", "user:zed", text("1"));
+                    if let Some(layer) = layer {
+                        use dialog_query::Statement as _;
+                        crate::LayerDeclaration::new(entity(layer), crate::LayerType::Branch).assert(&mut start);
+                    }
+                    if effect {
+                        use dialog_query::Statement as _;
+                        let mut name = json!({ "the": "app.u/name", "as": "text:" });
+                        let mut label = json!({ "the": "app.u/label", "as": "text:" });
+                        if let Some(layer) = layer {
+                            name["in"] = json!(layer);
+                            label["in"] = json!(layer);
+                        }
+                        rule(
+                            json!({ "with": { "is": label } }),
+                            vec![json!({
+                                "assert": { "with": { "is": name } },
+                                "where": { "this": var("this"), "is": var("is") }
+                            })],
+                            vec![],
+                        )?
+                        .assert(&mut start);
+                    }
+                    let begin = upstream.stack().perform(env).await?;
+                    begin.transaction().assert(start).commit().publish().perform(env).await?;
+                    let ours = repo.branch("ours").open().perform(env).await?;
+                    let theirs = repo.branch("theirs").open().perform(env).await?;
+                    for line in [&ours, &theirs] {
+                        line.set_upstream(&upstream).perform(env).await?;
+                        line.pull(crate::Download::MinimalRanges).perform(env).await?;
+                    }
+                    let commit = async |line: &Branch, changes: Changes| -> Result<()> {
+                        line.refresh(env).await?;
+                        if stacked {
+                            let stack = line.stack().perform(env).await?;
+                            stack.transaction().assert(changes).commit().publish().perform(env).await?;
+                        } else {
+                            line.transaction().assert(changes).commit().publish().perform(env).await?;
+                        }
+                        Ok(())
+                    };
+                    let sync = async |line: &Branch| -> Result<()> {
+                        line.refresh(env).await?;
+                        if stacked {
+                            let stack = line.stack().perform(env).await?;
+                            stack.sync(crate::Download::MinimalRanges).perform(env).await?;
+                        } else {
+                            line.pull(crate::Download::MinimalRanges).perform(env).await?;
+                            line.push().perform(env).await?;
+                        }
+                        Ok(())
+                    };
+                    commit(&ours, put("app.u/pad", "user:zed", "0")).await?;
+                    sync(&ours).await?;
+                    sync(&theirs).await?;
+                    commit(&theirs, put("app.u/name", "user:ann", "Ann")).await?;
+                    let wrote = labels(&theirs, layer, env).await?;
+                    commit(&theirs, put("app.u/label", "user:ann", "Edited")).await?;
+                    sync(&theirs).await?;
+                    if own {
+                        commit(&ours, put("app.u/pad", "user:zed", "1")).await?;
+                    }
+                    sync(&ours).await?;
+                    let pulled = labels(&ours, layer, env).await?;
+                    commit(&ours, put("app.u/pad", "user:zed", "2")).await?;
+                    let after = labels(&ours, layer, env).await?;
+                    sync(&ours).await?;
+                    sync(&theirs).await?;
+                    let end = labels(&theirs, layer, env).await?;
+                    println!("ZZ {layer:?} effect {effect} own {own} stack {stacked}: effect wrote {wrote:?}; ours synced {pulled:?}, after a commit {after:?}; theirs {end:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
