@@ -722,7 +722,7 @@ fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
         assert!(
             matches!(&found, Some((Error::Refused(why), _))
                 if why.contains(premise)
-                    && why.contains("declare that claim's type `natural`") == declares
+                    && why.contains("declare that concept's type `natural`") == declares
                     && why.contains("read the count into a variable of its own")),
             "{gives}: {found:?}"
         );
