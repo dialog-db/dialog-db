@@ -973,6 +973,15 @@ pub(crate) fn analyze_head(
         let Some(inferred) = types.get(field) else {
             continue;
         };
+        // One the head reads through its type gives a number of that type for
+        // each it has one for, a fraction among them.
+        let shares = |concluded: &Kind| {
+            let shared = concluded.primitive_part();
+            inferred.primitive_part().intersect(shared).is_some()
+        };
+        if types.concluded_as(field).is_some_and(shares) {
+            continue;
+        }
         if let Some((offending, reason)) = head_mismatch(field, &operand.the, &declared, inferred) {
             // Several premises may read the one value as several number
             // types, and it is of each of them: read as a natural and as a

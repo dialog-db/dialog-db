@@ -282,9 +282,9 @@ impl TypeEnv {
     /// member binds is present where another member requires it, so the
     /// rule concludes from the rows that hold it.
     ///
-    /// With `decimals`, a sized head reads what a read of `decimal:` or
-    /// `number:` binds apart from the body, as it does what a concept read of
-    /// `float:` binds ([`Self::concluded_apart`]).
+    /// With `decimals`, a head reads through its type what the body reads
+    /// through one that holds fractions, apart from the body, as a sized one
+    /// does what a concept read of `float:` binds ([`Self::concluded_apart`]).
     ///
     /// A rule stored before such a head was refused where it is written is
     /// read so (see [`Self::relaxed`]).
@@ -1692,9 +1692,10 @@ impl TypeEnv {
         })
     }
 
-    /// The variables of `head` in a field of a sized number type that the
-    /// head reads apart from the body, each with the type
-    /// ([`Self::concluded`]): all but two kinds.
+    /// The variables of `head` in a field of a number type that the head
+    /// reads apart from the body, each with the type ([`Self::concluded`]).
+    ///
+    /// Of a sized whole number, all but two kinds.
     ///
     /// One a premise reads through that very type is what the type reads
     /// already. One that a single read binds and nothing else mentions is
@@ -1703,6 +1704,11 @@ impl TypeEnv {
     /// A concept read of a `float:` field is of neither: it gives none of its
     /// fractions to a type of whole numbers. With `decimals`, nor is a read
     /// through a number type that holds decimals.
+    ///
+    /// Of `natural:`, `integer:` or a decimal of so many places, with
+    /// `decimals`, one read through another type that holds fractions and
+    /// shares a number type with it ([`Self::read_through`]). One that shares
+    /// none is refused ([`InferenceError::Conflict`]).
     fn concluded_apart(
         premises: &[Premise],
         head: &[(String, Kind)],
@@ -1710,11 +1716,12 @@ impl TypeEnv {
     ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
         for (field, declared) in head {
-            if declared.sized_view().is_none() {
-                continue;
-            }
             // One written into two fields is read through both types.
             let kind = declared.clone().required();
+            if kind.sized_view().is_none() && !(decimals && Self::reads_fractions_as_others(&kind))
+            {
+                continue;
+            }
             let kind = match concluded.get(field) {
                 Some(other) => other.intersect(&kind).unwrap_or(kind),
                 None => kind,
@@ -1743,6 +1750,14 @@ impl TypeEnv {
             }) {
                 names.insert(name);
             }
+            if kind.sized_view().is_none() {
+                return Self::read_through(premises, &names).iter().any(|way| {
+                    let way = way.primitive_part();
+                    let fractions =
+                        way.contains(ValueType::Float) || way.contains(ValueType::Decimal);
+                    fractions && way.intersect(kind.primitive_part()).is_some()
+                });
+            }
             let mut mentions = 0;
             let mut read = false;
             for premise in premises {
@@ -1757,9 +1772,50 @@ impl TypeEnv {
                     && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
             }
             let sized = ways.iter().any(|way| way.sized_view().is_some());
-            mentions != 1 || !read || sized || fractional.contains(field)
+            let fractional = names.iter().any(|name| fractional.contains(*name));
+            mentions != 1 || !read || sized || fractional
         });
         concluded
+    }
+
+    /// Whether `kind`, a number type with no sized view, reads some fraction as
+    /// another number: `natural:`, `integer:`, or a decimal of so many places.
+    fn reads_fractions_as_others(kind: &Kind) -> bool {
+        let own = kind.primitive_part();
+        let whole = Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt));
+        let places = kind.refinement().is_some_and(|refinement| {
+            let mut views = refinement.views.iter();
+            views.any(|view| matches!(view, ValueType::DecimalPlaces(_)))
+        });
+        Primitive::NUMBERS.includes(own) && (places || whole.includes(own))
+    }
+
+    /// The number types the reads of `premises` name for the variables `names`,
+    /// the type of a concept's field or of an attribute read's variable. A read
+    /// that names none, or one that holds more than numbers, is not among them.
+    fn read_through(premises: &[Premise], names: &HashSet<&str>) -> Vec<Kind> {
+        let named = |name: Option<&str>| name.is_some_and(|name| names.contains(name));
+        let mut kinds = Vec::new();
+        for premise in premises {
+            match premise {
+                Premise::Assert(Proposition::Attribute(query)) if named(query.is().name()) => {
+                    kinds.extend(query.is().kind());
+                }
+                Premise::Assert(Proposition::Concept(query)) => {
+                    let fields = query.terms.iter();
+                    kinds.extend(
+                        fields
+                            .filter(|(_, term)| named(term.name()))
+                            .filter_map(|(field, _)| field_kind(&query.predicate, field)),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let numbers = Primitive::NUMBERS.union(Primitive::NOTHING);
+        kinds.retain(|kind| numbers.includes(kind.primitive_part()));
+        kinds
     }
 
     /// The variables a concept read of `premises` binds through `float:`, or

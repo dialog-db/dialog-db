@@ -224,27 +224,14 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
 fn read_as(kind: Option<&str>, value: f64) -> Option<f64> {
     let down = value.floor();
     match kind {
-        None | Some("number:" | "float:" | "decimal:") => Some(value),
+        None | Some("number:" | "float:") => Some(value),
+        Some(_) if value.is_infinite() => None,
+        Some("decimal:") => Some(value),
         Some("natural:") => (down >= 0.0).then_some(down),
         Some("integer:") => Some(down),
         Some("natural:8") => (0.0..256.0).contains(&down).then_some(down),
         Some("decimal:2") => Some((value * 100.0 + 1e-9).floor() / 100.0),
         Some(kind) => panic!("{kind} is not said here"),
-    }
-}
-
-/// The number a rule concludes under `head` of one its body reads as `read`
-/// through `body`.
-///
-/// Two kinds of head are no lens yet for a number the body names a type for,
-/// which is the bug #2005 and not what they should answer: one of `natural:`
-/// or `integer:` leaves a fraction out, and one of `decimal:2` does not round.
-fn concluded(body: Option<&str>, head: Option<&str>, read: f64) -> Option<f64> {
-    let stated = matches!(body, Some("number:" | "float:" | "decimal:" | "decimal:2"));
-    match head {
-        Some("natural:" | "integer:") if stated && read.fract() != 0.0 => None,
-        Some("decimal:2") if stated => Some(read),
-        head => read_as(head, read),
     }
 }
 
@@ -269,6 +256,29 @@ fn derive_from_attribute(relation: &str, body: &str, head: &str) -> Result<Deduc
     Ok(descriptor.compile()?)
 }
 
+/// [`derive`], its body a read of the size as another variable, which equals
+/// the one the head names: the premises in this order, or in the other.
+fn derive_tied(relation: &str, body: &str, head: &str, last: bool) -> Result<DeductiveRule> {
+    let mut when = vec![
+        json!({ "assert": "==", "where": { "this": var("size"), "is": var("read") } }),
+        json!({
+            "assert": { "with": {
+                "size": typed("item/size", Some(body)),
+                "name": { "the": "item/name", "as": "text:" }
+            } },
+            "where": { "this": var("this"), "size": var("read"), "name": var("name") }
+        }),
+    ];
+    if last {
+        when.reverse();
+    }
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": both(relation, Some(head)) },
+        "when": when
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
 /// Which items a rule concludes, and which number of each. A comparison of a
 /// read that asks for a number with one that asks for none cannot see a row
 /// that both leave out.
@@ -282,6 +292,9 @@ async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
     }
     held.push((4.0, Value::UnsignedInt(4)));
     held.push((-4.0, Value::SignedInt(-4)));
+    for size in [f64::INFINITY, f64::NEG_INFINITY] {
+        held.push((size, Value::Float(size)));
+    }
     let mut rules = Vec::new();
     let mut refused = Vec::new();
     for body in TYPES {
@@ -305,10 +318,23 @@ async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
             ("decimal:", "float:"),
         ]
     );
-    for body in ["number:", "decimal:"] {
+    for (body, head) in [
+        ("number:", "natural:8"),
+        ("decimal:", "natural:8"),
+        ("number:", "natural:"),
+        ("number:", "integer:"),
+        ("number:", "decimal:2"),
+        ("float:", "decimal:2"),
+        ("decimal:", "decimal:2"),
+    ] {
         let relation = format!("concluded{}", rules.len());
-        let rule = derive_from_attribute(&relation, body, "natural:8")?;
-        rules.push((relation, Some(body), Some("natural:8"), rule));
+        let rule = derive_from_attribute(&relation, body, head)?;
+        rules.push((relation, Some(body), Some(head), rule));
+        for last in [false, true] {
+            let relation = format!("concluded{}", rules.len());
+            let rule = derive_tied(&relation, body, head, last)?;
+            rules.push((relation, Some(body), Some(head), rule));
+        }
     }
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let mut facts = Vec::new();
@@ -338,7 +364,7 @@ async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
     for (relation, body, head, _) in &rules {
         let found = rows(&branch, &env, (relation, *head), None).await?;
         for (at, (size, stored)) in held.iter().enumerate() {
-            let expected = read_as(*body, *size).and_then(|read| concluded(*body, *head, read));
+            let expected = read_as(*body, *size).and_then(|read| read_as(*head, read));
             let item = format!("item:{at}");
             let found = found.iter().find(|(this, _)| *this == item);
             let same = match (found, expected) {
@@ -554,6 +580,119 @@ async fn hold<S: PeerSpace>(
         .publish()
         .perform(session)
         .await?;
+    Ok(())
+}
+
+/// A relation of several numbers for one item concludes each as the head reads
+/// it, once where it reads two as one; a second rule that reads the conclusion
+/// finds it. A subscription is told the same as the numbers come and go.
+#[dialog_common::test]
+async fn it_concludes_each_of_several_numbers_as_its_head_reads_it() -> Result<()> {
+    let sizes = [4.3, 4.0, 3.7, 300.0, -0.5, 4.369];
+    let many = |the: &str, kind: &str| json!({ "the": the, "as": kind, "cardinality": "many" });
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    for (at, (body, head)) in [
+        ("number:", "natural:"),
+        ("number:", "integer:"),
+        ("number:", "decimal:2"),
+        ("float:", "decimal:2"),
+        ("decimal:", "decimal:2"),
+        ("number:", "natural:8"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repository
+            .branch(format!("several{at}").as_str())
+            .open()
+            .perform(&session)
+            .await?;
+        let rule = |to: &str, head: &str, from: &str, body: &str| -> Result<DeductiveRule> {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": { "with": { "size": many(to, head) } },
+                "when": [{
+                    "assert": { "with": { "size": many(from, body) } },
+                    "where": { "this": var("this"), "size": var("size") }
+                }]
+            }))?;
+            Ok(descriptor.compile()?)
+        };
+        branch
+            .transaction()
+            .assert(&rule("size/read", head, "item/sizes", body)?)
+            .assert(&rule("size/again", head, "size/read", head)?)
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        let every = |relation: &str| -> Result<ConceptQuery> {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("size".into(), Term::var("size"));
+            let predicate =
+                serde_json::from_value(json!({ "with": { "size": many(relation, head) } }))?;
+            Ok(ConceptQuery { predicate, terms })
+        };
+        let mut kept = [
+            branch.subscribe(every("size/read")?),
+            branch.subscribe(every("size/again")?),
+        ];
+        let mut held: Vec<f64> = Vec::new();
+        for turn in 0..2 * sizes.len() {
+            let size = sizes[turn % sizes.len()];
+            let the = "item/sizes".parse()?;
+            let fact = Fact {
+                the,
+                of: "item:1".parse()?,
+                is: Value::Float(size),
+            };
+            let change = if turn < sizes.len() {
+                held.push(size);
+                Instruction::Assert(fact, Cardinality::Many)
+            } else {
+                held.retain(|other| *other != size);
+                Instruction::Retract(fact)
+            };
+            branch
+                .transaction()
+                .integrate([change].into_iter().collect::<Changes>())
+                .commit()
+                .publish()
+                .perform(&session)
+                .await?;
+            let mut expected: Vec<f64> = held
+                .iter()
+                .filter_map(|size| read_as(Some(body), *size))
+                .filter_map(|read| read_as(Some(head), read))
+                .collect();
+            expected.sort_by(f64::total_cmp);
+            expected.dedup();
+            for (relation, kept) in ["size/read", "size/again"].into_iter().zip(&mut kept) {
+                kept.poll(&session).await?;
+                let fresh = branch.select(every(relation)?).perform(&session).try_vec();
+                let kept = kept.results().to_vec();
+                for (way, rows) in [("kept", kept), ("asked afresh", fresh.await?)] {
+                    let mut found = Vec::new();
+                    for row in &rows {
+                        let size = row.view("size").flatten().expect("a size").to_value()?;
+                        found.push(size);
+                    }
+                    let same = found.len() == expected.len()
+                        && expected.iter().all(|size| {
+                            found
+                                .iter()
+                                .any(|other| other.reads_as(&Value::Float(*size)))
+                        });
+                    assert!(
+                        same,
+                        "{relation} {way}, {body} into {head}, of {held:?}: \
+                         {found:?} for {expected:?}"
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
 
