@@ -32,8 +32,8 @@ const HELD: [Held; 7] = [
     held(3, 2, 3),
     held(12, 3, 3),
     held(40, 1, 5),
-    held(400, 7, 22),
-    held(400, 401, 3),
+    held(400, 7, 21),
+    held(400, 401, 2),
 ];
 
 impl Held {
