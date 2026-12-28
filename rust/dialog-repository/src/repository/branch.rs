@@ -134,6 +134,8 @@ mod first_fact_tests;
 #[cfg(test)]
 mod format_tests;
 #[cfg(test)]
+mod growing_text_tests;
+#[cfg(test)]
 mod isolation_tests;
 #[cfg(all(
     test,

@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule that makes ever longer text ends its read instead of the process
+
+For [#1375](https://github.com/dialog-db/dialog-db/issues/1375).
+
+A rule that joins the text it concludes to itself doubles it in each round. A
+read of what it concludes took all the memory there was, and the process ended.
+One such rule from a peer was enough. The read now ends with an error,
+`FixpointDivergence`, as that of a rule that counts without end does, and reads
+of everything else answer.
+
+What this changes for you:
+
+- What the rules of one recursion make with `text/concatenate` is held to
+  32 MiB for each read (`MAX_TEXT`). Text a rule only passes on is not
+  counted. A read that made more than that and ended before now fails.
+- A read of what such a rule concludes fails until the rule is retracted.
+- A chain of rules in which each doubles the text of the one before it, and
+  none reads its own, is not covered.
+
+Why: a rule a peer wrote must not stop a working replica.
+
 ### Breaking: a rule that tests for what it concludes stops no read
 
 [#1868](https://github.com/dialog-db/dialog-db/pull/1868), for [#1843](https://github.com/dialog-db/dialog-db/issues/1843).

@@ -54,6 +54,7 @@ use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
+use crate::formula::query::FormulaQuery;
 use crate::negation::Negation;
 use crate::parameters::Parameters;
 use crate::planner::{Conjunction, Planner};
@@ -80,6 +81,43 @@ use std::sync::{Arc, LazyLock, Mutex};
 /// this; hitting it means the rule set generates fresh values every
 /// round (e.g. through a formula) and would spin forever.
 pub const MAX_ROUNDS: usize = 1000;
+
+/// Upper bound on the text, in bytes, that the rules of a component which
+/// make text (`text/concatenate`) derive before the query fails loudly. A
+/// rule that joins the text it derives to itself doubles it in each round, so
+/// it runs out of memory long before [`MAX_ROUNDS`]. Text that a rule only
+/// passes on is not counted.
+pub const MAX_TEXT: usize = 32 << 20;
+
+/// The text derived so far by the rules that make it, held to [`MAX_TEXT`].
+struct Text<'a> {
+    root: &'a Entity,
+    round: usize,
+    /// Of the rows the tables took in.
+    held: usize,
+}
+
+impl Text<'_> {
+    /// Fail once `derived` bytes more than those held are over the limit.
+    fn admit(&self, derived: usize) -> Result<(), EvaluationError> {
+        if self.held + derived > MAX_TEXT {
+            return Err(EvaluationError::FixpointDivergence {
+                concept: self.root.to_string(),
+                rounds: self.round,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The bytes of text `answer` holds.
+fn text_of(answer: &Answer) -> usize {
+    let texts = answer.row.values().map(|value| match value {
+        Value::String(text) => text.len(),
+        _ => 0,
+    });
+    texts.sum()
+}
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -474,6 +512,18 @@ struct SplitRule {
     /// ([`displaced_by`]).
     own: Vec<bool>,
     base: Vec<Premise>,
+}
+
+impl SplitRule {
+    /// Whether the rule makes text, which can be longer than any it read.
+    fn makes_text(&self) -> bool {
+        self.base.iter().any(|premise| {
+            matches!(
+                premise,
+                Premise::Assert(Proposition::Formula(FormulaQuery::Concatenate(_)))
+            )
+        })
+    }
 }
 
 /// A component member: its descriptor (for row projection), its split
@@ -903,8 +953,14 @@ where
     Env: crate::Scope<'a>,
 {
     let mut rounds = 0;
+    let mut text = Text {
+        root,
+        round: 0,
+        held: 0,
+    };
     while table.advance() {
         rounds += 1;
+        text.round = rounds;
         if rounds > MAX_ROUNDS {
             return Err(EvaluationError::FixpointDivergence {
                 concept: root.to_string(),
@@ -937,12 +993,18 @@ where
                         continue;
                     }
                     derived.extend(
-                        fire_occurrence(member, split, delta_index, &delta, &totals, env).await?,
+                        fire_occurrence(member, split, delta_index, &delta, &totals, &text, env)
+                            .await?,
                     );
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
+                let makes_text = split.makes_text();
                 for answer in derived {
-                    table.insert(&node, answer);
+                    let made = if makes_text { text_of(&answer) } else { 0 };
+                    if table.insert(&node, answer) {
+                        text.held += made;
+                        text.admit(0)?;
+                    }
                 }
             }
         }
@@ -959,6 +1021,7 @@ async fn fire_occurrence<'a, Env>(
     delta_index: usize,
     delta: &[&Answer],
     totals: &[Vec<&Answer>],
+    text: &Text<'_>,
     env: &'a Env,
 ) -> Result<Vec<Answer>, EvaluationError>
 where
@@ -966,6 +1029,8 @@ where
 {
     let leading = &split.occurrences[delta_index];
     let mut derived = Vec::new();
+    let makes_text = split.makes_text();
+    let mut made = 0;
     // The order of stages is the same for every delta row, so the first
     // row settles them and the rest replay; only it reads the premises.
     let mut stages: Vec<Stage> = Vec::new();
@@ -996,11 +1061,16 @@ where
             env,
         )
         .await?;
-        derived.extend(
-            complete
-                .iter()
-                .filter_map(|complete| answer_complete(member, split, complete)),
-        );
+        for complete in &complete {
+            let Some(answer) = answer_complete(member, split, complete) else {
+                continue;
+            };
+            if makes_text {
+                made += text_of(&answer);
+                text.admit(made)?;
+            }
+            derived.push(answer);
+        }
     }
     Ok(derived)
 }
