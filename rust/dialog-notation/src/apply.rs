@@ -682,7 +682,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
                 });
                 let claimed: Vec<_> = claimed.collect();
-                if crate::claimed::is_claim(rule) && !(facts.is_empty() && claimed.is_empty()) {
+                // One that no commit has stored yet is in force as well.
+                let owes = owed.claims.iter().any(|claim| claim.this == *rule);
+                let stored = !(facts.is_empty() && claimed.is_empty());
+                if crate::claimed::is_claim(rule) && (stored || owes) {
                     for claim in claimed.into_iter().chain(facts) {
                         transaction = withdraw(transaction, &claim);
                     }

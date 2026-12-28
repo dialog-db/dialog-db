@@ -1960,7 +1960,7 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row() -> Result<()> {
                     "{said}"
                 );
                 assert_eq!(kept.poll(&replica).await?, [row(winner)], "{said}, kept");
-                replica.write(&format!("(uninstall {winning})")).await?;
+                replica.write(&format!("(retract {winning})")).await?;
                 assert_eq!(replica.rows(ask).await?, [row(loser)], "{said}, taken back");
                 assert_eq!(
                     kept.poll(&replica).await?,

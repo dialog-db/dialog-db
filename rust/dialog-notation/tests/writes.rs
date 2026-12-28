@@ -2079,7 +2079,7 @@ async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()
 
     for both in [format!("{text} {float}"), format!("{float} {text}")] {
         let said = unmet(&check(&analyzer, &both));
-        let entity = text.trim_start_matches("(retract ").trim_end_matches(')');
+        let entity = text.trim_start_matches("(uninstall ").trim_end_matches(')');
         assert_eq!(said.len(), 1, "{both}: {said:?}");
         assert!(said[0].contains(entity), "{both}: {said:?}");
     }

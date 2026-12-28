@@ -320,14 +320,15 @@ impl Checked {
 
     /// Which definitions of the document a later form of it retracts by
     /// their rules' entities, in the order written ([`Retracted`]). A rule
-    /// one form defines, a second retracts and a third writes again stands;
-    /// as it is installed where it is first written, its retraction is put
-    /// before that.
+    /// one form defines, a second uninstalls and a third writes again stands.
+    /// It is installed where it is first written, so what uninstalls it before
+    /// that is put first, and what uninstalls it after, which takes nothing but
+    /// what the document wrote and writes again, is left out.
     fn retracted(&mut self) -> Retracted {
         // Each rule the document retracts after it defines it last, with
         // the forms that retract it and those that define it.
         let mut taken: BTreeMap<Entity, (BTreeSet<usize>, BTreeSet<usize>)> = BTreeMap::new();
-        let mut standing = BTreeSet::new();
+        let mut standing = BTreeMap::new();
         for (step, retracts) in self.steps.iter().zip(&self.step_forms) {
             let Step::Unrule(rule) = step else {
                 continue;
@@ -347,7 +348,7 @@ impl Checked {
                 .chain(defining.iter().copied())
                 .collect();
             if written.iter().any(|at| at > retracts) {
-                standing.insert(rule.clone());
+                standing.insert(rule.clone(), written.first().copied());
             } else if !written.is_empty() {
                 let (by, _) = taken
                     .entry(rule.clone())
@@ -390,9 +391,18 @@ impl Checked {
         if !standing.is_empty() {
             let steps = std::mem::take(&mut self.steps);
             let forms = std::mem::take(&mut self.step_forms);
-            let (first, then): (Vec<_>, Vec<_>) = steps.into_iter().zip(forms).partition(
-                |(step, _)| matches!(step, Step::Unrule(rule) if standing.contains(rule)),
-            );
+            let (mut first, mut then) = (Vec::new(), Vec::new());
+            for (step, at) in steps.into_iter().zip(forms) {
+                let written = match &step {
+                    Step::Unrule(rule) => standing.get(rule).copied().flatten(),
+                    _ => None,
+                };
+                match written {
+                    Some(written) if written < at => {}
+                    Some(_) => first.push((step, at)),
+                    None => then.push((step, at)),
+                }
+            }
             (self.steps, self.step_forms) = first.into_iter().chain(then).unzip();
         }
         found

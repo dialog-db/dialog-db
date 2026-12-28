@@ -77,7 +77,7 @@ fn writes() -> Vec<(String, &'static str, Vec<&'static str>)> {
         // What is taken back is what was written; the rule still concludes.
         (
             format!(
-                "(uninstall {}) (retract (item:milk :grocery/label* \"White\"))",
+                "(retract {}) (retract (item:milk :grocery/label* \"White\"))",
                 item("Bought")
             ),
             "Whole milk",
