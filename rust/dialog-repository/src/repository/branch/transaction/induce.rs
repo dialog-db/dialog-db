@@ -128,12 +128,13 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
-use later::{Carried, Cause, Later, Order};
+use later::{Brought, Carried, Cause, Later, Order};
 use std::fmt::Display;
-use std::iter::once;
+use std::iter::{empty, once};
 use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
+use std::sync::OnceLock;
 use std::sync::{Arc, LazyLock};
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
 
@@ -450,6 +451,7 @@ where
             moved,
         });
     }
+    Later::own(&mut later, stimulus.placed(&(0..arrived)));
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
     }
@@ -539,8 +541,10 @@ where
     // this round is it without that round's transients. `None` in the
     // first round, which starts from the head without what arrived.
     let mut previous: Option<(QueryEnv<'_>, usize)> = None;
-    // The facts the last round's commands were sent for.
+    // The facts the last round's effects wrote for, and the layer of each
+    // revision something arrived by.
     let mut carried = Carried::default();
+    let revisions = OnceLock::new();
     while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
@@ -652,7 +656,7 @@ where
         // an assertion under one succeeds (see `note_held_claim`).
         let mut held_claims = HeldClaims::default();
         let mut emitted_transients = Changes::new();
-        let mut carrying = Carried::default();
+        let mut carrying = Carried::beside(&later);
         // One pass runs the rules over what the round reacts to. In the
         // first, each layer that was behind the others then runs its own
         // over what came since it last did.
@@ -1102,18 +1106,26 @@ where
                     true => None,
                     false => Trigger::of(&rule).map(Box::new),
                 };
-                let order = effect.as_ref().map(|trigger| Order {
-                    later: &later,
-                    carried: &carried,
-                    trigger,
-                    stimulus,
-                    arrived: if round == 1 { arrived.clone() } else { 0..0 },
-                    held: held_layers.is_empty()
-                        && !installs.contains(&entity)
-                        && own.as_ref().is_some_and(|own| !trigger.derived(own)),
+                let order = effect.as_ref().map(|trigger| {
+                    Box::new(Order {
+                        later: &later,
+                        carried: &carried,
+                        trigger,
+                        stimulus,
+                        arrived: if round == 1 { arrived.clone() } else { 0..0 },
+                        brought: match &own {
+                            _ if round > 1 || installs.contains(&entity) => Brought::Unknown,
+                            Some(own) if !trigger.derived(own) => Brought::All,
+                            _ => {
+                                let arrived = arrivals_undone(&view, composite, empty(), &[]);
+                                Brought::Of(arrived, OnceLock::new())
+                            }
+                        },
+                        layers: (!held_layers.is_empty()).then_some(&revisions),
+                    })
                 });
                 let mut emits = Emits {
-                    order: order.as_ref(),
+                    order: order.as_deref(),
                     carrying: &mut carrying,
                     rule: &entity,
                     novelty: &mut derived,
@@ -3449,7 +3461,20 @@ async fn emit_matches<'a>(
             Err(error) => return Err(error),
         }
         emits.held_claims.absorb(kept);
-        emits.carrying.note(&dispatched, cause.as_ref());
+        emits.carrying.sent(&dispatched, cause.as_ref());
+        for (layer, write, polarity) in &shared {
+            if *polarity == Polarity::Assert
+                && let Some(fact) = write.asserted()
+            {
+                let fact = (&fact.of, &fact.the, &fact.is);
+                emits.carrying.stored(Some(layer), fact, cause.as_ref());
+            }
+        }
+        for (of, the, change) in asserted.iter() {
+            if let Some(is) = change.asserted() {
+                emits.carrying.stored(None, (of, the, is), cause.as_ref());
+            }
+        }
         dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;

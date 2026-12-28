@@ -30,6 +30,8 @@ What this changes for you:
 - It holds for each fact by itself: a value replaced before the fact is written
   again, as the fact asks for it anew. Milk runs low, is bought and runs low
   again: it is back on the list.
+- What the commit after the pull writes itself is later than the fact too: it
+  replaces what the effect would have written.
 - A command an effect sends for the fact counts as written with the fact, so
   what it stores is held to the same.
 - A result of the pulled facts together, such as a total a rule gives, is
