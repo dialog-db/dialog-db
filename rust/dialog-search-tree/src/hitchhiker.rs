@@ -1603,32 +1603,44 @@ where
         + ConditionalSync,
 {
     let mut ahead = Ahead::of(ops.len());
-    // Ops come in the order of their keys, so those of one leaf are together.
-    let mut live: Vec<Landing<'_, Key, Value>> = Vec::new();
-    for (at, op) in ops.iter().enumerate() {
-        match Landing::of(root, &op.key) {
-            Ok(mut landing) => match live.last_mut() {
-                Some(last) if std::ptr::eq(last.leaf, landing.leaf) => last.ops.push(at),
-                _ => {
-                    landing.ops.push(at);
-                    live.push(landing);
+    // Ops are in the order of their keys only within the buffer each came from.
+    // Sorted, those of one leaf are together, up to the separator to its right.
+    let mut order: Vec<usize> = (0..ops.len()).collect();
+    order.sort_by(|left, right| ops[*left].key.cmp(&ops[*right].key));
+    let mut order = order.into_iter().peekable();
+    let mut live = Vec::new();
+    while let Some(at) = order.next() {
+        let landing = Landing::of(root, &ops[at].key);
+        let end = match &landing {
+            Ok(landing) => landing.end,
+            Err(waits) => waits.and_then(|(_, end)| end),
+        };
+        let within = |at: &usize| end.is_none_or(|end| ops[*at].key[..] < *end);
+        let mut landed = vec![at];
+        while let Some(at) = order.next_if(within) {
+            landed.push(at);
+        }
+        match landing {
+            Ok(landing) => live.push((landing, landed)),
+            Err(Some((link, end))) => {
+                for at in landed {
+                    ahead.land(at, link, end);
                 }
-            },
-            Err(Some((link, end))) => ahead.land(at, link, end),
+            }
             Err(None) => {}
         }
     }
 
     let mut held = 0;
     let mut joins = Joins::default();
-    for landing in &live {
+    for (landing, landed) in &live {
         held += landing.leaf.entries().len();
         joins.judge::<_, _, D>(
             landing.leaf,
             landing.end,
             &landing.run,
             ops,
-            &landing.ops,
+            landed,
             manifest,
         );
     }
@@ -1673,7 +1685,7 @@ where
     held
 }
 
-/// A live leaf that ops land on.
+/// A live leaf that an op lands on.
 struct Landing<'a, Key, Value> {
     /// The leaf.
     leaf: &'a TransientSegment<Key, Value>,
@@ -1681,8 +1693,6 @@ struct Landing<'a, Key, Value> {
     end: Option<&'a [u8]>,
     /// Its parent's children, itself among them, and its place there.
     run: (&'a [Node<Key, Value>], usize),
-    /// The ops that land on it, by position.
-    ops: Vec<usize>,
 }
 
 /// The node an op waits for, and the separator to that node's right.
@@ -1701,15 +1711,7 @@ where
         loop {
             let index = match node {
                 TransientNode::Index(index) => index,
-                TransientNode::Segment(leaf) => {
-                    let ops = Vec::new();
-                    return Ok(Self {
-                        leaf,
-                        end,
-                        run,
-                        ops,
-                    });
-                }
+                TransientNode::Segment(leaf) => return Ok(Self { leaf, end, run }),
             };
             let at = child_index::<Key, Value>(&index.children, key).map_err(|_| None)?;
             if let Some(Ok(next)) = index.children.get(at + 1).map(Node::separator) {
