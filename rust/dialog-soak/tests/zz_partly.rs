@@ -113,6 +113,34 @@ fn effect_of(body: &str) -> Result<InductiveRule> {
     })?)
 }
 
+/// `cmd/ready` of what `cmd/done` is written of.
+fn ready() -> Result<dialog_query::DeductiveRule> {
+    let concept = |the: &str| serde_json::json!({ "with": { "is": { "the": the, "as": "text:" } } });
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    Ok(serde_json::from_value(serde_json::json!({
+        "deduce": concept("cmd/ready"),
+        "when": [{ "assert": concept("cmd/done"), "where": { "this": var("this"), "is": var("is") } }]
+    }))?)
+}
+
+/// [`effect`], woken by the fact [`ready`] derives.
+fn effect_on_ready() -> Result<InductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let read = |field: &str, the: &str, is: &str| {
+        serde_json::json!({
+            "assert": { "with": { field: { "the": the, "as": "text:" } } },
+            "where": { "this": var("this"), field: var(is) }
+        })
+    };
+    let rule: InductiveRule = serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "seen": { "the": "log/seen", "as": "text:" } } },
+        "when": [read("done", "cmd/ready", "done"), read("body", "doc/body", "seen")]
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: Some("cmd/ready".into()),
+    })?)
+}
+
 /// The files under `site` that hold `content`.
 fn files_with(site: PathBuf, content: &str) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
@@ -186,7 +214,15 @@ async fn partly(way: &str, ahead: bool, withdraw: &str) -> Result<()> {
     }
     write(&upstream, &operator, documents).await?;
     let stack = upstream.stack().perform(&operator).await?;
-    stack.assert(effect()?).perform(&operator).await?;
+    match withdraw.starts_with("derived") {
+        true => {
+            stack.assert(ready()?).perform(&operator).await?;
+            stack.assert(effect_on_ready()?).perform(&operator).await?;
+        }
+        false => {
+            stack.assert(effect()?).perform(&operator).await?;
+        }
+    }
     sync(&upstream, &operator).await?;
     let joiner = Seed::new(9_419);
     let (session, peer) = joiner.session_with_peer().await;
@@ -378,6 +414,10 @@ async fn partly(way: &str, ahead: bool, withdraw: &str) -> Result<()> {
             let is = Value::String("a".into());
             changes.dissociate("cmd/done".parse()?, document.parse()?, is);
             transaction = transaction.assert(changes);
+        } else if withdraw == "derived-rule" {
+            transaction = transaction.retract(ready()?);
+        } else if withdraw == "derived-effect" {
+            transaction = transaction.retract(effect_on_ready()?);
         } else {
             transaction = transaction.retract(effect()?);
         }
@@ -498,7 +538,7 @@ async fn zz_partly() -> Result<()> {
         for way in ["leaf", "value", "offline", "absent", "value-offline"] {
             partly(way, ahead, "").await?;
         }
-        for withdraw in ["effect", "newer", "fact"] {
+        for withdraw in ["effect", "newer", "fact", "derived-fact", "derived-rule", "derived-effect"] {
             for way in ["value", "absent", "offline"] {
                 partly(way, ahead, withdraw).await?;
             }
