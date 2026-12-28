@@ -49,7 +49,7 @@ use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
 use base58::ToBase58;
-use dialog_corpus::{Composite, Entity, Value};
+use dialog_corpus::{Composite, Entity, MAX_DECIMAL_PLACES, Value};
 use merkle_reference::Reference;
 
 use crate::Error;
