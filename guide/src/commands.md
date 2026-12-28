@@ -77,7 +77,7 @@ Bob taps again:
 (item:3 :grocery/item {:done true :name "Bread" :shop "Bakery"})
 ```
 
-Follow what happened. The command arrived. The effect's trigger matched it, with `?item` as `item:3`. The condition read the bread's line, which the rule of the last chapter derives, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The effect wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
+Follow what happened. The command arrived. The effect's trigger matched it, with `?item` as `item:3`. The condition read the bread's line, which the rule of the [data model](./model.md#a-rule) derives, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The effect wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
 
 The write is an ordinary stored fact, so everything derived from it follows. The line says `:done true`, the bread is no longer left, and the bakery's count went from two to one.
 
@@ -225,7 +225,7 @@ All the writes of one turn land in one commit (see [Commits and History](./histo
 
 ## What Bob has
 
-Four claims and four effects, beside the data model:
+Four commands, each a claim and an effect, beside the data model:
 
 ```clj
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
