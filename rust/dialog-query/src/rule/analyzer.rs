@@ -46,7 +46,7 @@ use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label, Trigger};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
-use crate::supplied::{ANALYZE, EXPAND, READ};
+use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
 use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
@@ -787,6 +787,11 @@ pub(crate) fn analyze_head(
                 if matches!(**resolver, ResolverQuery::SyntaxAnalyze(_)) =>
             {
                 Some(ANALYZE)
+            }
+            Proposition::Resolver(resolver)
+                if matches!(**resolver, ResolverQuery::SyntaxStored(_)) =>
+            {
+                Some(STORED)
             }
             _ => None,
         }
