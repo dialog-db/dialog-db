@@ -6,7 +6,7 @@
 //! ```clj
 //! (view/html (cfg:list :todo/list ?html)
 //!   (?todo :todo/title ?title)
-//!   (?html = [:ul ... #{[:li {:onclick (:todo/pick! {:item ?todo})} ?title]}]))
+//!   (?html = [:ul ... (distinct [:li {:onclick (:todo/pick! {:item ?todo})} ?title])]))
 //! ```
 //!
 //! Its head holds the markup itself, `[:ul …]`, or a variable a premise
@@ -17,8 +17,8 @@
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
 //! `(assert (cfg:list :todo/list {:html ?html}) (?todo :todo/title
-//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! {:item ?todo})}
-//! ?title]}]))`, which the concept's `markup` rule puts in its head, and
+//! ?title) (?html = [:ul ... (distinct [:li {:on/click (todo/pick! {:item ?todo})}
+//! ?title])]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of
 //! cardinality one, and its value is kept as a shape
 //! ([`crate::view::shape`]) because it holds markup, not because a view
@@ -784,22 +784,28 @@ pub(crate) fn values_made(
     premises
         .iter()
         .enumerate()
-        .filter_map(|(at, premise)| {
-            let (name, bound) = match formula_parts(premise)? {
-                (Syntax::Variable(_), "=", Syntax::Variable(_)) => return None,
-                (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    (name, Bound::Written(value.clone()))
+        .flat_map(|(at, premise)| {
+            let made = match formula_parts(premise) {
+                Some((Syntax::Variable(_), "=", Syntax::Variable(_))) => Vec::new(),
+                Some(
+                    (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)),
+                ) => vec![(name.clone(), Bound::Written(value.clone()))],
+                Some((input, formula, Syntax::Variable(name))) => {
+                    formula_results(formula, input, &types, true)
+                        .map(|bound| vec![(name.clone(), bound)])
+                        .unwrap_or_default()
                 }
-                (input, formula, Syntax::Variable(name)) => {
-                    (name, formula_results(formula, input, &types, true)?)
-                }
-                _ => return None,
+                Some((_, source, Syntax::Map(output))) => source_types(source, output),
+                _ => Vec::new(),
             };
+            made.into_iter().map(move |(name, bound)| (at, name, bound))
+        })
+        .filter_map(|(at, name, bound)| {
             let word = match word(&bound)? {
                 word if super::claim::number(&word) => NUMBER.to_string(),
                 word => word,
             };
-            Some((at, name.clone(), word))
+            Some((at, name, word))
         })
         .collect()
 }
@@ -866,7 +872,9 @@ fn formula_result(
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" => Some(Bound::Typed(Type::Any)),
+        "collection-member" | "collection-concatenate" | "collection-firsts" => {
+            Some(Bound::Typed(Type::Any))
+        }
         _ => None,
     }
 }
@@ -2762,8 +2770,28 @@ fn made(
                 .map(|bound| vec![(name.clone(), bound)])
                 .unwrap_or_default()
         }
+        Some((_, source, Syntax::Map(output))) => source_types(source, output),
         Some(_) => Vec::new(),
     }
+}
+
+/// The variables a read of one of the engine's sources of rows binds, `(?n
+/// tree-node {:kind ?kind})`, each with the type of its cell.
+fn source_types(name: &str, output: &[(Syntax, Syntax)]) -> Vec<(String, Bound)> {
+    let Some(cells) = crate::compile::cells(name) else {
+        return Vec::new();
+    };
+    output
+        .iter()
+        .filter_map(|(key, part)| match part {
+            Syntax::Variable(variable) => {
+                let word = cells.get(member(key)?)?;
+                let kind = Type::Word((*word).into());
+                Some((variable.clone(), Bound::Typed(kind)))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a fold in a premise is read through holds, its value or its
@@ -2923,6 +2951,7 @@ fn types_with(
                         learned.push((name.clone(), made));
                     }
                 }
+                (_, source, Syntax::Map(output)) => learned.extend(source_types(source, output)),
                 _ => {}
             }
         }
