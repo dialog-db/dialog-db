@@ -331,7 +331,9 @@ where
     Peer<S, Session>: Writer,
 {
     let rules = r#"(assert (?l :g/items (count ?i)) (?i :g/list ?l) (?i :g/tag "in"))
-        (effect (?i :g/other _) (?i :g/list ?l) (?l :g/items ?n) (assert (?l :g/total ?n)))"#;
+        (induce {:on :g/other
+                 :when #{(?i :g/other _) (?i :g/list ?l) (?l :g/items ?n)}
+                 :assert #{(?l :g/total ?n)}})"#;
     let read = "(select (list:1 :g/total ?n))";
     let [mut theirs, mut ours] = two(&operator, &repository, rules).await?;
     for (side, [stays, leaves]) in [(&mut ours, [1, 2]), (&mut theirs, [3, 4])] {
@@ -410,9 +412,10 @@ where
     Ok(())
 }
 
-/// Two replicas each add an item, and an effect on the price writes what a
-/// rule says of the whole list. The one that pulls writes it for both items,
-/// though the other wrote its own result after its item.
+/// Two replicas each add an item, and an effect, on the price or on the result
+/// itself, writes what a rule says of the whole list. The one that pulls
+/// writes it for both items, though the other wrote its own result after its
+/// item.
 async fn writes_a_result_over_both<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     repository: Repository,
@@ -420,15 +423,21 @@ async fn writes_a_result_over_both<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    for (fold, alone, together) in [("(count ?i)", [1, 1], 2), ("(max ?p)", [3, 5], 5)] {
-        let rules = format!(
-            "(assert (?l :g/items {fold}) (?i :g/list ?l) (?i :g/price ?p))
-             (effect (?i :g/price _) (?i :g/list ?l) (?l :g/items ?n) (assert (?l :g/total ?n)))"
-        );
+    let priced = "(induce {:on :g/price
+        :when #{(?i :g/price _) (?i :g/list ?l) (?l :g/items ?n)}
+        :assert #{(?l :g/total ?n)}})";
+    let folded = "(effect (?l :g/items ?n) (assert (?l :g/total ?n)))";
+    let folds = [("(count ?i)", [1, 1], 2), ("(max ?p)", [3, 5], 5)];
+    let cases = folds
+        .into_iter()
+        .flat_map(|fold| [priced, folded].map(|effect| (fold, effect)));
+    for ((fold, alone, together), effect) in cases {
+        let rules =
+            format!("(assert (?l :g/items {fold}) (?i :g/list ?l) (?i :g/price ?p))\n{effect}");
         let read = "(select (?l :g/total ?n))";
         let total = |n: i32| [format!("(list:1 :g/total {n})")];
         for [ours_first, theirs_first] in [[0, 0], [0, 3], [3, 0]] {
-            let case = format!("{fold}, {ours_first} and {theirs_first} saves before");
+            let case = format!("{fold}: {effect}: {ours_first} and {theirs_first} saves before");
             let [mut theirs, mut ours] = two(&operator, &repository, &rules).await?;
             let sides = [(&mut ours, ours_first), (&mut theirs, theirs_first)];
             for (at, (side, saves)) in sides.into_iter().enumerate() {
