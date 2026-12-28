@@ -809,8 +809,9 @@ impl Keyed {
 /// the `subject` of the rule, is a name every spelling has, so it is told
 /// apart from the other variables as a constant is.
 ///
-/// An equality with a map or a list of terms on a side is left as it is
-/// given: the identities that hold one are pinned with the pattern on
+/// A map or a list of constants alone is a constant (see [`valued`]). An
+/// equality with a map or a list that holds a variable on a side is left as
+/// it is given: the identities that hold one are pinned with the pattern on
 /// either side, and the notation gives it one.
 fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, TypeError> {
     let mut turned: Option<Vec<Premise>> = None;
@@ -832,9 +833,46 @@ fn orient(premises: &mut [Premise], subject: bool) -> Result<(), TypeError> {
     Ok(())
 }
 
+/// `premise` as [`oriented`] gives it, where that is not how it is
+/// written: its constants values, and its sides exchanged where it is an
+/// equality whose second side comes first.
+fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+    let valued = self::valued(premise);
+    let exchanged = exchanged(valued.as_ref().unwrap_or(premise), subject)?;
+    Ok(exchanged.or(valued))
+}
+
+/// `premise` with each map or list of constants alone as the one value it
+/// is, where it is an equality that holds one: `[:a 1]` and `[:a 1.0]` are
+/// one. A stored body holds the value, so the rule is spelled from it too:
+/// spelled from the parts, its sides were in another order, and a premise
+/// written twice was not seen to be, and the body read back as another rule.
+fn valued(premise: &Premise) -> Option<Premise> {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    let Proposition::Constraint(Constraint::Equality(equality)) = proposition else {
+        return None;
+    };
+    let value = |side: &Pattern| match side {
+        Pattern::Term(_) => None,
+        composite => composite.as_value().map(Pattern::from),
+    };
+    let (this, is) = (value(&equality.this), value(&equality.is));
+    if this.is_none() && is.is_none() {
+        return None;
+    }
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
+        this: this.unwrap_or_else(|| equality.this.clone()),
+        is: is.unwrap_or_else(|| equality.is.clone()),
+    }));
+    Some(match premise {
+        Premise::Assert(_) => Premise::Assert(proposition),
+        Premise::Unless(_) => Premise::Unless(Negation(proposition)),
+    })
+}
+
 /// `premise` with its sides exchanged, where it is an equality whose
 /// second side comes first (see [`oriented`]).
-fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+fn exchanged(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
     let Some((this, is)) = sides(premise) else {
         return Ok(None);
     };
@@ -955,6 +993,36 @@ fn attribute_key(write: &Write) -> Result<Vec<u8>, TypeError> {
         Some(Term::Variable { .. }) => encode(&write.attribute.clone().in_layer(Term::var(HOLE))),
         _ => encode(&write.attribute),
     }
+}
+
+/// `writes` with each written once, at its first place: a head is a set of
+/// facts, as a body is a set of premises (see [`distinct`]). Asked before a
+/// head is read as a concept's, which one saying a fact twice is not, while
+/// its stored body, which holds the fact once, is.
+pub(crate) fn written_once(writes: Writes) -> Result<Writes, TypeError> {
+    let shared = |list: &[Write]| {
+        list.iter().enumerate().any(|(at, write)| {
+            let mut earlier = list[..at].iter();
+            earlier.any(|known| known.attribute.the() == write.attribute.the())
+        })
+    };
+    if !shared(&writes.assert) && !shared(&writes.retract) {
+        return Ok(writes);
+    }
+    let once = |polarity: Polarity, list: Vec<Write>| {
+        let mut known = BTreeSet::new();
+        let mut kept = Vec::with_capacity(list.len());
+        for write in list {
+            if known.insert(write_key(polarity, &attribute_key(&write)?, &write)?) {
+                kept.push(write);
+            }
+        }
+        Ok::<_, TypeError>(kept)
+    };
+    Ok(Writes {
+        assert: once(Polarity::Assert, writes.assert)?,
+        retract: once(Polarity::Retract, writes.retract)?,
+    })
 }
 
 /// A write's key under the labelling: its polarity, its attribute's key
@@ -3354,6 +3422,9 @@ fn hash_all(parts: &[Colour]) -> Colour {
     }
     *hasher.finalize().as_bytes()
 }
+
+#[cfg(test)]
+mod constant_tests;
 
 #[cfg(test)]
 mod tests {

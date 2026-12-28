@@ -86,6 +86,7 @@ use std::iter::from_fn;
 use std::ops::Range;
 use std::sync::Arc;
 
+use dialog_number::Number;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeSeq};
 use thiserror::Error;
 
@@ -978,6 +979,11 @@ impl Debug for Composite {
 /// `{"list": [item, ...]}` and a set as
 /// `{"set": [member, ...]}`, its members in the order it keeps them; a binary format
 /// writes its canonical bytes.
+///
+/// A whole number past 64 bits is written as the decimal it is, whose digits
+/// are text: JSON holds no such number, and `1e30` in a composite is that
+/// whole number. It reads back as the same composite, which keeps a number by
+/// what it is and not by its type.
 impl Serialize for Composite {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
@@ -988,8 +994,8 @@ impl Serialize for Composite {
         impl Serialize for Entries<'_> {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-                for entry in self.0.entries() {
-                    seq.serialize_element(&entry)?;
+                for (key, value) in self.0.entries() {
+                    seq.serialize_element(&(in_text(key), in_text(value)))?;
                 }
                 seq.end()
             }
@@ -999,7 +1005,7 @@ impl Serialize for Composite {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
                 for item in self.0.items() {
-                    seq.serialize_element(&item)?;
+                    seq.serialize_element(&in_text(item))?;
                 }
                 seq.end()
             }
@@ -1013,6 +1019,21 @@ impl Serialize for Composite {
         }
         map.end()
     }
+}
+
+/// `value` as a human-readable format holds it: a whole number past 64 bits as
+/// a decimal, anything else as it is.
+fn in_text(value: Value) -> Value {
+    let number = match value {
+        Value::UnsignedInt(natural) if u64::try_from(natural).is_err() => Number::from(natural),
+        Value::SignedInt(integer)
+            if i64::try_from(integer).is_err() && u64::try_from(integer).is_err() =>
+        {
+            Number::from(integer)
+        }
+        value => return value,
+    };
+    Value::decimal(number).unwrap_or(value)
 }
 
 impl<'de> Deserialize<'de> for Composite {

@@ -259,6 +259,15 @@ fn reads_any(kind: &Kind) -> bool {
 }
 
 impl ConceptNarrowing {
+    /// The narrowing that narrows nothing.
+    fn none() -> Self {
+        Self {
+            fields: Vec::new(),
+            exact_fields: Vec::new(),
+            stored: false,
+        }
+    }
+
     /// `narrowing`, with the value of an attribute of any type narrowed to
     /// `kind`, the type the caller reads it through ([`lens`]), unless it is
     /// narrowed already. A constant and a blank of a type narrow nothing at
@@ -267,13 +276,7 @@ impl ConceptNarrowing {
     fn electing(narrowing: Option<Arc<Self>>, kind: &Kind) -> Arc<Self> {
         let kind = kind.without_interval();
         let any = reads_any(&kind);
-        let mut narrowing = narrowing.unwrap_or_else(|| {
-            Arc::new(Self {
-                fields: Vec::new(),
-                exact_fields: Vec::new(),
-                stored: false,
-            })
-        });
+        let mut narrowing = narrowing.unwrap_or_else(|| Arc::new(Self::none()));
         let value = ConceptDescriptor::VALUE;
         if !any && !narrowing.fields.iter().any(|(name, _)| name == value) {
             Arc::make_mut(&mut narrowing)
@@ -883,6 +886,7 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         if !self.terms.has_shapes() {
+            let narrowing = self.narrowed_to_shapes(narrowing);
             return self.conformed().evaluate_erased(
                 Box::pin(selection),
                 env,
@@ -909,12 +913,14 @@ impl ConceptQuery {
         let (terms, shapes) = self.terms.told_apart();
         let built: Pin<Box<dyn Selection + 'a>> =
             Box::pin(pattern::build(shapes.into(), selection));
-        ConceptQuery {
+        let query = ConceptQuery {
             predicate: self.predicate,
             terms,
-        }
-        .conformed()
-        .evaluate_erased(built, env, true, ranges, narrowing, descent)
+        };
+        let narrowing = query.narrowed_to_shapes(narrowing);
+        query
+            .conformed()
+            .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -1708,6 +1714,7 @@ impl ConceptQuery {
                     standing,
                     value,
                     identity,
+                    joined: false,
                     carrier: (result, caller, written.map(|written| Box::new((written, met)))),
                 });
             }
@@ -1718,7 +1725,13 @@ impl ConceptQuery {
                 let most = if first.is_some() { groups.len() } else { 0 };
                 let mut shared: Vec<Match> = Vec::with_capacity(most);
                 for ((caller_id, _), entries) in groups {
-                    for (mut result, caller, written) in election.resolve(entries)?.0 {
+                    for entry in election.resolve(entries)? {
+                        let (mut result, caller, written) = entry.carrier;
+                        if entry.joined
+                            && let Some(standing) = entry.standing
+                        {
+                            result.cite_variable_standing(&derived, standing);
+                        }
                         if let Some(written) = written {
                             let (written, met) = *written;
                             if !met {
@@ -2214,7 +2227,7 @@ impl ConceptQuery {
                     }
                 }
                 let mut survivors = match &ranking {
-                    Some(ranking) => pick(candidates, ranking, declared.as_ref().filter(|_| held)),
+                    Some(ranking) => pick(join_derivations(candidates)?, ranking, declared.as_ref().filter(|_| held)),
                     None => elect(candidates, &election)?,
                 };
                 if electing
@@ -2500,6 +2513,50 @@ impl ConceptQuery {
             stored: true,
         };
         Some((query, Arc::new(narrowing)))
+    }
+
+    /// `narrowing`, with each field of any type that a map, a tuple or a list
+    /// is asked of, written out or of terms, narrowed to the values of its
+    /// shape: the term is that value, or the whole of the pattern, which
+    /// has its type ([`Parameters::told_apart`]).
+    fn narrowed_to_shapes(
+        &self,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+    ) -> Option<Arc<ConceptNarrowing>> {
+        let shaped = |term: &Term<Any>| match term {
+            Term::Constant(Value::Composite(_)) => read_kind(term),
+            Term::Variable {
+                descriptor: Any(Some(kind)),
+                ..
+            } if kind.has_shape() => Some(kind.without_interval()),
+            _ => None,
+        };
+        let mut narrowing = narrowing;
+        for (name, term) in self.terms.iter() {
+            let Some(kind) = shaped(term) else { continue };
+            let Some((_, field)) = self
+                .predicate
+                .with()
+                .iter()
+                .find(|(field, _)| *field == name)
+            else {
+                continue;
+            };
+            if field.content_type().is_some() {
+                continue;
+            }
+            let name = match self.predicate.attribute_field() {
+                Some(_) => ConceptDescriptor::VALUE,
+                None => name,
+            };
+            let narrowing = narrowing.get_or_insert_with(|| Arc::new(ConceptNarrowing::none()));
+            if !narrowing.fields.iter().any(|(known, _)| known == name) {
+                Arc::make_mut(narrowing)
+                    .fields
+                    .push((name.to_string(), kind));
+            }
+        }
+        narrowing
     }
 
     /// Plan-time narrowing for this concept read: undeclared fields narrowed
@@ -3379,6 +3436,9 @@ type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 /// and whatever the caller keeps of it.
 struct Entry<T> {
     standing: Option<Standing>,
+    /// Whether it stands as several derivations of its value do together,
+    /// and not as the carrier alone.
+    joined: bool,
     /// What the election compares: under one, the number as it is stored or
     /// concluded, whatever the field's type reads it as, as a scan of stored
     /// claims compares them.
@@ -3387,9 +3447,100 @@ struct Entry<T> {
     carrier: T,
 }
 
-/// What an election leaves of one entity's candidates: one under
-/// cardinality one, every distinct value under many.
-struct Resolved<T>(Vec<T>);
+/// One derivation of a value, among the others a read finds.
+trait Derivation {
+    /// The value, and the number it is held as.
+    fn value(&self) -> &Value;
+    /// What it stands as.
+    fn standing(&self) -> Option<&Standing>;
+    /// Stand as `standing`, what every derivation of the value says.
+    fn stand(&mut self, standing: Standing);
+    /// What tells the fact it derives from every other the read finds.
+    fn fact(&self) -> Result<Vec<u8>, EvaluationError>;
+}
+
+impl<T> Derivation for Entry<T> {
+    fn value(&self) -> &Value {
+        &self.value
+    }
+
+    fn standing(&self) -> Option<&Standing> {
+        self.standing.as_ref()
+    }
+
+    fn stand(&mut self, standing: Standing) {
+        self.standing = Some(standing);
+        self.joined = true;
+    }
+
+    fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
+        Ok(cell(&encode_value(&self.value)?, &self.identity))
+    }
+}
+
+impl Derivation for Candidate {
+    fn value(&self) -> &Value {
+        &self.value
+    }
+
+    fn standing(&self) -> Option<&Standing> {
+        self.standing.as_ref()
+    }
+
+    fn stand(&mut self, standing: Standing) {
+        self.standing = Some(standing);
+    }
+
+    fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
+        Ok(cell(&self.entity, &encode_value(&self.value)?))
+    }
+}
+
+/// `derivations` with those of one fact joined into one: it stands as all of
+/// them do together ([`Standing::raise`]), as a row on a cycle of rules does
+/// ([`fixpoint::Answer`]), and is otherwise the newest of them. So what a
+/// value stands as depends on the facts behind it, and not on which rules, or
+/// how many ways, derive it from them.
+///
+/// Where each stands as the one claim it was drawn from, as every stored one
+/// does, the newest says what all of them do, and an election keeps that one.
+fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, EvaluationError> {
+    let apart = |one: &T| one.standing().is_some_and(Standing::is_drawn_apart);
+    if derivations.len() < 2 || !derivations.iter().any(apart) {
+        return Ok(derivations);
+    }
+    let mut at: HashMap<Vec<u8>, usize> = HashMap::with_capacity(derivations.len());
+    // Each with what the derivations of its fact stand as, once there are two.
+    let mut kept: Vec<(T, Option<Standing>)> = Vec::with_capacity(derivations.len());
+    for derivation in derivations {
+        match at.entry(derivation.fact()?) {
+            hash_map::Entry::Vacant(slot) => {
+                slot.insert(kept.len());
+                kept.push((derivation, None));
+            }
+            hash_map::Entry::Occupied(slot) => {
+                let (held, together) = &mut kept[*slot.get()];
+                let mut standing = together.take().or_else(|| held.standing().cloned());
+                fixpoint::raise(&mut standing, derivation.standing());
+                *together = standing;
+                let (one, other) = (
+                    (derivation.value(), derivation.standing()),
+                    (held.value(), held.standing()),
+                );
+                if Cardinality::newer(one, other) || (one.0 == other.0 && one.1 > other.1) {
+                    *held = derivation;
+                }
+            }
+        }
+    }
+    let kept = kept.into_iter().map(|(mut held, together)| {
+        if let Some(standing) = together {
+            held.stand(standing);
+        }
+        held
+    });
+    Ok(kept.collect())
+}
 
 impl Election {
     /// The election a concept field declares.
@@ -3409,9 +3560,10 @@ impl Election {
 
     /// Resolve one entity's candidates. Under many every distinct value
     /// is kept, a keyed collection every distinct (value, key) pair;
-    /// under one the newest. A value derived in several ways is kept as
-    /// the one that stands newest.
-    fn resolve<T>(&self, entries: Vec<Entry<T>>) -> Result<Resolved<T>, EvaluationError> {
+    /// under one the newest. A value derived in several ways is kept once,
+    /// standing as they do together ([`join_derivations`]).
+    fn resolve<T>(&self, entries: Vec<Entry<T>>) -> Result<Vec<Entry<T>>, EvaluationError> {
+        let entries = join_derivations(entries)?;
         if !self.elects() {
             let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
             let mut chosen: Vec<Entry<T>> = Vec::new();
@@ -3430,9 +3582,7 @@ impl Election {
                     }
                 }
             }
-            return Ok(Resolved(
-                chosen.into_iter().map(|entry| entry.carrier).collect(),
-            ));
+            return Ok(chosen);
         }
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
@@ -3449,9 +3599,7 @@ impl Election {
                 _ => entry,
             });
         }
-        Ok(Resolved(
-            best.into_iter().map(|entry| entry.carrier).collect(),
-        ))
+        Ok(best.into_iter().collect())
     }
 }
 
@@ -3537,6 +3685,7 @@ impl Election {
             }
             let entry = Entry {
                 standing: answer.standing.clone(),
+                joined: false,
                 value,
                 identity,
                 carrier: answer,
@@ -3546,7 +3695,9 @@ impl Election {
         let mut elected = Vec::new();
         for key in order {
             let entries = groups.remove(&key).unwrap_or_default();
-            elected.extend(self.resolve(entries)?.0);
+            // A row of a cycle stands as every derivation of it already.
+            let kept = self.resolve(entries)?.into_iter();
+            elected.extend(kept.map(|entry| entry.carrier));
         }
         Ok(elected)
     }
@@ -3667,6 +3818,7 @@ fn elect(
         }
         groups.entry(key).or_default().push(Entry {
             standing: candidate.standing.clone(),
+            joined: false,
             value: candidate.value.clone(),
             identity,
             carrier: candidate,
@@ -3675,7 +3827,15 @@ fn elect(
     let mut survivors = Vec::new();
     for key in order {
         let entries = groups.remove(&key).unwrap_or_default();
-        survivors.extend(election.resolve(entries)?.0);
+        survivors.extend(
+            election
+                .resolve(entries)?
+                .into_iter()
+                .map(|entry| Candidate {
+                    standing: entry.standing,
+                    ..entry.carrier
+                }),
+        );
     }
     Ok(survivors)
 }
