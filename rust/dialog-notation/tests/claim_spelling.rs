@@ -319,7 +319,7 @@ fn it_warns_of_a_claim_written_in_an_older_way() -> Result<()> {
         now,
         "(claim :todo/tag :as text :the app.todo/tag)",
         "(claim :todo/tag :as text :description \"One.\" :the app.todo/tag)",
-        "; One.\n(claim :todo/note :the app.todo/note :as {:tags* text})",
+        "; One.\n(claim :todo/note :the app.todo/note :as {:tags text})",
     ] {
         assert_eq!(warned(text)?, Vec::<String>::new(), "{text}");
     }
