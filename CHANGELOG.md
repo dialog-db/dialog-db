@@ -1631,6 +1631,9 @@ What this changes for you:
 - Such a rule concluded `:gone`, a case its claim does not list, or a text
   into a claim `:as natural`. It holds for a pick of a record too, `{:v ?p :rank
   (max ?rank)}`, each member by its own type.
+- A number the type reads as another is concluded as the one it reads: 3.5 into
+  a claim `:as natural` is 3, in a record too, as a rule that picks nothing
+  concludes it.
 - The best of the values that do fit is not concluded in its place: it is not
   the greatest. To leave a value out of the pick, read it by a claim of the
   type wanted.

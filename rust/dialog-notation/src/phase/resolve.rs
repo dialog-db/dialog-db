@@ -575,6 +575,16 @@ fn concluded(
         }
         return Ok((fact, None));
     }
+    if let Some(pick) = crate::primitive::said_to_fit(&member.form) {
+        return Err((
+            member.written(&[]),
+            Error::Refused(format!(
+                "{pick} says `:as` what its value is, and the claim of the relation says that: \
+                 leave it out. To pick among the values of one type, read them by a claim of \
+                 that type"
+            )),
+        ));
+    }
     if !is_fact(&member.form) {
         let error = match formula_parts(&member.form) {
             // A pick by the name it had.

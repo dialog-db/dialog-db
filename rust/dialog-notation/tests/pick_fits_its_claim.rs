@@ -324,3 +324,76 @@ async fn it_keeps_the_pick_live() -> Result<()> {
     }
     Ok(())
 }
+
+/// A number the claim's type reads as another is concluded as the one it
+/// reads, in a record as by itself, and as the rule with no pick concludes it
+/// of the same facts. One the type does not read at all is not concluded.
+#[dialog_common::test]
+async fn it_concludes_the_number_its_type_reads() -> Result<()> {
+    let mut wrong = Vec::new();
+    let mut concluded = 0;
+    for kind in ["natural", "natural8", "integer", "float"] {
+        for held in [kind.to_string(), format!("(option {kind})")] {
+            let mut book = Notebook::open().await?;
+            let text = format!(
+                "(claim :t/num :the read.t/num :as any)
+                 (claim :t/rank :the read.t/rank :as natural)
+                 (claim :o/bare :the read.o/bare :as {kind})
+                 (claim :o/bare-plain :the read.o/bare-plain :as {kind})
+                 (claim :o/rec :the read.o/rec :as {{:v {held} :r natural}})
+                 (claim :o/rec-plain :the read.o/rec-plain :as {{:v {held} :r natural}})
+                 (assert (?t :o/bare (max ?p :by ?r)) (?t :t/num ?p) (?t :t/rank ?r))
+                 (assert (?t :o/bare-plain ?p) (?t :t/num ?p) (?t :t/rank ?r))
+                 (assert (?t :o/rec {{:v ?p :r (max ?r)}}) (?t :t/num ?p) (?t :t/rank ?r))
+                 (assert (?t :o/rec-plain {{:v ?p :r ?r}}) (?t :t/num ?p) (?t :t/rank ?r))
+                 (assert (t:1 :t/rank 1))"
+            );
+            book.submit(&text).await?;
+            for number in ["0.1", "3.5", "300", "-1", "4", "-2.5"] {
+                book.submit(&format!("(assert (t:1 :t/num {number}))"))
+                    .await?;
+                for shape in [":o/bare", ":o/rec"] {
+                    let picked = said(&mut book, shape).await?;
+                    let plain = said(&mut book, &format!("{shape}-plain")).await?;
+                    concluded += usize::from(!picked.is_empty());
+                    if picked != plain {
+                        wrong.push(format!(
+                            "{number} into {held}, {shape}: {picked}, not {plain}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The naturals leave out -1 and -2.5, and the smaller one 300 as well.
+    assert_eq!(concluded, 4 * (4 + 3 + 6 + 6));
+    Ok(())
+}
+
+/// What a pick has to be is the claim's to say, wherever the pick is written.
+#[dialog_common::test]
+async fn it_refuses_a_pick_that_says_what_it_has_to_be() -> Result<()> {
+    let mut book = Notebook::open().await?;
+    book.submit(CLAIMS).await?;
+    let mut taken = Vec::new();
+    for form in [
+        "(assert (?t :o/any (max ?p :as (text _))) (?t :t/any* ?p))",
+        "(assert (?t :o/any (max ?p :by ?r :as (text _))) (?t :t/rec* {:p ?p :r ?r}))",
+        "(assert (?t :o/any (min ?p :by ?r :as ?q)) (?t :t/rec* {:p ?p :r ?r}))",
+        "(assert (?t :o/case (max ?p :by ?r :as [:low])) (?t :t/rec* {:p ?p :r ?r}))",
+        "(assert (?t :o/any {:v ?p :r (max ?r :as natural)}) (?t :t/rec* {:p ?p :r ?r}))",
+        "(select [?t (max ?p :as (text _))] (?t :t/any* ?p))",
+        "(select (max ?p :as (text _)) (?t :t/any* ?p))",
+    ] {
+        match book.submit(form).await {
+            Err(error) if format!("{error:#}").contains(":as") => {}
+            other => taken.push(format!(
+                "{form}: {:?}",
+                other.map_err(|error| format!("{error:#}"))
+            )),
+        }
+    }
+    assert!(taken.is_empty(), "{}", taken.join("\n"));
+    Ok(())
+}

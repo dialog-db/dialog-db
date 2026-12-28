@@ -511,17 +511,8 @@ impl ReduceEntry {
         let Some(fits) = &self.fits else {
             return Ok(Some(chosen));
         };
-        if !fits.unify(&chosen.value, &mut Match::new())? {
-            return Ok(None);
-        }
-        let read = fits
-            .as_term()
-            .and_then(Term::kind)
-            .and_then(|kind| kind.view(chosen.value.clone()));
-        Ok(Some(match read {
-            Some(value) => Input { value, ..chosen },
-            None => chosen,
-        }))
+        let read = fits.reading(&chosen.value)?;
+        Ok(read.map(|value| Input { value, ..chosen }))
     }
 
     /// Whether the fold gives another value over a row and its repeat than

@@ -437,6 +437,35 @@ fn fitted<'a>(node: &Syntax, items: &'a [Syntax]) -> (&'a [Syntax], Option<&'a S
     }
 }
 
+/// The pick in `node` that says what its value has to be ([`FITS`]), as an
+/// author does not write one.
+pub(crate) fn said_to_fit(node: &Syntax) -> Option<&Syntax> {
+    match node {
+        Syntax::Application(operator, operand) => {
+            let said = matches!(node.applies(), Some("max" | "min"))
+                && (operand.terms.contains_key(FITS)
+                    || operand
+                        .items
+                        .iter()
+                        .any(|item| item.as_label() == Some(FITS)));
+            if said {
+                return Some(node);
+            }
+            said_to_fit(operator)
+                .or_else(|| operand.items.iter().find_map(said_to_fit))
+                .or_else(|| operand.terms.values().find_map(said_to_fit))
+        }
+        Syntax::Tuple(items) => items.iter().find_map(said_to_fit),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, held)| said_to_fit(held)),
+        Syntax::Said(of, said) => said_to_fit(of).or_else(|| {
+            said.iter()
+                .flat_map(|said| &said.values)
+                .find_map(said_to_fit)
+        }),
+        _ => None,
+    }
+}
+
 /// What a fold holding `items` is of, and what stands after its `:by`.
 fn by_of(items: &[Syntax]) -> Option<(&Syntax, &Syntax)> {
     match items {
