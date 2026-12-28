@@ -1,6 +1,6 @@
 # Definitions
 
-The last eight chapters built an app out of claims, rules, effects and views, and said of each only what it means. This chapter says what Dialog does with one when it is written.
+The chapters before this one built an app out of claims, rules, effects and views, and said of each only what it means. This chapter says what Dialog does with one when it is written.
 
 A **definition** is a claim, a rule, an effect or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. A fact a rule reads is a **premise** of it, which the app chapters called a condition, and the fact it concludes is its **head**. Between the two forms lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
 
@@ -35,7 +35,9 @@ Here is the list cut down to one of each, so that each can be followed all the w
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. A claim says nothing of a layer, and nothing of how many values an entity has.
+A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. A claim says nothing of a layer, and nothing of how many values an entity has. Its name is short: lowercase words joined by `-`, one before the `/` and one after, and never the relation in full. The members of a record are spelled the same way.
+
+A claim is stored when its text is applied, under the name it gives, and it syncs. A later text that uses `:grocery/done` and does not claim it is read by the stored claim, on this device or on one that pulled it. A text's own claim of a name comes first.
 
 How many is said where the relation is used. `:grocery/tag` is the last value written, and `:grocery/tag*`, with a star, is every value. Both come with the one claim `(claim :grocery/tag :the demo.grocery/tag :as text)`:
 
@@ -175,7 +177,7 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
 
 The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the one relation it reads. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
-If a name could mean two claims with different types, the rule is refused, and the error lists them. The author then says which, by writing the type: `(?item :grocery/size (text ?size))`. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
+A name is looked up in the text's own claims first, and then among the claims the repository stores. Two people may have claimed one name. Where their claims differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two claims is refused, and the error lists them, with the claim to write in the text. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
 
 Beside the form, resolving keeps a list of **uses**: for each short name, the claim it referred to and the part of the form it produced.
 
@@ -332,7 +334,6 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | The chapter says | The code today | Task |
 |---|---|---|
 | A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
-| A rule, `(assert HEAD condition…)`, is the short way to write a `deduce` | A short `(deduce HEAD premise…)` and a `deduce*` still work | [#1625](https://github.com/dialog-db/dialog-db/issues/1625) |
 | Dialog's own words, such as `effect`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
 | The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
 | `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
@@ -341,7 +342,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)). What becomes of a name that two replicas change at once ([#1481](https://github.com/dialog-db/dialog-db/issues/1481)).
+**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
 
 </div>
 

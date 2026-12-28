@@ -146,7 +146,7 @@ Here the second assert added a value and replaced none. Without the star the sam
 (retract (item:2 :grocery/tag* "baking"))
 ```
 
-The eggs are for breakfast only again.
+The eggs are for breakfast only again. The star matters here too. A plain `(retract (item:2 :grocery/tag "baking"))` takes the tag back only where it is the last one. Where it is not, nothing is taken, and the report of what the text did says so.
 
 ## An entity as a value
 
@@ -345,9 +345,9 @@ The whole data model is eight claims and three rules:
 
 Five relations are written and three are derived, and a reader cannot tell which is which from a question. That is the point of the split. What is stored is only what somebody decided: a name, a shop, that something is in the basket. Everything that follows from those decisions is a rule, so it cannot fall out of step with them.
 
-The rules are data as well. Each is stored as facts in the same tree as the groceries (see [Queries](./queries.md#rules)), and travels with them when the repository syncs.
+The claims and the rules are data as well. Each is stored as facts in the same tree as the groceries (see [Queries](./queries.md#rules)), and travels with them when the repository syncs. A text Bob writes tomorrow can say `:grocery/name` without claiming it again, since the name is looked up among the stored claims.
 
-So far every change was a line Bob typed. An app does not type. The next chapter gives it a way to ask for a change.
+The next chapter stays with the questions: what one can say, and what Dialog does to answer it. After that the list gets what it still lacks. So far every change was a line Bob typed, and an app does not type. [Commands and Effects](./commands.md) gives it a way to ask for a change.
 
 ## The forms so far
 
