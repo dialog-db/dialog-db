@@ -159,16 +159,16 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
                      (concept :h/i :the demo.h/i :as natural)
                      (concept :h/j :the demo.h/j :as natural)
                      (concept :h/r :the demo.h/r :as natural)
-                     (assert (?a :h/i{many} ?x) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
-                     (assert (?a :h/j* ?x) (?a :n/w* ?x))
-                     (assert (?a :h/r* ?x) {recursion})
-                     (assert (?a :h/r* ?x) {base})"
+                     (rule (deduce (?a :h/i{many} ?x)) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
+                     (rule (deduce (?a :h/j* ?x)) (?a :n/w* ?x))
+                     (rule (deduce (?a :h/r* ?x)) {recursion})
+                     (rule (deduce (?a :h/r* ?x)) {base})"
                 ));
             }
         }
     }
     for program in programs {
-        let many = if program.contains("(assert (?a :h/i* ") {
+        let many = if program.contains("(rule (deduce (?a :h/i* ") {
             "*"
         } else {
             ""

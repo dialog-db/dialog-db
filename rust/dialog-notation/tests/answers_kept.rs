@@ -75,9 +75,10 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
         );
         let titles = "(assert (z:1 :a/t \"one\")) (assert (z:2 :a/t \"two\"))";
         let stored = format!("{titles} (assert (z:1 :a/v {value}))");
-        let derived =
-            format!("{titles} (assert (z:1 :s/v {value})) (assert (?p :a/v ?v) (?p :s/v ?v))");
-        let readers = "(assert (?p :r/t ?t) (?p :app.c/o {:t ?t}))
+        let derived = format!(
+            "{titles} (assert (z:1 :s/v {value})) (rule (deduce (?p :a/v ?v)) (?p :s/v ?v))"
+        );
+        let readers = "(rule (deduce (?p :r/t ?t)) (?p :app.c/o {:t ?t}))
              (view/html (?p :pg/x [:li ?t]) (?p :app.c/o {:t ?t}))";
         let want = vec![
             vec![
@@ -98,7 +99,7 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
                 "(?p :a/t ?t) (?p :a/v (option ?v))",
                 "(?p :a/v (option ?v)) (?p :a/t ?t)",
             ] {
-                let concept = format!("(assert (?p :app.c/o {{:t ?t :v ?v}}) {body})");
+                let concept = format!("(rule (deduce (?p :app.c/o {{:t ?t :v ?v}})) {body})");
                 let parts = [&claims, facts, &concept, readers].map(ToString::to_string);
                 for texts in [parts.to_vec(), vec![parts.join("\n")]] {
                     let got = answers(
@@ -131,9 +132,9 @@ async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
             .to_string();
         let fact = "(assert (p:1 :a/t \"q\"))";
         let rules = [
-            format!("(assert (?p :tf/v{star} ?x) (?p :a/t ?x))"),
-            format!("(assert (?p :tg/v{star} ?x) (?p :tf/v{star} ?x))"),
-            format!("(assert (?p :tf/v{star} ?x) (?p :tg/v{star} ?x))"),
+            format!("(rule (deduce (?p :tf/v{star} ?x)) (?p :a/t ?x))"),
+            format!("(rule (deduce (?p :tg/v{star} ?x)) (?p :tf/v{star} ?x))"),
+            format!("(rule (deduce (?p :tf/v{star} ?x)) (?p :tg/v{star} ?x))"),
         ];
         let read = |name: &str| {
             (
@@ -176,7 +177,7 @@ async fn it_reads_derived_entries_through_a_concept_of_several_fields() -> Resul
         "(assert (e:1 :o/name \"n1\" :o/src \"d1\"))
          (assert (e:2 :o/name \"n2\" :o/src \"d2\"))
          (assert (e:1 :l/meta* {\"stored\" \"s\"}))",
-        "(assert (?e :l/meta* {\"made\" ?v}) (?e :o/src ?v))",
+        "(rule (deduce (?e :l/meta* {\"made\" ?v})) (?e :o/src ?v))",
     ] {
         notebook.submit(text).await?;
     }

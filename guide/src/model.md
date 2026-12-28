@@ -190,7 +190,7 @@ A **rule** says it once. It is written with `assert` too: a fact, followed by th
   :as {:name text :shop text :done boolean})
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -277,7 +277,7 @@ A derived fact can be a condition of another rule. Bob wants to know which shops
 (concept :grocery/left :the demo.grocery/left :as boolean)
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 ```
 
@@ -287,7 +287,7 @@ Then a count of those, shop by shop. `(count ?item)` in the fact a rule conclude
 (concept :shop/left :the demo.shop/left :as natural)
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
@@ -328,18 +328,18 @@ The whole data model is eight claims and three rules:
 (concept :shop/left :the demo.shop/left :as natural)
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
@@ -356,7 +356,7 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(concept :short/name :the domain/name :as type)` | Gives a relation a short name and says what its value is |
 | `:short/name*` in a fact or a pattern | Every value of the relation, where the plain name means the last |
 | `(assert FACT)` | Writes a fact, which holds until it is retracted |
-| `(assert FACT condition…)` | A rule: the fact holds while the conditions are met |
+| `(rule (deduce FACT) condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |
 | `(select FACT condition…)` | Asks for the facts that fit, under the conditions |
 

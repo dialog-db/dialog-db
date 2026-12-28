@@ -24,9 +24,9 @@ const NAMES: &str =
     "(concept :k/b :the xyz.k/b :as {:m any}) (concept :k/r :the xyz.k/r :as {:m any})";
 
 const DEFINITIONS: [&str; 3] = [
-    "(concept :k/b :the xyz.k/b :as {:m any}) (assert (?x :k/b {:m ?v}) (?x :c/k ?v))",
-    "(concept :k/r :the xyz.k/r :as {:m any}) (assert (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
-    "(concept :k/b :the xyz.k/b :as {:m any}) (assert (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
+    "(concept :k/b :the xyz.k/b :as {:m any}) (rule (deduce (?x :k/b {:m ?v})) (?x :c/k ?v))",
+    "(concept :k/r :the xyz.k/r :as {:m any}) (rule (deduce (?x :k/r {:m ?v})) (?x :k/b {:m ?v}))",
+    "(concept :k/b :the xyz.k/b :as {:m any}) (rule (deduce (?x :k/b {:m ?v})) (?x :k/r {:m ?v}))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

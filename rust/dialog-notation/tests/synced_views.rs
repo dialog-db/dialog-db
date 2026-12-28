@@ -485,30 +485,30 @@ async fn it_draws_a_view_that_reads_members_in_any_order() -> Result<()> {
 /// each kind of value,
 /// and the name of the relation it concludes.
 const LATER: [(&str, &str); 7] = [
-    ("plain", "(assert (?l :list/plain ?n) (?l :list/name ?n))"),
+    ("plain", "(rule (deduce (?l :list/plain ?n)) (?l :list/name ?n))"),
     (
         "many",
-        "(assert (?l :list/many {:name ?n :many (count ?i)})
+        "(rule (deduce (?l :list/many {:name ?n :many (count ?i)}))
            (?l :list/name ?n) (?i :item/list ?l))",
     ),
     (
         "titles",
-        "(assert (?l :list/titles {:name ?n :titles (distinct ?t)})
+        "(rule (deduce (?l :list/titles {:name ?n :titles (distinct ?t)}))
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
     ),
     (
         "rows",
-        "(assert (?l :list/rows {:name ?n :items [... (distinct {:title ?t})]})
+        "(rule (deduce (?l :list/rows {:name ?n :items [... (distinct {:title ?t})]}))
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
     ),
     (
         "deep",
-        "(assert (?l :list/deep {:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]})
+        "(rule (deduce (?l :list/deep {:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]}))
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/tag* ?g))",
     ),
     (
         "read",
-        "(assert (?l :list/read ?m) (?l :list/many {:many ?m}) (?m > 1))",
+        "(rule (deduce (?l :list/read ?m)) (?l :list/many {:many ?m}) (?m > 1))",
     ),
     (
         "page",

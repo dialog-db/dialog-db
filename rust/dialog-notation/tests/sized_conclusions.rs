@@ -230,7 +230,7 @@ async fn it_reads_each_number_of_a_recursion_through_its_type() -> Result<()> {
             "(concept :t/after :the xyz.t/after :as entity) (concept :t/start :the xyz.t/start :as natural8) \
              (concept :t/by :the xyz.t/by :as float) \
              (concept :t/grown :the xyz.t/grown :as natural8) \
-             (assert (?a :t/grown* ?m) (?a :t/start ?m))",
+             (rule (deduce (?a :t/grown* ?m)) (?a :t/start ?m))",
         )
         .await?;
         store(

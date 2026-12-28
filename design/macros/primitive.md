@@ -70,7 +70,7 @@ The prelude in `rust/dialog-notation/src/prelude.clj` is rules and nothing else.
 (rule (syntax (rule ... ?about
                 (syntax ?body)
                 (expand (?name ?this ... ?fields))))
-  (expand (assert (?name ?this ... ?fields) ?body ... ?about)))
+  (expand (rule (deduce (?name ?this ... ?fields)) ?body ... ?about)))
 ```
 
 A pattern is any form, not an application only. `(unless …)` may stand anywhere among the premises and more than once, each premise in it one more "and not": `A (unless B) (unless C)` is `A, not B, not C`.
@@ -134,7 +134,7 @@ A command is a concept whose head names no entity, its lines on the control laye
 ```clj
 (rule (syntax (rule (syntax ?body)
                 (expand (?name ... ?fields))))
-  (expand (assert (?name ... ?fields) ?body)))
+  (expand (rule (deduce (?name ... ?fields)) ?body)))
 ```
 
 A concept with a primary is taken by the rule that names `?this`, which leaves less to `...`. The walker checks the rest: every line `in: :control`, and one variable that is no parameter and stands only as what the lines are of. A concept that is one of these and not the other is unsupported.

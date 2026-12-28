@@ -27,13 +27,13 @@ const CLAIMS: &str = r#"
 
 /// The list's rules, its toggle and its row, and the list.
 const LIST: &str = r#"
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
 (rule (_ :grocery/toggle! {:item ?item})
@@ -68,7 +68,7 @@ const NEARBY: &str = r#"
 (concept :grocery/nearby :the demo.grocery/nearby :as boolean)
 
 ; What is still to get in the shop this device is in.
-(assert (?item :grocery/nearby true)
+(rule (deduce (?item :grocery/nearby true))
   (app:grocery :grocery/here ?shop :in :session)
   (?item :grocery/shop ?shop :grocery/left true))
 "#;

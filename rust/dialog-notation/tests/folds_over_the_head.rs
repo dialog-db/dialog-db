@@ -130,7 +130,7 @@ async fn it_counts_what_the_head_names_whatever_else_is_read() -> Result<()> {
                 let name = format!("n{}", asked.len());
                 let body: Vec<String> = order.iter().map(|premise| read(premise)).collect();
                 let body = body.join(" ");
-                let rule = format!("(assert (?p :z/{name} (count ?m)) {body})");
+                let rule = format!("(rule (deduce (?p :z/{name} (count ?m))) {body})");
                 notebook
                     .submit(&format!(
                         "(concept :z/{name} :the app.z/{name} :as natural) {rule}"
@@ -235,8 +235,8 @@ async fn it_counts_a_claim_two_replicas_wrote_once() -> Result<()> {
         (concept :s/works :the app.s/works :as entity) (concept :s/pay :the app.s/pay :as natural)
         (concept :s/count :the app.s/count :as natural) (concept :s/pays :the app.s/pays :as natural)
         (concept :s/paid :the app.s/paid :as natural) (concept :s/heads :the app.s/heads :as natural)
-        (assert (?f :s/count (count ?w)) (?f :s/works* ?w))
-        (assert (?f :s/pays (count ?p)) (?f :s/works* ?w) (?w :s/pay ?p))
+        (rule (deduce (?f :s/count (count ?w))) (?f :s/works* ?w))
+        (rule (deduce (?f :s/pays (count ?p))) (?f :s/works* ?w) (?w :s/pay ?p))
         (deduce {:when #{(?f :s/works* ?w) (?w :s/pay ?p)}
                  :assert #{(?f :s/paid (count ?p)) (?f :s/heads (count ?w))}})"#;
     let both = "(assert (firm:1 :s/works* w:1)) (assert (w:1 :s/pay 10))

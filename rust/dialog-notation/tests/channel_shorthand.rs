@@ -267,7 +267,7 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
         }),
         (
             "(concept :demo/k :the demo.demo/k :as {:html any})
-             (assert (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
+             (rule (deduce (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]}))
                (?t :demo/m ?n))",
             |e| matches!(e, Error::Handler(..)),
         ),
@@ -365,7 +365,7 @@ fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(
         &Analyzer::new()?,
         "(concept :demo/n :the demo.n/n :as text)
-         (assert (?t :app.demo/named {:n ?n}) (?t :demo/n ?n))
+         (rule (deduce (?t :app.demo/named {:n ?n})) (?t :demo/n ?n))
          (concept :demo/seen :the demo.seen/seen :as text)
          (induce {:when   #{(?t :app.demo/named! {:n ?n})}
                   :assert #{(?t :demo/seen* ?n)}})",
@@ -434,10 +434,10 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
     const CLAIM: &str = "(concept :demo/ping :the demo.ping/ping :as {:n text})";
     const M: &str = "(concept :demo/m :the demo.m/m :as text)";
     for definition in [
-        "(assert (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
-        "(assert (?t :demo/ping! ?n) (?t :demo/m ?n))",
-        "(assert (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
-        "(assert (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
+        "(rule (deduce (?t :demo/ping! {:n ?n})) (?t :demo/m ?n))",
+        "(rule (deduce (?t :demo/ping! ?n)) (?t :demo/m ?n))",
+        "(rule (deduce (?t :demo/ping*! {:n ?n})) (?t :demo/m ?n))",
+        "(rule (deduce (?t :demo/ping!* {:n ?n})) (?t :demo/m ?n))",
         "(view/html (?t :demo/ping! [:p ?n]) (?t :demo/m ?n))",
         "(deduce {:when #{(?t :demo/m ?n)} :assert #{(?t :demo/ping! {:n ?n})}})",
     ] {

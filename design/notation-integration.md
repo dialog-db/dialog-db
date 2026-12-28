@@ -113,7 +113,7 @@ Check each concept body for multiplicity that can reach the head. Then combine c
 ### C1. Several witnesses, one record
 
 ```clojure
-(assert (?doc :doc/review {:needed true})
+(rule (deduce (?doc :doc/review {:needed true}))
   (?doc :doc/tag* ?tag))
 ```
 
@@ -132,7 +132,7 @@ An implementation may use an existence probe and stop at its first witness **for
 ### C2. Several witnesses, several records
 
 ```clojure
-(assert (?doc :doc/review {:tag ?tag})
+(rule (deduce (?doc :doc/review {:tag ?tag}))
   (?doc :doc/tag* ?tag))
 ```
 
@@ -153,7 +153,7 @@ Group each fold or election by the relevant bound subject. Adding a tag to anoth
 ### C3. A variable absent from the head can still matter
 
 ```clojure
-(assert (?doc :doc/review {:needed true})
+(rule (deduce (?doc :doc/review {:needed true}))
   (?doc :doc/tag* ?tag)
   (?tag :tag/requires-review true))
 ```
@@ -163,7 +163,7 @@ Group each fold or election by the relevant bound subject. Adding a tag to anoth
 ### C4. Reading a single-valued relation backwards
 
 ```clojure
-(assert (?person :person/document {:doc ?doc})
+(rule (deduce (?person :person/document {:doc ?doc}))
   (?doc :doc/owner ?person))
 ```
 
@@ -314,7 +314,7 @@ Claims and concepts accept reads with any subset of arguments bound, including n
 For a finite declaration restrict the explicit coordinate to the declared variants. Every layer's value of a relation is read through a starred relation declared for it: two layers holding identical statuses remain distinguishable through their layer coordinates there, and the subject alone can have several output records. The concept that would project the layer from an unstarred claim read in a free layer,
 
 ```clojure
-(assert (?todo :todo/status-by-layer* {:in ?layer :status ?s})
+(rule (deduce (?todo :todo/status-by-layer* {:in ?layer :status ?s}))
   (?todo :todo/status ?s :in ?layer))
 ```
 
@@ -406,7 +406,7 @@ after a merge, where nothing can be refused.
 
 | Case | Example |
 |---|---|
-| A claim and a concept of one name | `(claim (:todo/summary text) …)` here, `(assert (?t :todo/summary {:title ?x}) …)` there |
+| A claim and a concept of one name | `(claim (:todo/summary text) …)` here, `(rule (deduce (?t :todo/summary {:title ?x})) …)` there |
 | A stored relation and a view (a shape) | a rule stores `:todo/summary`; a view keeps it as a shape |
 | Two types | `(claim (:todo/summary text) …)` here, `(claim (:todo/summary integer) …)` there |
 | Two definitions, one name, same type | A1: already defined (both are sources, one elected) |
@@ -463,8 +463,8 @@ The check-time refusals among these rows are rows of `accepted.rs` too. A `view`
 ### A1. No sentinel
 
 ```clojure
-(assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
-(assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
+(rule (deduce (?d :doc/card {:title ?t})) (?d :doc/imported-title ?t))
+(rule (deduce (?d :doc/card {:title ?t})) (?d :doc/edited-title ?t))
 ```
 
 **Built, 2026-12-13** (`tests/determined.rs`): a concept's claim is cardinality one unless starred, and the engine's ordinary election picks the whole candidate. **Accept both definitions.** If imported yields an older A and edited a newer B, read one card with B. Reverse installation order and obtain B again. At equal standing the result must agree with the ordinary tiebreaker for the candidates. Retract the winning support and read A. Run the same case with definitions supplied by separate documents.
@@ -474,18 +474,18 @@ The check-time refusals among these rows are rows of `accepted.rs` too. A `view`
 ### A2. Ranked sentinel in the head
 
 ```clojure
-(assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+(rule (deduce (?d :doc/card {:state ([:draft :published] ?state) :title ?t}))
   (?d :doc/local-card {:state ?state :title ?t}))
-(assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+(rule (deduce (?d :doc/card {:state ([:draft :published] ?state) :title ?t}))
   (?d :doc/shared-card {:state ?state :title ?t}))
 ```
 
-**Not built.** A sentinel in a concept head is refused at check until it is. Fixture: local yields newer draft “Working”, shared yields older published “Release”. For a highest-ranked sentinel, expect exactly the published record with title “Release”. With two published candidates use the ordinary election. Retracting the shared candidate reveals the draft. Installing the definitions in reverse order or receiving the same evidence from replicas in opposite order gives the same result. If both candidates project the same record, removing just one support keeps that record visible.
+**Not built, and not in 0.6** (the coordinator for the maintainer, 2026-12-27, #1195, to confirm): `([:draft :published] ?state)` in a premise now means one of those cases, in any order, so it cannot also be a ranking in a head. Until a ranking has a spelling, `(max ?s)` and `(min ?s)` over a listing are refused at check, `Error::Unranked`, and the first case that holds is elected by a number: a rule for each case concludes `{:rank 0 :state :draft}` into a starred relation, and one rule over it elects `{:rank (min ?rank) :state ?state}` (`unranked_listing.rs`). A sentinel in a concept head is refused at check. Fixture: local yields newer draft “Working”, shared yields older published “Release”. For a highest-ranked sentinel, expect exactly the published record with title “Release”. With two published candidates use the ordinary election. Retracting the shared candidate reveals the draft. Installing the definitions in reverse order or receiving the same evidence from replicas in opposite order gives the same result. If both candidates project the same record, removing just one support keeps that record visible.
 
 ### A3. Maximum field in a concept head
 
 ```clojure
-(assert (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title})
+(rule (deduce (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title}))
   (?layer :layer/visible true :layer/rank ?rank)
   (?todo :todo/title ?title :in ?layer))
 ```

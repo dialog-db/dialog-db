@@ -33,7 +33,7 @@ CHANGED = [
     # The older `concept` goes before a claim takes the word.
     (
         "(concept (?t :todo/open ?x) (?t :todo/title ?x)) (claim :todo/open :the a.b/c :as text)",
-        "(assert (?t :todo/open ?x) (?t :todo/title ?x)) (concept :todo/open :the a.b/c :as text)",
+        "(rule (deduce (?t :todo/open ?x)) (?t :todo/title ?x)) (concept :todo/open :the a.b/c :as text)",
     ),
     # A macro's template, and the names of what a macro gives.
     (
@@ -50,12 +50,38 @@ CHANGED = [
         "(effect (_ :a/b!)\n        (assert (_ :a/c 1)))",
         "(rule (_ :a/b!)\n      (assert (_ :a/c 1)))",
     ),
+    ("`(effect COMMAND condition…)`", "`(rule COMMAND condition…)`"),
+    (
+        "(assert (?i :a/b true)\n  (?i :a/c 1))",
+        "(rule (deduce (?i :a/b true))\n  (?i :a/c 1))",
+    ),
+    (
+        "(assert (?i :a/b {:c ?c\n                  :d ?d}) @name :a/n (?i :a/c ?c) (?i :a/d ?d))",
+        "(rule (deduce (?i :a/b {:c ?c\n                        :d ?d})) @name :a/n (?i :a/c ?c) (?i :a/d ?d))",
+    ),
+    (
+        "(assert (?f :syntax-expansion* `(assert ?head ... ?rest))\n  (?f :syntax-form `(a/b ?head ... ?rest)))",
+        "(rule (deduce (?f :syntax-expansion* `(rule (deduce ?head) ... ?rest)))\n"
+        "  (?f :syntax-form `(a/b ?head ... ?rest)))",
+    ),
+    (
+        '(assert (?i :a/b "say \\"(\\" (") (?i :a/c 1))',
+        '(rule (deduce (?i :a/b "say \\"(\\" (")) (?i :a/c 1))',
+    ),
+    ("`(assert HEAD premise…)`", "`(rule (deduce HEAD) premise…)`"),
+    (
+        "(claim :syntax-origin* :the dialog.syntax/origin :as any)",
+        "(concept :syntax-origin* :the dialog.syntax/origin :as any)",
+    ),
     ("an `(effect …)` fires", "a `(rule …)` fires"),
 ]
 
 # What only looks like an older word.
 KEPT = [
     "(claim it first), (effect of this)",
+    "(assert (g:1 :a/b 1)) (assert (g:1 :a/c 2) @name :a/n) (assert …)",
+    '(assert (g:1 :a/b "a \\" (b) c)")) (assert (g:1 :a/c 2))',
+    "(?m = `(assert ... ?a))",
     "claim-one claim-many claim-max claim-min",
     "Each claim has an effect.",
     "dialog.concept/transient",
@@ -87,6 +113,24 @@ class RenameWords(unittest.TestCase):
         text = "(claim (:todo/title text) @name 1)"
         new, count, left = words.renamed(text, ".clj")
         self.assertEqual((new, count, len(left)), (text, 0, 1))
+
+    def test_it_lists_a_rule_a_program_puts_together(self):
+        for text in [
+            'let rule = ("(assert (?t :a/b ?x)", ")");',
+            'format!("(assert (?t :a/b ?x){premises})")',
+            'format!("(assert (?t :a/b [{shown}) (?t :a/c ?x))")',
+            'concat!("(assert ", HEAD, " (?t :a/c ?x))")',
+            'text.starts_with("(assert (:a/b!") && other("Water plants")',
+            'text.starts_with("(claim (:a/b") && other("Water) plants :a/b)")',
+        ]:
+            with self.subTest(text):
+                new, count, left = words.renamed(text, ".rs")
+                self.assertEqual((new, count), (text, 0))
+                self.assertEqual(len(words.unsure(new, ".rs", left)), 1)
+
+    def test_a_form_ends_where_the_text_it_is_in_does(self):
+        text = 'text.starts_with("(deduce (:a/b!") && other("Water plants")'
+        self.assertEqual(self.renamed(text, ".rs"), text)
 
     def test_it_reads_a_string_of_a_program(self):
         for ending in (".rs", ".json"):

@@ -108,14 +108,15 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     assert_eq!(step.rule, "view/html");
     let [lowered] = step.forms().try_into().expect("one form");
     assert_eq!(
-        lowered,
-        one(r#"(assert (?item :grocery/row {:html ?view})
+        lowered.to_string(),
+        one(r#"(rule (deduce (?item :grocery/row {:html ?view}))
                  :description "An item as a line of the list."
                  (?item :grocery/item {:name ?name :done ?done})
                  (?view = [:li
                            [:input {:type "checkbox" :checked ?done
                                     :on/change (grocery/toggle! {:item ?item})}]
                            ?name]))"#)
+        .to_string()
     );
     let core = phase::expand(&view)
         .map_err(|(_, error)| error)?
@@ -961,7 +962,7 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
         .await?;
     notebook
         .submit(
-            "(assert (?page :page/part {:html [:p {:title ?title} ?title] :title ?title})
+            "(rule (deduce (?page :page/part {:html [:p {:title ?title} ?title] :title ?title}))
                (?page :page/title ?title))",
         )
         .await?;
@@ -1024,7 +1025,7 @@ async fn it_filters_by_a_view_read_under_unless() -> Result<()> {
          (concept :page/draft :the xyz.page/draft :as boolean)
          (concept :page/part :the xyz.page/part :as {:html any :title text})
          (concept :page/bare :the xyz.page/bare :as {:html any})",
-        "(assert (?page :page/part {:html [:p ?title] :title ?title})
+        "(rule (deduce (?page :page/part {:html [:p ?title] :title ?title}))
            (?page :page/title ?title) (?page :page/draft true))",
         "(view/html (?page :page/bare ?bare) (?page :page/title ?title)
            (unless (?page :page/part _)) (?bare = [:p ?title]))",
@@ -1063,7 +1064,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let refused = refusals(&view("(:grocery/untoggle {:item ?item})"))?;
     assert!(
         matches!(refused.as_slice(), [(path, Error::Refused(message))]
-            if message.contains("grocery/untoggle") && message.contains("no claim in the channel")
+            if message.contains("grocery/untoggle") && message.contains("no concept in the channel")
                 && *path == [at.clone(), vec![Segment::Item(1), Segment::Item(1),
                                               Segment::Item(1), Segment::Value(0)]].concat()),
         "{refused:?}"
@@ -1089,7 +1090,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     ))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Refused(message))]
-            if message.contains(":grocery/line") && message.contains("no claim")),
+            if message.contains(":grocery/line") && message.contains("no concept")),
         "{refused:?}"
     );
     Ok(())

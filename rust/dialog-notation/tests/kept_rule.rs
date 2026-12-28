@@ -20,28 +20,40 @@ const SETUP: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :c/w :the 
 /// Rules, and the values each concludes of `c:1`.
 const RULES: [(&str, &[&str]); 12] = [
     (
-        "(assert (?e :o/r* 1) (?e :c/v ?v) (?h = [:a 1]) (?h = [:a 1.0]))",
+        "(rule (deduce (?e :o/r* 1)) (?e :c/v ?v) (?h = [:a 1]) (?h = [:a 1.0]))",
         &["1"],
     ),
-    ("(assert (?e :o/r* ?v) (?e :c/v ?v) ([1] = ?h))", &["3"]),
-    ("(assert (?e :o/r* ?v) (?e :c/v ?v) ([:a 1] = ?h))", &["3"]),
-    ("(assert (?e :o/r* ?v) (?e :c/v ?v) ({:k 1} = ?h))", &["3"]),
-    ("(assert (?e :o/r* ?v) (?e :c/v ?v) (#{1} = ?h))", &["3"]),
     (
-        "(assert (?e :o/r* ?h) (?e :c/v ?v) (?h = [:a 1]))",
+        "(rule (deduce (?e :o/r* ?v)) (?e :c/v ?v) ([1] = ?h))",
+        &["3"],
+    ),
+    (
+        "(rule (deduce (?e :o/r* ?v)) (?e :c/v ?v) ([:a 1] = ?h))",
+        &["3"],
+    ),
+    (
+        "(rule (deduce (?e :o/r* ?v)) (?e :c/v ?v) ({:k 1} = ?h))",
+        &["3"],
+    ),
+    (
+        "(rule (deduce (?e :o/r* ?v)) (?e :c/v ?v) (#{1} = ?h))",
+        &["3"],
+    ),
+    (
+        "(rule (deduce (?e :o/r* ?h)) (?e :c/v ?v) (?h = [:a 1]))",
         &["[:a 1]"],
     ),
     // In a list it is a whole number, past what 64 bits hold.
     (
-        "(assert (?e :o/r* ?h) (?e :c/v ?v) (?h = [1e19 {:k -1e19}]))",
+        "(rule (deduce (?e :o/r* ?h)) (?e :c/v ?v) (?h = [1e19 {:k -1e19}]))",
         &["[10000000000000000000 {:k -10000000000000000000}]"],
     ),
     (
-        "(assert (?e :o/r* ?v) (?e :c/v ?v) (?h = [1e30 {:k -1e30}]))",
+        "(rule (deduce (?e :o/r* ?v)) (?e :c/v ?v) (?h = [1e30 {:k -1e30}]))",
         &["3"],
     ),
     (
-        "(assert (?e :o/r* ?v) (?e :c/v ?v) (unless ([1] = ?v)))",
+        "(rule (deduce (?e :o/r* ?v)) (?e :c/v ?v) (unless ([1] = ?v)))",
         &["3"],
     ),
     (

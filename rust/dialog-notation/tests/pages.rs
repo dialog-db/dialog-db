@@ -100,7 +100,7 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(concept :todo/tagged :the app.todo/tagged :as {{:tags any :title text}})
-               (assert (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
+               (rule (deduce (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}}))
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tags))
                (assert ({MILK} :todo/tag* "dairy" :todo/tag* "cold"))"#
@@ -125,7 +125,7 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(concept :todo/dated :the app.todo/dated :as {{:due (option text) :title text}})
-               (assert (?todo :todo/dated {{:title ?title :due (option ?due)}})
+               (rule (deduce (?todo :todo/dated {{:title ?title :due (option ?due)}}))
                  (?todo :todo/title ?title :todo/due (option ?due)))
                (assert ({MILK} :todo/due "monday"))"#
         ))
@@ -208,7 +208,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
     // A concept reading another by fewer members.
     notebook
         .submit(
-            "(concept :todo/heading :the app.todo/heading :as any) (assert (?todo :todo/heading ?title)
+            "(concept :todo/heading :the app.todo/heading :as any) (rule (deduce (?todo :todo/heading ?title))
                (?todo :todo/card {:title ?title}))",
         )
         .await?;
@@ -316,7 +316,7 @@ fn it_refuses_a_page_handler_of_no_claim() -> Result<()> {
     assert!(
         matches!(refused.as_slice(), [refusal]
             if matches!(&refusal.refusal, Some(Error::Refused(said))
-                if said.contains(":onclick posts todo/finish, which is no claim in the channel"))
+                if said.contains(":onclick posts todo/finish, which is no concept in the channel"))
                 && refusal.path == [Segment::Item(at), Segment::Item(2), Segment::Item(1),
                                     Segment::Item(1), Segment::Value(0)]),
         "{refused:?}"
@@ -538,7 +538,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
         .submit(&format!(
             r#"(assert ({MILK} :todo/due "monday"))
                (concept :todo/brief :the app.todo/brief :as {{:due (option any) :title any}})
-               (assert (?todo :todo/brief {{:title ?title :due (option ?due)}})
+               (rule (deduce (?todo :todo/brief {{:title ?title :due (option ?due)}}))
                  (?todo :todo/card {{:title ?title :due (option ?due)}}))
                (concept :todo/card-page :the app.todo/card-page :as {{:html any}})
                (view/html (?todo :todo/card-page ?view)

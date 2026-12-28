@@ -153,7 +153,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_deduce = r#"(deduce
          {:when   #{(:memory claim-one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim-many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
-    let agreed_deduce = "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))";
+    let agreed_deduce = "(rule (deduce (?i :grocery/tag* \"done\")) (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
@@ -180,7 +180,7 @@ fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     );
     let tag = rules(
         CLAIMS,
-        "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))",
+        "(rule (deduce (?i :grocery/tag* \"done\")) (?i :grocery/done true))",
     )?;
     assert_ne!(tag, both);
     Ok(())
@@ -367,7 +367,7 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
         assert!(
             matches!(refused.as_slice(), [Error::Refused(message)]
                 if message.contains("names the relation :demo.grocery/done in full")
-                    && message.contains("a claim names a short relation")
+                    && message.contains("a concept names a short relation")
                     && message.contains("`:the`")
                     && message.contains("(concept :grocery/done :the demo.grocery/done :as boolean)")
                     && !message.contains("(entity")),
@@ -436,8 +436,10 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
     // full name, and is not refused: the claim is the expansion's, not
     // one the document writes (`tests/phases.rs`).
     assert!(
-        refusals("(assert (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))")?
-            .is_empty()
+        refusals(
+            "(rule (deduce (?item :demo.grocery/entry {:name ?name})) (?item :grocery/name ?name))"
+        )?
+        .is_empty()
     );
     Ok(())
 }

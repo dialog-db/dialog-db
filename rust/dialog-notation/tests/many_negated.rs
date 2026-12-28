@@ -88,7 +88,7 @@ async fn answers(
     Ok(())
 }
 
-const MARKED: &str = r#"(assert (?x :d/marked* "x") (?x :g/mark _ :in _))"#;
+const MARKED: &str = r#"(rule (deduce (?x :d/marked* "x")) (?x :g/mark _ :in _))"#;
 
 fn shown(at: usize) -> String {
     format!("(e:{at} :k/row* {{:v {at}}})")
@@ -104,7 +104,7 @@ fn numbered(at: usize) -> String {
 async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
     let rules = format!(
         "{MARKED} (concept :k/row :the demo.k/row :as {{:v natural}})
-                  (assert (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/marked* _)))"
+                  (rule (deduce (?x :k/row* {{:v ?v}})) (?x :g/a ?v) (unless (?x :d/marked* _)))"
     );
     answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
 }
@@ -114,9 +114,9 @@ async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
     let rules = format!(
-        r#"{MARKED} (assert (?x :d/plain* "y") (?x :g/a _) (unless (?x :d/marked* _)))
+        r#"{MARKED} (rule (deduce (?x :d/plain* "y")) (?x :g/a _) (unless (?x :d/marked* _)))
            (concept :k/row :the demo.k/row :as {{:v natural}})
-           (assert (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
+           (rule (deduce (?x :k/row* {{:v ?v}})) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
     );
     answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 != 2).await
 }
@@ -124,10 +124,10 @@ async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
 /// What a rule that reads itself reaches through every layer.
 #[dialog_common::test]
 async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
-    let rules = "(assert (?x :d/reach* ?y) (?x :g/next* ?y :in _))
-                 (assert (?x :d/reach* ?z) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
+    let rules = "(rule (deduce (?x :d/reach* ?y)) (?x :g/next* ?y :in _))
+                 (rule (deduce (?x :d/reach* ?z)) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
                  (concept :k/row :the demo.k/row :as {:v natural})
-                 (assert (?x :k/row* {:v ?v}) (?x :g/a ?v) (unless (?x :d/reach* _)))";
+                 (rule (deduce (?x :k/row* {:v ?v})) (?x :g/a ?v) (unless (?x :d/reach* _)))";
     answers(rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
 }
 
@@ -196,10 +196,10 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
         for (named, named_is) in HELD {
             for many in ["", "*"] {
                 let rules = format!(
-                    "(concept :u/n{many} :the xyz.u/n :as {row}) (concept :u/m{many} :the xyz.u/m :as {named})
+                    "(concept :u/n :the xyz.u/n :as {row}) (concept :u/m :the xyz.u/m :as {named})
                      (concept :u/k :the xyz.u/k :as any) (concept :u/r :the xyz.u/r :as any)
-                     (concept :u/s :the xyz.u/s :as any) (assert (?x :u/r* ?v) (?x :u/m{many} ?v))
-                     (assert (?x :u/s* ?v) (?x :u/m{many} ?v) (?x :u/k* ?v))"
+                     (concept :u/s :the xyz.u/s :as any) (rule (deduce (?x :u/r* ?v)) (?x :u/m{many} ?v))
+                     (rule (deduce (?x :u/s* ?v)) (?x :u/m{many} ?v) (?x :u/k* ?v))"
                 );
                 let reads = [
                     format!(":u/m{many} ?v"),
@@ -281,11 +281,11 @@ const RANDOM: &str = "(concept :h/n :the xyz.h/n :as any) (concept :h/w :the xyz
     (concept :h/d :the xyz.h/d :as any) (concept :h/e :the xyz.h/e :as any)
     (concept :h/log :the xyz.h.log :as {text any})
     (concept :h/pair :the xyz.h/pair :as {:a any :b any})
-    (assert (?x :h/pair {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q ?b))
+    (rule (deduce (?x :h/pair {:a ?a :b ?b})) (?x :h/p ?a) (?x :h/q ?b))
     (concept :h/part :the xyz.h/part :as {:a any :b (option any)})
-    (assert (?x :h/part {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q (option ?b)))
-    (assert (?x :h/d* ?v) (?x :h/m* ?v :in _))
-    (assert (?x :h/e* ?v) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
+    (rule (deduce (?x :h/part {:a ?a :b ?b})) (?x :h/p ?a) (?x :h/q (option ?b)))
+    (rule (deduce (?x :h/d* ?v)) (?x :h/m* ?v :in _))
+    (rule (deduce (?x :h/e* ?v)) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
 
 /// The facts of up to 40 things: few numbers, held as several types, in
 /// memory, in the session or in both, and each absent from some things.
@@ -404,7 +404,7 @@ async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Resu
                 for (name, body) in [("row", &ask), ("all", &all)] {
                     let rule = format!(
                         "(concept :h/{name}{nth} :the xyz.h/{name}{nth} :as any)
-                         (assert (?x :h/{name}{nth}* {{{shows}}}) {body})"
+                         (rule (deduce (?x :h/{name}{nth}* {{{shows}}})) {body})"
                     );
                     notebook.submit(&rule).await?;
                 }

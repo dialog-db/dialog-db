@@ -275,7 +275,7 @@ enum Premises {
 
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
     let operand = tree.operand()?;
-    match tree.word()? {
+    match tree.applies()? {
         "select" => Some(Premises::Items(0)),
         WHILE | "deduce" | "induce"
             if matches!(operand.items.first(), Some(Syntax::Map(_)))
@@ -525,7 +525,7 @@ fn fold_beside(tree: &Syntax) -> Option<(&Syntax, String)> {
 
 /// The words a select's head folds its rows by, `(max ?v)`: the
 /// electors, which a concept's head folds a field by too.
-const HEAD_FOLDS: [&str; 2] = ["max", "min"];
+pub(super) const HEAD_FOLDS: [&str; 2] = ["max", "min"];
 
 /// Of a select, its head, the fold its value applies, the variable it
 /// folds and the premises after the head, where the head's value folds a
@@ -1022,7 +1022,7 @@ fn lift_head(
     // folds by is `count` and `distinct`, and an election over a starred
     // relation is the fold `max` or `min` of its values.
     let fold_claim =
-        parsed(&format!("(concept :{folded} :the {attribute} :as {kind})")).map_err(refuse)?;
+        parsed(&format!("(concept :{folded}* :the {attribute} :as {kind})")).map_err(refuse)?;
     // The templates name only variables of their own, renamed to names
     // an author cannot write before the author's are placed, so `?s` or
     // `?o` written by an author is the author's.

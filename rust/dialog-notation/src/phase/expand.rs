@@ -10,10 +10,10 @@
 //! |---|---|---|
 //! | `(rule head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger; no head or no write, refused | `effect` |
 //! | `(deduce head attribute… premise…)`, `(deduce {:when #{…} :assert #{head…}})` | refused, with the `assert` or the `deduce` of a map that says it | `deduce`, `deduce*` |
-//! | `(assert (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(assert (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
-//! | `(assert (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` or `(min ?var)` | `(deduce {… :assert #{(?s :rel (max {:rank ?rank …} :by ?rank))}})`, the whole record of the greatest or the least rank among the rows of this rule | `assert` |
-//! | `(assert head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `assert` |
-//! | `(view/html head attribute… premise…)` | `(assert head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
+//! | `(rule (deduce (?s :rel {:f ?h})) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(rule (deduce (?s :rel {:f [:h1 …]})) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
+//! | `(rule (deduce (?s :rel {:rank (max ?rank) …})) premise…)`, one field of the head's record `(max ?var)` or `(min ?var)` | `(deduce {… :assert #{(?s :rel (max {:rank ?rank …} :by ?rank))}})`, the whole record of the greatest or the least rank among the rows of this rule | `assert` |
+//! | `(rule (deduce head) attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `assert` |
+//! | `(view/html head attribute… premise…)` | `(rule (deduce head) attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
 //!
 //! An attribute is a keyword and a value written right after the head,
 //! `:the :demo.grocery/entry`. It is a key of the core form beside
@@ -691,7 +691,7 @@ fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
     let mut core = None;
     let mut claim = None;
     for form in forms {
-        match form.word() {
+        match form.applies() {
             Some("concept") => claim = Some(form),
             Some(word) if Kind::of(word).is_some() => core = Some(form),
             _ => {}
@@ -1406,7 +1406,7 @@ impl Words {
             let Some(node) = super::node_at(&whole, &inner.path) else {
                 continue;
             };
-            let held = match node.word() {
+            let held = match node.applies() {
                 // What a backtick holds is syntax a rule holds, and what
                 // is quoted is data: no form in it is expanded where it
                 // stands.
@@ -1721,7 +1721,7 @@ impl Words {
         let mut claims = Vec::new();
         let of_several = forms.len() > 1;
         for each in forms {
-            match each.word() {
+            match each.applies() {
                 Some("concept") => claims.push(each),
                 Some(word) if Kind::of(word).is_some() => written.push(each),
                 // A command on its own is the write of it.

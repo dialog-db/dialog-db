@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::phase::claim::{Concept, Defined, Derivation, Type};
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::written::{Path, Segment};
+use crate::written::{Path, Segment, Written};
 use crate::{Error, Syntax};
 use dialog_corpus::{Entity, Value};
 
@@ -414,7 +414,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             {
                 // A statement has no premise for the listing to move to, and
                 // a blank names nothing a premise could bind.
-                let instead = match (tree.word(), typed) {
+                let instead = match (tree.applies(), typed) {
                     (Some("assert" | "retract"), _) => {
                         "write the value here, such as one of the cases".to_string()
                     }
@@ -466,7 +466,7 @@ fn written<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<&'a Syntax>
         return Vec::new();
     };
     let write = |word: Option<&str>| matches!(word, Some("assert" | "retract"));
-    match tree.word() {
+    match tree.applies() {
         word if write(word) => operand.items.iter().collect(),
         Some("rule") => operand
             .items
@@ -565,7 +565,7 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     let Syntax::Application(_, operand) = tree else {
         return;
     };
-    let read = match tree.word() {
+    let read = match tree.applies() {
         Some("select" | "rule") => operand.items.as_slice(),
         Some("deduce" | "induce" | crate::syntax::WHILE) => {
             // `{:when #{…}}` and `when: #{…}`.
@@ -1765,7 +1765,23 @@ impl Analyzer {
     /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&self, trees: &[Syntax]) -> Analysis {
-        self.clone().take(trees)
+        let mut parsed = crate::parse::Parsed {
+            trees: trees.to_vec(),
+            written: Written::default(),
+            diagnostics: Vec::new(),
+        };
+        let taken = crate::rule::take(&mut parsed);
+        let mut analysis = self.clone().take(&parsed.trees);
+        for at in &mut analysis.origin {
+            *at = taken.form(*at);
+        }
+        for (again, first) in &mut analysis.repeats {
+            (*again, *first) = (taken.form(*again), taken.form(*first));
+        }
+        for said in &mut analysis.diagnostics {
+            said.path = taken.way(&said.path);
+        }
+        analysis
     }
 
     /// [`analyze`](Self::analyze) `trees` in a check's own copy, which
@@ -2188,7 +2204,7 @@ mod tests {
 
 (select (?t :todo/text ?x))
 
-(assert (?t :seen/text ?x)
+(rule (deduce (?t :seen/text ?x))
   (?t :todo/text ?x))
 ";
         let checked = crate::check::check(&analyzer, mended);
@@ -2248,7 +2264,7 @@ mod tests {
         let trees = parse(
             "(concept :memo/text :the xyz.memo/text :as text)
              (concept :out/v :the xyz.out/v :as text)
-             (assert (?t :out/v ?w) (?t :memo/text ?w))",
+             (rule (deduce (?t :out/v ?w)) (?t :memo/text ?w))",
         )?;
         for made in ["z[1]", "[source]b"] {
             let trees: Vec<Syntax> = trees.iter().map(|tree| renamed(tree, "w", made)).collect();

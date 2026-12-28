@@ -96,18 +96,18 @@ async fn it_refuses_a_name_no_declared_name_is_spelled_as() -> Result<()> {
             "`T` starts with `T`",
         ),
         (
-            "(concept :t/x :the demo.t/x :as text) (assert (?i :t/Bad ?x) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (rule (deduce (?i :t/Bad ?x)) (?i :t/x ?x))",
             ":t/Bad",
             "`Bad` starts with `B`",
         ),
         // A record a rule concludes with no claim to declare its members.
         (
-            "(concept :t/x :the demo.t/x :as text) (assert (?i :demo.t/r {:Bad ?x}) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (rule (deduce (?i :demo.t/r {:Bad ?x})) (?i :t/x ?x))",
             ":Bad",
             "`Bad` starts with `B`",
         ),
         (
-            "(concept :t/x :the demo.t/x :as text) (assert (?i :demo.t/r {:tag* ?x}) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (rule (deduce (?i :demo.t/r {:tag* ?x})) (?i :t/x ?x))",
             ":tag*",
             "`tag*` holds `*`",
         ),
@@ -190,8 +190,8 @@ async fn it_expands_by_a_relation_kept_under_an_attribute_no_claim_is_named_by()
     notebook
         .submit(&format!(
             "{CLAIMS}
-             (assert (?f :app/part ?t) (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/z 1)))
+             (rule (deduce (?f :app/part ?t)) (?f :syntax-form `(app/one ?t)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/z 1))))
                (?f :app/part ?t) (?f :syntax-form `(app/one ?t)))
              (app/one x:1)"
         ))
@@ -292,7 +292,7 @@ async fn it_refuses_a_rule_about_syntax_that_names_by_such_a_claim() -> Result<(
 async fn it_says_what_is_wrong_with_a_name_in_full() -> Result<()> {
     for document in [
         "(concept :demo.t/to_do :the demo.t/x :as text)",
-        "(concept :t/x :the demo.t/x :as text) (assert (?i :demo.t/to_do ?x) (?i :t/x ?x))",
+        "(concept :t/x :the demo.t/x :as text) (rule (deduce (?i :demo.t/to_do ?x)) (?i :t/x ?x))",
     ] {
         let errors = refused(document)?;
         assert!(
@@ -308,8 +308,8 @@ async fn it_says_what_is_wrong_with_a_name_in_full() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_the_keys_of_a_value_free() -> Result<()> {
     for rule in [
-        "(assert (?i :demo.t/r ?r) (?i :t/x ?x) (?r = {:Bad ?x}))",
-        "(assert (?i :demo.t/r {:a {:Bad ?x}}) (?i :t/x ?x))",
+        "(rule (deduce (?i :demo.t/r ?r)) (?i :t/x ?x) (?r = {:Bad ?x}))",
+        "(rule (deduce (?i :demo.t/r {:a {:Bad ?x}})) (?i :t/x ?x))",
         "(assert (i:1 :t/any {:Bad \"x\"}))",
     ] {
         let errors = refused(&format!(

@@ -489,7 +489,7 @@ pub enum Did {
 pub enum Stray {
     /// The rule is found under the trigger revoked, and its body fires on
     /// another, the one given, or on none.
-    Trigger(Option<String>),
+    Trigger(Option<dialog_query::rule::canonical::Trigger>),
     /// The rule is found under the trigger revoked, and holds no body this
     /// release decodes as an inductive rule: one set aside, or none.
     Undecodable,

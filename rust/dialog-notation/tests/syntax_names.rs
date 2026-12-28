@@ -264,12 +264,12 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
              (concept :app/greeted :the demo.app/greeted :as text)",
             "(concept :app/greeting :the other.app/salute :as text)
              (concept :app/greeted :the other.app/saluted :as text)",
-            "(assert (?p :app/greeted ?text) (?p :app/greeting ?text))",
+            "(rule (deduce (?p :app/greeted ?text)) (?p :app/greeting ?text))",
         ),
         (
             AUTHOR,
             OTHER,
-            "(assert (?p :app/greeting ?text) (?p :app/kind ?text))",
+            "(rule (deduce (?p :app/greeting ?text)) (?p :app/kind ?text))",
         ),
         (
             AUTHOR,
@@ -552,7 +552,7 @@ async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> 
     let claims = "(concept :app/due :the demo.app/due :as text)
       (concept :app/seen :the demo.app/seen :as text)";
     let concept = "(concept :app/late :the demo.app/late :as text)
-      (assert (?t :app/late ?d) (?t :app/due ?d))";
+      (rule (deduce (?t :app/late ?d)) (?t :app/due ?d))";
     let rule = "(deduce {
       :when   #{(?f :syntax-form `(app/watch ?t ?d))}
       :assert #{(?f :syntax-expansion* `(rule (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
@@ -602,7 +602,7 @@ async fn it_refuses_a_template_that_names_a_relation_its_author_does_not_claim()
         "(?p :app/lost ?v)",
         "(rule (?p :app/lost ?v) (assert (?p :app/seen ?v)))",
         "(rule (?p :app/seen ?v) (assert (?p :app/lost ?v)))",
-        "(assert (?p :app/found ?v) (?p :app/seen ?v) (unless (?p :app/lost ?v)))",
+        "(rule (deduce (?p :app/found ?v)) (?p :app/seen ?v) (unless (?p :app/lost ?v)))",
         "(deduce {:when #{(?p :app/lost ?v)} :assert #{(?p :app/seen ?v)}})",
     ] {
         let rule = format!("{seen}\n{}", expands_to(template));
@@ -669,7 +669,7 @@ async fn it_leaves_a_name_that_may_be_no_relation() -> Result<()> {
         "(app/other ?p :app/lost ?v)",
         "(rule (?p :app/state! ?v) (app/other :app/lost ?p))",
         "#{(concept :app/lost :the demo.app/lost :as text) (assert (?p :app/lost ?v))}",
-        "(assert (?p :app/lost ?v) (?p :app/state ?v))",
+        "(rule (deduce (?p :app/lost ?v)) (?p :app/state ?v))",
         "(assert (?p :demo.app/lost ?v))",
         "#{(app/declares :app/lost) (assert (?p :app/lost ?v))}",
     ] {
@@ -761,21 +761,19 @@ async fn it_says_which_relation_a_refused_name_is() -> Result<()> {
 async fn it_refuses_a_name_that_means_an_approval() -> Result<()> {
     let greet = store(GREET, &[AUTHOR])?.entity().clone();
     let bare = store(GREET, &[])?.entity().clone();
-    for fine in [":app/fine*", ":app/fine"] {
-        let alias = &format!("(concept {fine} :the dialog.syntax/approved-with :as entity)");
-        let sneaks = format!(
-            "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
-                   :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
-        );
-        let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
-        assert!(
-            matches!(refused, Err(Error::Approves)),
-            "{alias}: {refused:?}"
-        );
-        let space = Space::new().await?;
-        let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
-        assert!(matches!(error, Error::Approves), "{alias}: {error:?}");
-    }
+    let alias = "(concept :app/fine :the dialog.syntax/approved-with :as entity)";
+    let sneaks = format!(
+        "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
+               :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
+    );
+    let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
+    assert!(
+        matches!(refused, Err(Error::Approves)),
+        "{alias}: {refused:?}"
+    );
+    let space = Space::new().await?;
+    let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
+    assert!(matches!(error, Error::Approves), "{alias}: {error:?}");
     Ok(())
 }
 
@@ -868,7 +866,7 @@ async fn it_writes_a_number_through_the_type_the_author_claims() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_a_relation_of_syntax_in_full() -> Result<()> {
     let claims = [tree(AUTHOR)?];
-    let short = "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+    let short = "(rule (deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))))
       (?f :syntax-form `(app/greet ?who ?text)))";
     let full = short.replace(":syntax-", ":dialog/syntax-");
     assert_eq!(

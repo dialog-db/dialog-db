@@ -51,19 +51,19 @@ const NOTES: &str = r#"
 
 (concept :note/meaning :the demo.note/meaning :as any)
 
-(assert (?note :note/meaning `(flip ?flag on ?command))
+(rule (deduce (?note :note/meaning `(flip ?flag on ?command)))
   (?note :note/form `(app/toggle ?command ?flag)))
 "#;
 
 /// Bob's rule about syntax, and the name the chapter shows it stored under.
 const TOGGLE: &str = r#"
-(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                     (?item ?flag ?value)
-                                     (?value boolean-not ?flipped)
-                                     (assert (?item ?flag ?flipped))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item ?flag ?value)
+                                           (?value boolean-not ?flipped)
+                                           (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
-const TOGGLE_IS: &str = "deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj";
+const TOGGLE_IS: &str = "deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp";
 
 const TOGGLED: &str = r#"
 (app/toggle :grocery/toggle! :grocery/done)
@@ -81,26 +81,26 @@ const LOW: &str = r#"
 /// The error of a use with the wrong number of parts, and of a flag that is
 /// a text.
 const PARTS: &str = r#"
-(assert (?form :syntax-error* {:at ?form :reason "app/toggle takes a command and a flag"})
+(rule (deduce (?form :syntax-error* {:at ?form :reason "app/toggle takes a command and a flag"}))
   (?form :syntax-form `(app/toggle ... _))
   (unless (?form :syntax-form `(app/toggle _ _))))
 "#;
 const NAMED: &str = r#"
-(assert (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"})
+(rule (deduce (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"}))
   (?form :syntax-form `(app/toggle _ ?flag))
   (text ?flag))
 "#;
 
 /// Alice's mended rule, and its name.
 const MENDED: &str = r#"
-(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                     (?item ?flag (option ?value))
-                                     ({:source ?value :fallback false} coalesce ?now)
-                                     (?now boolean-not ?flipped)
-                                     (assert (?item ?flag ?flipped))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item ?flag (option ?value))
+                                           ({:source ?value :fallback false} coalesce ?now)
+                                           (?now boolean-not ?flipped)
+                                           (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
-const MENDED_IS: &str = "deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe";
+const MENDED_IS: &str = "deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3";
 
 /// The effect Bob's rule made of the weekly line, by the name the chapter
 /// retracts it by.
@@ -109,9 +109,9 @@ const OLD_EFFECT: &str = "rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742";
 /// A rule for the word whose effect differs visibly from Bob's: it sets the
 /// flag of an item that has a name.
 const SETS: &str = r#"
-(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                     (?item :grocery/name _)
-                                     (assert (?item ?flag true))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item :grocery/name _)
+                                           (assert (?item ?flag true)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 
@@ -120,17 +120,17 @@ const BY: &str = r#"
 (concept :grocery/user :the demo.grocery/user :as entity)
 (concept :grocery/by :the demo.grocery/by :as entity)
 
-(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                     (_ :grocery/user ?who :in :session)
-                                     (assert (?item :grocery/by ?who))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (_ :grocery/user ?who :in :session)
+                                           (assert (?item :grocery/by ?who)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 
-const BY_IS: &str = "deduce:1:4pGNTWXKr2gyLRCsez2GPSCsaRDi8y5jkDkhDXrqx84A";
+const BY_IS: &str = "deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC";
 
 /// The rules of the chapter's section on patterns.
 const FLAG: &str = r#"
-(assert (?form :syntax-expansion* `(app/toggle ?command ?flag))
+(rule (deduce (?form :syntax-expansion* `(app/toggle ?command ?flag)))
   (?form :syntax-form `(app/flag {:command ?command :flag ?flag})))
 "#;
 
@@ -320,12 +320,13 @@ async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()>
     );
 
     // A command without its `!` passes the rules, and the effect it comes to
-    // reads two stored relations and no command.
+    // reads two stored relations and no command, and writes one of them.
     let plain = "(app/toggle :grocery/toggle-weekly :grocery/weekly)";
-    let (refused, _) = said(&format!("{rules} {plain}")).await?;
+    let (refused, warned) = said(&format!("{rules} {plain}")).await?;
+    assert_eq!(refused, Vec::new());
     assert!(
-        matches!(refused.as_slice(), [Error::SeveralTriggers(read)] if read.len() == 2),
-        "{refused:?}"
+        matches!(warned.as_slice(), [said] if said.contains(dialog_notation::REFIRES)),
+        "{warned:?}"
     );
     Ok(())
 }
@@ -362,8 +363,8 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
         assert!(
             warned.message.contains(&format!(
                 "the rules {} and {} conclude different forms of it, and every one of them is compiled",
-                short(MENDED_IS),
-                short(TOGGLE_IS)
+                short(TOGGLE_IS),
+                short(MENDED_IS)
             )),
             "{}",
             warned.message

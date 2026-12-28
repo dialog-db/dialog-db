@@ -477,10 +477,9 @@ pub fn declarable(name: &str) -> bool {
     named(name) == Named::Declarable
 }
 
-/// The word [`Syntax::word`] reads a rule that concludes a relation by. It
-/// holds a space, so nothing written is it. A macro of Dialog's own gives a
-/// rule that has no premise under it, since `(assert HEAD)` is a write.
-pub(crate) const WHILE: &str = "assert while";
+/// The word a rule that concludes while its conditions hold is read by, its
+/// head first ([`crate::rule`]). It holds a space, so nothing written is it.
+pub(crate) const WHILE: &str = "deduce while";
 
 /// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. A macro
@@ -670,7 +669,7 @@ pub enum Syntax {
     Map(Vec<(Syntax, Syntax)>),
     /// A tuple, `[a b]`.
     Tuple(Vec<Syntax>),
-    /// An application with what is said of it, `(assert … @name
+    /// An application with what is said of it, `(rule (deduce …) @name
     /// :todo/card)`: the application with none of it among its parts, and
     /// each relation in the order written. The way to a part of the
     /// application is the same with it and without it.
@@ -1071,20 +1070,6 @@ impl Syntax {
         }
     }
 
-    /// The word this form is read by: [`Syntax::applies`], but for a rule
-    /// that concludes a relation while its premises hold, which is
-    /// [`WHILE`].
-    ///
-    /// `(assert HEAD premise…)` is such a rule, and `(assert FACT)` is a
-    /// write, read by `assert`. What follows the head is its attributes, each
-    /// a keyword and its value, then its premises.
-    pub(crate) fn word(&self) -> Option<&str> {
-        match self.applies()? {
-            "assert" if self.operand()?.premised() => Some(WHILE),
-            word => Some(word),
-        }
-    }
-
     /// What this application's operator is applied to.
     pub fn operand(&self) -> Option<&Parameters> {
         match self {
@@ -1448,6 +1433,9 @@ impl Syntax {
                 Form::Vector(vec![spread_form(self)])
             }
             Syntax::Application(operator, operand) => {
+                if let Some(rule) = crate::rule::written(self) {
+                    return rule;
+                }
                 let field =
                     |(name, held): (&String, &Syntax)| Part::Field(name.clone(), held.form());
                 let mut parts: Vec<Part> = match operand.items.as_slice() {

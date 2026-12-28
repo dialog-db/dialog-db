@@ -28,13 +28,13 @@ const RULES: &str = r#"
 (concept :todo/ended :the demo.todo/ended :as {:title text})
 (concept :todo/total :the demo.todo/total :as {:n any})
 (concept :todo/card :the demo.todo/card :as {:v any})
-(assert (?f :syntax-expansion* `(?t :todo/done true)) @name :app/done
+(rule (deduce (?f :syntax-expansion* `(?t :todo/done true))) @name :app/done
   (?f :syntax-form `(app/over ?t)))
-(assert (?f :syntax-expansion* `(?t :todo/dropped true)) @name :app/dropped
+(rule (deduce (?f :syntax-expansion* `(?t :todo/dropped true))) @name :app/dropped
   (?f :syntax-form `(app/over ?t)))
-(assert (?f :syntax-expansion* `(?t :todo/urgent true)) @name :app/urgent
+(rule (deduce (?f :syntax-expansion* `(?t :todo/urgent true))) @name :app/urgent
   (?f :syntax-form `(app/hot ?t)))
-(assert (?f :syntax-expansion* `(?t :todo/late true)) @name :app/late
+(rule (deduce (?f :syntax-expansion* `(?t :todo/late true))) @name :app/late
   (?f :syntax-form `(app/hot ?t)))
 "#;
 
@@ -84,7 +84,7 @@ async fn answers(text: &str, ask: &str) -> Result<(Vec<String>, Vec<String>)> {
 
 /// The tasks a rule finds whose premises are `premises`.
 async fn found(premises: &str) -> Result<(Vec<String>, Vec<String>)> {
-    let rule = format!("(assert (?t :todo/found* true) (?t :todo/title _) {premises})");
+    let rule = format!("(rule (deduce (?t :todo/found* true)) (?t :todo/title _) {premises})");
     let (rows, warned) = answers(&rule, "(select (?t :todo/found* _))").await?;
     let tasks = rows.iter().map(|row| row[1..4].to_string()).collect();
     Ok((tasks, warned))
@@ -153,8 +153,9 @@ async fn an_approved_pair_means_either_with_no_warning() -> Result<()> {
     let Some(approval) = approval else {
         bail!("{warned:?}");
     };
-    let rule =
-        format!("{approval} (assert (?t :todo/found* true) (?t :todo/title _) (app/over ?t))");
+    let rule = format!(
+        "{approval} (rule (deduce (?t :todo/found* true)) (?t :todo/title _) (app/over ?t))"
+    );
     let (rows, warned) = answers(&rule, "(select (?t :todo/found* _))").await?;
     assert_eq!(rows.len(), 3, "{rows:?}");
     assert_eq!(warned, Vec::<String>::new());
@@ -165,12 +166,12 @@ async fn an_approved_pair_means_either_with_no_warning() -> Result<()> {
 /// means either, inside what another came to.
 #[dialog_common::test]
 async fn an_expansion_goes_on_in_each_rule() -> Result<()> {
-    let more = "(assert (?f :syntax-expansion* `(app/over ?t)) @name :app/busy
+    let more = "(rule (deduce (?f :syntax-expansion* `(app/over ?t))) @name :app/busy
        (?f :syntax-form `(app/busy ?t)))
-     (assert (?f :syntax-expansion* `(app/hot ?t)) @name :app/busy-hot
+     (rule (deduce (?f :syntax-expansion* `(app/hot ?t))) @name :app/busy-hot
        (?f :syntax-form `(app/busy ?t)))
-     (assert (?t :todo/found* true) (?t :todo/title \"two\") (app/busy ?t))
-     (assert (?t :todo/found* false) (?t :todo/title _) (unless (app/busy ?t)))";
+     (rule (deduce (?t :todo/found* true)) (?t :todo/title \"two\") (app/busy ?t))
+     (rule (deduce (?t :todo/found* false)) (?t :todo/title _) (unless (app/busy ?t)))";
     let (rows, _) = answers(more, "(select (?t :todo/found* ?v))").await?;
     assert_eq!(
         rows,
@@ -183,7 +184,7 @@ async fn an_expansion_goes_on_in_each_rule() -> Result<()> {
 #[dialog_common::test]
 async fn every_rule_that_holds_such_a_premise_means_either() -> Result<()> {
     let (rows, _) = answers(
-        "(assert (?t :todo/ended {:title ?title}) (?t :todo/title ?title) (app/over ?t))",
+        "(rule (deduce (?t :todo/ended {:title ?title})) (?t :todo/title ?title) (app/over ?t))",
         "(select (?t :todo/ended {:title ?title}))",
     )
     .await?;
@@ -223,7 +224,7 @@ async fn an_effect_fires_where_either_expansion_holds() -> Result<()> {
 #[dialog_common::test]
 async fn a_premise_that_counts_stands_beside_one_that_means_either() -> Result<()> {
     let (rows, _) = answers(
-        "(assert (?t :todo/found* ?n) (?t :todo/tag* (count ?n)) (app/over ?t))",
+        "(rule (deduce (?t :todo/found* ?n)) (?t :todo/tag* (count ?n)) (app/over ?t))",
         "(select (?t :todo/found* ?n))",
     )
     .await?;
@@ -246,11 +247,11 @@ async fn a_premise_that_counts_stands_beside_one_that_means_either() -> Result<(
 async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
     for (form, why) in [
         (
-            "(assert (?t :todo/found* (app/over ?t)) (?t :todo/title _))",
+            "(rule (deduce (?t :todo/found* (app/over ?t))) (?t :todo/title _))",
             "no premise",
         ),
         (
-            "(assert (?t :todo/found* true) (?t :todo/found* (app/over ?t)))",
+            "(rule (deduce (?t :todo/found* true)) (?t :todo/found* (app/over ?t)))",
             "no premise",
         ),
         (
@@ -262,15 +263,15 @@ async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
             "no premise",
         ),
         (
-            "(assert (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (app/over ?t))",
+            "(rule (deduce (_ :todo/total {:n (count ?t)})) (?t :todo/title _) (app/over ?t))",
             "gathers in what it concludes",
         ),
         (
-            "(assert (_ :todo/total {:n (sum ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
+            "(rule (deduce (_ :todo/total {:n (sum ?n)})) (?t :todo/tag* ?n) (app/over ?t))",
             "gathers in what it concludes",
         ),
         (
-            "(assert (_ :todo/total {:n (count-distinct ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
+            "(rule (deduce (_ :todo/total {:n (count-distinct ?n)})) (?t :todo/tag* ?n) (app/over ?t))",
             "gathers in what it concludes",
         ),
     ] {
@@ -283,7 +284,7 @@ async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
         assert!(because.contains(why), "{form}: {because}");
     }
     let (rows, _) = answers(
-        "(assert (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (unless (app/over ?t)))",
+        "(rule (deduce (_ :todo/total {:n (count ?t)})) (?t :todo/title _) (unless (app/over ?t)))",
         "(select (_ :todo/total {:n ?n}))",
     )
     .await?;
@@ -299,7 +300,7 @@ async fn the_rules_premises_multiply_into_are_bounded() -> Result<()> {
         let premises: String = (0..premises)
             .map(|at| format!(" (app/over ?t{at})"))
             .collect();
-        format!("(assert (?t0 :todo/found* true){premises})")
+        format!("(rule (deduce (?t0 :todo/found* true)){premises})")
     };
     let most = checked(&format!("{RULES}{}", rule(5))).await?;
     assert!(most.refusals().next().is_none(), "{:?}", most.diagnostics());
@@ -336,7 +337,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
         let mut analyzer = Analyzer::new()?;
         let text = format!(
             "{claims}(concept :todo/ended :the demo.todo/ended :as {{:title text}})
-                     (assert (?t :todo/ended {{:title ?title}})
+                     (rule (deduce (?t :todo/ended {{:title ?title}}))
                (?t :todo/title ?title) {premise})
              (select (?t :todo/ended {{:title ?title}}))"
         );
@@ -386,21 +387,21 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
 (concept :todo/said :the demo.todo/said :as integer)
 (concept :todo/value :the demo.todo/value :as integer)
 (concept :todo/values :the demo.todo/values :as integer)
-(assert (?f :syntax-expansion* `(?t :todo/size ?v)) @name :app/size
+(rule (deduce (?f :syntax-expansion* `(?t :todo/size ?v))) @name :app/size
   (?f :syntax-form `(app/value ?t ?v)))
-(assert (?f :syntax-expansion* `(?t :todo/rank ?v)) @name :app/rank
+(rule (deduce (?f :syntax-expansion* `(?t :todo/rank ?v))) @name :app/rank
   (?f :syntax-form `(app/value ?t ?v)))
-(assert (?f :syntax-expansion* `(?v = 1)) @name :app/one
+(rule (deduce (?f :syntax-expansion* `(?v = 1))) @name :app/one
   (?f :syntax-form `(app/constant ?v)))
-(assert (?f :syntax-expansion* `(?v = 2)) @name :app/two
+(rule (deduce (?f :syntax-expansion* `(?v = 2))) @name :app/two
   (?f :syntax-form `(app/constant ?v)))
 "#;
-    let written = "(assert (?t :todo/value ?v) (?t :todo/said* ?v))";
+    let written = "(rule (deduce (?t :todo/value ?v)) (?t :todo/said* ?v))";
     let written = refusal(&format!("{values}{written}")).await?.to_string();
     for form in [
-        "(assert (?t :todo/value ?v) (app/value ?t ?v))",
-        "(assert (?t :todo/value ?v) (?t :todo/title _) (app/constant ?v))",
-        "(assert (?t :todo/card {:v ?v}) (?t :todo/title _) (app/value ?t ?v))",
+        "(rule (deduce (?t :todo/value ?v)) (app/value ?t ?v))",
+        "(rule (deduce (?t :todo/value ?v)) (?t :todo/title _) (app/constant ?v))",
+        "(rule (deduce (?t :todo/card {:v ?v})) (?t :todo/title _) (app/value ?t ?v))",
     ] {
         let error = refusal(&format!("{values}{form}")).await?;
         assert!(matches!(&error, Error::Shape(_)), "{form}: {error:?}");
@@ -409,17 +410,17 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
     let facts = "(assert (t:1 :todo/size 5)) (assert (t:1 :todo/rank 7))";
     for (form, ask, rows) in [
         (
-            "(assert (?t :todo/value ?v) (?t :todo/size ?v) (app/over ?t))",
+            "(rule (deduce (?t :todo/value ?v)) (?t :todo/size ?v) (app/over ?t))",
             "(select (?t :todo/value ?v))",
             ["(t:1 :todo/value 5)"].as_slice(),
         ),
         (
-            "(assert (?t :todo/value ?v) (?t :todo/size ?v) (app/value ?t ?v))",
+            "(rule (deduce (?t :todo/value ?v)) (?t :todo/size ?v) (app/value ?t ?v))",
             "(select (?t :todo/value ?v))",
             &["(t:1 :todo/value 5)"],
         ),
         (
-            "(assert (?t :todo/values* ?v) (app/value ?t ?v))",
+            "(rule (deduce (?t :todo/values* ?v)) (app/value ?t ?v))",
             "(select (?t :todo/values* ?v))",
             &["(t:1 :todo/values* 5)", "(t:1 :todo/values* 7)"],
         ),
@@ -427,7 +428,8 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
         let (found, _) = answers(&format!("{values}{form}"), &format!("{facts}{ask}")).await?;
         assert_eq!(found, rows, "{form}");
     }
-    let picked = "(assert (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))";
+    let picked =
+        "(rule (deduce (?t :todo/card {:v (max ?v)})) (?t :todo/title _) (app/value ?t ?v))";
     let error = refusal(&format!("{values}{picked}")).await?.to_string();
     assert!(
         error.contains("gathers in what it concludes"),
@@ -444,7 +446,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     let view = |premise: &str| {
         format!(
             "{RULES}(concept :todo/page :the demo.todo/page :as {{:html any}})
-                    (assert (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
+                    (rule (deduce (?t :todo/page {{:html ?h}})) (?t :todo/title ?x) {premise}
                (?h = [:p ?x]))"
         )
     };
@@ -473,9 +475,9 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     );
     // The way round.
     let round = format!(
-        "{RULES}(assert (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
+        "{RULES}(rule (deduce (?t :todo/ended {{:title ?x}})) (?t :todo/title ?x) (app/over ?t))
          (concept :todo/page :the demo.todo/page :as {{:html any}})
-         (assert (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
+         (rule (deduce (?t :todo/page {{:html ?h}})) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
     );
     let checked = syntax_rules::check_written(&analyzer, &round, &operator).await?;
     assert!(

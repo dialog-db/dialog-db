@@ -20,16 +20,16 @@ const CLAIMS: &str = "(concept :p/w :the xyz.p/w :as entity)
 /// Two that close a cycle which does not settle, as one counts up from what it
 /// reads, and one that passes `:m/b` along.
 const PASSING: [&str; 3] = [
-    "(assert (?p :k/a ?u) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math-sum ?u))",
-    "(assert (?p :m/b ?v) (?p :p/w ?q) (?q :k/a ?v))",
-    "(assert (?p :m/b ?v) (?p :p/w ?q) (?q :m/b ?v))",
+    "(rule (deduce (?p :k/a ?u)) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math-sum ?u))",
+    "(rule (deduce (?p :m/b ?v)) (?p :p/w ?q) (?q :k/a ?v))",
+    "(rule (deduce (?p :m/b ?v)) (?p :p/w ?q) (?q :m/b ?v))",
 ];
 
 /// One that makes a cycle through its `unless` with each of the others.
 const SHARED: [&str; 3] = [
-    "(assert (?x :s/p ?v) (?x :c/n ?v) (unless (?x :s/q ?v)))",
-    "(assert (?x :s/q ?v) (?x :s/p ?v))",
-    "(assert (?x :s/q ?v) (?x :s/p ?v) (?x :c/m ?v))",
+    "(rule (deduce (?x :s/p ?v)) (?x :c/n ?v) (unless (?x :s/q ?v)))",
+    "(rule (deduce (?x :s/q ?v)) (?x :s/p ?v))",
+    "(rule (deduce (?x :s/q ?v)) (?x :s/p ?v) (?x :c/m ?v))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

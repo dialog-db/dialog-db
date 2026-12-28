@@ -168,7 +168,7 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
             for (field, kind) in [("whole", whole), ("any", "any")] {
                 at += 1;
                 let rule = format!(
-                    "(concept :made/k{at} :the xyz.made/k{at} :as {kind}) (assert (?p :made/k{at} ?r) {body})"
+                    "(concept :made/k{at} :the xyz.made/k{at} :as {kind}) (rule (deduce (?p :made/k{at} ?r)) {body})"
                 );
                 let (_, refusal) = submitted(&mut notebook, &rule).await?;
                 let read = format!("(select (?p :made/k{at} {made}))");
@@ -224,7 +224,10 @@ async fn it_computes_with_what_is_equal_to_an_integer() -> Result<()> {
         for body in orders(&premises) {
             at += 1;
             for (form, rule) in [
-                ("rule", format!("(assert (?p :made/rule{at} ?r) {body})")),
+                (
+                    "rule",
+                    format!("(rule (deduce (?p :made/rule{at} ?r)) {body})"),
+                ),
                 (
                     "effect",
                     format!("(induce {{:when #{{{body}}} :assert #{{(?p :made/effect{at} ?r)}}}})"),
@@ -284,7 +287,7 @@ async fn it_refuses_a_whole_number_with_a_float() -> Result<()> {
         ),
     ] {
         for body in orders(&premises) {
-            let rule = format!("(assert (?p :out/{field} ?r) {body})");
+            let rule = format!("(rule (deduce (?p :out/{field} ?r)) {body})");
             let (_, refusal) = submitted(&mut notebook, &rule).await?;
             let refused = match &refusal {
                 Some(error @ (Error::Mistyped(_) | Error::Unsupported(_))) => {

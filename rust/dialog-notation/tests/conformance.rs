@@ -647,11 +647,11 @@ const BOARDS: &str = r#"
 (concept :tag/card :the app.tag/card :as entity)
 (concept :tag/text :the app.tag/text :as text)
 (concept :board/view :the app.board/view :as any)
-(assert (?b :board/view {:name  ?bn
-                           :lists [... (distinct {:name  ?ln
-                                        :cards [... (distinct {:title ?ct
-                                                     :items [... {?k {:text ?it :done ?id}}]
-                                                     :tags  [... (distinct {:tag ?gt})]})]})]})
+(rule (deduce (?b :board/view {:name  ?bn
+                                 :lists [... (distinct {:name  ?ln
+                                              :cards [... (distinct {:title ?ct
+                                                           :items [... {?k {:text ?it :done ?id}}]
+                                                           :tags  [... (distinct {:tag ?gt})]})]})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -867,8 +867,8 @@ fn variables(trees: &[Syntax], into: &mut Vec<String>) {
 
 /// What a shaped rule means for one subject, read without its levels,
 /// its mount, its host or the shape's own reading of its premises: each
-/// part's rows are the answers of a plain rule, `(assert (b:1 :oracle/p2*
-/// {:bn ?bn …}) …)`, over the premises the test writes for that part and
+/// part's rows are the answers of a plain rule, `(rule (deduce (b:1 :oracle/p2*
+/// {:bn ?bn …})) …)`, over the premises the test writes for that part and
 /// the parts above it ([`Level`]), and the value is put together here:
 /// each repeat's rows those that agree with the row it stands in, told
 /// apart by the identity the test writes, and ordered by the key it
@@ -919,7 +919,7 @@ impl Oracle {
                 .collect();
             rules.push_str(&format!(
                 "(concept :oracle/p{at} :the app.oracle/p{at} :as any)\n\
-                 (assert ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
+                 (rule (deduce ({subject} :oracle/p{at}* {{:oracle true {}}}))\n  {reads})\n",
                 head.join(" "),
             ));
             fields.push(names);
@@ -1393,12 +1393,12 @@ const DEEP: &str = r#"
 (concept :n/name :the app.n/name :as text)
 (concept :n/parent :the app.n/parent :as entity)
 (concept :root/deep :the app.root/deep :as any)
-(assert (?r :root/deep {:name ?rn
-                      :kids [... (distinct {:name ?an
-                                  :kids [... (distinct {:name ?bn
-                                              :kids [... (distinct {:name ?cn
-                                                          :kids [... (distinct {:name ?dn
-                                                                      :kids [... (distinct {:name ?en})]})]})]})]})]})
+(rule (deduce (?r :root/deep {:name ?rn
+                            :kids [... (distinct {:name ?an
+                                        :kids [... (distinct {:name ?bn
+                                                    :kids [... (distinct {:name ?cn
+                                                                :kids [... (distinct {:name ?dn
+                                                                            :kids [... (distinct {:name ?en})]})]})]})]})]}))
   (?r :n/name ?rn)
   (?a :n/parent ?r) (?a :n/name ?an)
   (?b :n/parent ?a) (?b :n/name ?bn)
@@ -1506,10 +1506,10 @@ const CALLED: &str = r#"
 (concept :list/name :the app.list/name :as text)
 (concept :board/lists :the app.board/lists :as any)
 (concept :board/page :the app.board/page :as any)
-(assert (?b :board/lists {:lists [... (distinct {:name ?ln})]})
+(rule (deduce (?b :board/lists {:lists [... (distinct {:name ?ln})]}))
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
-(assert (?b :board/page {:title ?bn :lists ?lists})
+(rule (deduce (?b :board/page {:title ?bn :lists ?lists}))
   (?b :board/name ?bn)
   (?b :board/lists {:lists ?lists}))
 "#;
@@ -1589,11 +1589,11 @@ const RECORDS: &str = r#"
 (concept :tag/card :the app.tag/card :as entity)
 (concept :tag/text :the app.tag/text :as text)
 (concept :board/view :the app.board/view :as any)
-(assert (?b :board/view {:name  ?bn
-                       :lists [... (distinct {:name  ?ln
-                                    :cards [... (distinct {:title ?ct
-                                                 :items [... (distinct {:text ?it})]
-                                                 :tags  [... (distinct {:tag ?gt})]})]})]})
+(rule (deduce (?b :board/view {:name  ?bn
+                             :lists [... (distinct {:name  ?ln
+                                          :cards [... (distinct {:title ?ct
+                                                       :items [... (distinct {:text ?it})]
+                                                       :tags  [... (distinct {:tag ?gt})]})]})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -1667,7 +1667,7 @@ const OWNED: &str = r#"
 (concept :item/owner :the app.item/owner :as entity)
 (concept :item/text :the app.item/text :as text)
 (concept :board/mine :the app.board/mine :as any)
-(assert (?b :board/mine {:owner ?n :items [... (distinct {:text ?it})]})
+(rule (deduce (?b :board/mine {:owner ?n :items [... (distinct {:text ?it})]}))
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;
@@ -1759,7 +1759,7 @@ const KEYED: &str = r#"
 (concept :app/items :the app.app.items :as {text entity})
 (concept :item/title :the app.item/title :as text)
 (concept :app/ranked :the app.app/ranked :as any)
-(assert (?a :app/ranked {:items [... {?k {:title ?t}}]})
+(rule (deduce (?a :app/ranked {:items [... {?k {:title ?t}}]}))
   (?a :app/name _)
   (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;
@@ -1872,7 +1872,7 @@ const POSITIONED: &str = r#"
 (concept :todo/position :the app.todo/position :as text)
 (concept :todo/title :the app.todo/title :as text)
 (concept :app/ordered :the app.app/ordered :as any)
-(assert (?l :app/ordered {:items [... {?pos {:title ?title}}]})
+(rule (deduce (?l :app/ordered {:items [... {?pos {:title ?title}}]}))
   (?l :app/name _)
   (?l :list/todo* ?t) (?t :todo/position ?pos) (?t :todo/title ?title))
 "#;

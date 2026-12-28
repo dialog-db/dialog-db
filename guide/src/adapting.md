@@ -33,13 +33,13 @@ Bob says what one vocabulary means in the other:
 
 ```clj
 ; What a planned dinner needs is on the grocery list.
-(assert (?food :grocery/name ?name)
+(rule (deduce (?food :grocery/name ?name))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?food :grocery/shop shop:market)
+(rule (deduce (?food :grocery/shop shop:market))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food))
 ```
@@ -125,19 +125,19 @@ So the item should be an entity that stands for one dinner's need of one food. [
 (concept :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
 
 ; One dinner's need of one food, as a thing of its own.
-(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+(rule (deduce (?item :grocery/need {:dinner ?dinner :food ?food}))
   (?dinner :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}
    entity-from ?item))
 
 ; A need is on the grocery list, under the food's name.
-(assert (?item :grocery/name ?name)
+(rule (deduce (?item :grocery/name ?name))
   (?item :grocery/need {:food ?food})
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?item :grocery/shop shop:market)
+(rule (deduce (?item :grocery/shop shop:market))
   (?item :grocery/need _))
 ```
 
@@ -172,7 +172,7 @@ What it means to clear a need is for the join to say, like everything else about
 (retract rule:AVLVG1EciS8q2BDWAjBpF6e31D5aLsRDn6LHXWHjGjtE)
 
 ; One dinner's need of one food, until it is got.
-(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+(rule (deduce (?item :grocery/need {:dinner ?dinner :food ?food}))
   (?dinner :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}

@@ -945,7 +945,7 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
 async fn it_counts_in_a_concepts_field() -> Result<()> {
     const OPEN: &str = r#"
         (concept :list/open :the app.list/open :as {:n any})
-        (assert (?l :list/open {:n (count ?open)})
+        (rule (deduce (?l :list/open {:n (count ?open)}))
           (?l :list/name _)
           (?open :todo/list ?l :todo/state :open))"#;
     let mut notebook = Notebook::open().await?;
@@ -1370,7 +1370,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
                (?x = [:h2 {:onclick (:todo/nothing! {:todo ?l})} ?name]))",
             |error| {
                 matches!(error, Error::Refused(why)
-                    if why.contains("todo/nothing!") && why.contains("no claim in the channel"))
+                    if why.contains("todo/nothing!") && why.contains("no concept in the channel"))
             },
         ),
         (
@@ -1470,7 +1470,7 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
             r#"(concept :card/title :the xyz.card/title :as text)
                (concept :card/heading :the xyz.card/heading :as {:title text})
                (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
-                        :assert #{(?f :syntax-expansion* `(assert ?head ?premise))}} @name :app/view)
+                        :assert #{(?f :syntax-expansion* `(rule (deduce ?head) ?premise))}} @name :app/view)
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
                (select (?c :card/heading {:title ?t}))"#,
@@ -1737,7 +1737,7 @@ const PEOPLE_VIEWS: &str = r#"
 
     ; The greatest label, elected in a concept's head.
     (concept :todo/top-label :the xyz.todo/top-label :as {:label any})
-    (assert (?t :todo/top-label {:label (max ?label)})
+    (rule (deduce (?t :todo/top-label {:label (max ?label)}))
       (?t :todo/title _)
       (?t :todo/label* ?label))
     (concept :todo/top :the app.todo/top :as {:html any})
@@ -1928,7 +1928,7 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     let whole = r#"
         (concept :list/x :the app.list/x :as {:html any})
         (concept :list/every :the xyz.list/every :as {:todos any})
-        (assert (?l :list/every {:todos [... (distinct ?t)]}) (?l :list/name _) (?t :todo/list ?l))
+        (rule (deduce (?l :list/every {:todos [... (distinct ?t)]})) (?l :list/name _) (?t :todo/list ?l))
         (view/html (?l :list/x ?x) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
     let refused = refusal(&[CONCEPTS], whole);
     assert!(
@@ -4156,7 +4156,7 @@ async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
     write(&mut notebook, model::DOC).await?;
     write(
         &mut notebook,
-        r#"(assert (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)})
+        r#"(rule (deduce (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)}))
              (?p :s/at ?t) (?p :s/name (option ?n)) (?p :s/tag (option ?m)))
            (assert (page:1 :s/title "T")) (assert (e:1 :s/title "I"))
            (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))
@@ -4344,7 +4344,7 @@ async fn leaves_out_the_same(premises: &[&str], shown: &[(&str, [&str; 4])]) -> 
     write(&mut notebook, model::DOC).await?;
     write(
         &mut notebook,
-        r#"(assert (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)})
+        r#"(rule (deduce (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)}))
              (?p :s/title ?t) (?p :s/name (option ?n)) (?p :s/at (option ?m)))"#,
     )
     .await?;

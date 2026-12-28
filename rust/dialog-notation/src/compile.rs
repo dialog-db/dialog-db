@@ -2736,7 +2736,7 @@ fn shape_as(
                 return Err(Error::Refused(format!(
                     "{node} folds where no read's whole value stands: an aggregator is a \
                      read's term, `(?s :domain/name {node})`, or a field of a rule's head, \
-                     `(assert (?s :domain/name {{:n {node}}}) …)`"
+                     `(rule (deduce (?s :domain/name {{:n {node}}})) …)`"
                 )));
             }
             Syntax::Application(..)

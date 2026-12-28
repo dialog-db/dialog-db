@@ -77,7 +77,7 @@ async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
             for hidden in ["float", "natural", "integer", "any"] {
                 let claims = format!(
                     "(concept :a/v :the xyz.a/v :as {read}) (concept :u/v :the xyz.u/v :as {hidden}) \
-                     (concept :d/v :the xyz.d/v :as any) (assert (?p :d/v ?v) (?p :u/v ?v))"
+                     (concept :d/v :the xyz.d/v :as any) (rule (deduce (?p :d/v ?v)) (?p :u/v ?v))"
                 );
                 for over in [":u/v", ":d/v"] {
                     let mut said = Vec::new();
@@ -161,7 +161,7 @@ async fn it_joins_two_number_types_alike_in_every_form() -> Result<()> {
             wrong.push(format!("select {body}: {rows:?} {said:?}"));
         }
         for rule in [
-            format!("(assert (?p :d/v ?x) {body})"),
+            format!("(rule (deduce (?p :d/v ?x)) {body})"),
             format!("(induce {{:when #{{{body}}} :assert #{{(?p :d/v ?x)}}}})"),
         ] {
             let mut held = notebook(&format!("{claims} {rule}"), &facts).await?;

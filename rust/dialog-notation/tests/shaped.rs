@@ -22,13 +22,14 @@ const BOARDS: &str = r#"
 (concept :list/name :the app.list/name :as text)
 (concept :board/view :the app.board/view :as any)
 (concept :board/busy :the app.board/busy :as boolean)
-(assert (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]})
+(rule (deduce (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
 /// The boards with lists, read from their views.
-const BUSY: &str = "(assert (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))";
+const BUSY: &str =
+    "(rule (deduce (?b :board/busy true)) (?b :board/view {:lists ?l}) (unless (?l = [])))";
 
 /// Two boards, one with two lists, which stand in the order of their
 /// entities: `l:1`, "To do", before `l:2`, "Done".
@@ -178,8 +179,9 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
         ("(?x :k/e* {?v _})", ["\"a\"", "\"b\""]),
     ] {
         for word in ["count", "distinct"] {
-            let gathers = format!("(assert (?x :k/size {{:n ({word} ?v)}}) (?x :k/on _) {reads})");
-            let each = format!("(assert (?x :k/each* ?v) {reads})");
+            let gathers =
+                format!("(rule (deduce (?x :k/size {{:n ({word} ?v)}})) (?x :k/on _) {reads})");
+            let each = format!("(rule (deduce (?x :k/each* ?v)) {reads})");
             let instead = format!("(?x :k/on true) (?x :k/each* ({word} ?n))");
             for (rules, select) in [
                 (
@@ -187,7 +189,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
                     format!("(select (?x :k/each* ({word} ?n)) (?x :k/on true))"),
                 ),
                 (
-                    format!("{each} (assert (?x :k/held* ?n) {instead})"),
+                    format!("{each} (rule (deduce (?x :k/held* ?n)) {instead})"),
                     "(select (?x :k/held* ?n))".into(),
                 ),
                 (
@@ -196,19 +198,19 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
                 ),
                 (
                     format!(
-                        "{gathers} (assert (?x :k/held* ?n) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                        "{gathers} (rule (deduce (?x :k/held* ?n)) (?x :k/on true) (?x :k/size {{:n ?n}}))"
                     ),
                     "(select (?x :k/held* ?n))".into(),
                 ),
                 (
                     format!(
-                        "{gathers} (assert (?x :k/one* ?n) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                        "{gathers} (rule (deduce (?x :k/one* ?n)) (?x :k/on true) (?x :k/size {{:n ?n}}))"
                     ),
                     "(select (?x :k/one* ?n))".into(),
                 ),
                 (
                     format!(
-                        "{gathers} (assert (?x :k/two {{:n ?n}}) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                        "{gathers} (rule (deduce (?x :k/two {{:n ?n}})) (?x :k/on true) (?x :k/size {{:n ?n}}))"
                     ),
                     "(select (?x :k/two {:n ?n}))".into(),
                 ),
@@ -239,7 +241,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
     let at = BOARDS
-        .find("(assert (?b :board/view")
+        .find("(rule (deduce (?b :board/view")
         .expect("the shaped rule");
     format!("{}{before}\n{}", &BOARDS[..at], &BOARDS[at..])
 }
@@ -291,7 +293,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let titles = checked(
         &mut analyzer,
-        "(assert (?b :board/titles {:titles [... (distinct {:title ?title})]})
+        "(rule (deduce (?b :board/titles {:titles [... (distinct {:title ?title})]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
@@ -319,7 +321,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let refused = check(
         &analyzer,
-        "(assert (?b :board/titles {:titles [... {?t {:title ?title} ?u {:title ?title}}]})
+        "(rule (deduce (?b :board/titles {:titles [... {?t {:title ?title} ?u {:title ?title}}]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title) (?u :todo/board ?b))",
     );
     let refusal = refused
@@ -336,7 +338,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let refused = check(
         &analyzer,
-        "(assert (?b :board/titles {:titles [... {:title ?title}]})
+        "(rule (deduce (?b :board/titles {:titles [... {:title ?title}]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     );
     analyzer.applied(&refused);
@@ -360,7 +362,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         let refused = check(
             &analyzer,
             &format!(
-                "(assert (?b :board/titles {{:titles {repeat}}})
+                "(rule (deduce (?b :board/titles {{:titles {repeat}}}))
                    (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -390,7 +392,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
         let refused = check(
             &analyzer,
             &format!(
-                "(assert (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}})
+                "(rule (deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}}))
                    (?b :board/name ?name) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -417,7 +419,7 @@ fn it_accepts_a_keyed_spread_by_a_value_the_rows_entity_holds() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let accepted = checked(
         &mut analyzer,
-        "(assert (?b :board/titles {:titles [... {?title {:title ?title}}]})
+        "(rule (deduce (?b :board/titles {:titles [... {?title {:title ?title}}]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(!accepted.steps().is_empty(), "the rule is installed");
@@ -431,7 +433,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(assert (?b :board/tags {:tags [... (distinct ?tag)]}) (?b :board/name _) (?b :board/tag ?tag))",
+        "(rule (deduce (?b :board/tags {:tags [... (distinct ?tag)]})) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),

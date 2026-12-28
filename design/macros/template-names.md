@@ -12,7 +12,7 @@ use the name of its user takes the relation as a part of its form,
 ```clj
 ; one author
 (concept :app/greeting :the demo.app/greeting :as text)
-(assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?form :syntax-form `(app/greet ?who ?text)))
 
 ; another author, another document

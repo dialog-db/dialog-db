@@ -72,7 +72,7 @@ Since a rule's premises are patterns, a rule can take a form apart. And since a 
 ```clj
 (concept :note/meaning :the demo.note/meaning :as any)
 
-(assert (?note :note/meaning `(flip ?flag on ?command))
+(rule (deduce (?note :note/meaning `(flip ?flag on ?command)))
   (?note :note/form `(app/toggle ?command ?flag)))
 
 (select (?note :note/meaning ?meaning))
@@ -103,10 +103,10 @@ Those two relations are all it takes to give a form a meaning. `:syntax-form` is
 Bob writes his rule again, with those two relations in place of his notes. For the form it concludes, he takes the effect he copied and puts a variable where each copy differed:
 
 ```clj
-(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                     (?item ?flag ?value)
-                                     (?value boolean-not ?flipped)
-                                     (assert (?item ?flag ?flipped))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item ?flag ?value)
+                                           (?value boolean-not ?flipped)
+                                           (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 ```
 
@@ -190,7 +190,7 @@ What comes out is the effect Bob copied by hand, and that can be taken literally
 Bob's rule is a rule, so it is stored as one. This is what his branch holds:
 
 ```clj
-; deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj
+; deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp
 (deduce
   {:version "1"
    :when    #{(_ dialog/claim-one  {:the :dialog.syntax/form :of ?1
@@ -232,7 +232,7 @@ Alice's first try had a part missing:
 Saying it is one more rule about the same form. It concludes an error where the first rule concluded an expansion:
 
 ```clj
-(assert (?form :syntax-error* {:at ?form :reason "app/toggle takes a command and a flag"})
+(rule (deduce (?form :syntax-error* {:at ?form :reason "app/toggle takes a command and a flag"}))
   (?form :syntax-form `(app/toggle ... _))
   (unless (?form :syntax-form `(app/toggle _ _))))
 ```
@@ -244,7 +244,7 @@ Saying it is one more rule about the same form. It concludes an error where the 
 `:at` says what the message points at. Here it is the whole form. It can be one part, and a premise beside the pattern can say what is wrong with that part:
 
 ```clj
-(assert (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"})
+(rule (deduce (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"}))
   (?form :syntax-form `(app/toggle _ ?flag))
   (text ?flag))
 ```
@@ -253,7 +253,7 @@ The message then names the part after the form: *`(app/toggle :grocery/toggle-we
 
 A form with an error is refused, and with it the whole text, as with any refusal. `:syntax-warning*` takes the same record and refuses nothing.
 
-A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, so the effect the line comes to reads two stored relations and no command. Dialog refuses that effect, in its own words, since nothing in it says which of the two it waits for.
+A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, so the effect the line comes to reads two stored relations and no command, and writes one of the two. Dialog warns of it, in its own words: its own write fires it again.
 
 ## The tap that does nothing
 
@@ -264,24 +264,24 @@ The eggs were on the list before there was a weekly flag. They have no `:grocery
 Alice mends it there. A flag that is missing should count as false. `(option ?value)` reads the flag whether or not there is one, and `coalesce` gives its `:source` where that has a value and its `:fallback` where it has none:
 
 ```clj
-(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                     (?item ?flag (option ?value))
-                                     ({:source ?value :fallback false} coalesce ?now)
-                                     (?now boolean-not ?flipped)
-                                     (assert (?item ?flag ?flipped))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item ?flag (option ?value))
+                                           ({:source ?value :fallback false} coalesce ?now)
+                                           (?now boolean-not ?flipped)
+                                           (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 ```
 
 She applies it, and with it the two lines of the list's text again. Each line gets a warning:
 
-*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#6hyeJN` and `syntax-expansion*#BRa1cP` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe :syntax-approved-with* deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj))`. Where it is not, retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
+*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#4Buw6M` and `syntax-expansion*#CJ1oH5` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp :syntax-approved-with* deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))`. Where it is not, retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
 
 A rule is named by what it means. Alice's rule means something else than Bob's, so it is another rule, with another name, and Bob's is still there. Nothing was edited. Both rules read the same form and both conclude. That is what the star in `:syntax-expansion*` says: a form can have several expansions, and Dialog compiles each one. The warning shows each rule by the start of its name, and gives both names in full in the fact it spells out.
 
 Here one rule is meant to replace the other. A rule is retracted by its name, and Alice takes Bob's from the warning:
 
 ```clj
-(retract deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj)
+(retract deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp)
 ```
 
 She applies the two lines again. They expand by her rule alone, and the warning is gone. A tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
@@ -304,18 +304,18 @@ Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 (concept :grocery/user :the demo.grocery/user :as entity)
 (concept :grocery/by :the demo.grocery/by :as entity)
 
-(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                     (_ :grocery/user ?who :in :session)
-                                     (assert (?item :grocery/by ?who))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (_ :grocery/user ?who :in :session)
+                                           (assert (?item :grocery/by ?who)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 ```
 
 The same warning comes up, for Alice's rule and his. This time both are meant: a toggle flips its flag and says who did it. The warning spells out the fact that says so, and Bob writes it:
 
 ```clj
-(assert (deduce:1:4pGNTWXKr2gyLRCsez2GPSCsaRDi8y5jkDkhDXrqx84A
+(assert (deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC
           :syntax-approved-with*
-          deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe))
+          deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))
 ```
 
 The fact is stored and synced, so the warning is gone on Alice's laptop too. It approves these two rules with each other, at every form. If Alice adds a third rule while she is offline, nobody has approved it with Bob's, and after the sync both of them are asked.

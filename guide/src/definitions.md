@@ -17,7 +17,7 @@ Here is the list cut down to one of each, so that each can be followed all the w
 (concept :grocery/item :the demo.grocery/item :as {:name text :done boolean})
 
 ; Something on the list.
-(assert (?item :grocery/item {:name ?name :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :done ?done}))
   (?item :grocery/name ?name)
   (?item :grocery/done ?done))
 
@@ -48,7 +48,7 @@ How many is said where the relation is used. `:grocery/tag` is the last value wr
 (assert (item:1 :grocery/tag* "dairy"))   ; dairy is added beside the others
 ```
 
-A definition whose head holds one value refuses a premise that may give several: `(assert (?item :grocery/label {:tag ?tag}) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
@@ -143,7 +143,7 @@ Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts
    :on     _})
 ```
 
-`:on` is the trigger: of the facts the premises read, the one whose arrival fires the rule. The parts of an effect stand in any order, so their order does not say which it is, and `_` leaves it to the next step.
+`:on` is the trigger: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of an effect stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -175,7 +175,7 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
    :on     :demo.grocery/toggle})
 ```
 
-The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the one relation it reads. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
+The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the relation it reads, or the set of them where it reads several: `:on #{:demo.grocery/done :demo.grocery/shop}`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
 A name is looked up in the text's own claims first, and then among the claims the repository stores. Two people may have claimed one name. Where their claims differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two claims is refused, and the error lists them, with the claim to write in the text. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
 
@@ -225,15 +225,15 @@ The rule takes the same steps. It expands to a `deduce`, since what it derives h
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(assert (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
+If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that.
 
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the claim of `:grocery/row` that a view brings with it:
 
 ```clj
-(assert (?item :grocery/row {:html [:li
-                                     [:input {:type "checkbox" :checked ?done
-                                              :onchange (:grocery/toggle! {:item ?item})}]
-                                     ?name]})
+(rule (deduce (?item :grocery/row {:html [:li
+                                           [:input {:type "checkbox" :checked ?done
+                                                    :onchange (:grocery/toggle! {:item ?item})}]
+                                           ?name]}))
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 

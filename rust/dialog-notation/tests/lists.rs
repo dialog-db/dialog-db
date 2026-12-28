@@ -81,7 +81,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
         .into_iter()
         .map(|step| step.rule)
         .collect();
-    assert_eq!(steps, ["view/html", "bound", "assert"]);
+    assert_eq!(steps, ["view/html", "bound", "deduce"]);
     let cores: Vec<String> = phase::expand_all(&view)
         .map_err(|(_, error)| error)?
         .iter()
@@ -113,7 +113,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
             .into_iter()
             .map(|step| step.rule)
             .collect::<Vec<_>>(),
-        ["view/html", "bound", "assert"]
+        ["view/html", "bound", "deduce"]
     );
     let cores: Vec<String> = phase::expand_all(&plain)
         .map_err(|(_, e)| e)?
@@ -945,7 +945,7 @@ const BOARD_LISTS: &str = r#"
 (concept :list/name :the app.list/name :as text)
 (concept :board/lists :the app.board/lists :as any)
 (concept :board/page :the app.board/page :as any)
-(assert (?b :board/lists {:lists [... (distinct {:name ?ln})]})
+(rule (deduce (?b :board/lists {:lists [... (distinct {:name ?ln})]}))
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
@@ -961,11 +961,11 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let own = "(assert (?b :board/page {:title ?bn :seen [... (distinct {:title ?t})]})
+    let own = "(rule (deduce (?b :board/page {:title ?bn :seen [... (distinct {:title ?t})]}))
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
-    let page = "(assert (?b :board/page {:lists [... (distinct {:name ?ln})]})
+    let page = "(rule (deduce (?b :board/page {:lists [... (distinct {:name ?ln})]}))
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let other = "(assert (?b :board/page {:names [... (distinct ?ln)]})
+    let other = "(rule (deduce (?b :board/page {:names [... (distinct ?ln)]}))
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
         _ if text == own => matches!(refused,

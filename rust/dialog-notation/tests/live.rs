@@ -132,7 +132,7 @@ const TAGGED: &str = r#"
     (concept :task/title :the xyz.task/title :as text)
     (concept :task/tag :the xyz.task/tag :as text)
     (concept :task/pair :the xyz.task/pair :as {:tag text :title text})
-    (assert (?t :task/pair* {:title ?title :tag ?g})
+    (rule (deduce (?t :task/pair* {:title ?title :tag ?g}))
       (?t :task/title ?title)
       (?t :task/tag* ?g))
 "#;
@@ -356,7 +356,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
 async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result<()> {
     const NAMED: &str = "(concept :p/n :the xyz.p/n :as text)
          (concept :p/name :the xyz.p/name :as text)
-         (assert (?t :p/name ?n) (?t :p/n ?n))";
+         (rule (deduce (?t :p/name ?n)) (?t :p/n ?n))";
     let select = "(select (?t :p/name ?n))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(NAMED).await?;
@@ -384,22 +384,21 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     Ok(())
 }
 
-/// A concept whose premise elects a claim of a listed type, `(?a
-/// :account/status* (min ?s))`, kept standing, follows the claims it
-/// elects among: each poll after a write or a retract answers what a
-/// select asked once answers, one row an account. The concept was
-/// refused at the check before (`Error::Mistyped`); what is accepted
-/// runs through a standing select as through a select asked once.
+/// A concept whose premise elects a claim, `(?a :account/status* (min ?s))`,
+/// kept standing, follows the claims it elects among: each poll after a write
+/// or a retract answers what a select asked once answers, one row an account.
+/// The statuses are entities, which go by their names. Over a listing of cases
+/// the election is refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_keeps_a_select_of_a_premise_election_over_a_listed_type_standing() -> Result<()> {
+async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
     let select = "(select (?a :account/standing {:status ?s}))";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(concept :account/status :the xyz.account/status
-               :as [:suspended :active :registered :archived])
-             (concept :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
-             (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+               :as entity)
+             (concept :account/standing :the xyz.account/standing :as {:status entity})
+             (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* (min ?s)))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

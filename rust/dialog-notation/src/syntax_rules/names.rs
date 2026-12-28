@@ -4,7 +4,7 @@
 //! ```clj
 //! ; one author
 //! (concept :app/greeting :the demo.app/greeting :as text)
-//! (assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+//! (rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))
 //!   (?form :syntax-form `(app/greet ?who ?text)))
 //! ; another, in another document
 //! (concept :app/greeting :the other.app/salute :as text)
@@ -97,6 +97,18 @@ fn unmarked(name: &str) -> Option<(String, &str)> {
 /// used in does not.
 pub(crate) fn is_marked(name: &str) -> bool {
     unmarked(name).is_some()
+}
+
+/// Whether `on` is what an effect fires on: a relation, or a set of them.
+fn names_relations(on: &Syntax) -> bool {
+    match on {
+        Syntax::Constant(_) => true,
+        on => phase::members(on).is_some_and(|members| {
+            members
+                .iter()
+                .all(|member| matches!(member, Syntax::Constant(_)))
+        }),
+    }
 }
 
 /// `node` with each name in it that `rename` gives another written so: a
@@ -287,8 +299,15 @@ impl Named {
             self.relations.extend(relations_of(form));
             return;
         }
+        for rule in crate::rule::each(form) {
+            self.word(&rule, outermost);
+        }
+    }
+
+    /// Those of `form`, one of Dialog's words or a host's.
+    fn word(&mut self, form: &Syntax, outermost: bool) {
         let items = form.operand().map_or(&[][..], |parts| &parts.items);
-        match form.word() {
+        match form.applies() {
             // The first part names what the form defines.
             Some(word @ (WHILE | HTML)) => {
                 if let Some((head, body)) = items.split_first() {
@@ -983,13 +1002,13 @@ impl Meanings {
                             .and_then(|before| operand.items.get(before)))
                         .is_some_and(|before| before.as_label() == Some("on"));
                     items.push(match (trigger, item) {
-                        (true, Syntax::Constant(_)) => renamed(item, named),
+                        (true, on) if names_relations(on) => renamed(item, named),
                         _ => self.place(item, named),
                     });
                 }
                 let terms = operand.terms.iter().map(|(key, term)| {
                     let term = match (key.as_str(), term) {
-                        ("on", Syntax::Constant(_)) => renamed(term, named),
+                        ("on", on) if names_relations(on) => renamed(term, named),
                         _ => self.place(term, named),
                     };
                     let key = self.meaning(key).map_or_else(|| key.clone(), |of| of.0);
@@ -1004,8 +1023,8 @@ impl Meanings {
             Syntax::Map(entries) => Syntax::Map(
                 (entries.iter())
                     .map(|(key, value)| {
-                        let names = matches!(phase::member(key), Some("on"))
-                            && matches!(value, Syntax::Constant(_));
+                        let names =
+                            matches!(phase::member(key), Some("on")) && names_relations(value);
                         let value = match names {
                             true => renamed(value, named),
                             false => self.place(value, named),

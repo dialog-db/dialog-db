@@ -20,23 +20,23 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const LISTED: &str = r#"
 (concept :list/item :the xyz.list.item :as {text entity})
 (concept :todo/title :the xyz.todo/title :as text)
-(assert (list:todos :list/item* {?title ?t})
+(rule (deduce (list:todos :list/item* {?title ?t}))
   (?t :todo/title ?title))
 
 (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
-(assert (?l :list/keyed* {:key ?k :member ?r})
+(rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
   (?l :list/item* {?k ?r}))
 (concept :list/second :the xyz.list/second :as {:member entity})
-(assert (?l :list/second* {:member ?r})
+(rule (deduce (?l :list/second* {:member ?r}))
   (?l :list/item* {"b" ?r}))
 (concept :list/span :the xyz.list/span :as {:key text})
-(assert (?l :list/span* {:key ?k})
+(rule (deduce (?l :list/span* {:key ?k}))
   (?l :list/item* {?k ?r})
   ("a" <= ?k)
   (?k < "c"))
 
 (concept :todo/listed :the xyz.todo/listed :as text)
-(assert (?r :todo/listed* ?k)
+(rule (deduce (?r :todo/listed* ?k))
   (?l :list/item* {?k ?r}))
 "#;
 
@@ -129,7 +129,7 @@ async fn a_rule_reads_an_unstarred_entry_another_rule_concludes() -> Result<()> 
                (deduce {:when #{(todo:b :todo/title "b")}
                         :assert #{(list:todos :list/lead {"b" todo:b})}})
                (concept :list/led :the xyz.list/led :as {:key text :member entity})
-               (assert (?l :list/led* {:key ?k :member ?r})
+               (rule (deduce (?l :list/led* {:key ?k :member ?r}))
                  (?l :list/lead {?k ?r}))
                (assert (list:todos :list/lead {"a" todo:a}))
                (assert (todo:b :todo/title "b"))"#,
@@ -160,7 +160,7 @@ async fn a_recursion_through_a_keyed_read_reaches_its_fixpoint() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(
             r#"(concept :list/next :the xyz.list/next :as entity)
-               (assert (?after :list/item* {?k ?r})
+               (rule (deduce (?after :list/item* {?k ?r}))
                  (?l :list/item* {?k ?r})
                  (?l :list/next ?after))
                (assert (list:todos :list/next list:then))
@@ -192,7 +192,7 @@ async fn a_recursion_through_a_read_at_a_key_reaches_its_fixpoint() -> Result<()
     let (_, diagnostics) = notebook
         .submit(
             r#"(concept :list/next :the xyz.list/next :as entity)
-               (assert (?after :list/item* {"b" ?r})
+               (rule (deduce (?after :list/item* {"b" ?r}))
                  (?l :list/item* {"b" ?r})
                  (?l :list/next ?after))
                (assert (list:todos :list/next list:then))
@@ -296,7 +296,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
             r#"(concept :list/item :the xyz.list.item :as {text entity})
                (concept :todo/title :the xyz.todo/title :as text)
                (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
-               (assert (?l :list/keyed* {:key ?k :member ?r})
+               (rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
                  (?l :list/item* {?k ?r}))
                (concept :list/shown :the xyz.list/shown :as {:html any})
                (concept :list/name :the xyz.list/name :as text)
@@ -316,7 +316,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
 
     let (_, diagnostics) = notebook
         .submit(
-            r#"(assert (list:todos :list/item* {?title ?t})
+            r#"(rule (deduce (list:todos :list/item* {?title ?t}))
                  (?t :todo/title ?title))"#,
         )
         .await?;
@@ -355,7 +355,7 @@ async fn a_written_and_a_concluded_entry_at_one_unstarred_key_elect_one() -> Res
             r#"(concept :list/lead :the xyz.list.lead :as {text entity})
                (concept :todo/title :the xyz.todo/title :as text)
                (concept :list/led :the xyz.list/led :as {:key text :member entity})
-               (assert (?l :list/led* {:key ?k :member ?r})
+               (rule (deduce (?l :list/led* {:key ?k :member ?r}))
                  (?l :list/lead {?k ?r}))
                (assert (list:todos :list/lead {"b" todo:a}))
                (assert (todo:b :todo/title "b"))
@@ -398,9 +398,9 @@ async fn a_rule_reads_concluded_entries_at_odd_keys_as_a_select_does() -> Result
             r#"(concept :list/item :the xyz.list.item :as {text entity})
                (concept :todo/title :the xyz.todo/title :as text)
                (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
-               (assert (?l :list/keyed* {:key ?k :member ?r})
+               (rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
                  (?l :list/item* {?k ?r}))
-               (assert (list:todos :list/item* {?title ?t})
+               (rule (deduce (list:todos :list/item* {?title ?t}))
                  (?t :todo/title ?title))
                (assert (todo:e :todo/title ""))
                (assert (todo:d :todo/title "1"))
@@ -456,9 +456,9 @@ async fn a_rule_reads_the_members_another_rule_places_in_a_positional_collection
             r#"(concept :list/item :the xyz.list.item :as {position entity})
                (concept :todo/on :the xyz.todo/on :as entity)
                (concept :list/placed :the xyz.list/placed :as {:at text :member entity})
-               (assert (?l :list/placed* {:at ?at :member ?r})
+               (rule (deduce (?l :list/placed* {:at ?at :member ?r}))
                  (?l :list/item* {?at ?r}))
-               (assert (?l :list/item* {?at ?t})
+               (rule (deduce (?l :list/item* {?at ?t}))
                  (?t :todo/on ?l)
                  ({:member ?t :after "" :before ""} position ?at))
                (assert (todo:a :todo/on list:todos))

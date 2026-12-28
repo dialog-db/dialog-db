@@ -70,13 +70,13 @@ fn forms(premises: &[&str]) -> Vec<(String, Option<&'static str>)> {
     }
     for body in orders(premises, true) {
         let relation = Some("(select (?p :o/v ?v))");
-        forms.push((format!("(assert (?p :o/v ?x) {body})"), relation));
+        forms.push((format!("(rule (deduce (?p :o/v ?x)) {body})"), relation));
         forms.push((
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v ?x)}}}})"),
             relation,
         ));
         forms.push((
-            format!("(assert (?p :o/k {{:x ?x}}) {body})"),
+            format!("(rule (deduce (?p :o/k {{:x ?x}})) {body})"),
             Some("(select (?p :o/k ?v))"),
         ));
     }
@@ -434,11 +434,11 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         }
     }
     // Said where it is written, under `unless` too.
-    let form = "(assert (?p :o/v ?x) (?p :a/t ?x) (unless (?x text-length 3.5)))";
+    let form = "(rule (deduce (?p :o/v ?x)) (?p :a/t ?x) (unless (?x text-length 3.5)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(FACTS).await?;
     let said = format!("{:#}", notebook.submit(form).await.expect_err(form));
-    assert!(said.contains("column 43"), "{said}");
+    assert!(said.contains("column 50"), "{said}");
     Ok(())
 }
 
@@ -466,13 +466,13 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
         let relation = Some("(select (?p :o/v ?v))");
         for (form, ask) in [
             (format!("(select {body})"), None),
-            (format!("(assert (?p :o/v ?x) {body})"), relation),
+            (format!("(rule (deduce (?p :o/v ?x)) {body})"), relation),
             (
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v ?x)}}}})"),
                 relation,
             ),
             (
-                format!("(assert (?p :o/k {{:x ?x}}) {body})"),
+                format!("(rule (deduce (?p :o/k {{:x ?x}})) {body})"),
                 Some("(select (?p :o/k ?v))"),
             ),
         ] {

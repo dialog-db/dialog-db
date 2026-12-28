@@ -128,7 +128,7 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     assert!(installed > 0);
     assert_eq!(count(two)?, installed);
     let concept = "(concept :todo/item :the xyz.todo/item :as {:title text})
-                   (assert (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
+                   (rule (deduce (?t :todo/item {:title ?x})) (?t :todo/title ?x) @name :todo/item)";
     let checked = check(&analyzer()?, concept);
     let mut of: Vec<String> = checked
         .steps()
@@ -237,7 +237,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
         ("(assert (x:1 :todo/title \"a\") @name :a/b)", said("name")),
         ("(select (?t :todo/title ?x) @name :a/b)", said("name")),
         (
-            "(assert (?t :todo/loud ?x) (?t :todo/title ?x @my/tag* :a/b))",
+            "(rule (deduce (?t :todo/loud ?x)) (?t :todo/title ?x @my/tag* :a/b))",
             said("my/tag*"),
         ),
     ] {
@@ -296,7 +296,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
 fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
     let text = format!(
         "{DEDUCE} @my/tag* :a/b)
-         (assert (?t :todo/seen ?x) (?t :todo/title ?x) @my/unclaimed 1)"
+         (rule (deduce (?t :todo/seen ?x)) (?t :todo/title ?x) @my/unclaimed 1)"
     );
     let checked = check_forms(&analyzer()?, &text);
     assert_eq!(checked.refusals().count(), 1);
@@ -326,7 +326,7 @@ fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
 fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
     for text in [
         "(assert (x:1 :said/name* :a/b))",
-        "(assert (?t :said/name* ?x) (?t :todo/title ?x))",
+        "(rule (deduce (?t :said/name* ?x)) (?t :todo/title ?x))",
     ] {
         assert!(
             matches!(refused(text)?.as_slice(), [(Error::DialogOwned(_), _)]),

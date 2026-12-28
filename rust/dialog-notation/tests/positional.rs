@@ -1,6 +1,6 @@
 //! A positional relation in the notation (`design/views/
-//! differential-subscriptions.md`, §3.1): declared `(claim
-//! (:list/item* {position entity}) :app.list.item)`, read `(?l
+//! differential-subscriptions.md`, §3.1): declared `(concept
+//! :list/item :the app.list/item :as {position entity})`, read `(?l
 //! :list/item* {?at ?t})` with any of its parts bound, and written at a
 //! position the engine's `position` formula makes, so that one
 //! member inserted between the same neighbours on two replicas lands at
@@ -41,7 +41,7 @@ pub const LIST: &str = r#"
 
 ; The greatest position of a list.
 (concept :list/last :the app.list/last :as {:at any})
-(assert (?l :list/last {:at (max ?at)})
+(rule (deduce (?l :list/last {:at (max ?at)}))
   (?l :list/item* {?at _}))
 
 (induce {:when   #{(_ :list/insert! {:list ?l :item ?t :after ?lo :before ?hi})
@@ -62,7 +62,7 @@ pub const LIST: &str = r#"
                     (?l :list/item* {?was ?t})}
          :retract #{(?l :list/item* {?was ?t})}})
 
-(assert (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
+(rule (deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]}))
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -325,11 +325,11 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
             "(concept :list/first-member :the app.list/first-member :as entity)
              (concept :list/last-member :the app.list/last-member :as entity)
              (concept :list/first :the app.list/first :as {:at any})
-             (assert (?l :list/first {:at (min ?at)})
+             (rule (deduce (?l :list/first {:at (min ?at)}))
                (?l :list/item* {?at _}))
-             (assert (?l :list/first-member* ?t)
+             (rule (deduce (?l :list/first-member* ?t))
                (?l :list/first {:at ?at}) (?l :list/item* {?at ?t}))
-             (assert (?l :list/last-member* ?t)
+             (rule (deduce (?l :list/last-member* ?t))
                (?l :list/last {:at ?at}) (?l :list/item* {?at ?t}))",
         )
         .await?;
@@ -481,12 +481,12 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
     for (path, rules, reads) in [
         (
             "a concept",
-            "(assert (?t :c/pl {:at ?p}) BODY)",
+            "(rule (deduce (?t :c/pl {:at ?p})) BODY)",
             "(?t :c/pl {:at ?k})",
         ),
         (
             "a deduced text",
-            "(assert (?t :c/text ?p) BODY)",
+            "(rule (deduce (?t :c/text ?p)) BODY)",
             "(?t :c/text ?k)",
         ),
         (
@@ -496,7 +496,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
         ),
         (
             "a text put together",
-            "(assert (?t :c/pl {:at ?p}) BODY)",
+            "(rule (deduce (?t :c/pl {:at ?p})) BODY)",
             r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text-concatenate ?k)"#,
         ),
     ] {

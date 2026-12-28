@@ -399,6 +399,7 @@ fn word(error: &Error) -> &str {
         Error::AttributeDomain(..) => "attribute-domain",
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ElectsOne(..) => "elects-one",
+        Error::Unranked(..) => "unranked",
         Error::ClaimLayer(..) => "concept-layer",
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
@@ -436,7 +437,6 @@ fn word(error: &Error) -> &str {
         Error::BlankInput(..) => "blank-input",
         Error::Untriggered(_) => "untriggered",
         Error::EntryTrigger(_) => "entry-trigger",
-        Error::SeveralTriggers(_) => "several-triggers",
         Error::Unread(_) => "unread",
         Error::Unnamed(..) => "unnamed",
         Error::Untriggerable(_) => "untriggerable",
@@ -596,7 +596,7 @@ mod tests {
             .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
             .collect())
         };
-        let rule = "(assert (?t :t/loud ?x) (?t :t/name ?x)";
+        let rule = "(rule (deduce (?t :t/loud ?x)) (?t :t/name ?x)";
         let path = |of: &str| {
             data::tuple(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
@@ -609,7 +609,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            rows("(assert (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            rows("(rule (deduce (?t :t/loud ?x)) (?t :t/name ?x @name :a/b))")?.as_slice(),
             [(Value::String(code), _)] if code == "misplaced-said"
         ));
 

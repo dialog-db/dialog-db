@@ -119,7 +119,7 @@ fn rule(draw: &mut Draw) -> String {
         5 => format!("(?x {one} {z}{of})"),
         _ => format!(r#"(?x {one} {z}{of}) (unless (?x :e/off* "off"{fact}))"#),
     };
-    format!("(assert (?x {head} ?z) {body})")
+    format!("(rule (deduce (?x {head} ?z)) {body})")
 }
 
 /// A rule of a recursion through two relations that may conclude in a layer,
@@ -156,7 +156,7 @@ fn placed(draw: &mut Draw) -> String {
         4 => format!("(?x {one} ?z{of})"),
         _ => format!("(?x :e/up* ?y{fact}) (?y {one} ?z{of}) (?x {two} ?z{is})"),
     };
-    format!("(assert (?x {head} ?z{at}) {body})")
+    format!("(rule (deduce (?x {head} ?z{at})) {body})")
 }
 
 /// One of `held` taken back and written again, which stands newer, and all
@@ -365,8 +365,8 @@ async fn it_follows_the_layer_and_the_newness_of_what_a_cycle_concludes() -> Res
 async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> Result<()> {
     let joined = (
         [
-            "(assert (?x :r/a* ?z :in :session) (?x :r/b* ?z))",
-            "(assert (?x :r/b* ?z) (?x :e/up* ?y :in ?l) (?y :r/a* ?z :in ?l))",
+            "(rule (deduce (?x :r/a* ?z :in :session)) (?x :r/b* ?z))",
+            "(rule (deduce (?x :r/b* ?z)) (?x :e/up* ?y :in ?l) (?y :r/a* ?z :in ?l))",
         ],
         vec![
             "t:1 :e/up* t:2 :in :session",
@@ -379,8 +379,8 @@ async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> R
     );
     let concluded = (
         [
-            "(assert (?x :r/a* ?y :in :session) (?x :e/up* ?y))",
-            "(assert (?x :r/a* ?l) (?x :r/a* _ :in ?l))",
+            "(rule (deduce (?x :r/a* ?y :in :session)) (?x :e/up* ?y))",
+            "(rule (deduce (?x :r/a* ?l)) (?x :r/a* _ :in ?l))",
         ],
         vec!["t:1 :e/up* t:0"],
         "(select (?x :r/a* ?y :in ?l))",
@@ -393,8 +393,8 @@ async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> R
     );
     let within_each = (
         [
-            "(assert (?x :r/a* ?y :in ?l) (?x :e/up* ?y :in ?l))",
-            "(assert (?x :r/a* ?z :in ?l) (?x :r/a* ?y :in ?l) (?y :r/a* ?z :in ?l))",
+            "(rule (deduce (?x :r/a* ?y :in ?l)) (?x :e/up* ?y :in ?l))",
+            "(rule (deduce (?x :r/a* ?z :in ?l)) (?x :r/a* ?y :in ?l) (?y :r/a* ?z :in ?l))",
         ],
         vec![
             "t:0 :e/up* t:1",

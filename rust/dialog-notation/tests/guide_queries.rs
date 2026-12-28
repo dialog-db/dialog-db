@@ -25,18 +25,18 @@ const MODEL: &str = r#"
 (concept :shop/left :the demo.shop/left :as natural)
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 "#;
 

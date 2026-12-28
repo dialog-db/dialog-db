@@ -68,8 +68,8 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         .submit(&format!("(assert (t:1 :c/v {second}))"))
                         .await?;
                     for line in [
-                        format!("(assert (?t :out/rule* ?v) (?t :c/v ?v) {tie})"),
-                        format!("(assert (?t :k/v {{:v ?v}}) (?t :c/v ?v) {tie})"),
+                        format!("(rule (deduce (?t :out/rule* ?v)) (?t :c/v ?v) {tie})"),
+                        format!("(rule (deduce (?t :k/v {{:v ?v}})) (?t :c/v ?v) {tie})"),
                         format!(
                             "(rule (?t :c/go! ?g) @name :app/e (?t :c/v ?v) {tie}
                                (assert (?t :out/effect* ?v)))"
@@ -150,10 +150,10 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
 /// entities `:c/go` names.
 fn rules(body: &str) -> [String; 4] {
     [
-        format!("(assert (?t :out/rule* true) (?t :c/go ?g) {body})"),
+        format!("(rule (deduce (?t :out/rule* true)) (?t :c/go ?g) {body})"),
         format!(
             "(concept :k/held :the xyz.k/held :as {{:g any}})
-             (assert (?t :k/held {{:g ?g}}) (?t :c/go ?g) {body})"
+             (rule (deduce (?t :k/held {{:g ?g}})) (?t :c/go ?g) {body})"
         ),
         format!("(rule (?t :c/go! ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
@@ -368,7 +368,7 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
             .await?;
         let body = format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/i ?v))");
         notebook
-            .submit(&format!("(assert (?t :out/rule* true) {body})"))
+            .submit(&format!("(rule (deduce (?t :out/rule* true)) {body})"))
             .await?;
         for text in [
             "(select (?t :out/rule* ?v))".to_string(),
@@ -453,10 +453,10 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
                 "(deduce {{:when #{{(?p :p/score ?n) (?n = {asked})}}
                            :assert #{{(?p :p/tied* true)}}}})"
             ),
-            format!("(assert (?p :p/lifted {{:n ?n}}) (?p :p/score ?n) (?n = {asked}))"),
+            format!("(rule (deduce (?p :p/lifted {{:n ?n}})) (?p :p/score ?n) (?n = {asked}))"),
             format!(
                 "(concept :p/written :the demo.p/written :as {{:is boolean}})
-                     (assert (?p :p/written {{:is true}}) (?p :p/score {asked}))"
+                     (rule (deduce (?p :p/written {{:is true}})) (?p :p/score {asked}))"
             ),
         ] {
             notebook.submit(&line).await?;
@@ -530,12 +530,12 @@ fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
     for (rule, alike) in [
         (
             "(concept :p/four :the demo.p/four :as {:is boolean})
-          (assert (?p :p/four {:is true}) (?p :p/score 4))",
+          (rule (deduce (?p :p/four {:is true})) (?p :p/score 4))",
             true,
         ),
         (
             "(concept :p/four :the demo.p/four :as {:is boolean})
-             (assert (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
+             (rule (deduce (?p :p/four {:is true})) (?p :p/score ?n) (?n = 4))",
             true,
         ),
         (

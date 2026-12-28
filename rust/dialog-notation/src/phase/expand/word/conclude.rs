@@ -1,12 +1,12 @@
-//! `assert` with premises: a relation derived while they hold, `(assert
-//! (?item :grocery/item {:name ?name}) (?item :grocery/name ?name))`.
+//! `rule` with a `deduce`: a relation derived while its premises hold, `(rule
+//! (deduce (?item :grocery/item {:name ?name})) (?item :grocery/name ?name))`.
 //!
 //! Two steps, each a form of its own that the next is taken of:
 //!
 //! | step | takes | gives |
 //! |---|---|---|
 //! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
-//! | `assert` | any other | its `deduce`, and the claim of a relation written in full. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
+//! | `deduce` | any other | its `deduce`, and the claim of a relation written in full. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
 
 use std::collections::BTreeMap;
 
@@ -19,7 +19,11 @@ use super::super::super::{
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
-/// `(assert (?subject ?relation ?value) :key value… premise…)`, one step.
+/// What the step that concludes a relation is called, by which a form that
+/// declares what it concludes is known from one that writes.
+pub(crate) const STEP: &str = "deduce";
+
+/// `(rule (deduce (?subject ?relation ?value)) :key value… premise…)`, one step.
 ///
 /// A relation written in full, a dotted domain and a name, is its own
 /// attribute, and the rule declares the claim of it beside the rule, its
@@ -88,10 +92,7 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
                 forms.push(claim(relation, &claimed));
             }
             forms.push(rule);
-            return Ok(Some(Made {
-                step: "assert",
-                forms,
-            }));
+            return Ok(Some(Made { step: STEP, forms }));
         }
     }
     match is_fact(head) {
@@ -104,19 +105,9 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
     }
 }
 
-/// The rule of `items`, a head, its attributes and its premises: `(assert
-/// HEAD premise…)`, or under [`WHILE`] where there is no premise, since an
-/// `assert` of a head alone is a write.
+/// The rule of `items`, a head, its attributes and its premises.
 pub(crate) fn rule(items: Vec<Syntax>) -> Syntax {
-    let items = Parameters {
-        items,
-        ..Default::default()
-    };
-    let word = match items.premised() {
-        true => "assert",
-        false => WHILE,
-    };
-    apply(word, items.items)
+    apply(WHILE, items)
 }
 
 /// The subject, the relation and the value of `head`, written as one fact
@@ -176,12 +167,12 @@ fn claim(relation: &Syntax, value: &Syntax) -> Syntax {
 /// the field is named: nothing here knows a display.
 ///
 /// ```clj
-/// (assert (?list :list/view {:html ?view})
+/// (rule (deduce (?list :list/view {:html ?view}))
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title)
 ///   (?view = [:ul ... (distinct [:li ?title])]))
 ///
-/// (assert (?list :list/view {:html [:ul ... (distinct [:li ?title])]})
+/// (rule (deduce (?list :list/view {:html [:ul ... (distinct [:li ?title])]}))
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title))
 /// ```

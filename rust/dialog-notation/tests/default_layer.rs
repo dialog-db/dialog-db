@@ -163,8 +163,8 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
 async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()> {
     let graph = r#"(concept :g/edge :the xyz.g/edge :as entity)
         (concept :g/reach :the xyz.g/reach :as entity)
-        (assert (?x :g/reach* ?y) (?x :g/edge* ?y))
-        (assert (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
+        (rule (deduce (?x :g/reach* ?y)) (?x :g/edge* ?y))
+        (rule (deduce (?x :g/reach* ?z)) (?x :g/reach* ?y) (?y :g/edge* ?z))
         (concept :g/poke :the xyz.g/poke :as {:node entity})
         (concept :g/seen :the xyz.g/seen :as entity)
         (rule (_ :g/poke! {:node ?x}) @name :xyz.g/see
@@ -288,7 +288,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
         (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
         (concept :grocery/item :the demo.grocery/item
           :as {:name text :done boolean})
-        (assert (?item :grocery/item {:name ?name :done ?done})
+        (rule (deduce (?item :grocery/item {:name ?name :done ?done}))
           (?item :grocery/name ?name :in _) (?item :grocery/done ?done :in _))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(

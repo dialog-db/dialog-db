@@ -6,7 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
-use dialog_notation::{Analyzer, apply, check_on};
+use dialog_notation::{Analyzer, Error, apply, check_on};
 
 #[path = "support/session.rs"]
 mod session;
@@ -27,7 +27,7 @@ const CLAIMS: &str = r#"
 
 /// The rule and the effects, which Bob's phone alone is given as text.
 const RULES: &str = r#"
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -125,16 +125,18 @@ async fn it_brings_the_claims() -> Result<()> {
     Ok(())
 }
 
-/// The views arrive as well, with the claims of their relations: a replica
-/// that was given no text asks for the
-/// page Bob defined and is answered with its markup, the bread's row in it.
+/// The views arrive as well, cut down here to their rows: a replica that
+/// was given no text asks for the page by the claim Bob stored and is
+/// answered its markup. Without the claims of the views' relations the same
+/// question is refused there, since nothing says what the short name means.
 #[dialog_common::test]
-async fn it_brings_the_views() -> Result<()> {
-    let views = r#"
+async fn it_brings_the_views_and_names_them_by_their_claims() -> Result<()> {
+    let claims = r#"
 (concept :grocery/row :the demo.grocery/row :as {:html any})
 (concept :shop/list :the demo.shop/list :as {:html any})
 (concept :grocery/page :the demo.grocery/page :as {:html any})
-
+"#;
+    let views = r#"
 (view/html (?item :grocery/row [:li
                                 [:input {:type "checkbox" :checked ?done
                                          :onchange (:grocery/toggle! {:item ?item})}]
@@ -149,23 +151,40 @@ async fn it_brings_the_views() -> Result<()> {
 (view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
   (?shop :shop/list {:html ?list}))
 "#;
-    let (mut bob, mut alice) = Notebook::open_two().await?;
-    for text in [CLAIMS, RULES, LIST, views] {
-        run(&mut bob, text).await?;
+    let select = "(select (app:grocery :grocery/page {:html ?page}))";
+    for claimed in [false, true] {
+        let (mut bob, mut alice) = Notebook::open_two().await?;
+        for text in [CLAIMS, RULES, LIST] {
+            run(&mut bob, text).await?;
+        }
+        if claimed {
+            run(&mut bob, claims).await?;
+        }
+        run(&mut bob, views).await?;
+        pull(&mut alice, &bob).await?;
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, &alice.branch, select, &alice.operator).await?;
+        if !claimed {
+            let refused: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            assert!(
+                matches!(refused.as_slice(), [Error::Undeclared(..)]),
+                "{refused:?}"
+            );
+            continue;
+        }
+        let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        assert!(
+            matches!(rows.as_slice(), [drawn] if drawn.contains("\"Rye bread\"") && drawn.contains("\"Flour\"")),
+            "{rows:?}"
+        );
     }
-    pull(&mut alice, &bob).await?;
-    let mut analyzer = Analyzer::new()?;
-    let page = "(select (app:grocery :grocery/page {:html ?page}))";
-    let checked = check_on(&analyzer, &alice.branch, page, &alice.operator).await?;
-    let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
-    let mut rows = Vec::new();
-    for form in applied.answers.forms {
-        rows.extend(form.answered?.iter().map(ToString::to_string));
-    }
-    assert!(
-        matches!(rows.as_slice(), [page] if page.contains("\"Rye bread\"") && page.contains(":h1")),
-        "{rows:?}"
-    );
     Ok(())
 }
 

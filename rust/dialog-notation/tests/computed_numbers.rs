@@ -60,12 +60,12 @@ const PLACES: [(&str, &str, &str); 5] = [
     ("select", "", "(select (?c :c/l ?l) %)"),
     (
         "deduce",
-        "(concept :out/d# :the fm.out/d# :as text) (assert (?c :out/d# ?l) (?c :c/l ?l) %)",
+        "(concept :out/d# :the fm.out/d# :as text) (rule (deduce (?c :out/d# ?l)) (?c :c/l ?l) %)",
         "(select (?c :out/d# ?l))",
     ),
     (
         "concept",
-        "(concept :out/c# :the fm.out/c# :as {:l text}) (assert (?c :out/c# {:l ?l}) (?c :c/l ?l) %)",
+        "(concept :out/c# :the fm.out/c# :as {:l text}) (rule (deduce (?c :out/c# {:l ?l})) (?c :c/l ?l) %)",
         "(select (?c :out/c# {:l ?l}))",
     ),
     (
@@ -209,7 +209,7 @@ async fn it_writes_the_number_as_a_natural_that_is_read() -> Result<()> {
                     let mut notebook = Notebook::open_with(renderers()).await?;
                     notebook.submit(FACTS).await?;
                     let rule = format!(
-                        "(concept :out/w :the fm.out/w :as {claim}) (assert (?c :out/w ?n) {})",
+                        "(concept :out/w :the fm.out/w :as {claim}) (rule (deduce (?c :out/w ?n)) {})",
                         order.join(" ")
                     );
                     found.push(match notebook.submitted(&rule).await {
@@ -251,7 +251,7 @@ async fn it_follows_a_count_and_the_number_it_equals() -> Result<()> {
         let premises = format!("(?c :c/l ?l) (?c :c/{read} ?n) (?c :c/s* (count ?n))");
         notebook
             .submit(&format!(
-                "(concept :out/d :the fm.out/d :as text) (assert (?c :out/d ?l) {premises})"
+                "(concept :out/d :the fm.out/d :as text) (rule (deduce (?c :out/d ?l)) {premises})"
             ))
             .await?;
         let live = Live::new(notebook.branch.clone());
@@ -307,7 +307,10 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
                 premises.extend(ties.iter().map(|tie| tie.to_string()));
                 for order in orders(&premises) {
                     let premises = order.join(" ");
-                    for form in ["(select (?c :c/l ?l) %)", "(assert (?c :c/l \"x\") %)"] {
+                    for form in [
+                        "(select (?c :c/l ?l) %)",
+                        "(rule (deduce (?c :c/l \"x\")) %)",
+                    ] {
                         let checked = check(&analyzer, &form.replace('%', &premises));
                         let refused = checked.refusals().next();
                         let refused = refused.and_then(|refused| refused.refusal.clone());
@@ -379,7 +382,8 @@ async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()
     let claims = check(&analyzer, &format!("{FACTS} {CLAIMED}"));
     analyzer.applied(&claims);
     for beside in ["(?c :c/z ?n)", ""] {
-        let new = format!("(assert (?c :o/float ?n) {beside} (?c :c/x ?w) (?w text-length ?n))");
+        let new =
+            format!("(rule (deduce (?c :o/float ?n)) {beside} (?c :c/x ?w) (?w text-length ?n))");
         let refused = check(&analyzer, &new);
         let refused = refused
             .refusals()
@@ -432,7 +436,7 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                         let body = order.join(" ");
                         let rule = format!(
                             "(concept :out/r{at} :the fm.out/r{at} :as text)
-                             (assert (?c :out/r{at} ?l) (?c :c/l ?l) {body})"
+                             (rule (deduce (?c :out/r{at} ?l)) (?c :c/l ?l) {body})"
                         );
                         let mut asked = vec![(format!("(select (?c :c/l ?l) {body})"), None)];
                         asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));

@@ -43,7 +43,7 @@
   :as {:due (option text) :status [:done :todo] :tags any :title text})
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
-(assert (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
+(rule (deduce (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)}))
   (?todo :todo/title ?title
          :todo/status ?status
          :todo/due (option ?due))
@@ -51,19 +51,19 @@
 
 (concept :todo/open :the app.todo/open :as {:title text})
 ; The todos still to do.
-(assert (?todo :todo/open {:title ?title})
+(rule (deduce (?todo :todo/open {:title ?title}))
   (?todo :todo/title ?title :todo/status :todo))
 
 (concept :list/entry :the app.list/entry
   :as {:position text :title text :todo entity})
 ; The todos of a list, with where each sits.
-(assert (?list :list/entry* {:position ?position :todo ?todo :title ?title})
+(rule (deduce (?list :list/entry* {:position ?position :todo ?todo :title ?title}))
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title))
 
 (concept :list/remaining :the app.list/remaining :as {:count any})
 ; How many todos of a list are still to do.
-(assert (?list :list/remaining {:count (count ?todo)})
+(rule (deduce (?list :list/remaining {:count (count ?todo)}))
   (?list :list/item {_ _})
   (?list :list/item {_ ?todo})
   (?todo :todo/status :todo))

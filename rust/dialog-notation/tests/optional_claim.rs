@@ -50,10 +50,13 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
 fn forms(premises: &str) -> [(&'static str, String); 4] {
     [
         ("select", format!("(select {premises})")),
-        ("deduce", format!("(assert (?p :app/seen true) {premises})")),
+        (
+            "deduce",
+            format!("(rule (deduce (?p :app/seen true)) {premises})"),
+        ),
         (
             "concept",
-            format!("(assert (?p :app.app/person {{:nick ?n}}) {premises})"),
+            format!("(rule (deduce (?p :app.app/person {{:nick ?n}})) {premises})"),
         ),
         (
             "effect",
@@ -75,7 +78,7 @@ async fn it_refuses_a_plain_variable_in_every_form() -> Result<()> {
         assert!(matches!(error, Error::ReadUnmarked(_)), "{form}: {error}");
         assert_eq!(
             error.to_string(),
-            "(?p :app/nick ?n) reads :app/nick as if it always had a value, and its claim types \
+            "(?p :app/nick ?n) reads :app/nick as if it always had a value, and its concept types \
              it `(option text)`: write `(option ?n)`, which gives a row with the value or with \
              none, and add the premise `(text ?n)` to keep only the rows with one",
             "{form}"
@@ -110,7 +113,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
              (concept :app/ask :the demo.app/ask :as {:who entity :why (option text)})
              (assert (person:ada :app/card {:name "Ada"}))
              (assert (person:bob :app/card {:name "Bob" :nick "B"}))
-             (assert (?p :app.app/free {:name ?m :nick (option ?n)})
+             (rule (deduce (?p :app.app/free {:name ?m :nick (option ?n)}))
                (?p :app/name ?m) (?p :app/nick (option ?n)))"#,
         )
         .await?;
@@ -119,7 +122,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
         assert!(matches!(error, Error::ReadUnmarked(_)), "{form}: {error}");
         assert_eq!(
             error.to_string(),
-            "(?p :app/card {:nick ?n}) reads :nick as if it always had a value, and its claim \
+            "(?p :app/card {:nick ?n}) reads :nick as if it always had a value, and its concept \
              types it `(option text)`: write `(option ?n)`, which gives a row with the value or \
              with none, and add the premise `(text ?n)` to keep only the rows with one",
             "{form}"
@@ -243,7 +246,7 @@ async fn it_gives_a_row_with_the_value_or_with_none() -> Result<()> {
     assert_eq!(rows, [bob]);
     let (rows, _) = notebook
         .submit(&format!(
-            "(assert (?p :app/shown ?n) {read} (text ?n))\n(select (?p :app/shown ?n))"
+            "(rule (deduce (?p :app/shown ?n)) {read} (text ?n))\n(select (?p :app/shown ?n))"
         ))
         .await?;
     assert_eq!(rows, [r#"(person:bob :app/shown "B")"#]);
@@ -307,7 +310,7 @@ async fn it_reads_a_claim_that_is_not_optional_either_way() -> Result<()> {
 async fn a_stored_rule_that_reads_plainly_still_answers() -> Result<()> {
     let (mut main, mut other) = Notebook::open_two().await?;
     let claims = CLAIMS.replace("(option text)", "text");
-    let rule = "(assert (?p :app/shown ?n) (?p :app/nick ?n))";
+    let rule = "(rule (deduce (?p :app/shown ?n)) (?p :app/nick ?n))";
     let shown = "(select (?p :app/shown ?n))";
     let bob = [r#"(person:bob :app/shown "B")"#];
     other.submit(&claims).await?;
@@ -349,7 +352,7 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
             "(concept :app/card :the demo.app/card :as {{:name text :nick {kind}}}) (concept :app/shown :the demo.app/shown :as text)"
         )
     };
-    let rule = "(assert (?p :app/shown ?n) (?p :app/card {:nick ?n}))";
+    let rule = "(rule (deduce (?p :app/shown ?n)) (?p :app/card {:nick ?n}))";
     let shown = "(select (?p :app/shown ?n))";
     let bob = [r#"(person:bob :app/shown "B")"#];
     other.submit(&claim("text")).await?;
@@ -427,8 +430,8 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
         assert_eq!(
             error.to_string(),
             format!(
-                "`:{} (option ?n)` writes what may be missing where the claim, `text`, says that \
-                 there is always a value: claim it `(option text)`, or write `?n` where it is \
+                "`:{} (option ?n)` writes what may be missing where the concept, `text`, says that \
+                 there is always a value: declare it `(option text)`, or write `?n` where it is \
                  known to have one",
                 match key {
                     "title" => "app/title",

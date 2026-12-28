@@ -91,7 +91,7 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
     let Some(operand) = form.operand() else {
         return written_in([form]);
     };
-    match (form.word(), operand.items.first()) {
+    match (form.applies(), operand.items.first()) {
         (Some("select" | "assert" | "retract" | "induce" | "rule"), _) => BTreeSet::new(),
         // A rule written as a struct reads what is under `when`.
         (Some(WHILE | "deduce"), Some(Syntax::Map(entries))) => written_in(
@@ -184,8 +184,8 @@ mod tests {
     use super::*;
 
     const DOCUMENT: &str = "(concept :c/base :the xyz.c/base :as text)
-        (assert (?x :c/one ?v) (?x :c/base ?v))
-        (assert (?x :c/two* ?v) (?x :c/one ?v))
+        (rule (deduce (?x :c/one ?v)) (?x :c/base ?v))
+        (rule (deduce (?x :c/two* ?v)) (?x :c/one ?v))
         (assert (x:1 :c/two* 1))
         (select (?x :other/one ?v))";
 
@@ -207,8 +207,8 @@ mod tests {
         let named = Names::of(
             &crate::parse(
                 "(concept :c/name :the xyz.c/name :as text) (concept :c/age :the xyz.c/age :as natural)
-                 (assert (?x :c/one ?v) (?x :c/age ?v))
-                 (assert (?x :c/two ?v) (?x :c/name ?v))",
+                 (rule (deduce (?x :c/one ?v)) (?x :c/age ?v))
+                 (rule (deduce (?x :c/two ?v)) (?x :c/name ?v))",
             )
             .expect("the document parses"),
             &Words::new(),

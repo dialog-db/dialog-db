@@ -444,7 +444,7 @@ fn a_handler_in_markup_no_view_holds_is_refused() -> Result<()> {
 (concept :item/button :the app.item/button :as any)
 (concept :item/rename :the app.item/rename :as {{:item entity :title text}})
 (concept :item/check :the app.item/check :as {{:item entity :done boolean}})
-(assert (?item :item/button ?button)
+(rule (deduce (?item :item/button ?button))
   (?item :item/title ?title)
   (?button = [:button {{:onclick {send}}} ?title]))
 "#

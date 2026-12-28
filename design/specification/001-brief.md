@@ -10,7 +10,7 @@ Nothing here is taken from a 0.5 form.
 An author defines a new form by writing an ordinary rule. No implementation changes.
 
 ```clj
-(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(rule (deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?f :syntax-form `(app/greet ?who ?text)))
 ```
 

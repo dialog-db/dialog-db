@@ -79,7 +79,8 @@ async fn it_refuses_an_inexact_literal_reaching_a_formula_through_a_variable() -
 /// concludes nothing.
 #[dialog_common::test]
 async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
-    let rule = "(assert (?p :dst/f ?r) (?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r))";
+    let rule =
+        "(rule (deduce (?p :dst/f ?r)) (?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r))";
     let refused = refusals(rule);
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;

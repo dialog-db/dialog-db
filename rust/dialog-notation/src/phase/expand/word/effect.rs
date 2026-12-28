@@ -12,11 +12,11 @@
 //! rule, whichever is first. What is said of it, `:description "…"`, follows
 //! the first part.
 //!
-//! What fires it is told from its premises, not from their order: the
-//! command it reads, or the one relation it reads where it reads none
-//! (`resolve.rs`, `told`).
+//! It fires when its premises all match, whichever fact completes the match.
+//! Its `:on` is told from them and not from their order: the command it reads,
+//! or each relation it reads where it reads none (`resolve.rs`, `told`).
 //!
-//! Its trigger is part of what the rule is. Its name is not: `@name` is
+//! Its `:on` is part of what the rule is. Its name is not: `@name` is
 //! said of the rule and is no part of the form (`relate.rs`). It is revoked
 //! by that relation and the name, `(retract (rule :todo/toggle!
 //! @name :app.todo/flip))`.

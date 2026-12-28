@@ -151,7 +151,7 @@ fn rule(at: usize, reversed: bool) -> [String; 2] {
             "(concept :q/{name}{turned} :the concept.q/{name}{turned} :as {{:k text :x text}})\n"
         ),
         format!(
-            "(assert (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
+            "(rule (deduce (?m :q/{name}{turned}* {{:k ?k :x ?x}})) {})\n",
             premises.join(" ")
         ),
     ]

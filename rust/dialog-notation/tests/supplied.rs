@@ -425,17 +425,17 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
         "(concept :cell/bad :the xyz.cell/bad :as natural) \
-         (assert (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read {:at ?n}))",
+         (rule (deduce (?c :cell/bad* ?n)) (?c :cell/source ?s) ({:text ?s} syntax-read {:at ?n}))",
         "(assert (x:3 :cell/source \"written\")) \
          (induce {:when   #{(?c :cell/source ?s)
                             ({:text ?s} syntax-read {:at ?k})}
                   :assert #{(x:3 :cell/source ?k)}})",
         "(concept :cell/bad :the xyz.cell/bad :as any) \
-         (assert (?c :cell/bad* ?r) (?c :cell/source ?s) \
+         (rule (deduce (?c :cell/bad* ?r)) (?c :cell/source ?s) \
            ({:text ?s} syntax-read {:tree ?t}) ({:tree ?t} syntax-expand {:said ?r}))",
         "(assert (x:3 :cell/source \"written\")) \
          (concept :cell/place :the xyz.cell/place :as any)
-         (assert (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
+         (rule (deduce (?c :cell/place* ?n)) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
          (select (?c :cell/place* ?n))",
         "(assert (x:3 :cell/source \"written\")) \
          (concept :cell/shown :the xyz.cell/shown :as {:html any}) \
@@ -559,7 +559,7 @@ async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseR
 #[dialog_common::test]
 async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
     let fact = "(assert (item:1 :grocery/done false))";
-    let concept = "(assert (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))";
+    let concept = "(rule (deduce (?t :demo.todo/card {:title ?x})) (?t :todo/title ?x))";
     let select = "(select (?t :todo/title ?x))";
     let text = format!("{fact}\n{concept}\n{select}");
     let mut rows = asked(
@@ -600,7 +600,7 @@ async fn it_says_a_refusal_of_a_word_as_a_row() -> Result<()> {
     let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
     assert!(
         matches!(&phase, Err((path, Error::Retired(form, why)))
-            if path.is_empty() && form == "`(deduce {:when #{premise…} :assert #{HEAD…}})`" && why.contains("(assert (?i ")),
+            if path.is_empty() && form == "`(deduce {:when #{premise…} :assert #{HEAD…}})`" && why.contains("(rule (deduce (?i ")),
         "{phase:?}"
     );
     let fact = "(assert (item:1 :grocery/done false))";

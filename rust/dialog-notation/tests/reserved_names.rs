@@ -54,7 +54,7 @@ fn writes() -> [(&'static str, &'static str); 3] {
         ("an assert", r#"(assert (x:1 :kept/v "v"))"#),
         (
             "a rule's conclusion",
-            "(assert (?t :kept/v ?n) (?t :t/n ?n))",
+            "(rule (deduce (?t :kept/v ?n)) (?t :t/n ?n))",
         ),
         (
             "a command's rule",
@@ -171,7 +171,7 @@ async fn it_refuses_a_claim_and_a_concept_of_a_name_that_is_dialogs() -> Result<
     for name in ["title", "title*", "dialog/title"] {
         for document in [
             format!("(concept :{name} :the xyz.t/title :as text)"),
-            format!("(assert (?t :{name} {{:n ?n}}) (?t :t/n ?n))"),
+            format!("(rule (deduce (?t :{name} {{:n ?n}})) (?t :t/n ?n))"),
         ] {
             let mut notebook = Notebook::open().await?;
             let refused = notebook

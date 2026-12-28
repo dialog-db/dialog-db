@@ -27,12 +27,12 @@ const CLAIMS: &str = r#"
 
 /// The board's view, kept as a shape.
 const VIEW: &str = r#"
-(assert (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]})
+(rule (deduce (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))"#;
 
 /// A rule reading the board's view as stored.
-const BUSY: &str = "(assert (?b :board/busy true) (?b :board/view ?v))";
+const BUSY: &str = "(rule (deduce (?b :board/busy true)) (?b :board/view ?v))";
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
@@ -65,7 +65,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
 (concept :list/item :the app.list/item :as entity)
 (concept :card/title :the app.card/title :as text)
 (concept :list/view :the app.list/view :as any)
-(assert (?l :list/view {:first ?i :items [... (distinct {:title ?t})]})
+(rule (deduce (?l :list/view {:first ?i :items [... (distinct {:title ?t})]}))
   (?l :list/name _)
   (?l :list/item* ?i)
   (?i :card/view {:html ?h})
@@ -218,7 +218,7 @@ async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;
     let select = "(select (?b :board/tag* (count ?n)))";
-    let rule = "(assert (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
+    let rule = "(rule (deduce (?b :board/tags {:n ?n})) (?b :board/tag* (count ?n)))";
     let mut answered = Vec::new();
     for first in ["", select] {
         let mut notebook = Notebook::open().await?;

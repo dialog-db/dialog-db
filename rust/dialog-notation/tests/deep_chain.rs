@@ -43,7 +43,7 @@ fn chain() -> String {
         };
         text.push_str(&format!(
             "(concept :chain/c{at} :the xyz.chain/c{at} :as {{:v any}})
-             (assert (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
+             (rule (deduce (?x :chain/c{at}* {{:v ?v}}))\n  {premise})\n"
         ));
     }
     text

@@ -37,7 +37,7 @@ fn claims(kind: &str) -> String {
 fn ways(star: &str, value: &str) -> [String; 4] {
     [
         format!("(assert (c:1 :c/v{star} {value}))"),
-        format!("(assert (?e :c/v{star} {value}) (?e :c/go _))"),
+        format!("(rule (deduce (?e :c/v{star} {value})) (?e :c/go _))"),
         format!("(induce {{:when #{{(?e :c/go _)}} :assert #{{(?e :c/v{star} {value})}}}})"),
         format!("(rule (?e :c/go _) (assert (?e :c/v{star} {value})))"),
     ]

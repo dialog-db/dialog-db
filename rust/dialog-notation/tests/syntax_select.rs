@@ -27,19 +27,19 @@ const CLAIMS: &str = r#"
 /// over 4 and under 1; `(app/sized ?t ?n)` by two that read one attribute
 /// through two types; and `(app/titled ?t)` by one.
 const RULES: &str = r#"
-(assert (?f :syntax-expansion* `(?t :todo/done true)) @name :app/done
+(rule (deduce (?f :syntax-expansion* `(?t :todo/done true))) @name :app/done
   (?f :syntax-form `(app/over ?t)))
-(assert (?f :syntax-expansion* `(?t :todo/dropped true)) @name :app/dropped
+(rule (deduce (?f :syntax-expansion* `(?t :todo/dropped true))) @name :app/dropped
   (?f :syntax-form `(app/over ?t)))
-(assert (?f :syntax-expansion* `(?n > 4)) @name :app/much
+(rule (deduce (?f :syntax-expansion* `(?n > 4))) @name :app/much
   (?f :syntax-form `(app/large ?n)))
-(assert (?f :syntax-expansion* `(?n < 1)) @name :app/none
+(rule (deduce (?f :syntax-expansion* `(?n < 1))) @name :app/none
   (?f :syntax-form `(app/large ?n)))
-(assert (?f :syntax-expansion* `(?t :todo/size ?n)) @name :app/whole
+(rule (deduce (?f :syntax-expansion* `(?t :todo/size ?n))) @name :app/whole
   (?f :syntax-form `(app/sized ?t ?n)))
-(assert (?f :syntax-expansion* `(?t :todo/exact ?n)) @name :app/exact
+(rule (deduce (?f :syntax-expansion* `(?t :todo/exact ?n))) @name :app/exact
   (?f :syntax-form `(app/sized ?t ?n)))
-(assert (?f :syntax-expansion* `(?t :todo/title _)) @name :app/titled
+(rule (deduce (?f :syntax-expansion* `(?t :todo/title _))) @name :app/titled
   (?f :syntax-form `(app/titled ?t)))
 "#;
 
@@ -366,7 +366,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     // Two values for a relation of one, and a read of that relation, which
     // its claim still declares.
     let card = "(concept :todo/card :the demo.todo/card :as {:n any})";
-    let two = "(assert (?t :todo/card {:n ?n}) (?t :todo/title _) (app/sized ?t ?n))";
+    let two = "(rule (deduce (?t :todo/card {:n ?n})) (?t :todo/title _) (app/sized ?t ?n))";
     let uses = "(select (?t :todo/card ?c))";
     let read = "(select (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree}) \
                 (app/over ?t))";
@@ -406,13 +406,13 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
 /// expansions.
 #[dialog_common::test]
 async fn one_fact_of_several_relations_is_read_whole() -> Result<()> {
-    let rules = "(assert (?f :syntax-expansion* `(?t :todo/done true :todo/dropped true))
+    let rules = "(rule (deduce (?f :syntax-expansion* `(?t :todo/done true :todo/dropped true)))
                    (?f :syntax-form `(app/both ?t)))
-                 (assert (?f :syntax-expansion* `(?t :todo/title ?x :todo/done true))
+                 (rule (deduce (?f :syntax-expansion* `(?t :todo/title ?x :todo/done true)))
                    (?f :syntax-form `(app/listed ?t ?x)))
-                 (assert (?f :syntax-expansion* `(?t :todo/done true :todo/dropped true))
+                 (rule (deduce (?f :syntax-expansion* `(?t :todo/done true :todo/dropped true)))
                    (?f :syntax-form `(app/either ?t)))
-                 (assert (?f :syntax-expansion* `(?t :todo/exact 5))
+                 (rule (deduce (?f :syntax-expansion* `(?t :todo/exact 5)))
                    (?f :syntax-form `(app/either ?t)))";
     for (form, fact) in [
         (
@@ -461,8 +461,8 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
          (concept :c/two :the xyz.c/two :as natural)
          (deduce {:when #{(?f :syntax-form `(app/mk ?a))}
                   :assert #{(?f :syntax-expansion* `(concept :k/made :the xyz.k/made :as natural))
-                            (?f :syntax-expansion* `(assert (?t ?a ?y) (?t :c/base ?y)))}})
-         (assert (?f :syntax-expansion* `(assert (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))
+                            (?f :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/base ?y)))}})
+         (rule (deduce (?f :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t ?b ?y) (?t :k/told ?y))))
                   (?f :syntax-form `(app/rd ?a ?b)))";
     let earlier = syntax_rules::check(&analyzer, &branch, earlier, &operator).await?;
     assert_eq!(earlier.refusals().next(), None);
@@ -470,7 +470,7 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     for (declares, reader) in [
         (
             "(app/mk :k/other)",
-            "(assert (?x :c/reader ?v) (?x :c/two ?v) (?x :k/made ?v))",
+            "(rule (deduce (?x :c/reader ?v)) (?x :c/two ?v) (?x :k/made ?v))",
         ),
         (
             "(app/mk :k/other)",
@@ -483,8 +483,8 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     ] {
         let text = format!(
             "{declares}
-             (assert (?x :c/two ?v) (?x :c/nowhere ?v))
-             (assert (?x :c/two ?v) (?x :c/base ?v))
+             (rule (deduce (?x :c/two ?v)) (?x :c/nowhere ?v))
+             (rule (deduce (?x :c/two ?v)) (?x :c/base ?v))
              {reader}"
         );
         let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;

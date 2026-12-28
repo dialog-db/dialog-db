@@ -37,6 +37,7 @@ stored under another entity. A file whose subject is the older word says
 """
 
 import argparse
+import bisect
 import pathlib
 import re
 import subprocess
@@ -47,7 +48,7 @@ import sys
 # name and what is said of it, `(concept :a/b :the x.a/b :as text)`, or where
 # only the word is meant, `(concept …)`.
 START = re.compile(
-    r"\((?:concept(?!\s+[^\s()]+\s+:(?:the|as|description)\b)(?!\s+(?:…|\.\.\.)\))"
+    r"\((?:concept(?!(?:\s|//[/!])+[^\s()]+(?:\s|//[/!])+:(?:the|as|description)\b)(?!\s+(?:…|\.\.\.)\))"
     r"(?=(?:\s|\\n)+(?:[^\w\s:]|_|(?:HEAD|head)\b))|deduce\*(?=(?:\s|\\n)+\[)"
     r"|deduce(?=(?:\s|\\n)+(?:\(|\#\{)))"
 )
@@ -68,6 +69,14 @@ TEXTS = re.compile(r'//[^\n]*|r(#*)".*?"\1|\'"\'|"(?:\\.|[^"\\])*"', re.S)
 FORMATS = re.compile(r"\b(?:format|write|writeln)!\(\s*(?:&mut \w+,\s*|\w+,\s*)?$")
 
 
+# A text of a form, as written and within a text of a Rust file. What it
+# escapes does not end it.
+QUOTED = {
+    '"': re.compile(r'"(?:\\.|[^"\\])*"', re.S),
+    '\\"': re.compile(r'\\"(?:\\\\\\"|(?!\\").)*\\"', re.S),
+}
+
+
 class Left(Exception):
     """Why a rule is left as it is."""
 
@@ -75,35 +84,36 @@ class Left(Exception):
 def past(text, at):
     """Just past the part at `at`: a bracket to the one that closes it, a
     text, or a word. A comment runs to the end of its line."""
-    depth = 0
+    opened = []
     while at < len(text):
         char = text[at]
         quote = next((q for q in ('\\"', '"') if text.startswith(q, at)), None)
         if quote:
-            close = text.find(quote, at + len(quote))
-            if close < 0:
+            ended = QUOTED[quote].match(text, at)
+            if not ended:
                 raise Left("text that does not end")
-            at = close + len(quote)
-        elif char == ";" and depth:
+            at = ended.end()
+        elif char == ";" and opened:
             line = text.find("\n", at)
             if line < 0:
                 raise Left("it does not close")
             at = line
             continue
         elif char in "([{":
-            depth += 1
+            opened.append(char)
             at += 1
         elif char in ")]}":
-            if not depth:
+            if not opened:
                 return at
-            depth -= 1
+            if opened.pop() + char not in ("()", "[]", "{}"):
+                raise Left("its brackets do not pair")
             at += 1
-        elif not depth and (char.isspace() or text.startswith("\\n", at)):
+        elif not opened and (char.isspace() or text.startswith("\\n", at)):
             return at
         else:
             at += 1
             continue
-        if not depth and at < len(text) and text[at] in ")]} \n":
+        if not opened and at < len(text) and text[at] in ")]} \n":
             return at
     raise Left("it does not close")
 
@@ -131,6 +141,26 @@ def premised(said):
     while len(rest) > 1 and rest[0].startswith((":", "@")):
         rest = rest[2:]
     return bool(rest)
+
+
+# A comment of a Rust file with the lines that go on with it, a text of it, or a
+# quote that starts none.
+APART = re.compile(
+    r"//[^\n]*(?:\n[ \t]*//[^\n]*)*|r(#*)\".*?\"\1|'\"'|\"(?:\\.|[^\"\\])*\"", re.S
+)
+
+
+def apart(text):
+    """What cuts `text`, a Rust file, where the comment or the text in it ends
+    that holds a place: a form there ends before it does."""
+    spans = [each.span() for each in APART.finditer(text)]
+    starts = [start for start, _ in spans]
+
+    def held(at):
+        found = bisect.bisect_right(starts, at) - 1
+        return text[: spans[found][1]] if found >= 0 and at < spans[found][1] else text
+
+    return held
 
 
 def formatted(text):
@@ -231,6 +261,7 @@ def respell(text, rust=False):
     """`text` with its rules respelled, how many, and what is to be said of
     some: those left, and those now stored as another rule."""
     twice = formatted(text) if rust else []
+    held = apart(text) if rust else lambda at: text
     out = []
     left = []
     at = 0
@@ -239,7 +270,7 @@ def respell(text, rust=False):
         if match.start() < at:
             continue
         try:
-            said = parts(text, match.end())
+            said = parts(held(match.start()), match.end())
             # `(concept …)` in prose is any rule.
             if not premised(said) and said not in (["…"], ["..."]):
                 raise Left("no premise")

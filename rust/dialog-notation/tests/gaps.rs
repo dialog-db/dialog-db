@@ -38,8 +38,8 @@ async fn submit(notebook: &mut Notebook, text: &str) -> Result<()> {
 const DERIVED_KEYED: &str = r#"
     (concept :item/title :the app.item/title :as text)
     (concept :list/at :the app.list.at :as {text entity})
-    (assert (list:1 :list/at {?title ?item}) (?item :item/title ?title))
-    (assert (?item :item/listed {:key ?key})
+    (rule (deduce (list:1 :list/at {?title ?item})) (?item :item/title ?title))
+    (rule (deduce (?item :item/listed {:key ?key}))
       (list:1 :list/at {?key ?item}))"#;
 
 /// A keyed collection a rule derives is read by a select, and by another
@@ -81,9 +81,9 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
 const UNLESS_RECORD: &str = r#"
     (concept :item/title :the app.item/title :as text)
     (concept :item/flag :the app.item/flag :as boolean)
-    (assert (?item :item/flagged {:on ?on})
+    (rule (deduce (?item :item/flagged {:on ?on}))
       (?item :item/flag ?on))
-    (assert (?item :item/plain {:title ?title})
+    (rule (deduce (?item :item/plain {:title ?title}))
       (?item :item/title ?title)
       (unless (?item :item/flagged {:on true})))"#;
 
@@ -154,10 +154,10 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
 /// Two plain definitions of one unstarred concept, as A1 writes them.
 const IMPORTED: &str = r#"
     (concept :doc/card :the app.doc/card :as {:title text})
-    (assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))"#;
+    (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/imported-title ?t))"#;
 const EDITED: &str = r#"
     (concept :doc/card :the app.doc/card :as {:title text})
-    (assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
+    (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/edited-title ?t))"#;
 const TITLES: &str = r#"
     (concept :doc/imported-title :the app.doc/imported-title :as text)
     (concept :doc/edited-title :the app.doc/edited-title :as text)"#;

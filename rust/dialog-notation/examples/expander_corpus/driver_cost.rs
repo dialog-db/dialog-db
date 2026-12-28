@@ -27,17 +27,17 @@ const CORE_FORM: &str = r#"
 (concept :app-do/assert :the app.do.form/assert :as any)
 (concept :app-do/retract :the app.do.form/retract :as any)
 (concept :app-do/writes :the app.do.form/writes :as boolean)
-(assert (?f :app-do/assert* ?fact)
+(rule (deduce (?f :app-do/assert* ?fact))
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
-(assert (?f :app-do/retract* ?fact)
+(rule (deduce (?f :app-do/retract* ?fact))
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
-(assert (?f :app-do/writes* true) (?f :app-do/assert* _))
-(assert (?f :app-do/writes* true) (?f :app-do/retract* _))
-(assert (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
+(rule (deduce (?f :app-do/writes* true)) (?f :app-do/assert* _))
+(rule (deduce (?f :app-do/writes* true)) (?f :app-do/retract* _))
+(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts})))
   (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
   (?f :app-do/writes* true)
   (?f :app-do/assert* (distinct ?asserts))
@@ -48,7 +48,7 @@ const CORE_FORM: &str = r#"
 /// `app/do`.
 fn rule(at: usize) -> String {
     format!(
-        "(assert (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}})))
            (?f :syntax-form `(many/w{at} ?fact ... ?premise)))\n"
     )
 }
@@ -61,7 +61,7 @@ fn usage(at: usize, nth: usize) -> Result<Syntax> {
 }
 
 /// The guide's `app/greet`: one step to a core form.
-const GREET: &str = "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+const GREET: &str = "(rule (deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?f :syntax-form `(app/greet ?who ?text)))\n";
 
 fn greeting(nth: usize) -> Result<Syntax> {

@@ -194,9 +194,16 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
 /// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
     if let Some(trigger) = &rule.label().trigger {
-        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+        let relations: Vec<String> = (trigger.relations())
+            .map(|relation| format!(":{relation}"))
+            .collect();
+        let on = match relations.as_slice() {
+            [one] => one.clone(),
+            several => format!("#{{{}}}", several.join(" ")),
+        };
+        let [keyword] = dialog_notation::parse(&on)?
             .try_into()
-            .map_err(|_| anyhow!("one keyword"))?;
+            .map_err(|_| anyhow!("one form"))?;
         shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
@@ -700,7 +707,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
                 !same(&written, &reparsed(&claim.spelled())?, Renaming::default()).is_empty(),
                 "{name}: the claim is not shown as written:\n    written {written}\n    shown   {back}"
             );
-            let again = phase::Claim::read(&reparsed(&claim.form)?)
+            let again = phase::Claim::read(&reparsed(&claim.spelled())?)
                 .map_err(|(_, error)| anyhow!("{name}: {error}"))?;
             assert_eq!(again, claim, "{name}");
             shown += 1;

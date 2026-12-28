@@ -428,7 +428,7 @@ matcher's, for the maintainer.
 
 ### 3. What named members of a set leave, written as parts in order (0 entries, was 1)
 
-- Smallest: ``(assert (?f :syntax-expansion `(app/list ... ?others)) (?f :syntax-form `(app/pick #{(first ?m) ... ?others})))``.
+- Smallest: ``(rule (deduce (?f :syntax-expansion `(app/list ... ?others))) (?f :syntax-form `(app/pick #{(first ?m) ... ?others})))``.
 - Filled in the fourth piece: what `collection-partition` leaves is read
   by a list pattern over the set's entries, and both ways agree.
 
@@ -1836,8 +1836,8 @@ wrote sets one aside instead, which is the business of the store of rules.
   :app/s* 7 :in :session))` and
 
   ```clj
-  (assert (?f :app/k* ?t) (?f :app/s* ?t :in :session))
-  (assert (?f :app/w* ?n) (?f :app/k* _) (?f :app/k* (count ?n)))
+  (rule (deduce (?f :app/k* ?t)) (?f :app/s* ?t :in :session))
+  (rule (deduce (?f :app/w* ?n)) (?f :app/k* _) (?f :app/k* (count ?n)))
   ```
 
   a read of `:app/w*` naming no layer, or `:in _`, gives 1; `:in :session` and
@@ -2079,8 +2079,8 @@ nothing. A member is a form, and is taken apart after a backtick.
 ```clj
 (concept :app/name :the demo.app/name :as text)
 (concept :app/nick :the demo.app/nick :as (option text))
-(assert (?f :syntax-expansion* `(assert (?p :app/name ?name
-                                            :app/nick (option ?nick))))
+(rule (deduce (?f :syntax-expansion* `(assert (?p :app/name ?name
+                                                  :app/nick (option ?nick)))))
   (?f :syntax-form `(app/person ?p {:name ?name :nick (option ?nick)})))
 ```
 

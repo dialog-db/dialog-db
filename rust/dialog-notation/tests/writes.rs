@@ -63,7 +63,7 @@ fn refused(text: &str) -> Result<Option<Error>> {
 fn warned(diagnostics: &[Diagnostic]) -> Option<String> {
     diagnostics.iter().find_map(|said| {
         let (_, bound) = said.message.split_once("known here bind as ")?;
-        let (bound, _) = bound.split_once(", where its claim takes ")?;
+        let (bound, _) = bound.split_once(", where its concept takes ")?;
         assert_eq!(said.severity(), Severity::Warning);
         Some(bound.to_string())
     })
@@ -104,12 +104,12 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         1 => format!(
             "(rule (?t :a/title ?x) @name :a/copy {attributes} (assert (?t :out/text* ?x)))"
         ),
-        2 => format!("(assert (?t :out/text* ?x) {attributes} (?t :a/title ?x))"),
+        2 => format!("(rule (deduce (?t :out/text* ?x)) {attributes} (?t :a/title ?x))"),
         3 => format!(
             "(deduce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}} {attributes}}})"
         ),
-        4 => format!("(assert (?t :app.k/copy ?x) {attributes} (?t :a/title ?x))"),
-        5 => format!("(assert (?t :app.k/copy {{:x ?x}}) {attributes} (?t :a/title ?x))"),
+        4 => format!("(rule (deduce (?t :app.k/copy ?x)) {attributes} (?t :a/title ?x))"),
+        5 => format!("(rule (deduce (?t :app.k/copy {{:x ?x}})) {attributes} (?t :a/title ?x))"),
         6 => format!(
             "(deduce {{{attributes} :when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}}}})"
         ),
@@ -260,7 +260,7 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
     analyzer.applied(&check(&analyzer, CLAIMS));
     let forms = |name: &str| {
         [
-            format!("(assert (?t :out/text* ?x) {name} (?t :a/title ?x))"),
+            format!("(rule (deduce (?t :out/text* ?x)) {name} (?t :a/title ?x))"),
             format!(
                 "(deduce {{{name} :when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}}}})"
             ),
@@ -287,10 +287,10 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
             }
         }
         let mut taken = vec![
-            format!("(assert (?t :out/text* ?x) @name {name} (?t :a/title ?x))"),
+            format!("(rule (deduce (?t :out/text* ?x)) @name {name} (?t :a/title ?x))"),
             format!("(deduce {core}}} @name {name})"),
         ];
-        taken.push("(assert (?t :app.k/copy ?x) (?t :a/title ?x))".into());
+        taken.push("(rule (deduce (?t :app.k/copy ?x)) (?t :a/title ?x))".into());
         for form in taken {
             let checked = check(&analyzer, &form);
             assert!(checked.diagnostics().is_empty(), "{form}");
@@ -302,7 +302,12 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
 /// A claim's `:description` is held to what any form's is: text, once.
 #[dialog_common::test]
 fn it_refuses_a_description_of_a_claim_that_is_not_text() -> Result<()> {
-    for said in [":description 5", ":description", ":description :a/b"] {
+    let nothing = refused("(concept :n/one :the xyz.n/one :as text :description)")?;
+    assert!(
+        matches!(&nothing, Some(Error::Refused(said)) if said.contains("says nothing")),
+        "{nothing:?}"
+    );
+    for said in [":description 5", ":description :a/b"] {
         let form = format!("(concept :n/one :the xyz.n/one :as text {said})");
         let error = refused(&form)?;
         assert!(
@@ -432,17 +437,17 @@ async fn it_takes_a_layer_inside_the_fact_and_a_description_of_a_write() -> Resu
 /// binds it by, and wherever in the document the concept is written.
 #[dialog_common::test]
 async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
-    let write = "(assert (?t :out/integer* ?v) (?t :app.k/w ?v))";
+    let write = "(rule (deduce (?t :out/integer* ?v)) (?t :app.k/w ?v))";
     for (concepts, expected) in [
-        ("(assert (?x :app.k/w ?v) (?x :c/v* (max ?v)))", 5),
-        ("(assert (?x :app.k/w ?v) (?x :c/v* (count ?v)))", 2),
-        ("(assert (?x :app.k/w ?v) (?x :c/n ?v))", 4),
+        ("(rule (deduce (?x :app.k/w ?v)) (?x :c/v* (max ?v)))", 5),
+        ("(rule (deduce (?x :app.k/w ?v)) (?x :c/v* (count ?v)))", 2),
+        ("(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))", 4),
         (
-            "(assert (?x :app.k/w ?v) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",
+            "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",
             5,
         ),
         (
-            "(assert (?x :app.k/w ?v) (?x :app.k/first ?v)) (assert (?x :app.k/first ?v) (?x :c/v* (min ?v)))",
+            "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/first ?v)) (rule (deduce (?x :app.k/first ?v)) (?x :c/v* (min ?v)))",
             3,
         ),
     ] {
@@ -466,7 +471,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
     notebook
         .submit(
             "(concept :c/at :the xyz.c/at :as entity)
-             (assert (?x :app.k/w ?v) (?x :c/v* (max ?v)))
+             (rule (deduce (?x :app.k/w ?v)) (?x :c/v* (max ?v)))
              (rule (?x :c/at! ?y) @name :app.c/copy
                (?y :app.k/w ?v)
                (assert (?x :out/integer* ?v)))",
@@ -488,18 +493,18 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
 async fn it_warns_of_a_concepts_value_of_another_type() -> Result<()> {
     for (concept, write, bound) in [
         (
-            "(assert (?x :app.k/w ?v) (?x :c/v* (max ?v)))",
-            "(assert (?t :out/text* ?v) (?t :app.k/w ?v))",
+            "(rule (deduce (?x :app.k/w ?v)) (?x :c/v* (max ?v)))",
+            "(rule (deduce (?t :out/text* ?v)) (?t :app.k/w ?v))",
             "integer",
         ),
         (
-            "(assert (?x :app.k/w ?v) (?x :c/t ?v))",
-            "(assert (?t :out/integer* ?v) (?t :app.k/w ?v))",
+            "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))",
+            "(rule (deduce (?t :out/integer* ?v)) (?t :app.k/w ?v))",
             "text",
         ),
         (
-            "(assert (?x :app.k/w ?x) (?x :c/t _))",
-            "(assert (?t :out/text* ?v) (?t :app.k/w ?v))",
+            "(rule (deduce (?x :app.k/w ?x)) (?x :c/t _))",
+            "(rule (deduce (?t :out/text* ?v)) (?t :app.k/w ?v))",
             "entity",
         ),
     ] {
@@ -529,10 +534,10 @@ async fn it_warns_of_a_concepts_value_of_another_type() -> Result<()> {
 /// written first, in one document or two.
 #[dialog_common::test]
 async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
-    let integer = "(assert (?x :k/w* ?v) (?x :c/v* ?v))";
-    let text = "(assert (?x :k/w* ?v) (?x :c/t ?v))";
-    let writes = "(assert (?t :out/integer* ?v) (?t :k/w* ?v))
-                  (assert (?t :out/text* ?v) (?t :k/w* ?v))";
+    let integer = "(rule (deduce (?x :k/w* ?v)) (?x :c/v* ?v))";
+    let text = "(rule (deduce (?x :k/w* ?v)) (?x :c/t ?v))";
+    let writes = "(rule (deduce (?t :out/integer* ?v)) (?t :k/w* ?v))
+                  (rule (deduce (?t :out/text* ?v)) (?t :k/w* ?v))";
     let mut installed = Vec::new();
     for documents in [
         vec![format!("{integer} {text} {writes}")],
@@ -576,13 +581,13 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
 fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
         rules(
-            "(assert (?x :concept.k/w ?v) (?x :c/v* (max ?v) :in _))
-             (assert (?t :out/yes true) (?t :concept.k/w ?v :in _) (?v > 1))
-             (assert (?x :concept.k/f ?v) (?x :c/f ?v :in _))
-             (assert (?t :out/yes true) (?t :concept.k/f ?v :in _))
-             (assert (?t :out/yes true) (?t :concept.k/f ?v :in _) (?v > 0.1))
-             (assert (?t :concept.k/r {:m ?v}) (?t :concept.k/f ?v :in _))
-             (assert (?t :out/yes true) (?t :concept.k/r {:m ?v} :in _))
+            "(rule (deduce (?x :concept.k/w ?v)) (?x :c/v* (max ?v) :in _))
+             (rule (deduce (?t :out/yes true)) (?t :concept.k/w ?v :in _) (?v > 1))
+             (rule (deduce (?x :concept.k/f ?v)) (?x :c/f ?v :in _))
+             (rule (deduce (?t :out/yes true)) (?t :concept.k/f ?v :in _))
+             (rule (deduce (?t :out/yes true)) (?t :concept.k/f ?v :in _) (?v > 0.1))
+             (rule (deduce (?t :concept.k/r {:m ?v})) (?t :concept.k/f ?v :in _))
+             (rule (deduce (?t :out/yes true)) (?t :concept.k/r {:m ?v} :in _))
              (rule (?t :concept.k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![
@@ -628,8 +633,8 @@ async fn writes_beside_a_peers_definition<E: Writer>(mut notebook: Notebook<E>) 
     notebook.submit(MANY).await?;
     notebook
         .submit(
-            "(assert (?x :k/w* ?v) (?x :c/v* ?v))
-             (assert (?t :out/integer* ?v) (?t :k/w* ?v))",
+            "(rule (deduce (?x :k/w* ?v)) (?x :c/v* ?v))
+             (rule (deduce (?t :out/integer* ?v)) (?t :k/w* ?v))",
         )
         .await?;
     let expected = vec!["(c:1 :out/integer* 3)", "(c:1 :out/integer* 5)"];
@@ -637,7 +642,7 @@ async fn writes_beside_a_peers_definition<E: Writer>(mut notebook: Notebook<E>) 
 
     from_a_peer(
         &notebook,
-        "(concept :k/w :the xyz.k/w :as any) (assert (?x :k/w* ?v) (?x :c/t ?v))",
+        "(concept :k/w :the xyz.k/w :as any) (rule (deduce (?x :k/w* ?v)) (?x :c/t ?v))",
     )
     .await?;
 
@@ -709,9 +714,9 @@ const LISTINGS: &str = r#"
 /// lists the cases, in every order of the forms.
 #[dialog_common::test]
 async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
-    let concept = "(assert (?x :k/w ?v) (?x :c/s ?v))";
-    let chain = "(assert (?x :k/c ?v) (?x :k/w ?v))";
-    let member = "(assert (?x :k/r {:a ?v}) (?x :k/w ?v))";
+    let concept = "(rule (deduce (?x :k/w ?v)) (?x :c/s ?v))";
+    let chain = "(rule (deduce (?x :k/c ?v)) (?x :k/w ?v))";
+    let member = "(rule (deduce (?x :k/r {:a ?v})) (?x :k/w ?v))";
     let record = "(select (?t :k/r ?v))";
     let written = "(select (?t :out/s* ?v))";
     let of_w = "(concept :k/w :the app.k/w :as [:done :todo])";
@@ -728,13 +733,17 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
                 of_r,
                 concept,
                 chain,
-                "(assert (?x :k/r {:a ?v}) (?x :k/c ?v))",
+                "(rule (deduce (?x :k/r {:a ?v})) (?x :k/c ?v))",
             ],
             record,
             vec!["(c:1 :k/r {:a :done})"],
         ),
         (
-            vec![of_w, concept, "(assert (?t :out/s* ?v) (?t :k/w ?v))"],
+            vec![
+                of_w,
+                concept,
+                "(rule (deduce (?t :out/s* ?v)) (?t :k/w ?v))",
+            ],
             written,
             vec!["(c:1 :out/s* :done)"],
         ),
@@ -744,7 +753,7 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
                 "(concept :k/c :the app.k/c :as [:done :todo])",
                 concept,
                 chain,
-                "(assert (?t :out/s* ?v) (?t :k/c ?v))",
+                "(rule (deduce (?t :out/s* ?v)) (?t :k/c ?v))",
             ],
             written,
             vec!["(c:1 :out/s* :done)"],
@@ -755,7 +764,7 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
                 "(concept :k/r :the app.k/r :as {:a [:done :todo]})",
                 concept,
                 member,
-                "(assert (?t :out/s* ?v) (?t :k/r {:a ?v}))",
+                "(rule (deduce (?t :out/s* ?v)) (?t :k/r {:a ?v}))",
             ],
             written,
             vec!["(c:1 :out/s* :done)"],
@@ -765,9 +774,9 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
         (
             vec![
                 "(concept :k/w :the app.k/w :as [:done :todo])",
-                "(assert (?x :k/w* ?v) (?x :c/s ?v))",
-                "(assert (?x :k/w* ?v) (?x :c/again ?v))",
-                "(assert (?t :out/s* ?v) (?t :k/w* ?v))",
+                "(rule (deduce (?x :k/w* ?v)) (?x :c/s ?v))",
+                "(rule (deduce (?x :k/w* ?v)) (?x :c/again ?v))",
+                "(rule (deduce (?t :out/s* ?v)) (?t :k/w* ?v))",
             ],
             written,
             vec!["(c:1 :out/s* :done)", "(c:1 :out/s* :todo)"],
@@ -792,9 +801,9 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
 /// that is listed alone.
 #[dialog_common::test]
 async fn it_concludes_the_listed_cases_of_a_concept() -> Result<()> {
-    let write = "(assert (?t :out/s* ?v) (?t :app.k/w ?v))";
-    let wide = "(assert (?x :app.k/w ?v) (?x :c/wide ?v))";
-    let listed = "(assert (?x :app.k/w ?v) (?x :c/s ?v))";
+    let write = "(rule (deduce (?t :out/s* ?v)) (?t :app.k/w ?v))";
+    let wide = "(rule (deduce (?x :app.k/w ?v)) (?x :c/wide ?v))";
+    let listed = "(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))";
     for (parts, warns) in [
         (vec![wide, write], Some("[:done :huge]")),
         (vec![listed, write], None),
@@ -824,9 +833,9 @@ async fn reads_a_member_of_a_later_type<E: Writer>(
     mut notebook: Notebook<E>,
     peer: bool,
 ) -> Result<()> {
-    let concepts = "(assert (?x :app.k/w ?v) (?x :c/n ?v))
-                    (assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))";
-    let later = "(assert (?x :app.k/w ?v) (?x :c/t ?v))";
+    let concepts = "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))
+                    (rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))";
+    let later = "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))";
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
@@ -837,7 +846,7 @@ async fn reads_a_member_of_a_later_type<E: Writer>(
     notebook.submit(concepts).await?;
     notebook
         .submit(
-            "(assert (?t :out/derived ?a) (?t :app.k/r {:a ?a}))
+            "(rule (deduce (?t :out/derived ?a)) (?t :app.k/r {:a ?a}))
              (rule (?t :app.k/r {:a ?a}) @name :app/e (assert (?t :out/written ?a)))",
         )
         .await?;
@@ -896,8 +905,8 @@ async fn it_reads_a_member_of_a_later_type_on_a_filesystem_branch() -> Result<()
 /// the same cases listed in another order.
 #[dialog_common::test]
 async fn it_installs_a_document_again_after_its_concept_gained_a_case() -> Result<()> {
-    let concepts = "(assert (?x :k/w* ?v) (?x :c/s ?v))
-                    (assert (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    let concepts = "(rule (deduce (?x :k/w* ?v)) (?x :c/s ?v))
+                    (rule (deduce (?x :k/r* {:a ?v})) (?x :k/w* ?v))";
     for (gained, expected) in [
         (":c/wide", ["{:a :done}", "{:a :huge}"]),
         (":c/again", ["{:a :done}", "{:a :todo}"]),
@@ -907,7 +916,7 @@ async fn it_installs_a_document_again_after_its_concept_gained_a_case() -> Resul
         notebook.submit(MANY).await?;
         notebook.submit(concepts).await?;
         notebook
-            .submit(&format!("(assert (?x :k/w* ?v) (?x {gained} ?v))"))
+            .submit(&format!("(rule (deduce (?x :k/w* ?v)) (?x {gained} ?v))"))
             .await?;
         notebook.submit(concepts).await?;
         assert_eq!(
@@ -925,16 +934,16 @@ async fn it_installs_a_document_again_after_its_concept_gained_a_case() -> Resul
 /// a rule that reads the member, installed before any of them but one.
 #[dialog_common::test]
 async fn it_reads_a_member_as_it_reads_the_record() -> Result<()> {
-    let base = "(assert (?x :k/w* ?v) (?x :c/s ?v))
-                (assert (?x :k/r* {:a ?v}) (?x :k/w* ?v))
-                (assert (?t :out/derived* ?a) (?t :k/r* {:a ?a}))";
+    let base = "(rule (deduce (?x :k/w* ?v)) (?x :c/s ?v))
+                (rule (deduce (?x :k/r* {:a ?v})) (?x :k/w* ?v))
+                (rule (deduce (?t :out/derived* ?a)) (?t :k/r* {:a ?a}))";
     let definitions = [
-        "(assert (?x :k/w* ?v) (?x :c/n ?v))",
-        "(assert (?x :k/w* ?v) (?x :c/t ?v))",
-        "(assert (?x :k/w* ?v) (?x :c/f ?v))",
-        "(assert (?x :k/w* ?v) (?x :c/wide ?v))",
-        "(assert (?x :k/w* ?v) (?x :c/again ?v))",
-        "(assert (?x :k/z* ?v) (?x :c/v* ?v)) (assert (?x :k/r* {:a ?v}) (?x :k/z* ?v))",
+        "(rule (deduce (?x :k/w* ?v)) (?x :c/n ?v))",
+        "(rule (deduce (?x :k/w* ?v)) (?x :c/t ?v))",
+        "(rule (deduce (?x :k/w* ?v)) (?x :c/f ?v))",
+        "(rule (deduce (?x :k/w* ?v)) (?x :c/wide ?v))",
+        "(rule (deduce (?x :k/w* ?v)) (?x :c/again ?v))",
+        "(rule (deduce (?x :k/z* ?v)) (?x :c/v* ?v)) (rule (deduce (?x :k/r* {:a ?v})) (?x :k/z* ?v))",
     ];
     for one in definitions {
         for two in definitions {
@@ -985,11 +994,11 @@ async fn it_reads_a_member_as_it_reads_the_record() -> Result<()> {
 /// from the one that gained a type.
 #[dialog_common::test]
 async fn it_warns_of_a_write_by_the_definitions_known_in_any_document_order() -> Result<()> {
-    let natural = "(assert (?x :app.k/w ?v) (?x :c/n ?v))";
-    let text = "(assert (?x :app.k/w ?v) (?x :c/t ?v))";
-    let record = "(assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))";
-    let chain = "(assert (?x :app.k/q {:b ?v}) (?x :app.k/r {:a ?v}))";
-    let write = "(assert (?t :out/text* ?v) (?t :app.k/q {:b ?v}))";
+    let natural = "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))";
+    let text = "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))";
+    let record = "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))";
+    let chain = "(rule (deduce (?x :app.k/q {:b ?v})) (?x :app.k/r {:a ?v}))";
+    let write = "(rule (deduce (?t :out/text* ?v)) (?t :app.k/q {:b ?v}))";
     for documents in [
         [natural, text, record, chain],
         [natural, record, text, chain],
@@ -1027,8 +1036,8 @@ async fn it_sends_what_a_concepts_read_binds() -> Result<()> {
             notebook.submit(CLAIMS).await?;
             let (_, said) = notebook
                 .submit(&format!(
-                    "(assert (?x :app.k/w ?v) (?x {value} ?v))
-                     (assert (?x :app.k/r {{:a ?v}}) (?x :app.k/w ?v))
+                    "(rule (deduce (?x :app.k/w ?v)) (?x {value} ?v))
+                     (rule (deduce (?x :app.k/r {{:a ?v}})) (?x :app.k/w ?v))
                      (view/html (?t :v/row ?row) {read}
                        (?row = [:li {{:onclick (:a/make! {{:n ?v}})}} \"x\"]))"
                 ))
@@ -1042,20 +1051,20 @@ async fn it_sends_what_a_concepts_read_binds() -> Result<()> {
 /// The sets of definitions the verdicts of a write are compared over, each
 /// a document of its own, and the read of what the last concept holds.
 fn definition_sets() -> Vec<(Vec<&'static str>, &'static str)> {
-    let done = "(assert (?x :app.k/w ?v) (?x :c/done ?v))";
-    let todo = "(assert (?x :app.k/w ?v) (?x :c/s ?v))";
-    let wide = "(assert (?x :app.k/w ?v) (?x :c/wide ?v))";
-    let natural = "(assert (?x :app.k/w ?v) (?x :c/n ?v))";
-    let text = "(assert (?x :app.k/w ?v) (?x :c/t ?v))";
-    let record = "(assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))";
-    let chain = "(assert (?x :app.k/q {:b ?v}) (?x :app.k/r {:a ?v}))";
+    let done = "(rule (deduce (?x :app.k/w ?v)) (?x :c/done ?v))";
+    let todo = "(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))";
+    let wide = "(rule (deduce (?x :app.k/w ?v)) (?x :c/wide ?v))";
+    let natural = "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))";
+    let text = "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))";
+    let record = "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))";
+    let chain = "(rule (deduce (?x :app.k/q {:b ?v})) (?x :app.k/r {:a ?v}))";
     // Around: through itself, and through a type with no end.
-    let again = "(assert (?x :app.k/w ?v) (?x :app.k/q {:b ?v}))";
-    let endless = "(assert (?x :app.k/w ?v) (?x :app.k/r ?v))";
+    let again = "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/q {:b ?v}))";
+    let endless = "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/r ?v))";
     // A value two reads type, one of them of a concept of two types.
-    let both = "(assert (?x :app.k/w ?v) (?x :app.k/p ?v) (?x :c/n ?v))";
-    let one = "(assert (?x :app.k/p ?v) (?x :c/t ?v))";
-    let other = "(assert (?x :app.k/p ?v) (?x :c/n ?v))";
+    let both = "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/p ?v) (?x :c/n ?v))";
+    let one = "(rule (deduce (?x :app.k/p ?v)) (?x :c/t ?v))";
+    let other = "(rule (deduce (?x :app.k/p ?v)) (?x :c/n ?v))";
     let (a, b) = ("(?t :app.k/r {:a ?v})", "(?t :app.k/q {:b ?v})");
     vec![
         (vec![done, todo, record], a),
@@ -1087,7 +1096,7 @@ fn verdicts(analyzer: &Analyzer, read: &str) -> Vec<Option<String>> {
     TARGETS
         .iter()
         .map(|target| {
-            let write = format!("(assert (?t {target} ?v) {read})");
+            let write = format!("(rule (deduce (?t {target} ?v)) {read})");
             let checked = check(analyzer, &write);
             let warned = warned(checked.diagnostics());
             let refused = checked.refusals().next();
@@ -1133,18 +1142,21 @@ async fn it_gives_a_write_one_verdict_in_any_document_order() -> Result<()> {
 async fn it_reads_a_case_the_concept_gained_after_its_reader() -> Result<()> {
     let mut analyzer = claimed()?;
     for document in [
-        "(assert (?x :app.k/w ?v) (?x :c/done ?v))",
-        "(assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))",
-        "(assert (?x :app.k/w ?v) (?x :c/s ?v))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :c/done ?v))",
+        "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))",
     ] {
         assert!(taken(&mut analyzer, document), "{document}");
     }
-    let listed = check(&analyzer, "(assert (?t :out/s* ?v) (?t :app.k/r {:a ?v}))");
+    let listed = check(
+        &analyzer,
+        "(rule (deduce (?t :out/s* ?v)) (?t :app.k/r {:a ?v}))",
+    );
     assert_eq!(listed.refusals().count(), 0);
     assert_eq!(warned(listed.diagnostics()), None);
     let misfit = check(
         &analyzer,
-        "(assert (?t :out/text* ?v) (?t :app.k/r {:a ?v}))",
+        "(rule (deduce (?t :out/text* ?v)) (?t :app.k/r {:a ?v}))",
     );
     assert_eq!(misfit.refusals().count(), 0);
     assert_eq!(
@@ -1226,9 +1238,9 @@ async fn judges_a_write_beside_a_peers_definition<E: Writer>(
     mut notebooks: Vec<Notebook<E>>,
 ) -> Result<()> {
     let documents = [
-        "(assert (?x :app.k/w ?v) (?x :c/done ?v))",
-        "(assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))",
-        "(assert (?x :app.k/w ?v) (?x :c/s ?v))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :c/done ?v))",
+        "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))",
     ];
     for (arrives, notebook) in notebooks.iter_mut().enumerate() {
         notebook.submit(CLAIMS).await?;
@@ -1236,15 +1248,15 @@ async fn judges_a_write_beside_a_peers_definition<E: Writer>(
         notebook.submit(r#"(assert (c:2 :c/t "u"))"#).await?;
         for (at, document) in documents.iter().enumerate() {
             if at == arrives {
-                from_a_peer(notebook, "(assert (?x :app.k/w ?v) (?x :c/t ?v))").await?;
+                from_a_peer(notebook, "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))").await?;
             }
             notebook.submit(document).await?;
         }
         if arrives == documents.len() {
-            from_a_peer(notebook, "(assert (?x :app.k/w ?v) (?x :c/t ?v))").await?;
+            from_a_peer(notebook, "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))").await?;
         }
         let (_, said) = notebook
-            .submit("(assert (?t :out/text* ?v) (?t :app.k/r {:a ?v}))")
+            .submit("(rule (deduce (?t :out/text* ?v)) (?t :app.k/r {:a ?v}))")
             .await?;
         assert_eq!(
             warned(&said).as_deref(),
@@ -1257,7 +1269,7 @@ async fn judges_a_write_beside_a_peers_definition<E: Writer>(
             "{arrives}: what the peer's definition binds is concluded"
         );
         let (_, said) = notebook
-            .submit("(assert (?t :out/s* ?v) (?t :app.k/r {:a ?v}))")
+            .submit("(rule (deduce (?t :out/s* ?v)) (?t :app.k/r {:a ?v}))")
             .await?;
         assert_eq!(warned(&said), None, "{arrives}: {said:?}");
         assert_eq!(
@@ -1298,10 +1310,10 @@ async fn it_judges_a_write_beside_a_peers_definition_on_a_filesystem_branch() ->
 /// part in what a write is told.
 #[dialog_common::test]
 async fn it_judges_a_write_without_a_refused_definition() -> Result<()> {
-    let kept = "(assert (?x :app.k/w ?v) (?x :c/s ?v))";
+    let kept = "(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))";
     for refused in [
-        "(assert (?x :app.k/w ?v) (?x :c/t ?v) (?v > ?unbound))",
-        "(assert (?x :app.k/w ?v) (?x :c/t ?v) (?x :c/undeclared ?v))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v) (?v > ?unbound))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v) (?x :c/undeclared ?v))",
     ] {
         for text in [format!("{kept} {refused}"), format!("{refused} {kept}")] {
             let mut analyzer = claimed()?;
@@ -1356,14 +1368,14 @@ fn told(documents: &[&str], write: &str) -> Result<String> {
 /// give in one document.
 #[dialog_common::test]
 async fn it_judges_a_write_as_one_document_of_its_definitions_does() -> Result<()> {
-    let s = "(assert (?x :app.k/w ?v) (?x :c/s ?v))";
-    let again = "(assert (?x :app.k/w ?v) (?x :c/again ?v))";
-    let done = "(assert (?x :app.k/w ?v) (?x :c/done ?v))";
-    let wide = "(assert (?x :app.k/w ?v) (?x :c/wide ?v))";
-    let natural = "(assert (?x :app.k/w ?v) (?x :c/n ?v))";
-    let r = "(assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))";
-    let c = "(assert (?x :app.k/c ?v) (?x :app.k/w ?v))";
-    let through = "(assert (?x :app.k/r {:a ?v}) (?x :app.k/c ?v))";
+    let s = "(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))";
+    let again = "(rule (deduce (?x :app.k/w ?v)) (?x :c/again ?v))";
+    let done = "(rule (deduce (?x :app.k/w ?v)) (?x :c/done ?v))";
+    let wide = "(rule (deduce (?x :app.k/w ?v)) (?x :c/wide ?v))";
+    let natural = "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))";
+    let r = "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))";
+    let c = "(rule (deduce (?x :app.k/c ?v)) (?x :app.k/w ?v))";
+    let through = "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/c ?v))";
     let s_r = &format!("{s} {r}");
     let wide_r = &format!("{wide} {r}");
     let again_r = &format!("{again} {r}");
@@ -1389,20 +1401,20 @@ async fn it_judges_a_write_as_one_document_of_its_definitions_does() -> Result<(
         (vec![s_r, done], ":out/s*", from_r, "taken"),
     ];
     for (documents, target, read, expected) in programs {
-        let write = format!("(assert (?t {target} ?v) {read})");
+        let write = format!("(rule (deduce (?t {target} ?v)) {read})");
         assert_eq!(told(&documents, &write)?, expected, "{documents:?} {write}");
         let whole = documents.join(" ");
         assert_eq!(told(&[&whole], &write)?, expected, "{whole} {write}");
     }
 
     // The write in the document of the late definition.
-    let write = "(assert (?t :out/t* ?v) (?t :app.k/r {:a ?v}))";
+    let write = "(rule (deduce (?t :out/t* ?v)) (?t :app.k/r {:a ?v}))";
     assert_eq!(told(&[s_r], &format!("{wide} {write}"))?, all);
 
     // A member the late definition does not feed.
-    let other = "(assert (?x :app.k/z ?v) (?x :c/s ?v))";
-    let two = "(assert (?x :app.k/u {:a ?v :b ?b}) (?x :app.k/w ?v) (?x :app.k/z ?b))";
-    let beside = "(assert (?t :out/t* ?b) (?t :app.k/u {:b ?b}))";
+    let other = "(rule (deduce (?x :app.k/z ?v)) (?x :c/s ?v))";
+    let two = "(rule (deduce (?x :app.k/u {:a ?v :b ?b})) (?x :app.k/w ?v) (?x :app.k/z ?b))";
+    let beside = "(rule (deduce (?t :out/t* ?b)) (?t :app.k/u {:b ?b}))";
     assert_eq!(told(&[wide, other, two, natural], beside)?, "[:done :todo]");
 
     // A chain, in every order it can be defined in.
@@ -1429,11 +1441,11 @@ async fn it_judges_a_write_as_one_document_of_its_definitions_does() -> Result<(
 #[dialog_common::test]
 async fn it_takes_the_value_of_a_concept_defined_only_through_itself() -> Result<()> {
     for documents in [
-        "(assert (?x :app.k/w ?v) (?x :app.k/w ?v))",
-        "(assert (?x :app.k/w ?v) (?x :app.k/c ?v)) (assert (?x :app.k/c ?v) (?x :app.k/w ?v))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/w ?v))",
+        "(rule (deduce (?x :app.k/w ?v)) (?x :app.k/c ?v)) (rule (deduce (?x :app.k/c ?v)) (?x :app.k/w ?v))",
     ] {
         for target in [":out/t*", ":out/n*"] {
-            let write = format!("(assert (?t {target} ?v) (?t :app.k/w ?v))");
+            let write = format!("(rule (deduce (?t {target} ?v)) (?t :app.k/w ?v))");
             assert_eq!(told(&[documents], &write)?, "taken", "{documents}");
         }
     }
@@ -1446,14 +1458,14 @@ async fn it_takes_the_value_of_a_concept_defined_only_through_itself() -> Result
 /// of definitions in four, so none outlasts a test's time in a browser.
 fn judges_a_write_of_a_recursive_concept(part: usize) -> Result<()> {
     let steps = [
-        "(assert (?x :app.k/a {:m ?v}) (?x :c/e ?y) (?y :app.k/a {:m ?v}))",
-        "(assert (?x :app.k/a {:m ?v}) (?x :app.k/b {:n ?v}))",
-        "(assert (?x :app.k/a {:m ?v}) (?x :app.k/p ?v))",
-        "(assert (?x :app.k/a {:m ?v}) (?x :c/any ?v))",
+        "(rule (deduce (?x :app.k/a {:m ?v})) (?x :c/e ?y) (?y :app.k/a {:m ?v}))",
+        "(rule (deduce (?x :app.k/a {:m ?v})) (?x :app.k/b {:n ?v}))",
+        "(rule (deduce (?x :app.k/a {:m ?v})) (?x :app.k/p ?v))",
+        "(rule (deduce (?x :app.k/a {:m ?v})) (?x :c/any ?v))",
     ];
     let back = [
-        "(assert (?x :app.k/b {:n ?v}) (?x :app.k/a {:m ?v}))",
-        "(assert (?x :app.k/p ?v) (?x :app.k/a {:m ?v}))",
+        "(rule (deduce (?x :app.k/b {:n ?v})) (?x :app.k/a {:m ?v}))",
+        "(rule (deduce (?x :app.k/p ?v)) (?x :app.k/a {:m ?v}))",
     ];
     // Each from its claim, and through a concept of a plain value: records
     // whose members two claims type unlike are not one concept's.
@@ -1461,23 +1473,23 @@ fn judges_a_write_of_a_recursive_concept(part: usize) -> Result<()> {
         .iter()
         .flat_map(|read| {
             [
-                format!("(assert (?x :app.k/a {{:m ?v}}) (?x :c/{read} ?v))"),
+                format!("(rule (deduce (?x :app.k/a {{:m ?v}})) (?x :c/{read} ?v))"),
                 format!(
-                    "(assert (?x :app.k/w-{read} ?v) (?x :c/{read} ?v))
-                     (assert (?x :app.k/a {{:m ?v}}) (?x :app.k/w-{read} ?v))"
+                    "(rule (deduce (?x :app.k/w-{read} ?v)) (?x :c/{read} ?v))
+                     (rule (deduce (?x :app.k/a {{:m ?v}})) (?x :app.k/w-{read} ?v))"
                 ),
             ]
         })
         .collect();
     let writes = [":out/s*", ":out/three*", ":out/t*", ":out/n*"]
-        .map(|target| format!("(assert (?t {target} ?v) (?t :app.k/a {{:m ?v}}))"));
+        .map(|target| format!("(rule (deduce (?t {target} ?v)) (?t :app.k/a {{:m ?v}}))"));
     let mut groups: Vec<Vec<&str>> = Vec::new();
     for (at, base) in bases.iter().enumerate() {
         for step in steps {
             let mut group = vec![step, base.as_str()];
             group.extend(back.iter().filter(|back| {
-                (step.contains(":app.k/b") && back.contains(":app.k/b {:n ?v}) (?x"))
-                    || (step.contains(":app.k/p") && back.contains(":app.k/p ?v) (?x"))
+                (step.contains(":app.k/b") && back.contains("(deduce (?x :app.k/b {:n ?v}))"))
+                    || (step.contains(":app.k/p") && back.contains("(deduce (?x :app.k/p ?v))"))
             }));
             groups.push(group.clone());
             for other in &bases[at + 1..] {
@@ -1541,10 +1553,10 @@ async fn it_judges_a_write_of_a_recursive_concept_in_any_document_order_fourth()
 /// document, and the other way round.
 #[dialog_common::test]
 async fn it_judges_a_write_alike_with_a_recursion_before_its_base() -> Result<()> {
-    let step = "(assert (?x :app.k/a {:m ?v}) (?x :c/e ?y) (?y :app.k/a {:m ?v}))";
-    let base = "(assert (?x :app.k/a {:m ?v}) (?x :c/s ?v))";
+    let step = "(rule (deduce (?x :app.k/a {:m ?v})) (?x :c/e ?y) (?y :app.k/a {:m ?v}))";
+    let base = "(rule (deduce (?x :app.k/a {:m ?v})) (?x :c/s ?v))";
     for documents in [vec![step, base], vec![base, step]] {
-        let write = |target| format!("(assert (?t {target} ?v) (?t :app.k/a {{:m ?v}}))");
+        let write = |target| format!("(rule (deduce (?t {target} ?v)) (?t :app.k/a {{:m ?v}}))");
         assert_eq!(told(&documents, &write(":out/s*"))?, "taken");
         assert_eq!(told(&documents, &write(":out/t*"))?, "[:done :todo]");
     }
@@ -1554,13 +1566,13 @@ async fn it_judges_a_write_alike_with_a_recursion_before_its_base() -> Result<()
 /// A chain of `levels` concepts, each of a record holding the one before
 /// twice, in a member of its own, through a plain value.
 fn doubling(levels: usize) -> String {
-    let mut text = "(assert (?x :app.k/p0 ?v) (?x :c/s ?v))
-         (assert (?x :app.k/a0 {:m ?v :n ?v}) (?x :app.k/p0 ?v))"
+    let mut text = "(rule (deduce (?x :app.k/p0 ?v)) (?x :c/s ?v))
+         (rule (deduce (?x :app.k/a0 {:m ?v :n ?v})) (?x :app.k/p0 ?v))"
         .to_string();
     for at in 1..=levels {
         text.push_str(&format!(
-            "(assert (?x :app.k/p{at} ?v) (?x :app.k/a{} ?v))
-             (assert (?x :app.k/a{at} {{:m ?v :n ?v}}) (?x :app.k/p{at} ?v))",
+            "(rule (deduce (?x :app.k/p{at} ?v)) (?x :app.k/a{} ?v))
+             (rule (deduce (?x :app.k/a{at} {{:m ?v :n ?v}})) (?x :app.k/p{at} ?v))",
             at - 1
         ));
     }
@@ -1572,9 +1584,10 @@ fn doubling(levels: usize) -> String {
 /// members would not be.
 #[dialog_common::test]
 async fn it_checks_a_document_whose_types_double() -> Result<()> {
-    let write = |at| format!("(assert (?t :out/t* ?v) (?t :app.k/a{at} {{:m ?v}}))");
+    let write = |at| format!("(rule (deduce (?t :out/t* ?v)) (?t :app.k/a{at} {{:m ?v}}))");
     let chain = doubling(200);
-    let ring = format!("{chain} (assert (?x :app.k/a0 {{:m ?v :n ?v}}) (?x :app.k/p200 ?v))");
+    let ring =
+        format!("{chain} (rule (deduce (?x :app.k/a0 {{:m ?v :n ?v}})) (?x :app.k/p200 ?v))");
     // Near its start the type is whole, and at its end a record still.
     assert_eq!(told(&[&chain], &write(0))?, "[:done :todo]");
     let once = "{:m [:done :todo] :n [:done :todo]}";
@@ -1596,7 +1609,7 @@ async fn it_keeps_a_type_of_a_thousand_members_whole() -> Result<()> {
     let bound = |at| {
         told(
             &[&chain],
-            &format!("(assert (?t :out/t* ?v) (?t :app.k/a{at} ?v))"),
+            &format!("(rule (deduce (?t :out/t* ?v)) (?t :app.k/a{at} ?v))"),
         )
     };
     assert_eq!(bound(7)?.matches("[:done :todo]").count(), 256);
@@ -1604,7 +1617,10 @@ async fn it_keeps_a_type_of_a_thousand_members_whole() -> Result<()> {
     assert_eq!(bound(8)?.matches("[:done :todo]").count(), 0);
 
     let deep = doubling(199).replace(" :n ?v", "");
-    let end = told(&[&deep], "(assert (?t :out/t* ?v) (?t :app.k/a199 ?v))")?;
+    let end = told(
+        &[&deep],
+        "(rule (deduce (?t :out/t* ?v)) (?t :app.k/a199 ?v))",
+    )?;
     assert_eq!(end.matches("{:m").count(), 200);
     assert!(end.contains("{:m [:done :todo]}"));
 
@@ -1612,14 +1628,14 @@ async fn it_keeps_a_type_of_a_thousand_members_whole() -> Result<()> {
     for (wide, told_as) in [(30, "{:m0 [:done :todo] "), (32, "{}")] {
         let members: String = (0..wide).map(|at| format!(":m{at} ?v ")).collect();
         let document = format!(
-            "(assert (?x :app.k/p ?v) (?x :c/s ?v))
-             (assert (?x :app.k/a {{{members}}}) (?x :app.k/p ?v))
-             (assert (?x :app.k/q ?v) (?x :app.k/a ?v))
-             (assert (?x :app.k/b {{{members}}}) (?x :app.k/q ?v))
+            "(rule (deduce (?x :app.k/p ?v)) (?x :c/s ?v))
+             (rule (deduce (?x :app.k/a {{{members}}})) (?x :app.k/p ?v))
+             (rule (deduce (?x :app.k/q ?v)) (?x :app.k/a ?v))
+             (rule (deduce (?x :app.k/b {{{members}}})) (?x :app.k/q ?v))
              (concept :out/r :the xyz.out/r :as {{:a text}})"
         );
         let written = |head| {
-            let write = format!("(assert (?t {head}) (?t :app.k/b {{:m0 ?v}}))");
+            let write = format!("(rule (deduce (?t {head})) (?t :app.k/b {{:m0 ?v}}))");
             told(&[&document], &write)
         };
         assert!(written(":out/t* ?v")?.starts_with(told_as));
@@ -1712,15 +1728,15 @@ async fn stores_values_of_the_type_written<E: Writer>(
                     let many = if star.is_empty() { "one" } else { "many" };
                     let name = format!("{target}-{read}-{many}-{word}");
                     claims.push_str(&format!(
-                        "(concept :out/{name}{star} :the xyz.out/{name} :as {kind})
-                         (concept :raw/{name}{star} :the xyz.out/{name} :as any)"
+                        "(concept :out/{name} :the xyz.out/{name} :as {kind})
+                         (concept :raw/{name} :the xyz.out/{name} :as any)"
                     ));
                     let fact = format!("(?y :out/{name}{star} ?v)");
                     let premises = one_valued(premises, star);
                     writes.push((
                         format!(":raw/{name}{star}"),
                         match word {
-                            "deduce" => format!("(assert {fact} {premises})"),
+                            "deduce" => format!("(rule (deduce {fact}) {premises})"),
                             _ => format!(
                                 "(rule (_ :c/go! ?y) @name :app.write/{name}
                                    {premises} (assert {fact}))"
@@ -1739,8 +1755,8 @@ async fn stores_values_of_the_type_written<E: Writer>(
             "?v"
         };
         format!(
-            "(assert (?x :k/w* ?v) (?x :c/{read} ?v))
-             (assert (?x :k/w-one ?v) (?x :c/{read} {greatest}))"
+            "(rule (deduce (?x :k/w* ?v)) (?x :c/{read} ?v))
+             (rule (deduce (?x :k/w-one ?v)) (?x :c/{read} {greatest}))"
         )
     };
     // A record of the value itself.
@@ -1751,13 +1767,13 @@ async fn stores_values_of_the_type_written<E: Writer>(
             "?v"
         };
         format!(
-            "(assert (?x :k/d* {{:a ?v}}) (?x :c/{read} ?v))
-             (assert (?x :k/d-one {{:a ?v}}) (?x :c/{read} {greatest}))"
+            "(rule (deduce (?x :k/d* {{:a ?v}})) (?x :c/{read} ?v))
+             (rule (deduce (?x :k/d-one {{:a ?v}})) (?x :c/{read} {greatest}))"
         )
     };
-    let readers = "(assert (?x :k/r* {:a ?v}) (?x :k/w* ?v))
-                   (assert (?x :k/q* {:b ?v}) (?x :k/r* {:a ?v}))
-                   (assert (?x :k/x* ?v) (?x :c/any ?v))";
+    let readers = "(rule (deduce (?x :k/r* {:a ?v})) (?x :k/w* ?v))
+                   (rule (deduce (?x :k/q* {:b ?v})) (?x :k/r* {:a ?v}))
+                   (rule (deduce (?x :k/x* ?v)) (?x :c/any ?v))";
     notebook
         .submit(&format!(
             r#"{} {} {readers} {}
@@ -1878,8 +1894,8 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
     for document in [
         r#"(concept :out/t :the xyz.out/t :as text) (concept :raw/t :the xyz.out/t :as any)
            (concept :c/go :the xyz.c/go :as entity) (assert (c:2 :c/s :done)) (assert (c:2 :out/t "kept"))"#,
-        "(assert (?x :k/w* ?v) (?x :c/s ?v))",
-        "(assert (?x :k/w* ?v) (?x :c/t ?v))",
+        "(rule (deduce (?x :k/w* ?v)) (?x :c/s ?v))",
+        "(rule (deduce (?x :k/w* ?v)) (?x :c/t ?v))",
         "(rule (?x :c/go! ?y) @name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
         "(assert (c:7 :c/go! c:2))",
     ] {
@@ -1898,20 +1914,20 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
 /// it again, where it is the only one, is. A write into a listing is told alike.
 #[dialog_common::test]
 async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
-    let natural = "(assert (?x :app.k/w ?v) (?x :c/n ?v))";
-    let record = "(assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))";
+    let natural = "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))";
+    let record = "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))";
     let mut analyzer = claimed()?;
     let retract = retraction(&mut analyzer, natural);
     let mut alone = analyzer.clone();
     assert!(taken(&mut alone, record));
     assert!(taken(
         &mut analyzer,
-        "(assert (?x :app.k/w ?v) (?x :c/f ?v))"
+        "(rule (deduce (?x :app.k/w ?v)) (?x :c/f ?v))"
     ));
     assert!(taken(&mut analyzer, record));
     for write in [
-        "(assert (?t :out/text* ?v) (?t :app.k/w ?v))",
-        "(assert (?t :out/text* ?v) (?t :app.k/r {:a ?v}))",
+        "(rule (deduce (?t :out/text* ?v)) (?t :app.k/w ?v))",
+        "(rule (deduce (?t :out/text* ?v)) (?t :app.k/r {:a ?v}))",
         "(rule (?t :c/t! _) @name :app.c/x (?t :app.k/w ?v) (assert (?t :out/text* ?v)))",
     ] {
         for document in orders(&[&retract, write]) {
@@ -1926,7 +1942,7 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
         let said = warned(checked.diagnostics());
         assert_eq!(said.as_deref(), Some("natural"), "{again}");
     }
-    let write = "(assert (?t :out/s* ?v) (?t :app.k/w ?v))";
+    let write = "(rule (deduce (?t :out/s* ?v)) (?t :app.k/w ?v))";
     for document in orders(&[&retract, write]) {
         let checked = check(&analyzer, &document);
         assert_eq!(checked.refusals().count(), 0, "{document}");
@@ -1942,20 +1958,23 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
 /// definition left still fits, nor again at a later retraction.
 #[dialog_common::test]
 async fn it_warns_at_the_retraction_that_leaves_a_kept_rule_nothing() -> Result<()> {
-    let text = "(assert (?x :app.k/w ?v) (?x :c/t ?v))";
-    let natural = "(assert (?x :app.k/w ?v) (?x :c/n ?v))";
-    let float = "(assert (?x :app.k/w ?v) (?x :c/f ?v))";
-    let record = "(assert (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))";
+    let text = "(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))";
+    let natural = "(rule (deduce (?x :app.k/w ?v)) (?x :c/n ?v))";
+    let float = "(rule (deduce (?x :app.k/w ?v)) (?x :c/f ?v))";
+    let record = "(rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/w ?v))";
     for write in [
-        "(assert (?t :out/text* ?v) (?t :app.k/w ?v))",
-        "(assert (?t :out/text* ?v) (?t :app.k/r {:a ?v}))",
+        "(rule (deduce (?t :out/text* ?v)) (?t :app.k/w ?v))",
+        "(rule (deduce (?t :out/text* ?v)) (?t :app.k/r {:a ?v}))",
         "(rule (?t :c/t! _) @name :app.c/x (?t :app.k/w ?v) (assert (?t :out/text* ?v)))",
     ] {
         let mut analyzer = claimed()?;
         let gone = retraction(&mut analyzer, text);
         let other = retraction(&mut analyzer, float);
         assert!(taken(&mut analyzer, natural));
-        let apart = retraction(&mut analyzer, "(assert (?x :app.k/apart ?v) (?x :c/n ?v))");
+        let apart = retraction(
+            &mut analyzer,
+            "(rule (deduce (?x :app.k/apart ?v)) (?x :c/n ?v))",
+        );
         assert!(taken(&mut analyzer, record));
         let mut after = analyzer.clone();
         assert!(taken(&mut after, &other));
@@ -2004,7 +2023,7 @@ fn unmet(checked: &Checked) -> Vec<String> {
 /// type of number and into text.
 #[dialog_common::test]
 async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Result<()> {
-    let read = |claim: &str| format!("(assert (?x :app.k/w ?v) (?x {claim} ?v))");
+    let read = |claim: &str| format!("(rule (deduce (?x :app.k/w ?v)) (?x {claim} ?v))");
     let types = [
         (":c/n", ":out/natural*"),
         (":c/i", ":out/integer*"),
@@ -2018,10 +2037,10 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
         for (left, _) in types.iter().filter(|(left, _)| *left != gone) {
             for (_, target) in types {
                 for write in [
-                    format!("(assert (?t {target} ?v) (?t :app.k/w ?v))"),
+                    format!("(rule (deduce (?t {target} ?v)) (?t :app.k/w ?v))"),
                     // A type its author gives the read is no type the check
                     // gave it: the write is judged by it, before and after.
-                    format!("(assert (?t {target} ?v) (?t :app.k/w (integer ?v)))"),
+                    format!("(rule (deduce (?t {target} ?v)) (?t :app.k/w (integer ?v)))"),
                     format!("(rule (?t :app.k/w ?v) @name :app.c/x (assert (?t {target} ?v)))"),
                     format!(
                         "(rule (?t :c/t! _) @name :app.c/x (?t :app.k/w ?v) (assert (?t {target} ?v)))"
@@ -2066,8 +2085,8 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
 /// of once, where it is written, in either order.
 #[dialog_common::test]
 async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()> {
-    let read = |claim: &str| format!("(assert (?x :app.k/w ?v) (?x {claim} ?v))");
-    let write = "(assert (?t :out/text* ?v) (?t :app.k/w ?v))";
+    let read = |claim: &str| format!("(rule (deduce (?x :app.k/w ?v)) (?x {claim} ?v))");
+    let write = "(rule (deduce (?t :out/text* ?v)) (?t :app.k/w ?v))";
     let mut analyzer = claimed()?;
     let text = retraction(&mut analyzer, &read(":c/t"));
     let float = retraction(&mut analyzer, &read(":c/f"));
@@ -2101,9 +2120,9 @@ async fn it_warns_at_the_retraction_that_leaves_only_cases_not_listed() -> Resul
     let claims =
         "(concept :g/ok :the xyz.g/ok :as [:done :todo]) (concept :g/late :the xyz.g/late :as [:late])
         (concept :out/g :the xyz.out/g :as [:done :todo])";
-    let listed = "(assert (?x :app.k/g ?v) (?x :g/ok ?v))";
-    let late = "(assert (?x :app.k/g ?v) (?x :g/late ?v))";
-    let write = "(assert (?t :out/g* ?v) (?t :app.k/g ?v))";
+    let listed = "(rule (deduce (?x :app.k/g ?v)) (?x :g/ok ?v))";
+    let late = "(rule (deduce (?x :app.k/g ?v)) (?x :g/late ?v))";
+    let write = "(rule (deduce (?t :out/g* ?v)) (?t :app.k/g ?v))";
     let mut both = claimed()?;
     assert!(taken(&mut both, claims));
     let gone_listed = retraction(&mut both.clone(), listed);
@@ -2138,7 +2157,7 @@ async fn it_warns_at_the_retraction_that_leaves_only_cases_not_listed() -> Resul
 /// How a premise opens that reads the relation `claim` declares, `:k/r`, by
 /// its name in full, `:app.k/r `, and by the one the claim gives it, `:k/r `.
 fn names(claim: &str) -> (String, String) {
-    let named = claim.split(' ').nth(1).expect("a claim names a relation");
+    let named = claim.split(' ').nth(1).expect("a concept names a relation");
     (
         format!("{} ", named.replace(":k/", ":app.k/")),
         format!("{named} "),
@@ -2159,38 +2178,38 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     let of_w = "(concept :k/w :the app.k/w :as [:done :todo])";
     for (concepts, write, claims) in [
         (
-            "(assert (?x :app.k/r {:a ?v}) (?x :c/s ?v))",
+            "(rule (deduce (?x :app.k/r {:a ?v})) (?x :c/s ?v))",
             write,
             vec![of_r],
         ),
         (
-            "(assert (?x :app.k/r {:a ?v}) (?x :c/s ?v))",
+            "(rule (deduce (?x :app.k/r {:a ?v})) (?x :c/s ?v))",
             "(?t :app.k/r {:a ?w}) (?v = ?w)",
             vec![of_r],
         ),
         // The members beside it keep the types they are read as.
         (
-            "(assert (?x :app.k/r {:a ?v :n ?n :any ?any})
+            "(rule (deduce (?x :app.k/r {:a ?v :n ?n :any ?any}))
                (?x :c/s ?v) (?x :c/n ?n) (?x :c/any ?any))",
             write,
             vec!["(concept :k/r :the app.k/r :as {:a [:done :todo] :any any :n natural})"],
         ),
         // Two definitions, each of some of the cases.
         (
-            "(assert (?x :app.k/w ?v) (?x :c/done ?v)) (assert (?x :app.k/w ?v) (?x :c/s ?v))",
+            "(rule (deduce (?x :app.k/w ?v)) (?x :c/done ?v)) (rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))",
             "(?t :app.k/w ?v)",
             vec![of_w],
         ),
         // Through a chain: what the claimed concept reads of the other is read
         // by the cases.
         (
-            "(assert (?x :app.k/c ?v) (?x :c/s ?v)) (assert (?x :app.k/r {:a ?v}) (?x :app.k/c ?v))",
+            "(rule (deduce (?x :app.k/c ?v)) (?x :c/s ?v)) (rule (deduce (?x :app.k/r {:a ?v})) (?x :app.k/c ?v))",
             write,
             vec![of_r],
         ),
     ] {
         let mut program = format!("{concepts} {}", retracts(write));
-        let deduced = format!("{concepts} (assert (?t :out/s* ?v) {write})");
+        let deduced = format!("{concepts} (rule (deduce (?t :out/s* ?v)) {write})");
         // Read by the name each claim gives.
         let claimed = claims.iter().fold(deduced.clone(), |program, claim| {
             let (full, named) = names(claim);
@@ -2200,14 +2219,14 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook.submit(LISTINGS).await?;
             notebook.submit(BESIDE).await?;
-            let error = notebook.submit(&program).await.expect_err("no claim");
+            let error = notebook.submit(&program).await.expect_err("no concept");
             assert!(
                 matches!(error.downcast_ref::<Error>(), Some(Error::Unlisted(unlisted))
                     if unlisted.claim.as_deref() == Some(claim)),
                 "{program}: {error:?}"
             );
             let said = format!(
-                "no claim says the type of the relation ?v is read through: write one before its \
+                "no concept says the type of the relation ?v is read through: write one before its \
                  rule, `{claim}`"
             );
             assert!(format!("{error:#}").contains(&said), "{error:#}");
@@ -2240,7 +2259,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     // The example of the changelog.
     let example = "(concept :todo/state :the xyz.todo/state :as [:open :done])
         (concept :todo/shown :the xyz.todo/shown :as [:open :done])
-        (assert (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
+        (rule (deduce (?t :app.todo/item {:state ?s})) (?t :todo/state ?s))
         (rule (?t :todo/state! ?on) @name :todo.x/hide (?t :app.todo/item {:state ?s})
           (retract (?t :todo/shown* ?s)))";
     let claim = "(concept :todo/item :the app.todo/item :as {:state [:open :done]})";
@@ -2253,7 +2272,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     let example = example.replace(":app.todo/item", ":todo/item");
     assert!(refused(&format!("{claim} {example}"))?.is_none());
     // No claim of the concept helps where a definition gives another case.
-    let wide = "(assert (?x :app.k/r {:a ?v}) (?x :c/wide ?v))";
+    let wide = "(rule (deduce (?x :app.k/r {:a ?v})) (?x :c/wide ?v))";
     let error = refused(&format!("{LISTINGS} {wide} {}", retracts(write)))?;
     assert!(
         matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.claim.is_none()),
@@ -2272,11 +2291,11 @@ const BESIDE: &str =
 /// record or one of a plain value: no shape of a definition refuses it.
 #[dialog_common::test]
 async fn it_refuses_no_write_by_the_shape_of_a_definition() -> Result<()> {
-    let record = "(assert (?x :app.k/a {:m ?v}) (?x :c/s ?v))";
-    let constant = "(assert (?x :app.k/a {:m 5}) (?x :c/s _))";
-    let plain = "(assert (?x :app.k/a ?v) (?x :c/t ?v))";
-    let whole = "(assert (?t :out/t* ?v) (?t :app.k/a ?v))";
-    let member = "(assert (?t :out/t* ?v) (?t :app.k/a {:m ?v}))";
+    let record = "(rule (deduce (?x :app.k/a {:m ?v})) (?x :c/s ?v))";
+    let constant = "(rule (deduce (?x :app.k/a {:m 5})) (?x :c/s _))";
+    let plain = "(rule (deduce (?x :app.k/a ?v)) (?x :c/t ?v))";
+    let whole = "(rule (deduce (?t :out/t* ?v)) (?t :app.k/a ?v))";
+    let member = "(rule (deduce (?t :out/t* ?v)) (?t :app.k/a {:m ?v}))";
     for (documents, write, expected) in [
         (vec![record], whole, "{:m [:done :todo]}"),
         (vec![constant], member, "natural"),
@@ -2295,13 +2314,13 @@ async fn it_refuses_no_write_by_the_shape_of_a_definition() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_a_member_of_a_value_of_any_type_in_a_listing() -> Result<()> {
     let declared = "(concept :c/held :the xyz.c/held :as {:m any})
-                    (assert (?x :app.k/a {:m ?v}) (?x :c/any ?v))";
+                    (rule (deduce (?x :app.k/a {:m ?v})) (?x :c/any ?v))";
     for read in [
         "(?t :c/any {:m ?v})",
         "(?t :c/held {:m {:n ?v}})",
         "(?t :app.k/a {:m {:n ?v}})",
     ] {
-        let write = format!("(assert (?t :out/s* ?v) {read})");
+        let write = format!("(rule (deduce (?t :out/s* ?v)) {read})");
         assert_eq!(told(&[declared], &write)?, "taken", "{read}");
     }
     Ok(())
@@ -2313,7 +2332,7 @@ async fn it_takes_a_member_of_a_value_of_any_type_in_a_listing() -> Result<()> {
 #[dialog_common::test]
 async fn it_warns_of_a_number_a_narrower_type_may_change() -> Result<()> {
     let program = "(concept :c/wider :the xyz.c/wider :as natural) (concept :out/n :the xyz.out/n :as natural8)
-                   (assert (?x :app.k/w ?v) (?x :c/wider ?v)) (assert (?t :out/n ?v) (?t :app.k/w ?v))";
+                   (rule (deduce (?x :app.k/w ?v)) (?x :c/wider ?v)) (rule (deduce (?t :out/n ?v)) (?t :app.k/w ?v))";
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(program).await?;
     assert_eq!(warned(&said).as_deref(), Some("natural"), "{said:?}");
@@ -2340,10 +2359,10 @@ async fn it_warns_of_a_number_a_narrower_type_may_change() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
     let concept =
-        "(concept :out/any :the xyz.out/any :as any) (assert (?x :app.k/w ?v) (?x :c/t ?v))";
+        "(concept :out/any :the xyz.out/any :as any) (rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))";
     let write = |target| {
         format!(
-            r#"{concept} (assert (?t {target} ?v) (?t :app.k/w ?u)
+            r#"{concept} (rule (deduce (?t {target} ?v)) (?t :app.k/w ?u)
                  ({{:source ?u :fallback "none"}} coalesce ?v))"#
         )
     };
@@ -2360,8 +2379,8 @@ async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
 async fn it_checks_each_value_a_variable_is_tied_to() -> Result<()> {
     let concepts =
         "(concept :out/n :the xyz.out/n :as natural) (concept :c/any :the xyz.c/any :as any)
-                    (assert (?x :app.k/n ?v) (?x :c/n ?v)) (assert (?x :app.k/m ?v) (?x :c/n ?v))
-                    (assert (?x :app.k/t ?v) (?x :c/t ?v))";
+                    (rule (deduce (?x :app.k/n ?v)) (?x :c/n ?v)) (rule (deduce (?x :app.k/m ?v)) (?x :c/n ?v))
+                    (rule (deduce (?x :app.k/t ?v)) (?x :c/t ?v))";
     for (premises, direct, through) in [
         ("(?t :app.k/n ?a) (?t :app.k/m ?b)", true, true),
         ("(?t :app.k/n ?a) (?t :app.k/t ?b)", true, true),
@@ -2370,10 +2389,10 @@ async fn it_checks_each_value_a_variable_is_tied_to() -> Result<()> {
         ("(?t :app.k/t ?a) (?t :c/any ?b)", true, true),
     ] {
         for ties in ["(?v = ?a) (?v = ?b)", "(?v = ?b) (?v = ?a)"] {
-            let writes = format!("{concepts} (assert (?t :out/n* ?v) {premises} {ties})");
+            let writes = format!("{concepts} (rule (deduce (?t :out/n* ?v)) {premises} {ties})");
             let concludes = format!(
-                "{concepts} (assert (?t :app.k/tied ?v) {premises} {ties})
-                 (assert (?t :out/n* ?v) (?t :app.k/tied ?v))"
+                "{concepts} (rule (deduce (?t :app.k/tied ?v)) {premises} {ties})
+                 (rule (deduce (?t :out/n* ?v)) (?t :app.k/tied ?v))"
             );
             for (text, taken) in [(writes, direct), (concludes, through)] {
                 let error = refused(&text)?;
@@ -2398,15 +2417,15 @@ async fn it_joins_a_record_left_out_with_the_record_it_is() -> Result<()> {
         (0..33).map(member).collect()
     };
     let concepts = format!(
-        "(assert (?x :app.k/a {{{}}}) (?x :c/s ?v)) (assert (?x :app.k/qa ?v) (?x :app.k/a ?v))
-         (assert (?x :app.k/z {{:z ?v}}) (?x :c/t ?v)) (assert (?x :app.k/qz ?v) (?x :app.k/z ?v))
-         (assert (?x :app.k/qs ?v) (?x :c/s ?v))",
+        "(rule (deduce (?x :app.k/a {{{}}})) (?x :c/s ?v)) (rule (deduce (?x :app.k/qa ?v)) (?x :app.k/a ?v))
+         (rule (deduce (?x :app.k/z {{:z ?v}})) (?x :c/t ?v)) (rule (deduce (?x :app.k/qz ?v)) (?x :app.k/z ?v))
+         (rule (deduce (?x :app.k/qs ?v)) (?x :c/s ?v))",
         members("m", "?v")
     );
     let head = format!("(?x :app.k/h {{:m ?v {}}})", members("n", "?u"));
-    let big = format!("(assert {head} (?x :app.k/qz ?v) (?x :app.k/qa ?u))");
-    let small = format!("(assert {head} (?x :app.k/qz ?v) (?x :c/n ?w) (?x :app.k/qs ?u))");
-    let write = "(assert (?t :out/t* ?v) (?t :app.k/h {:m ?v}))";
+    let big = format!("(rule (deduce {head}) (?x :app.k/qz ?v) (?x :app.k/qa ?u))");
+    let small = format!("(rule (deduce {head}) (?x :app.k/qz ?v) (?x :c/n ?w) (?x :app.k/qs ?u))");
+    let write = "(rule (deduce (?t :out/t* ?v)) (?t :app.k/h {:m ?v}))";
     for documents in [
         vec![&concepts, &big],
         vec![&concepts, &small],

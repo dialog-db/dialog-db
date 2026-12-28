@@ -76,7 +76,7 @@ Bob gives the answer a name, so the rest of the list does not have to know how i
 (concept :grocery/amount :the demo.grocery/amount :as natural)
 
 ; How many to buy: the most anyone asked for.
-(assert (?item :grocery/amount ?most)
+(rule (deduce (?item :grocery/amount ?most))
   (?item :grocery/want* (max ?most)))
 ```
 
@@ -130,7 +130,7 @@ Counting is the case to keep away from effects. An effect that reads a number, a
 ```clj
 (concept :shop/size :the demo.shop/size :as natural)
 
-(assert (?shop :shop/size (count ?item))
+(rule (deduce (?shop :shop/size (count ?item)))
   (?item :grocery/shop ?shop))
 ```
 

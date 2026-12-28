@@ -19,7 +19,7 @@
 //! (concept :todo/title :the xyz.todo/title :as text)
 //! (concept :todo/done :the xyz.todo/done :as boolean)
 //! (concept :todo/item :the xyz.todo/item :as {:done boolean :title text})
-//! (assert (?t :todo/item {:title ?x :done ?d})
+//! (rule (deduce (?t :todo/item {:title ?x :done ?d}))
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -51,7 +51,7 @@
 //!     r#"(concept :todo/title :the xyz.todo/title :as text)
 //!        (concept :todo/done :the xyz.todo/done :as boolean)
 //!        (concept :todo/item :the xyz.todo/item :as {:done boolean :title text})
-//!        (assert (?t :todo/item {:title ?x :done ?d})
+//!        (rule (deduce (?t :todo/item {:title ?x :done ?d}))
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -174,9 +174,9 @@
 //!   (assert (item:2 :item/title "same"))
 //!   (assert (item:3 :item/title "other"))
 //!
-//!   (assert (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!   (rule (deduce (?l :list/titles {:all (distinct ?x) :n (count ?x)}))
 //!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
-//!   (assert (?l :list/size {:items (count ?t)})
+//!   (rule (deduce (?l :list/size {:items (count ?t)}))
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
 //!   (select (?l :list/titles ?v))
@@ -231,6 +231,7 @@ pub mod phase;
 mod primitive;
 mod print;
 mod relate;
+mod rule;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;
@@ -421,7 +422,6 @@ impl Error {
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
-            Error::SeveralTriggers(read) => Error::SeveralTriggers(read),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
@@ -473,6 +473,7 @@ impl Error {
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
+            Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
@@ -988,7 +989,7 @@ pub enum Error {
     /// view kept as a shape.
     #[error(
         "`{0}` is said of no definition: a relation is written among the parts of the form it \
-         is about, `(assert (?t :todo/card {{…}}) @name :todo/card …)`"
+         is about, `(rule (deduce (?t :todo/card {{…}})) @name :todo/card …)`"
     )]
     MisplacedSaid(String),
     /// A rule given a name among its parts, `:name :app.todo/flip`, the
@@ -1347,11 +1348,22 @@ pub enum Error {
     #[error(
         "{0} elects by `{2}` where {1} has no star, and so reads the last value alone: take the \
          `{2}` away and keep the rest as it is, or read every value, `{claim}*`. \
-         The `{2}` of its values in several layers is elected in a head, `(assert (?e :my/pick \
-         {{:v ({2} ?v)}}) (?e {claim} ?v :in ?layer))`",
+         The `{2}` of its values in several layers is elected in a head, `(rule (deduce (?e :my/pick \
+         {{:v ({2} ?v)}})) (?e {claim} ?v :in ?layer))`",
         claim = .1.trim_end_matches('!')
     )]
     ElectsOne(String, String, String),
+    /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
+    /// one of `[:low :mid :high]`: a listing means the same in any order, so
+    /// none of its cases is the greatest. The electing word, the variable and
+    /// the listing.
+    #[error(
+        "`({0} {1})` asks for {least} of the cases {2}, and a listing gives its cases no order: \
+         give each case a number, in a record of a starred relation, `{{:rank 0 :state :a}}`, \
+         and elect by the number, `{{:rank ({0} ?rank) :state {1}}}`",
+        least = if .0 == "min" { "the least" } else { "the greatest" }
+    )]
+    Unranked(String, String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.
@@ -1385,8 +1397,8 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A listing at a variable in what is written, `(assert (?t :out/v
-    /// ([:done :todo] ?v)) …)`, or in a view's markup: it says which cases
+    /// A listing at a variable in what is written, `(rule (deduce (?t :out/v
+    /// ([:done :todo] ?v))) …)`, or in a view's markup: it says which cases
     /// are read, and a write reads nothing. The listing, and what to write
     /// instead.
     #[error("{0} says which cases a value is read as, and nothing is read where it stands: {1}")]
@@ -1591,16 +1603,6 @@ pub enum Error {
          relation its premises read, `(rule (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
-    /// An effect that reads no command and several relations, each as
-    /// written: which of them would fire it is not said.
-    #[error(
-        "this effect reads no command and several relations, {}: which of them fires it is not \
-         said, and the order of its parts says nothing. Read a command among them, `(_ \
-         :todo/toggle! {{:todo ?todo}})`, or conclude what they say together with a rule, \
-         `(assert (?todo :todo/ready true) …)`, and read that one relation in the effect",
-        .0.join(", ")
-    )]
-    SeveralTriggers(Vec<String>),
     /// An effect's trigger, its `:on` as written, that its premises read
     /// an entry of, `(?x :m/k* {"p" ?v})`, whether it names the collection
     /// or the entry in full, `:app.m.k/p`. The notation writes no effect
@@ -1671,15 +1673,14 @@ pub enum Error {
          the same name, and a rule about it reads the name: declare one of them by another name"
     )]
     TwoMeanings(String, String),
-    /// A top-level `retract` written with premises, the form as written. An
-    /// `assert` with premises is a rule, whose head holds while they do; a
-    /// rule takes back nothing, and what is retracted whenever a fact comes
+    /// A top-level `retract` written with premises, the form as written. A
+    /// rule takes back nothing while its conditions hold, and what is retracted whenever a fact comes
     /// to hold is retracted by an effect.
     #[error(
         "{0} has premises, and a `retract` outside an effect takes one fact back, once: to \
          retract when a fact comes to hold, write an effect, `(rule (?todo :todo/drop! {{}}) \
          premise… (retract (?todo :todo/status ?status)))`; for a fact that holds only while \
-         something else does, write `(assert (?todo :todo/status ?status) premise…)`, which \
+         something else does, write `(rule (deduce (?todo :todo/status ?status)) premise…)`, which \
          ends by itself"
     )]
     PremisedWrite(String),

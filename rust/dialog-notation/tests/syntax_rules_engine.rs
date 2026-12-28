@@ -58,15 +58,15 @@ const DO_CLAIMS: &str = r#"
 /// `app/do` as facts of its form: each fact an effect asserts, each one
 /// it retracts, and the one `induce` that pulls them.
 const DO_RULES: [&str; 3] = [
-    r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
+    r#"(rule (deduce (?f :app-do/assert* ?fact)) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
-    r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
+    r#"(rule (deduce (?f :app-do/retract* ?fact)) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
-    r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+    r#"(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts})))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app-do/assert* (distinct ?asserts))
@@ -353,10 +353,10 @@ const EACH_CLAIMS: &str = r#"
 /// names, and the one `app/do` they come to. Its expansion is a form the
 /// rules of `app/do` take in the next round.
 const EACH_RULES: [&str; 2] = [
-    r#"(assert (?f :app-each/effect* `(assert ?fact)) @name :app.each/effect
+    r#"(rule (deduce (?f :app-each/effect* `(assert ?fact))) @name :app.each/effect
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
-    r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
+    r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app.each/do
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?f :app-each/effect* (distinct ?effects)))"#,
@@ -434,7 +434,7 @@ async fn the_forms_of_a_text_are_asked_about_together() -> Result<()> {
 /// so is one that comes back to a form it was.
 #[dialog_common::test]
 async fn a_form_that_expands_to_itself_is_a_cycle() -> Result<()> {
-    let itself = r#"(assert (?f :syntax-expansion* `(app/same ?x)) @name :same
+    let itself = r#"(rule (deduce (?f :syntax-expansion* `(app/same ?x))) @name :same
   (?f :syntax-form `(app/same ?x)))"#;
     let error = refusal(itself, "(app/same 1)").await?;
     assert!(
@@ -444,9 +444,9 @@ async fn a_form_that_expands_to_itself_is_a_cycle() -> Result<()> {
     );
 
     let around = r#"
-(assert (?f :syntax-expansion* `(app/pong ?x)) @name :ping
+(rule (deduce (?f :syntax-expansion* `(app/pong ?x))) @name :ping
   (?f :syntax-form `(app/ping ?x)))
-(assert (?f :syntax-expansion* `(app/ping ?x)) @name :pong
+(rule (deduce (?f :syntax-expansion* `(app/ping ?x))) @name :pong
   (?f :syntax-form `(app/pong ?x)))"#;
     let error = refusal(around, "(app/ping 1)").await?;
     assert!(
@@ -475,7 +475,7 @@ async fn a_form_that_expands_to_itself_is_a_cycle() -> Result<()> {
 /// form is refused with its own error.
 #[dialog_common::test]
 async fn a_chain_longer_than_the_limit_is_refused() -> Result<()> {
-    let deeper = r#"(assert (?f :syntax-expansion* `(app/deeper [?x])) @name :deeper
+    let deeper = r#"(rule (deduce (?f :syntax-expansion* `(app/deeper [?x]))) @name :deeper
   (?f :syntax-form `(app/deeper ?x)))"#;
     let error = refusal(deeper, "(app/deeper 1)").await?;
     let Error::Endless(endless) = &error else {
@@ -497,7 +497,7 @@ async fn a_chain_longer_than_the_limit_is_refused() -> Result<()> {
 /// refused with its own error, long before the limit of steps.
 #[dialog_common::test]
 async fn a_form_that_grows_without_end_is_refused() -> Result<()> {
-    let wider = r#"(assert (?f :syntax-expansion* `(app/wider [?x ?x ?x ?x])) @name :wider
+    let wider = r#"(rule (deduce (?f :syntax-expansion* `(app/wider [?x ?x ?x ?x]))) @name :wider
   (?f :syntax-form `(app/wider ?x)))"#;
     let error = refusal(wider, "(app/wider 1)").await?;
     let Error::Endless(endless) = &error else {
@@ -515,13 +515,13 @@ async fn a_form_that_grows_without_end_is_refused() -> Result<()> {
 /// are given once and nothing is said.
 #[dialog_common::test]
 async fn two_rules_with_different_expansions_are_both_kept() -> Result<()> {
-    let hi = r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(assert (?who :greeting/text "hi"))}}))
+    let hi = r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(assert (?who :greeting/text "hi"))}})))
   @name :greet/hi
   (?f :syntax-form `(app/greet ?who)))"#;
-    let hello = r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(assert (?who :greeting/text "hello"))}}))
+    let hello = r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(assert (?who :greeting/text "hello"))}})))
   @name :greet/hello
   (?f :syntax-form `(app/greet ?who)))"#;
-    let again = r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(assert (?who :greeting/text "hi"))}}))
+    let again = r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(assert (?who :greeting/text "hi"))}})))
   @name :greet/hi-again
   (?f :syntax-form `(app/greet ?who)))"#;
     let mut either = Vec::new();
@@ -562,7 +562,7 @@ async fn two_rules_with_different_expansions_are_both_kept() -> Result<()> {
 async fn two_rules_with_different_results_are_both_kept() -> Result<()> {
     let rule = |name: &str, text: &str| {
         format!(
-            r#"(assert (?f :syntax-induction* `(induce {{:when #{{(_ :greeting/greet! {{:who ?who}})}} :assert #{{(?who :greeting/text "{text}")}}}}))
+            r#"(rule (deduce (?f :syntax-induction* `(induce {{:when #{{(_ :greeting/greet! {{:who ?who}})}} :assert #{{(?who :greeting/text "{text}")}}}})))
   @name {name}
   (?f :syntax-form `(app/greet ?who)))"#
         )
@@ -601,9 +601,9 @@ async fn two_rules_with_different_results_are_both_kept() -> Result<()> {
 #[dialog_common::test]
 async fn a_form_with_an_expansion_and_a_result_is_both() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-expansion* `(app/said ?who "hi")) @name :greet/expand
+(rule (deduce (?f :syntax-expansion* `(app/said ?who "hi"))) @name :greet/expand
   (?f :syntax-form `(app/greet ?who)))
-(assert (?f :syntax-induction* `(induce {:assert #{(?who :greeting/text "hello")}})) @name :greet/induce
+(rule (deduce (?f :syntax-induction* `(induce {:assert #{(?who :greeting/text "hello")}}))) @name :greet/induce
   (?f :syntax-form `(app/greet ?who)))"#;
     let (made, warnings) = kept(rules, "(app/greet ?p)").await?;
     assert_eq!(
@@ -631,13 +631,13 @@ async fn each_expansion_goes_on_by_itself() -> Result<()> {
          :assert #{(?f :syntax-expansion* `(app/a-long ?x))
                    (?f :syntax-expansion* `(app/b-short ?x))
                    (?f :syntax-expansion* `(app/c-same ?x))}} @name :app/all)
-(assert (?f :syntax-expansion* `(app/long ?x)) @name :app/a-long
+(rule (deduce (?f :syntax-expansion* `(app/long ?x))) @name :app/a-long
   (?f :syntax-form `(app/a-long ?x)))
-(assert (?f :syntax-expansion* `(out/long ?x)) @name :app/long
+(rule (deduce (?f :syntax-expansion* `(out/long ?x))) @name :app/long
   (?f :syntax-form `(app/long ?x)))
-(assert (?f :syntax-expansion* `(out/short ?x)) @name :app/b-short
+(rule (deduce (?f :syntax-expansion* `(out/short ?x))) @name :app/b-short
   (?f :syntax-form `(app/b-short ?x)))
-(assert (?f :syntax-expansion* `(out/short ?x)) @name :app/c-same
+(rule (deduce (?f :syntax-expansion* `(out/short ?x))) @name :app/c-same
   (?f :syntax-form `(app/c-same ?x)))"#;
     let expanded = expanded(rules, &["(app/all 1)"]).await?.remove(0)?;
     let made: Vec<String> = expanded.forms.iter().map(Syntax::to_string).collect();
@@ -689,7 +689,7 @@ async fn a_form_nothing_says_the_meaning_of_is_unknown() -> Result<()> {
 
     // `app/same` is taken by a rule whose pattern this form does not
     // fit.
-    let rule = r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(assert ?x)}})) @name :same
+    let rule = r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(assert ?x)}}))) @name :same
   (?f :syntax-form `(app/same ?x)))"#;
     let error = refusal(rule, "(app/same 1 2)").await?;
     assert_eq!(error, Error::Unknown("(app/same 1 2)".into()));
@@ -702,11 +702,11 @@ fn guarded_rules() -> String {
     format!(
         r#"{}
 (concept :app-do/known :the app.do.form/known :as any)
-(assert (?f :app-do/known* `(assert ?fact)) @name :app.do/known-assert
+(rule (deduce (?f :app-do/known* `(assert ?fact))) @name :app.do/known-assert
   (?f :app-do/assert* ?fact))
-(assert (?f :app-do/known* `(retract ?fact)) @name :app.do/known-retract
+(rule (deduce (?f :app-do/known* `(retract ?fact))) @name :app.do/known-retract
   (?f :app-do/retract* ?fact))
-(assert (?f :syntax-error* "an effect of app/do is (assert fact) or (retract fact)")
+(rule (deduce (?f :syntax-error* "an effect of app/do is (assert fact) or (retract fact)"))
   @name :app.do/effects
   (?f :syntax-form `(app/do {{:effect #{{... ?effects}} ... ?keys}}))
   (?effects collection-member ?effect)
@@ -743,7 +743,7 @@ async fn a_rule_refuses_a_form_by_concluding_an_error() -> Result<()> {
 async fn a_rule_warns_about_a_form_that_stands() -> Result<()> {
     let rules = format!(
         r#"{}
-(assert (?f :syntax-warning* "an app/do with no :when runs for every command")
+(rule (deduce (?f :syntax-warning* "an app/do with no :when runs for every command"))
   @name :app.do/unguarded
   (?f :syntax-form `(app/do {{:effect ?effects}})))"#,
         do_rules(false)
@@ -771,9 +771,9 @@ async fn a_rule_warns_about_a_form_that_stands() -> Result<()> {
 #[dialog_common::test]
 async fn a_form_comes_to_a_claim_and_a_deduction() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-deduction* `(assert ?head ?premise)) @name :app.kept/deduce
+(rule (deduce (?f :syntax-deduction* `(rule (deduce ?head) ?premise))) @name :app.kept/deduce
   (?f :syntax-form `(app/kept ?relation ?head ?premise)))
-(assert (?f :syntax-concept* `(concept ?relation :the xyz.item/seen :as any)) @name :app.kept/claim
+(rule (deduce (?f :syntax-concept* `(concept ?relation :the xyz.item/seen :as any))) @name :app.kept/claim
   (?f :syntax-form `(app/kept ?relation ?head ?premise)))"#;
     let mut expanded = expanded(
         rules,
@@ -786,7 +786,7 @@ async fn a_form_comes_to_a_claim_and_a_deduction() -> Result<()> {
         texts,
         [
             "(concept :item/seen :the xyz.item/seen :as any)",
-            "(assert (?i :item/seen true) (?i :item/tag* ?t))"
+            "(rule (deduce (?i :item/seen true)) (?i :item/tag* ?t))"
         ]
     );
     Ok(())
@@ -799,7 +799,7 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
     let refused = [
         // The relation of an expansion with no star.
         (
-            r#"(assert (?f :syntax-expansion `(app/do {:effect #{(assert ?x)}}))
+            r#"(rule (deduce (?f :syntax-expansion `(app/do {:effect #{(assert ?x)}})))
   (?f :syntax-form `(app/one ?x)))"#,
             "`:syntax-expansion*`",
         ),
@@ -811,74 +811,74 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
         ),
         // A refusal concluded as a rule concluded one before.
         (
-            r#"(assert (refusal "no")
+            r#"(rule (deduce (refusal "no"))
   (?f :syntax-form `(app/one ?x)))"#,
             "a conclusion that is no fact of a form",
         ),
         // A shape left to another rule that shares a variable with this
         // one.
         (
-            r#"(assert (?f :syntax-expansion* `(out ?x))
+            r#"(rule (deduce (?f :syntax-expansion* `(out ?x)))
   (?f :syntax-form `(app/n ?x ... ?rest))
   (unless (?f :syntax-form `(app/n ?x :skip))))"#,
             "a variable of a pattern under `unless` that the rule names elsewhere",
         ),
         // A variable only the template names, named once.
         (
-            r#"(assert (?f :syntax-expansion* `(out (?new :item/name ?x)))
+            r#"(rule (deduce (?f :syntax-expansion* `(out (?new :item/name ?x))))
   (?f :syntax-form `(app/f ?x)))"#,
             "names ?new once",
         ),
         // A variable only the template names, where the parts not named
         // stand: it holds nothing to repeat.
         (
-            r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(assert ?x) ... ?new} :when #{... ?new}}))
+            r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(assert ?x) ... ?new} :when #{... ?new}})))
   (?f :syntax-form `(app/one ?x)))"#,
             "it repeats nothing",
         ),
         // A template that repeats a variable holding one form.
         (
-            r#"(assert (?f :syntax-expansion* `(out ... ?x))
+            r#"(rule (deduce (?f :syntax-expansion* `(out ... ?x)))
   (?f :syntax-form `(app/p ?x)))"#,
             "it repeats nothing",
         ),
         // A repeat inside a repeat, which the notation's fill never
         // fills.
         (
-            r#"(assert (?f :syntax-expansion* `(out ... [... ?x]))
+            r#"(rule (deduce (?f :syntax-expansion* `(out ... [... ?x])))
   (?f :syntax-form `(app/p ... ?x)))"#,
             "`...` inside a template that is itself written after `...`",
         ),
         // A pattern no form fits: the matcher never matches `...` inside
         // a pattern it repeats.
         (
-            r#"(assert (?f :syntax-expansion* `(out ... ?x))
+            r#"(rule (deduce (?f :syntax-expansion* `(out ... ?x)))
   (?f :syntax-form `(app/p ... [... ?x])))"#,
             "`...` inside a pattern that is itself written after `...`",
         ),
         // A pattern no form fits: one variable one form and several.
         (
-            r#"(assert (?f :syntax-expansion* `(out ?x))
+            r#"(rule (deduce (?f :syntax-expansion* `(out ?x)))
   (?f :syntax-form `(app/p ?x ... ?x)))"#,
             "a variable is one thing wherever it stands",
         ),
         // A pattern no form fits: one variable the rest of a list and
         // the rest of a set, which are never the same.
         (
-            r#"(assert (?f :syntax-expansion* `(out [... ?r]))
+            r#"(rule (deduce (?f :syntax-expansion* `(out [... ?r])))
   (?f :syntax-form `(app/t [... ?r] #{... ?r})))"#,
             "a variable is one thing wherever it stands",
         ),
         // A pattern after `...` among the entries of a struct, which the
         // matcher never looks at.
         (
-            r#"(assert (?f :syntax-expansion* `(out ?x))
+            r#"(rule (deduce (?f :syntax-expansion* `(out ?x)))
   (?f :syntax-form `(app/p ?x {:a 1 ... (b ?c)})))"#,
             "among the entries of a struct in a pattern",
         ),
         // Syntax inside syntax.
         (
-            r#"(assert (?f :syntax-expansion* `(out ?x))
+            r#"(rule (deduce (?f :syntax-expansion* `(out ?x)))
   (?f :syntax-form `(app/p `?x)))"#,
             "a backtick inside a pattern",
         ),
@@ -899,70 +899,70 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
 const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 12] = [
     (
         "a part after `... rest`, and a template for each part",
-        r#"(assert (?f :syntax-expansion* `(out [... (assert ?fact)] [... ?key] [... ?value] [... ?premise])) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out [... (assert ?fact)] [... ?key] [... ?value] [... ?premise]))) @name :r
   (?f :syntax-form `(app/a #{... ?fact} ... {?key ?value} ... ?premise)))"#,
         "(app/a #{1 2} :name :n (p) (q))",
         &["(out [(assert 1) (assert 2)] [:name] [:n] [(p) (q)])"],
     ),
     (
         "`... pattern`, a pattern for each remaining part",
-        r#"(assert (?f :syntax-expansion* `(out [... ?a])) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out [... ?a]))) @name :r
   (?f :syntax-form `(app/i ... (item ?a))))"#,
         "(app/i (item 1) (item 2))",
         &["(out [1 2])"],
     ),
     (
         "a set's rest read elsewhere",
-        r#"(assert (?f :syntax-expansion* `(out #{... ?fact} [... ?effect])) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out #{... ?fact} [... ?effect]))) @name :r
   (?f :syntax-form `(app/c #{... (assert ?fact) ... ?effect})))"#,
         "(app/c #{(assert 1) (retract 2)})",
         &["(out #{1} [(retract 2)])"],
     ),
     (
         "several kinds of member of one set",
-        r#"(assert (?f :syntax-expansion* `(out #{... ?a} #{... ?b})) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out #{... ?a} #{... ?b}))) @name :r
   (?f :syntax-form `(app/d #{... (assert ?a) ... (retract ?b) ... ?others})))"#,
         "(app/d #{(retract 2) (assert 1) (keep 3)})",
         &["(out #{1} #{2})"],
     ),
     (
         "a set of a member written out and a kind of member, and no others",
-        r#"(assert (?f :syntax-expansion* `(out #{... ?a})) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out #{... ?a}))) @name :r
   (?f :syntax-form `(app/o #{... (left ?a) :kept})))"#,
         "(app/o #{(left 1) :kept (left 2)})",
         &["(out #{1 2})"],
     ),
     (
         "a variable map key",
-        r#"(assert (?f :syntax-expansion* `(out ?k ?v)) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out ?k ?v))) @name :r
   (?f :syntax-form `(app/j [{?k ?v}])))"#,
         "(app/j [{:a 1}])",
         &["(out :a 1)"],
     ),
     (
         "an all-rest key nested inside the form",
-        r#"(assert (?f :syntax-expansion* `(out [... ?w])) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out [... ?w]))) @name :r
   (?f :syntax-form `(app/k (inner {:when (option #{... ?w}) ... _}))))"#,
         "(app/k (inner {:other 1}))",
         &["(out [])"],
     ),
     (
         "more than 3 optional keys",
-        r#"(assert (?f :syntax-expansion* `(out [... ?a] [... ?b] [... ?c] [... ?d])) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out [... ?a] [... ?b] [... ?c] [... ?d]))) @name :r
   (?f :syntax-form `(app/l {:a (option #{... ?a}) :b (option #{... ?b}) :c (option #{... ?c}) :d (option #{... ?d})})))"#,
         "(app/l {:a #{1}})",
         &["(out [1] [] [] [])"],
     ),
     (
         "a quote inside a pattern",
-        r#"(assert (?f :syntax-expansion* `(out ?x)) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out ?x))) @name :r
   (?f :syntax-form `(app/m '?x)))"#,
         "(app/m '(a b))",
         &["(out (a b))"],
     ),
     (
         "`unless` of a form pattern, the form it lets through",
-        r#"(assert (?f :syntax-expansion* `(out ?x)) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out ?x))) @name :r
   (?f :syntax-form `(app/n ?x ... ?rest))
   (unless (?f :syntax-form `(app/n ?y :skip))))"#,
         "(app/n 1 2)",
@@ -970,7 +970,7 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 12] = [
     ),
     (
         "`unless` of a form pattern, the form it stops",
-        r#"(assert (?f :syntax-expansion* `(out ?x)) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out ?x))) @name :r
   (?f :syntax-form `(app/n ?x ... ?rest))
   (unless (?f :syntax-form `(app/n ?y :skip))))"#,
         "(app/n 1 :skip)",
@@ -978,7 +978,7 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 12] = [
     ),
     (
         "a key left out whose members a premise reads",
-        r#"(assert (?f :syntax-expansion* `(out ?premises)) @name :r
+        r#"(rule (deduce (?f :syntax-expansion* `(out ?premises))) @name :r
   (?f :syntax-form `(app/s {:when (option #{... ?premises}) ... ?keys}))
   (?premises = ?premises))"#,
         "(app/s {:name :n})",
@@ -1024,7 +1024,7 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
     use dialog_query::SetPatternError;
     let rule = |pattern: &str| {
         format!(
-            "(assert (?f :syntax-expansion* `(out)) @name :app/w\n  (?f :syntax-form `(app/w {pattern})))"
+            "(rule (deduce (?f :syntax-expansion* `(out))) @name :app/w\n  (?f :syntax-form `(app/w {pattern})))"
         )
     };
     for eval in [Eval::Inverted, Eval::Engine] {
@@ -1083,7 +1083,7 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
 /// that holds a member no part takes is left alone.
 #[dialog_common::test]
 async fn a_set_of_many_members_is_parted_in_one_pass() -> Result<()> {
-    let rule = r#"(assert (?f :syntax-expansion* `(out #{... ?a})) @name :app/v
+    let rule = r#"(rule (deduce (?f :syntax-expansion* `(out #{... ?a}))) @name :app/v
   (?f :syntax-form `(app/v #{... (a ?a) :z})))"#;
     let members: Vec<String> = (10..50).map(|at| format!("(a {at})")).collect();
     let many = format!("(app/v #{{{} :z}})", members.join(" "));
@@ -1111,7 +1111,7 @@ async fn a_set_of_many_members_is_parted_in_one_pass() -> Result<()> {
 }
 
 /// `(app/overdue ?t)` stands for a fact.
-const OVERDUE: &str = r#"(assert (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
+const OVERDUE: &str = r#"(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/overdue
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The members of each set of the core form `form` is, as text, each set
@@ -1150,7 +1150,7 @@ fn before_sets(form: &str) -> Result<[Vec<String>; 4]> {
 /// written. It is what the expander before gave.
 #[dialog_common::test]
 async fn a_form_among_the_premises_is_expanded_in_its_place() -> Result<()> {
-    let form = "(assert (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))";
+    let form = "(rule (deduce (?t :app/late true)) (?t :todo/title ?x) (app/overdue ?t))";
     let mut expanded = expanded(OVERDUE, &[form]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(went(OVERDUE, &expanded)?, ["app/overdue"]);
@@ -1179,16 +1179,17 @@ async fn a_form_among_the_premises_is_expanded_in_its_place() -> Result<()> {
 /// expanded in their own place.
 #[dialog_common::test]
 async fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
-    let form = "(assert (?t :app/on-time true) (?t :todo/title ?x) (unless (app/overdue ?t)))";
+    let form =
+        "(rule (deduce (?t :app/on-time true)) (?t :todo/title ?x) (unless (app/overdue ?t)))";
     let made = one(OVERDUE, form).await?;
     let [when, unless, ..] = sets(&made)?;
     assert_eq!(when, ["(?t :todo/title ?x)"]);
     assert_eq!(unless, ["(?t :todo/overdue true)"]);
     assert_eq!(sets(&made)?, before_sets(form)?);
 
-    let badge = r#"(assert (?f :syntax-expansion* `[:span {:class "badge"} ?text]) @name :app/badge
+    let badge = r#"(rule (deduce (?f :syntax-expansion* `[:span {:class "badge"} ?text])) @name :app/badge
   (?f :syntax-form `(app/badge ?text)))"#;
-    let form = "(assert (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) \
+    let form = "(rule (deduce (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]})) \
                 (?t :todo/title ?x))";
     let mut expanded = expanded(badge, &[form]).await?;
     let expanded = expanded.remove(0)?;
@@ -1208,10 +1209,10 @@ async fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
 async fn two_forms_inside_one_form_are_each_expanded() -> Result<()> {
     let rules = format!(
         r#"{OVERDUE}
-(assert (?f :syntax-expansion* `(?t :todo/title ?title)) @name :app/titled
+(rule (deduce (?f :syntax-expansion* `(?t :todo/title ?title))) @name :app/titled
   (?f :syntax-form `(app/titled ?t ?title)))"#
     );
-    let form = "(assert (?t :app/late ?x) (app/titled ?t ?x) (app/overdue ?t))";
+    let form = "(rule (deduce (?t :app/late ?x)) (app/titled ?t ?x) (app/overdue ?t))";
     let mut expanded = expanded(&rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(went(&rules, &expanded)?, ["app/titled", "app/overdue"]);
@@ -1224,10 +1225,10 @@ async fn two_forms_inside_one_form_are_each_expanded() -> Result<()> {
 /// of a rule about syntax, is not expanded where it stands.
 #[dialog_common::test]
 async fn a_form_inside_a_quote_is_not_expanded() -> Result<()> {
-    let quoted = "(assert (?t :app/code '(app/overdue ?t)) (?t :todo/title ?x))";
-    let rule = "(assert (?f :syntax-expansion* `(assert (?t :app/late true) (app/overdue ?t))) \
+    let quoted = "(rule (deduce (?t :app/code '(app/overdue ?t))) (?t :todo/title ?x))";
+    let rule = "(rule (deduce (?f :syntax-expansion* `(rule (deduce (?t :app/late true)) (app/overdue ?t)))) \
                 @name :app/late (?f :syntax-form `(app/late (app/overdue ?t))))";
-    let both = "(assert (?t :app/code '(app/overdue ?t)) (app/overdue ?t))";
+    let both = "(rule (deduce (?t :app/code '(app/overdue ?t))) (app/overdue ?t))";
     let mut expanded = expanded(OVERDUE, &[quoted, rule, both]).await?;
     for written in [quoted, rule] {
         let expanded = expanded.remove(0)?;
@@ -1256,12 +1257,12 @@ async fn a_form_inside_a_quote_is_not_expanded() -> Result<()> {
 async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
     let rules = format!(
         r#"{OVERDUE}
-(assert (?f :syntax-expansion* `(app/overdue ?t)) @name :app/stale
+(rule (deduce (?f :syntax-expansion* `(app/overdue ?t))) @name :app/stale
   (?f :syntax-form `(app/stale ?t)))
-(assert (?f :syntax-expansion* `(unless ?a ?b)) @name :app/neither
+(rule (deduce (?f :syntax-expansion* `(unless ?a ?b))) @name :app/neither
   (?f :syntax-form `(app/neither ?a ?b)))"#
     );
-    let form = "(assert (?t :app/fine true) (?t :todo/title ?x) \
+    let form = "(rule (deduce (?t :app/fine true)) (?t :todo/title ?x) \
                 (app/neither (app/stale ?t) (?t :todo/done true)))";
     let mut expanded = expanded(&rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
@@ -1284,13 +1285,13 @@ async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
 #[dialog_common::test]
 async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-expansion* `(?a :app/total ?b)) @name :app/total
+(rule (deduce (?f :syntax-expansion* `(?a :app/total ?b))) @name :app/total
   (?f :syntax-form `(app/total (app/cost ?a ?b))))
-(assert (?f :syntax-expansion* `(app/cost ?x 1)) @name :app/price
+(rule (deduce (?f :syntax-expansion* `(app/cost ?x 1))) @name :app/price
   (?f :syntax-form `(app/price ?x)))"#;
     // As a premise, the part is expanded in place, and the form around
     // it stays as that left it.
-    let premise = "(assert (?x :app/known true) (app/total (app/price ?x)))";
+    let premise = "(rule (deduce (?x :app/known true)) (app/total (app/price ?x)))";
     let mut expanded = expanded(rules, &[premise]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(went(rules, &expanded)?, ["app/price"]);
@@ -1300,7 +1301,7 @@ async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> 
     );
     assert_eq!(sets(&expanded.forms[0])?, before_sets(premise)?);
     // Written as the rule's pattern has it, the rule takes it.
-    let written = "(assert (?x :app/known true) (app/total (app/cost ?x 1)))";
+    let written = "(rule (deduce (?x :app/known true)) (app/total (app/cost ?x 1)))";
     let made = one(rules, written).await?;
     assert_eq!(sets(&made)?[0], ["(?x :app/total 1)"]);
     assert_eq!(sets(&made)?, before_sets(written)?);
@@ -1314,9 +1315,9 @@ async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> 
 #[dialog_common::test]
 async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-expansion* `(deduce {:assert #{(thing:1 :app/seen ?x)}})) @name :app/outer
+(rule (deduce (?f :syntax-expansion* `(deduce {:assert #{(thing:1 :app/seen ?x)}}))) @name :app/outer
   (?f :syntax-form `(app/outer (app/inner ?x))))
-(assert (?f :syntax-expansion* `(thing:1 :app/inner ?x)) @name :app/inner
+(rule (deduce (?f :syntax-expansion* `(thing:1 :app/inner ?x))) @name :app/inner
   (?f :syntax-form `(app/inner ?x)))"#;
     let form = "(app/outer (app/inner 1))";
     let mut expanded = expanded(rules, &[form]).await?;
@@ -1327,7 +1328,7 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
 
     let rules = format!(
         r#"{OVERDUE}
-(assert (?f :syntax-expansion* `(assert ?head ?premise)) @name :app/when-late
+(rule (deduce (?f :syntax-expansion* `(rule (deduce ?head) ?premise))) @name :app/when-late
   (?f :syntax-form `(app/when-late ?head ?premise)))"#
     );
     let form = "(app/when-late (?t :app/late true) (app/overdue ?t))";
@@ -1344,7 +1345,7 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
 /// A form inside any other form that is no core form is left alone.
 #[dialog_common::test]
 async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
-    let rules = r#"(assert (?f :syntax-expansion* `(?t :todo/done false)) @name :app/open
+    let rules = r#"(rule (deduce (?f :syntax-expansion* `(?t :todo/done false))) @name :app/open
   (?f :syntax-form `(app/open ?t)))"#;
     let form = "(rule (?todo :todo/toggle! {}) :name :app.todo/flip \
                 (app/open ?todo) (assert (?todo :todo/done true)))";
@@ -1380,23 +1381,27 @@ async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
 async fn the_bounds_hold_through_the_forms_inside() -> Result<()> {
     let rules = format!(
         r#"{OVERDUE}
-(assert (?f :syntax-expansion* `(app/again [?t])) @name :app/again
+(rule (deduce (?f :syntax-expansion* `(app/again [?t]))) @name :app/again
   (?f :syntax-form `(app/again ?t)))
-(assert (?f :syntax-expansion* `(app/same ?t)) @name :app/same
+(rule (deduce (?f :syntax-expansion* `(app/same ?t))) @name :app/same
   (?f :syntax-form `(app/same ?t)))
-(assert (?f :syntax-expansion* `(app/wide [?t ?t ?t ?t])) @name :app/wide
+(rule (deduce (?f :syntax-expansion* `(app/wide [?t ?t ?t ?t]))) @name :app/wide
   (?f :syntax-form `(app/wide ?t)))"#
     );
     let many: String = (0..48)
         .map(|at| format!("(app/overdue ?t{at})"))
         .collect::<Vec<_>>()
         .join(" ");
-    let made = one(&rules, &format!("(assert (thing:1 :app/all true) {many})")).await?;
+    let made = one(
+        &rules,
+        &format!("(rule (deduce (thing:1 :app/all true)) {many})"),
+    )
+    .await?;
     let [when, ..] = sets(&made)?;
     assert_eq!(when.len(), 48);
     assert!(when.contains(&"(?t47 :todo/overdue true)".to_string()));
 
-    let written = "(assert (thing:1 :app/all true) (app/same ?t))";
+    let written = "(rule (deduce (thing:1 :app/all true)) (app/same ?t))";
     let error = refusal(&rules, written).await?;
     assert!(
         matches!(&error, Error::Cycle(form, through)
@@ -1404,7 +1409,7 @@ async fn the_bounds_hold_through_the_forms_inside() -> Result<()> {
         "{error:?}"
     );
 
-    let written = "(assert (thing:1 :app/all true) (app/again ?t))";
+    let written = "(rule (deduce (thing:1 :app/all true)) (app/again ?t))";
     let error = refusal(&rules, written).await?;
     let Error::Endless(endless) = &error else {
         bail!("{error:?}");
@@ -1419,7 +1424,11 @@ async fn the_bounds_hold_through_the_forms_inside() -> Result<()> {
     );
     assert_eq!(endless.through.len(), 33, "{:?}", endless.through);
 
-    let error = refusal(&rules, "(assert (thing:1 :app/all true) (app/wide ?t))").await?;
+    let error = refusal(
+        &rules,
+        "(rule (deduce (thing:1 :app/all true)) (app/wide ?t))",
+    )
+    .await?;
     let Error::Endless(endless) = &error else {
         bail!("{error:?}");
     };
@@ -1435,27 +1444,35 @@ async fn the_bounds_hold_through_the_forms_inside() -> Result<()> {
 #[dialog_common::test]
 async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-induction* `(induce {:assert #{(?who :greeting/text "hi")}})) @name :app/greet
+(rule (deduce (?f :syntax-induction* `(induce {:assert #{(?who :greeting/text "hi")}}))) @name :app/greet
   (?f :syntax-form `(app/greet ?who)))
-(assert (?f :syntax-error* "app/never stands for nothing") @name :app/never
+(rule (deduce (?f :syntax-error* "app/never stands for nothing")) @name :app/never
   (?f :syntax-form `(app/never ?x)))
-(assert (?f :syntax-expansion* `(?t :todo/done false)) @name :app/open
+(rule (deduce (?f :syntax-expansion* `(?t :todo/done false))) @name :app/open
   (?f :syntax-form `(app/open ?t)))
-(assert (?f :syntax-warning* "app/open is the old word for app/pending") @name :app/open-is-old
+(rule (deduce (?f :syntax-warning* "app/open is the old word for app/pending")) @name :app/open-is-old
   (?f :syntax-form `(app/open ?t)))"#;
-    let error = refusal(rules, "(assert (?p :app/greeted true) (app/greet ?p))").await?;
+    let error = refusal(
+        rules,
+        "(rule (deduce (?p :app/greeted true)) (app/greet ?p))",
+    )
+    .await?;
     let Error::Refused(why) = &error else {
         bail!("{error:?}");
     };
     for part in [
-        "(app/greet ?p) is written inside (assert ",
+        "(app/greet ?p) is written inside (rule (deduce ",
         "a result of it",
         "`:syntax-expansion*`",
     ] {
         assert!(why.contains(part), "{why}");
     }
 
-    let error = refusal(rules, "(assert (?p :app/x true) (unless (app/never ?p)))").await?;
+    let error = refusal(
+        rules,
+        "(rule (deduce (?p :app/x true)) (unless (app/never ?p)))",
+    )
+    .await?;
     let Error::Refused(why) = &error else {
         bail!("{error:?}");
     };
@@ -1464,7 +1481,11 @@ async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
         "{why}"
     );
 
-    let mut expanded = expanded(rules, &["(assert (?t :app/todo true) (app/open ?t))"]).await?;
+    let mut expanded = expanded(
+        rules,
+        &["(rule (deduce (?t :app/todo true)) (app/open ?t))"],
+    )
+    .await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(
         expanded.warnings,
@@ -1476,13 +1497,13 @@ async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
 
 /// `(app/not-late ?t)`: its expansion names `?due`, which no part of
 /// its pattern is.
-const NOT_LATE: &str = r#"(assert (?f :syntax-expansion* `(unless (?t :todo/due ?due) (?due :due/late true)))
+const NOT_LATE: &str = r#"(rule (deduce (?f :syntax-expansion* `(unless (?t :todo/due ?due) (?due :due/late true))))
   @name :app/not-late
   (?f :syntax-form `(app/not-late ?t)))"#;
 
 /// `(app/late-rule relation)`: the rule it stands for names `?t` and
 /// `?due`, which no part of its pattern is.
-const LATE_RULE: &str = r#"(assert (?f :syntax-deduction* `(assert (?t ?relation true) (?t :todo/due ?due) (?due :due/late true)))
+const LATE_RULE: &str = r#"(rule (deduce (?f :syntax-deduction* `(rule (deduce (?t ?relation true)) (?t :todo/due ?due) (?due :due/late true))))
   @name :app/late-rule
   (?f :syntax-form `(app/late-rule ?relation)))"#;
 
@@ -1505,7 +1526,7 @@ fn own(form: &Syntax) -> Vec<String> {
 /// share it.
 #[dialog_common::test]
 async fn a_variable_only_the_template_names_is_new_at_each_use() -> Result<()> {
-    let form = "(assert (?a :app/both ?b) (app/not-late ?a) (app/not-late ?b) \
+    let form = "(rule (deduce (?a :app/both ?b)) (app/not-late ?a) (app/not-late ?b) \
                 [(app/not-late ?a)])";
     let made = one(NOT_LATE, form).await?;
     println!("SLICE own variables: {form}\n  comes to {made}");
@@ -1539,7 +1560,7 @@ async fn a_variable_only_the_template_names_is_new_at_each_use() -> Result<()> {
 /// beside other rules.
 #[dialog_common::test]
 async fn a_variable_named_apart_is_named_the_same_wherever_its_form_is() -> Result<()> {
-    let inside = "(assert (?a :app/both ?b) (app/not-late ?a) (app/not-late ?b) \
+    let inside = "(rule (deduce (?a :app/both ?b)) (app/not-late ?a) (app/not-late ?b) \
                   [(app/not-late ?a)])";
     let whole = "(app/late-rule :app/late)";
     let rules = format!("{NOT_LATE}\n{LATE_RULE}");
@@ -1557,7 +1578,7 @@ async fn a_variable_named_apart_is_named_the_same_wherever_its_form_is() -> Resu
         assert_eq!(sorted(&tree(&made.to_string())?), sorted(made));
     }
 
-    let other = "(assert (?x :app/fine true) (app/not-late ?x))";
+    let other = "(rule (deduce (?x :app/fine true)) (app/not-late ?x))";
     let among = expanded(
         &format!("{OVERDUE}\n{LATE_RULE}\n{NOT_LATE}"),
         &[
@@ -1586,7 +1607,7 @@ async fn a_variable_named_apart_is_named_the_same_wherever_its_form_is() -> Resu
 /// misspelt or a part that `_` says.
 #[dialog_common::test]
 fn a_variable_only_the_template_names_once_refuses_the_rule() -> Result<()> {
-    let rule = r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(assert (?new :item/name ?x))}}))
+    let rule = r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(assert (?new :item/name ?x))}})))
   (?f :syntax-form `(app/one ?x)))"#;
     for error in [lower(&tree(rule)?).err(), Rules::read(rule).err()] {
         let Some(Error::Refused(why)) = &error else {
@@ -1647,65 +1668,65 @@ const CORE_CLAIMS: &str = r#"
 /// its expansion.
 const CORE_RULES: [&str; 14] = [
     // The facts of a `do`, one rule a kind of effect.
-    r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
+    r#"(rule (deduce (?f :app-do/assert* ?fact)) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
-    r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
+    r#"(rule (deduce (?f :app-do/retract* ?fact)) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
-    r#"(assert (?f :app-do/derive* ?fact) @name :app.do/derive
+    r#"(rule (deduce (?f :app-do/derive* ?fact)) @name :app.do/derive
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     // Whether it writes, and whether it derives.
-    r#"(assert (?f :do/writes true) @name :app.do/writes-what-it-asserts
+    r#"(rule (deduce (?f :do/writes true)) @name :app.do/writes-what-it-asserts
   (?f :app-do/assert* ?fact))"#,
-    r#"(assert (?f :do/writes true) @name :app.do/writes-what-it-retracts
+    r#"(rule (deduce (?f :do/writes true)) @name :app.do/writes-what-it-retracts
   (?f :app-do/retract* ?fact))"#,
-    r#"(assert (?f :do/derives true) @name :app.do/derives
+    r#"(rule (deduce (?f :do/derives true)) @name :app.do/derives
   (?f :app-do/derive* ?fact))"#,
     // Writing: the one `induce`. Deriving: the one `deduce`. A `do` of
     // both stands for the two.
-    r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+    r#"(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts})))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/writes true)
   (?f :app-do/assert* (distinct ?asserts))
   (?f :app-do/retract* (distinct ?retracts)))"#,
-    r#"(assert (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
+    r#"(rule (deduce (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives})))
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/derives true)
   (?f :app-do/derive* (distinct ?derives)))"#,
     // The effect each fact of a form over `do` stands for.
-    r#"(assert (?f :app-each/effect* `(assert ?fact)) @name :app.each/assert
+    r#"(rule (deduce (?f :app-each/effect* `(assert ?fact))) @name :app.each/assert
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
-    r#"(assert (?f :app-each/effect* `(retract ?fact)) @name :app.each/retract
+    r#"(rule (deduce (?f :app-each/effect* `(retract ?fact))) @name :app.each/retract
   (?f :syntax-form `(app/retract-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
-    r#"(assert (?f :app-each/effect* `(derive ?fact)) @name :app.each/derive
+    r#"(rule (deduce (?f :app-each/effect* `(derive ?fact))) @name :app.each/derive
   (?f :syntax-form `(app/derive-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
     // The `do` a form over it stands for: its expansion.
-    r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
+    r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app/assert-each
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?f :app-each/effect* (distinct ?effects)))"#,
-    r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
+    r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app/retract-each
   (?f :syntax-form `(app/retract-each #{... ?facts} ... ?premises))
   (?f :app-each/effect* (distinct ?effects)))"#,
-    r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
+    r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}})))
   @name :app/derive-each
   (?f :syntax-form `(app/derive-each #{... ?facts} ... ?premises))
   (?f :app-each/effect* (distinct ?effects)))"#,
 ];
 
 /// Deriving one fact, the last of the fixture's forms over `do`.
-const DERIVE_RULE: &str = r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(derive ?fact)} :when #{... ?premises}}))
+const DERIVE_RULE: &str = r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(derive ?fact)} :when #{... ?premises}})))
   @name :app/derive
   (?f :syntax-form `(app/derive ?fact ... ?premises)))"#;
 
@@ -1841,61 +1862,61 @@ const PORT_CLAIMS: &str = r#"
 const PORT_DO: [(&str, &str); 11] = [
     (
         "app.do/assert",
-        r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
+        r#"(rule (deduce (?f :app-do/assert* ?fact)) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
     ),
     (
         "app.do/retract",
-        r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
+        r#"(rule (deduce (?f :app-do/retract* ?fact)) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     ),
     (
         "app.do/derive",
-        r#"(assert (?f :app-do/derive* ?fact) @name :app.do/derive
+        r#"(rule (deduce (?f :app-do/derive* ?fact)) @name :app.do/derive
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     ),
     (
         "app.do/assert-key",
-        r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert-key
+        r#"(rule (deduce (?f :app-do/assert* ?fact)) @name :app.do/assert-key
   (?f :syntax-form `(app/do {:assert #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/retract-key",
-        r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract-key
+        r#"(rule (deduce (?f :app-do/retract* ?fact)) @name :app.do/retract-key
   (?f :syntax-form `(app/do {:retract #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/deduce-key",
-        r#"(assert (?f :app-do/derive* ?fact) @name :app.do/deduce-key
+        r#"(rule (deduce (?f :app-do/derive* ?fact)) @name :app.do/deduce-key
   (?f :syntax-form `(app/do {:deduce #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/writes-assert",
-        r#"(assert (?f :app-do/writes* true) @name :app.do/writes-assert
+        r#"(rule (deduce (?f :app-do/writes* true)) @name :app.do/writes-assert
   (?f :app-do/assert* ?fact))"#,
     ),
     (
         "app.do/writes-retract",
-        r#"(assert (?f :app-do/writes* true) @name :app.do/writes-retract
+        r#"(rule (deduce (?f :app-do/writes* true)) @name :app.do/writes-retract
   (?f :app-do/retract* ?fact))"#,
     ),
     (
         "app.do/derives",
-        r#"(assert (?f :app-do/derives* true) @name :app.do/derives
+        r#"(rule (deduce (?f :app-do/derives* true)) @name :app.do/derives
   (?f :app-do/derive* ?fact))"#,
     ),
     (
         "app.do/induce",
-        r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+        r#"(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts})))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app-do/writes* true)
@@ -1904,7 +1925,7 @@ const PORT_DO: [(&str, &str); 11] = [
     ),
     (
         "app.do/deduce",
-        r#"(assert (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
+        r#"(rule (deduce (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives})))
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app-do/derives* true)
@@ -1920,25 +1941,25 @@ const PORT_DO: [(&str, &str); 11] = [
 const PORT_OVER: [(&str, &str); 4] = [
     (
         "app/assert-each",
-        r#"(assert (?f :syntax-expansion* `(app/do {:effect #{... (assert ?fact)} :when #{... ?premise} ... {?key ?value}}))
+        r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{... (assert ?fact)} :when #{... ?premise} ... {?key ?value}})))
   @name :app/assert-each
   (?f :syntax-form `(app/assert-each #{... ?fact} ... {?key ?value} ... ?premise)))"#,
     ),
     (
         "app/retract-each",
-        r#"(assert (?f :syntax-expansion* `(app/do {:effect #{... (retract ?fact)} :when #{... ?premise} ... {?key ?value}}))
+        r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{... (retract ?fact)} :when #{... ?premise} ... {?key ?value}})))
   @name :app/retract-each
   (?f :syntax-form `(app/retract-each #{... ?fact} ... {?key ?value} ... ?premise)))"#,
     ),
     (
         "app/derive-each",
-        r#"(assert (?f :syntax-expansion* `(app/do {:effect #{... (derive ?fact)} :when #{... ?premise} ... {?key ?value}}))
+        r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{... (derive ?fact)} :when #{... ?premise} ... {?key ?value}})))
   @name :app/derive-each
   (?f :syntax-form `(app/derive-each #{... ?fact} ... {?key ?value} ... ?premise)))"#,
     ),
     (
         "app/derive",
-        r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(derive ?fact)} :when #{... ?premise} ... {?key ?value}}))
+        r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(derive ?fact)} :when #{... ?premise} ... {?key ?value}})))
   @name :app/derive
   (?f :syntax-form `(app/derive ?fact ... {?key ?value} ... ?premise)))"#,
     ),
@@ -2313,7 +2334,7 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
 #[dialog_common::test]
 async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let warns = r#"(assert (?f :syntax-warning* "an app/do with no :when runs for every command")
+    let warns = r#"(rule (deduce (?f :syntax-warning* "an app/do with no :when runs for every command"))
   @name :app.do/unguarded
   (?f :syntax-form `(app/do {:effect ?effects})))"#;
     let unguarded = r#"(app/do {:effect #{(assert (item:1 :item/name "milk"))}})"#;
@@ -2337,7 +2358,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
 
     let rule = |name: &str, text: &str| {
         format!(
-            r#"(assert (?f :syntax-induction* `(induce {{:when #{{(_ :item/add! {{:name ?who}})}} :assert #{{(?who :item/name "{text}")}}}}))
+            r#"(rule (deduce (?f :syntax-induction* `(induce {{:when #{{(_ :item/add! {{:name ?who}})}} :assert #{{(?who :item/name "{text}")}}}})))
   @name {name}
   (?f :syntax-form `(app/greet ?who)))"#
         )
@@ -2378,7 +2399,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
     assert_eq!(checked.steps().len(), 2, "both are compiled");
 
     let text = format!(
-        "{ITEMS}\n(assert (?f :syntax-error* \"greet nobody\") (?f :syntax-form `(app/greet ?p)))\n(app/greet ?p)"
+        "{ITEMS}\n(rule (deduce (?f :syntax-error* \"greet nobody\")) (?f :syntax-form `(app/greet ?p)))\n(app/greet ?p)"
     );
     let mut analyzer = Analyzer::new()?;
     let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
@@ -2392,7 +2413,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
 
     // A rule the lowering refuses is the error of the text.
     let text = format!(
-        "{ITEMS}\n(assert (?f :syntax-expansion `(app/do {{:effect #{{(assert ?x)}}}})) (?f :syntax-form `(app/one ?x)))"
+        "{ITEMS}\n(rule (deduce (?f :syntax-expansion `(app/do {{:effect #{{(assert ?x)}}}}))) (?f :syntax-form `(app/one ?x)))"
     );
     let error = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator)
         .await
@@ -2418,15 +2439,15 @@ async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
 (concept :todo/open :the app.todo/open :as {:title text})"#;
     let defined = format!(
         r#"{claims}
-(assert (?f :syntax-expansion* `(?t :todo/done true)) @name :app/done
+(rule (deduce (?f :syntax-expansion* `(?t :todo/done true))) @name :app/done
   (?f :syntax-form `(app/done ?t)))
-(assert (?t :todo/open {{:title ?title}})
+(rule (deduce (?t :todo/open {{:title ?title}}))
   (?t :todo/title ?title)
   (unless (app/done ?t)))"#
     );
     let by_hand = format!(
         r#"{claims}
-(assert (?t :todo/open {{:title ?title}})
+(rule (deduce (?t :todo/open {{:title ?title}}))
   (?t :todo/title ?title)
   (unless (?t :todo/done true)))"#
     );
@@ -2457,12 +2478,12 @@ async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
 async fn a_rule_leaves_a_shape_to_another_with_unless() -> Result<()> {
     let anyone = |narrowing: &str| {
         format!(
-            r#"(assert (?f :syntax-expansion* `(app/do {{:effect #{{(assert (?who :greeting/text "hi"))}}}}))
+            r#"(rule (deduce (?f :syntax-expansion* `(app/do {{:effect #{{(assert (?who :greeting/text "hi"))}}}})))
   @name :greet/anyone
   (?f :syntax-form `(app/greet ?who)){narrowing})"#
         )
     };
-    let world = r#"(assert (?f :syntax-expansion* `(app/do {:effect #{(assert (world:1 :greeting/text "hello, world"))}}))
+    let world = r#"(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{(assert (world:1 :greeting/text "hello, world"))}})))
   @name :greet/world
   (?f :syntax-form `(app/greet :world)))"#;
 
@@ -2508,13 +2529,13 @@ async fn a_rule_leaves_a_shape_to_another_with_unless() -> Result<()> {
 #[dialog_common::test]
 async fn a_shape_left_to_another_rule_is_a_pattern_of_its_own() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-expansion* `(?t :item/tag* ?x)) @name :tag/one
+(rule (deduce (?f :syntax-expansion* `(?t :item/tag* ?x))) @name :tag/one
   (?f :syntax-form `(app/tag ?t ?x))
   (unless (?f :syntax-form `(app/tag _ [?first ?second]))))
-(assert (?f :syntax-expansion* `(?t :item/tags [?x ?y])) @name :tag/two
+(rule (deduce (?f :syntax-expansion* `(?t :item/tags [?x ?y]))) @name :tag/two
   (?f :syntax-form `(app/tag ?t [?x ?y])))"#;
     let lowered = lower(&tree(
-        r#"(assert (?f :syntax-expansion* `(?t :item/tag* ?x)) @name :tag/one
+        r#"(rule (deduce (?f :syntax-expansion* `(?t :item/tag* ?x))) @name :tag/one
   (?f :syntax-form `(app/tag ?t ?x))
   (unless (?f :syntax-form `(app/tag _ [?first ?second]))))"#,
     )?)?;
@@ -2534,9 +2555,9 @@ async fn a_shape_left_to_another_rule_is_a_pattern_of_its_own() -> Result<()> {
     let mut expanded = expanded(
         rules,
         &[
-            "(assert (?i :app/tagged true) (app/tag ?i \"new\"))",
-            "(assert (?i :app/tagged true) (app/tag ?i [\"new\" \"old\"]))",
-            "(assert (?i :app/tagged true) (app/tag ?i [\"new\"]))",
+            "(rule (deduce (?i :app/tagged true)) (app/tag ?i \"new\"))",
+            "(rule (deduce (?i :app/tagged true)) (app/tag ?i [\"new\" \"old\"]))",
+            "(rule (deduce (?i :app/tagged true)) (app/tag ?i [\"new\"]))",
         ],
     )
     .await?;
@@ -2558,7 +2579,7 @@ async fn a_shape_left_to_another_rule_is_a_pattern_of_its_own() -> Result<()> {
 
     // A variable of the pattern that the rule names elsewhere would join
     // the shape to the rest of the rule, and is refused.
-    let joined = r#"(assert (?f :syntax-expansion* `(?t :item/tag* ?x)) @name :tag/one
+    let joined = r#"(rule (deduce (?f :syntax-expansion* `(?t :item/tag* ?x))) @name :tag/one
   (?f :syntax-form `(app/tag ?t ?x))
   (unless (?f :syntax-form `(app/tag ?t [?x ?second]))))"#;
     let error = lower(&tree(joined)?).err().context("refused")?.to_string();
@@ -2848,7 +2869,7 @@ fn later_compiles() -> usize {
 /// expansion, to an `app/do`.
 fn nth_rule(at: usize) -> String {
     format!(
-        "(assert (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}})))
   @name :many/w{at}
   (?f :syntax-form `(many/w{at} ?fact ... ?premise)))"
     )
@@ -2922,11 +2943,11 @@ fn two_words(reversed: bool) -> String {
     let word = |word: &str| {
         let named = word.replace('/', ".");
         format!(
-            r#"(assert (?f :pair/assert* ?fact) @name :{named}/assert
+            r#"(rule (deduce (?f :pair/assert* ?fact)) @name :{named}/assert
   (?f :syntax-form `({word} {{:effect #{{... ?effects}} ... ?keys}}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
-(assert (?f :syntax-induction* `(induce {{:when #{{... ?premises}} :assert ?asserts}}))
+(rule (deduce (?f :syntax-induction* `(induce {{:when #{{... ?premises}} :assert ?asserts}})))
   @name :{named}/induce
   (?f :syntax-form `({word} {{:when (option #{{... ?premises}}) ... ?keys}}))
   (?f :pair/assert* (distinct ?asserts)))"#
@@ -2940,11 +2961,11 @@ fn two_words(reversed: bool) -> String {
         r#"(concept :pair/assert :the pair.form/assert :as any)
 (concept :pair/asserts :the pair.form/asserts :as boolean)
 {}
-(assert (?f :pair/asserts true) @name :pair/asserts
+(rule (deduce (?f :pair/asserts true)) @name :pair/asserts
   (?f :pair/assert* ?fact))
-(assert (?f :syntax-warning* "it asserts") @name :pair/warns
+(rule (deduce (?f :syntax-warning* "it asserts")) @name :pair/warns
   (?f :pair/asserts true))
-(assert (?f :syntax-expansion* `(pair/left {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+(rule (deduce (?f :syntax-expansion* `(pair/left {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}})))
   @name :pair/short
   (?f :syntax-form `(pair/short ?fact ... ?premise))
   (unless (?f :syntax-form `(pair/short ?only))))"#,
@@ -3020,8 +3041,8 @@ async fn a_form_is_asked_by_the_rules_of_its_word_as_by_all() -> Result<()> {
 /// named parts.
 fn testing(test: &str) -> String {
     format!(
-        "(assert (?f :syntax-expansion* `(app/is ?w 0)) (?f :syntax-form `(app/ask ?w 0)) ({test} ?w))
-         (assert (?f :syntax-expansion* `(app/not ?w 0)) (?f :syntax-form `(app/ask ?w 0))
+        "(rule (deduce (?f :syntax-expansion* `(app/is ?w 0))) (?f :syntax-form `(app/ask ?w 0)) ({test} ?w))
+         (rule (deduce (?f :syntax-expansion* `(app/not ?w 0))) (?f :syntax-form `(app/ask ?w 0))
            (unless ({test} ?w)))"
     )
 }
@@ -3098,7 +3119,7 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     for eval in [Eval::Inverted, Eval::Engine] {
         let several =
-            "(assert (?f :syntax-expansion* `(app/is)) (?f :syntax-form `(app/ask ... ?w))
+            "(rule (deduce (?f :syntax-expansion* `(app/is))) (?f :syntax-form `(app/ask ... ?w))
              (keyword ?w))";
         let refused = Rules::read_by(several, eval).expect_err("a test of several parts");
         assert!(
@@ -3108,9 +3129,9 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
 
         let rules = Rules::read_by(
             "(concept :app/key :the app.form/key :as any)
-             (assert (?f :app/key* ?one) (?f :syntax-form `(app/ask #{... ?w}))
+             (rule (deduce (?f :app/key* ?one)) (?f :syntax-form `(app/ask #{... ?w}))
                (?w collection-member ?one) (keyword ?one))
-             (assert (?f :syntax-expansion* `(app/keys #{... ?keys}))
+             (rule (deduce (?f :syntax-expansion* `(app/keys #{... ?keys})))
                (?f :syntax-form `(app/ask #{... ?w})) (?f :app/key* (distinct ?keys)))",
             eval,
         )?;
@@ -3134,7 +3155,8 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
 /// expanded as it is without it.
 #[dialog_common::test]
 async fn a_form_that_says_something_of_itself_is_expanded_without_it() -> Result<()> {
-    let rules = "(assert (?f :syntax-expansion* `(app/is ?w)) (?f :syntax-form `(app/ask ?w)))";
+    let rules =
+        "(rule (deduce (?f :syntax-expansion* `(app/is ?w))) (?f :syntax-form `(app/ask ?w)))";
     assert_eq!(
         one(rules, "(app/ask 1 @name :add)").await?,
         tree("(app/is 1)")?
@@ -3190,19 +3212,19 @@ async fn comes_to(ways: &[Eval], cases: &[Case<'_>]) -> Result<()> {
 /// it, a part of a part, and the key of a map, which is a keyword.
 #[dialog_common::test]
 async fn a_test_follows_a_part_through_the_premises() -> Result<()> {
-    let renamed = "(assert (?f :syntax-expansion* `(app/is ?z))
+    let renamed = "(rule (deduce (?f :syntax-expansion* `(app/is ?z)))
          (?f :syntax-form `(app/ask ?x)) (?z = ?x) (keyword ?z))
-         (assert (?f :syntax-expansion* `(app/not ?x))
+         (rule (deduce (?f :syntax-expansion* `(app/not ?x)))
          (?f :syntax-form `(app/ask ?x)) (?z = ?x) (unless (keyword ?z)))";
-    let inner = "(assert (?f :syntax-expansion* `(app/is))
+    let inner = "(rule (deduce (?f :syntax-expansion* `(app/is)))
          (?f :syntax-form `(app/ask #{... ?all})) (?all collection-member ?one)
          (?one = `(assert ?x)) (keyword ?x))
-         (assert (?f :syntax-expansion* `(app/not))
+         (rule (deduce (?f :syntax-expansion* `(app/not)))
          (?f :syntax-form `(app/ask #{... ?all})) (?all collection-member ?one)
          (?one = `(assert ?x)) (unless (keyword ?x)))";
-    let keys = "(assert (?f :syntax-expansion* `(app/is ?v))
+    let keys = "(rule (deduce (?f :syntax-expansion* `(app/is ?v)))
          (?f :syntax-form `(app/ask {?k ?v} 0)) (keyword ?k))
-         (assert (?f :syntax-expansion* `(app/not ?v))
+         (rule (deduce (?f :syntax-expansion* `(app/not ?v)))
          (?f :syntax-form `(app/ask {?k ?v} 0)) (unless (keyword ?k)))";
     comes_to(
         &BOTH,
@@ -3226,8 +3248,8 @@ fn a_test_of_what_is_no_part_of_the_form_is_refused() -> Result<()> {
     for test in ["(keyword ?x)", "(unless (keyword ?x))"] {
         let rules = format!(
             "(concept :my/part :the my.form/part :as any)
-             (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
-             (assert (?f :syntax-expansion* `(app/is))
+             (rule (deduce (?f :my/part* ?x)) (?f :syntax-form `(app/a ?x)))
+             (rule (deduce (?f :syntax-expansion* `(app/is)))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?x) {test})"
         );
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -3246,16 +3268,16 @@ fn a_test_of_what_is_no_part_of_the_form_is_refused() -> Result<()> {
 /// parts.
 #[dialog_common::test]
 async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
-    let each = "(assert (?f :syntax-expansion* `(app/one ?x))
+    let each = "(rule (deduce (?f :syntax-expansion* `(app/one ?x)))
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
-    let both = "(assert (?f :syntax-expansion* `(app/one ?x ... ?all))
+    let both = "(rule (deduce (?f :syntax-expansion* `(app/one ?x ... ?all)))
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
     let without = "(concept :my/has :the my.form/has :as any)
-         (assert (?f :my/has* true)
+         (rule (deduce (?f :my/has* true))
            (?f :syntax-form `(app/ask ... ?all)) (?all collection-member 1))
-         (assert (?f :syntax-expansion* `(app/one ... ?all))
+         (rule (deduce (?f :syntax-expansion* `(app/one ... ?all)))
            (?f :syntax-form `(app/ask ... ?all)) (unless (?f :my/has* true)))
-         (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/ask ... _)))";
+         (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/ask ... _)))";
     comes_to(
         &BOTH,
         &[
@@ -3286,7 +3308,8 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
 /// written like any other.
 #[dialog_common::test]
 async fn a_part_that_something_is_said_of_is_a_part() -> Result<()> {
-    let rule = "(assert (?f :syntax-expansion* `(app/one ?x)) (?f :syntax-form `(app/ask ?x))
+    let rule =
+        "(rule (deduce (?f :syntax-expansion* `(app/one ?x))) (?f :syntax-form `(app/ask ?x))
          (unless (keyword ?x)))";
     comes_to(
         &BOTH,
@@ -3305,7 +3328,8 @@ async fn a_part_that_something_is_said_of_is_a_part() -> Result<()> {
 #[dialog_common::test]
 async fn a_form_that_nests_too_deep_is_refused_alone() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let rules = "(assert (?f :syntax-expansion* `(assert ?w)) (?f :syntax-form `(app/ask ?w)))";
+    let rules =
+        "(rule (deduce (?f :syntax-expansion* `(assert ?w))) (?f :syntax-form `(app/ask ?w)))";
     let nested = |deep: usize| {
         tree(&format!(
             "(app/ask {}1{})",
@@ -3343,7 +3367,7 @@ async fn a_form_that_nests_too_deep_is_refused_alone() -> Result<()> {
 #[dialog_common::test]
 async fn an_error_says_its_reason_of_its_part() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let error = r#"(assert (?f :syntax-error* {:at ?w :reason "a greeting is text"})
+    let error = r#"(rule (deduce (?f :syntax-error* {:at ?w :reason "a greeting is text"}))
          (?f :syntax-form `(app/ask ?w)) (integer ?w))"#;
     comes_to(
         &BOTH,
@@ -3354,16 +3378,16 @@ async fn an_error_says_its_reason_of_its_part() -> Result<()> {
         )],
     )
     .await?;
-    let itself = r#"(assert (?f :syntax-error* {:at ?f :reason "has no head"})
+    let itself = r#"(rule (deduce (?f :syntax-error* {:at ?f :reason "has no head"}))
          (?f :syntax-form `(app/ask _)))"#;
     comes_to(
         &BOTH,
         &[(itself, "(app/ask 4)", Err("(app/ask 4): has no head"))],
     )
     .await?;
-    let warning = r#"(assert (?f :syntax-warning* {:at ?w :reason "a greeting is text"})
+    let warning = r#"(rule (deduce (?f :syntax-warning* {:at ?w :reason "a greeting is text"}))
          (?f :syntax-form `(app/ask ?w)))
-         (assert (?f :syntax-expansion* `(app/is)) (?f :syntax-form `(app/ask _)))"#;
+         (rule (deduce (?f :syntax-expansion* `(app/is))) (?f :syntax-form `(app/ask _)))"#;
     for eval in [Eval::Inverted, Eval::Engine] {
         let rules = Rules::read_by(warning, eval)?;
         let made = rules.expand(&[tree("(app/ask :k)")?], &operator).await?;
@@ -3384,8 +3408,8 @@ async fn an_error_says_its_reason_of_its_part() -> Result<()> {
 /// denies the test.
 fn told_apart(pattern: &str, test: &str) -> String {
     format!(
-        "(assert (?f :syntax-expansion* `(app/is)) (?f :syntax-form `{pattern}) {test})
-         (assert (?f :syntax-expansion* `(app/not)) (?f :syntax-form `{pattern}) (unless {test}))"
+        "(rule (deduce (?f :syntax-expansion* `(app/is))) (?f :syntax-form `{pattern}) {test})
+         (rule (deduce (?f :syntax-expansion* `(app/not))) (?f :syntax-form `{pattern}) (unless {test}))"
     )
 }
 
@@ -3434,7 +3458,7 @@ async fn a_part_is_compared_with_what_a_rule_writes_out() -> Result<()> {
     let named =
         "(deduce {:when #{(?f :syntax-form `(app/a ?x)) (?z = 1) (?y = ?z) (unless (?x = ?y))}
                           :assert #{(?f :syntax-expansion* `(app/not))}})
-         (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a _)))";
+         (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/a _)))";
     comes_to(
         &BOTH,
         &[
@@ -3454,9 +3478,9 @@ async fn a_run_is_asked_for_what_a_rule_writes_out() -> Result<()> {
     for written in ["1", "`1"] {
         for pattern in ["[... ?xs]", "#{... ?xs}", "0 ... ?xs"] {
             let rules = format!(
-                "(assert (?f :syntax-expansion* `(app/is))
+                "(rule (deduce (?f :syntax-expansion* `(app/is)))
                  (?f :syntax-form `(app/a {pattern})) (?xs collection-member {written}))
-                 (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a ... _)))"
+                 (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/a ... _)))"
             );
             let form = |second: &str| match pattern {
                 "0 ... ?xs" => format!("(app/a 0 1 {second})").replace("1 3", "2 3"),
@@ -3480,7 +3504,7 @@ async fn a_run_is_asked_for_what_a_rule_writes_out() -> Result<()> {
 #[dialog_common::test]
 fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
     let passed = "(concept :my/part :the my.form/part :as any)
-         (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))";
+         (rule (deduce (?f :my/part* ?x)) (?f :syntax-form `(app/a ?x)))";
     for (before, pattern, test, why) in [
         (
             "",
@@ -3524,7 +3548,7 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
         ),
     ] {
         let rules = format!(
-            "{before} (assert (?f :syntax-expansion* `(app/is)) (?f :syntax-form `{pattern}) {test})"
+            "{before} (rule (deduce (?f :syntax-expansion* `(app/is))) (?f :syntax-form `{pattern}) {test})"
         );
         for eval in BOTH {
             let refused = Rules::read_by(&rules, eval)
@@ -3544,11 +3568,11 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
 #[dialog_common::test]
 async fn a_value_another_rule_concludes_is_compared_as_a_value() -> Result<()> {
     let rules = "(concept :my/way :the my.form/way :as any)
-         (assert (?f :my/way* 1) (?f :syntax-form `(app/a :k)))
-         (assert (?f :my/way* 2) (?f :syntax-form `(app/a :l)))
+         (rule (deduce (?f :my/way* 1)) (?f :syntax-form `(app/a :k)))
+         (rule (deduce (?f :my/way* 2)) (?f :syntax-form `(app/a :l)))
          (deduce {:when #{(?f :syntax-form `(app/a _)) (?f :my/way* ?x) (?x = 1)}
                   :assert #{(?f :syntax-expansion* `(app/is))}})
-         (assert (?f :syntax-expansion* `(app/more))
+         (rule (deduce (?f :syntax-expansion* `(app/more)))
            (?f :syntax-form `(app/a _)) (?f :my/way* ?x) (?x > 1))";
     comes_to(
         &BOTH,
@@ -3565,7 +3589,7 @@ async fn a_value_another_rule_concludes_is_compared_as_a_value() -> Result<()> {
 #[dialog_common::test]
 async fn a_key_a_pattern_takes_is_a_keyword() -> Result<()> {
     let rule = |to: &str, from: &str| {
-        format!("(assert (?f :syntax-expansion* `{to}) (?f :syntax-form `{from}))")
+        format!("(rule (deduce (?f :syntax-expansion* `{to})) (?f :syntax-form `{from}))")
     };
     let out = rule("(app/o ?k ?v)", "(app/a 0 {?k ?v})");
     let back = rule("(app/o 0 {?k ?v})", "(app/a 0 {?k ?v})");
@@ -3592,10 +3616,10 @@ async fn a_key_a_pattern_takes_is_a_keyword() -> Result<()> {
 async fn a_run_is_told_from_an_empty_one() -> Result<()> {
     let empty = told_apart("(app/a [... ?xs])", "(?xs = [])");
     let quoted = told_apart("(app/a [... ?xs])", "(?xs = `[])");
-    let named = "(assert (?f :syntax-expansion* `(app/some))
+    let named = "(rule (deduce (?f :syntax-expansion* `(app/some)))
          (?f :syntax-form `(app/a [... ?xs])) (?z = []) (unless (?xs = ?z)))
-         (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a _)))";
-    let blank = "(assert (?f :syntax-expansion* `(app/any))
+         (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/a _)))";
+    let blank = "(rule (deduce (?f :syntax-expansion* `(app/any)))
          (?f :syntax-form `(app/a ?x)) (?x = _))";
     comes_to(
         &BOTH,
@@ -3620,9 +3644,9 @@ async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
     let rules = |read: &str| {
         format!(
             "(concept :my/part :the my.form/part :as any)
-             (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
-             (assert (?f :syntax-expansion* `(app/is)) (?f :syntax-form `(app/a _)) {read})
-             (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a _)))"
+             (rule (deduce (?f :my/part* ?x)) (?f :syntax-form `(app/a ?x)))
+             (rule (deduce (?f :syntax-expansion* `(app/is))) (?f :syntax-form `(app/a _)) {read})
+             (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/a _)))"
         )
     };
     for read in [
@@ -3674,10 +3698,10 @@ async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
     let rules = |test: &str| {
         format!(
             "(concept :my/part :the my.form/part :as any)
-             (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
-             (assert (?f :syntax-expansion* `(app/is))
+             (rule (deduce (?f :my/part* ?x)) (?f :syntax-form `(app/a ?x)))
+             (rule (deduce (?f :syntax-expansion* `(app/is)))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?p) {test})
-             (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a _)))"
+             (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/a _)))"
         )
     };
     for (written, part) in [
@@ -3718,11 +3742,11 @@ async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
 #[dialog_common::test]
 async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
     let counts = "(concept :my/depth :the my.form/depth :as integer)
-         (assert (?f :my/depth* 0) (?f :syntax-form `(app/deep _)))
-         (assert (?f :my/depth* ?n) @name :counts-on
+         (rule (deduce (?f :my/depth* 0)) (?f :syntax-form `(app/deep _)))
+         (rule (deduce (?f :my/depth* ?n)) @name :counts-on
            (?f :my/depth* ?m) ({:of ?m :with 1} math-sum ?n))
-         (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/deep _)))
-         (assert (?f :syntax-expansion* `(app/three))
+         (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/deep _)))
+         (rule (deduce (?f :syntax-expansion* `(app/three)))
            (?f :syntax-form `(app/deep _)) (?f :my/depth* 3))";
     let (operator, _profile) = test_session_with_peer().await;
     let rules = Rules::read_by(counts, Eval::Engine)?;

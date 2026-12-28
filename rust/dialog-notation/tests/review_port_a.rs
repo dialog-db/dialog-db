@@ -195,11 +195,11 @@ async fn it_takes_every_spelling_of_where_a_deduction_concludes_but_a_channel() 
         .await?;
     for (written, installs) in [
         (
-            "(assert (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
+            "(rule (deduce (?d :mail/body ?t :in memory:x)) (?d :doc/title ?t))",
             true,
         ),
         (
-            "(assert (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
+            "(rule (deduce (?d :mail/mem ?t :in :memory)) (?d :doc/title ?t))",
             true,
         ),
         (
@@ -227,7 +227,7 @@ async fn it_takes_every_spelling_of_where_a_deduction_concludes_but_a_channel() 
             true,
         ),
         (
-            "(assert (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
+            "(rule (deduce (?d :mail/card {:text ?t} :in session:x)) (?d :doc/title ?t))",
             true,
         ),
     ] {

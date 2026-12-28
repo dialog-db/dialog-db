@@ -27,7 +27,8 @@ const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
 type Case = (&'static str, &'static str, &'static [&'static str], bool);
 
 /// Two relations concluded from each other.
-const CYCLE: &str = "(assert (?x :k/e ?v) (?x :k/x ?v)) (assert (?x :k/x ?v) (?x :k/e ?v))";
+const CYCLE: &str =
+    "(rule (deduce (?x :k/e ?v)) (?x :k/x ?v)) (rule (deduce (?x :k/x ?v)) (?x :k/e ?v))";
 
 /// The same read, spelled each way a shape can be.
 const TUPLES: &[&str] = &[
@@ -164,8 +165,8 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
     }
     text += &format!(
         "(concept :c/v{at} :the xyz.c/v{at} :as {{:g any}})
-         (assert (?t :out/rule{at}* true) {read})
-         (assert (?t :c/v{at} {{:g ?g}}) (?t :c/go ?g) {read})
+         (rule (deduce (?t :out/rule{at}* true)) {read})
+         (rule (deduce (?t :c/v{at} {{:g ?g}})) (?t :c/go ?g) {read})
          (rule (?t :c/go! ?g) @name :app/e{at} {read} (assert (?t :out/effect{at}* true)))
          (induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce{at}* true)}}}})"
     );
@@ -185,9 +186,9 @@ async fn it_elects_among_the_values_of_a_shape_in_every_form() -> Result<()> {
     for (first, second, reads, expected) in CASES {
         for (rule, from, to) in [
             ("", "k/e", "k/e"),
-            ("(assert (?x :k/e ?v) (?x :k/x ?v))", "k/e", "k/e"),
-            ("(assert (?x :k/e ?v) (?x :k/x ?v))", "k/x", "k/e"),
-            ("(assert (?x :k/e ?v) (?x :k/x ?v))", "k/e", "k/x"),
+            ("(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))", "k/e", "k/e"),
+            ("(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))", "k/x", "k/e"),
+            ("(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))", "k/e", "k/x"),
             (CYCLE, "k/e", "k/e"),
             (CYCLE, "k/x", "k/e"),
         ] {
@@ -354,7 +355,7 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
         ("{:k 5}", "{:k 5 :j 1}", "{:k 5}", true),
     ] {
         let within = shape.replace("?x", "(integer _)");
-        for rule in ["", "(assert (?x :k/e ?v) (?x :k/x ?v))", CYCLE] {
+        for rule in ["", "(rule (deduce (?x :k/e ?v)) (?x :k/x ?v))", CYCLE] {
             let (mut here, mut there) = Notebook::open_two().await?;
             let declared = here
                     .submit(&format!(
@@ -431,7 +432,7 @@ async fn it_answers_a_peers_rule_that_uses_each_shape_twice() -> Result<()> {
     let ties: String = (0..LEVELS)
         .map(|at| format!("(?v{at} = {{:a ?v{} :k0 _ ... _}})", at + 1))
         .collect();
-    let written = format!("{claims} (assert (?x :o/v* ?v{LEVELS}) (?x :x/p* ?v0) {ties})");
+    let written = format!("{claims} (rule (deduce (?x :o/v* ?v{LEVELS})) (?x :x/p* ?v0) {ties})");
     let checked = check(&Analyzer::new()?, &written);
     let rule = checked.steps().iter().find_map(|step| match step {
         Step::Deduce(rule) => Some((**rule).clone()),

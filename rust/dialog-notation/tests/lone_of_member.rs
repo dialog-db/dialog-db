@@ -110,7 +110,7 @@ async fn it_concludes_and_writes_the_record_in_a_rule() -> Result<()> {
         "(concept :app/n :the demo.app/n :as integer)
          (concept :app/two :the demo.app/two :as {:of integer})
          (concept :app/sum :the demo.app/sum :as {:of integer})
-         (assert (?t :app/two {:of ?n}) (?t :app/n ?n))
+         (rule (deduce (?t :app/two {:of ?n})) (?t :app/n ?n))
          (induce {:when #{(?t :app/n ?n)} :assert #{(:app/sum {:of ?n})}})",
     )
     .await?;
@@ -160,7 +160,7 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
     ] {
         let mut notebook = declared(claims).await?;
         let text = format!(
-            "(assert (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern})) {call}"
+            "(rule (deduce (?f :syntax-expansion* `{template})) (?f :syntax-form `{pattern})) {call}"
         );
         notebook
             .submit(&text)
@@ -176,11 +176,11 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
 async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<String>>> {
     let mut notebook = declared("(concept :app/sum :the demo.app/sum :as any)").await?;
     for rule in [
-        format!("(assert (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern}))"),
-        "(assert (?f :syntax-expansion* `(assert (:app/sum {:by ?v})))
+        format!("(rule (deduce (?f :syntax-expansion* `{template})) (?f :syntax-form `{pattern}))"),
+        "(rule (deduce (?f :syntax-expansion* `(assert (:app/sum {:by ?v}))))
                  (?f :syntax-form `(app/put ?v)))"
             .to_string(),
-        "(assert (?f :syntax-expansion* `(assert (:app/sum {:in ?v})))
+        "(rule (deduce (?f :syntax-expansion* `(assert (:app/sum {:in ?v}))))
                  (?f :syntax-form `(app/take (:app/sum {:of ?v}))))"
             .to_string(),
     ] {

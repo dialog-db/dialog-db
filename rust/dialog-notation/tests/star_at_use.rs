@@ -411,7 +411,7 @@ fn it_judges_a_definition_of_one_value_by_the_name_it_reads_through() -> Result<
              (concept :grocery/ui :the demo.grocery/ui :as {{:html any}})"
         );
         for (head, tail) in [
-            ("(assert (?i :grocery/card {:tag ?t})", ")"),
+            ("(rule (deduce (?i :grocery/card {:tag ?t}))", ")"),
             ("(deduce {:assert #{(?i :grocery/label ?t)} :when #{", "}})"),
             ("(view/html (?i :grocery/ui ?h) (?h = [:p ?t])", ")"),
         ] {

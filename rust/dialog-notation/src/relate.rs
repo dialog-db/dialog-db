@@ -185,7 +185,7 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
-                let claim = entities.iter().any(crate::claimed::is_claim);
+                let claim = entities.iter().any(|entity| claims.contains_key(entity));
                 match crate::form::said_key(&said.key)
                     .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value, claim)?)))
                 {

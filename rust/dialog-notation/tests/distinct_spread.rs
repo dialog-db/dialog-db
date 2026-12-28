@@ -373,7 +373,9 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
     };
     let read = "(?p :t/a _) (?p :t/rank* ?g) (?p :t/log* {?k _})";
     let rule = |value: &str| {
-        format!("(concept :t/rows :the app.t/rows :as any) (assert (?p :t/rows {value}) {read})")
+        format!(
+            "(concept :t/rows :the app.t/rows :as any) (rule (deduce (?p :t/rows {value})) {read})"
+        )
     };
     let view = |markup: &str| format!("(view/html (?p :t/view {markup}) {read})");
     for (word, fold, advised) in [
@@ -389,7 +391,7 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
         // The rule the error says to write is accepted, and is not said of a
         // fold that no rule takes.
         let alone = refused(&format!(
-            "(concept :my/{word} :the app.my/{word} :as any) (assert (?p :my/{word} {fold}) {read})"
+            "(concept :my/{word} :the app.my/{word} :as any) (rule (deduce (?p :my/{word} {fold})) {read})"
         ))?;
         assert_eq!(alone.is_none(), advised, "{fold}: {alone:?}");
         for rows in [

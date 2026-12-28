@@ -30,7 +30,7 @@ const LIST: &str = r#"
 (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
 
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -145,7 +145,7 @@ async fn it_refuses_a_layer_named_twice_and_a_rule_that_sends() -> Result<()> {
         "{refused}"
     );
 
-    let rule = "(assert (_ :grocery/toggle! {:item ?item})
+    let rule = "(rule (deduce (_ :grocery/toggle! {:item ?item}))
                   (?item :grocery/done true))";
     let refused = refusal(&mut notebook, rule).await?;
     assert!(matches!(refused, Error::Concluded(..)), "{refused:?}");

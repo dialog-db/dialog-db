@@ -1,11 +1,13 @@
-//! `(assert HEAD premise…)` concludes its head while its premises hold, and
+//! `(rule (deduce HEAD) premise…)` concludes its head while its premises hold, and
 //! `(assert FACT)` stores the fact until it is retracted.
+//!
+//! older-words: some are written here on purpose.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result};
-use dialog_notation::compiler::check;
+use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::{Analyzer, Checked, Error, Severity, Step};
 
 #[path = "support/session.rs"]
@@ -23,7 +25,7 @@ const CLAIMS: &str = "
 (concept :grocery/buy :the app.grocery/buy :as {:item entity})
 (concept :grocery/pick :the app.grocery/pick :as entity)";
 
-const OPEN: &str = "(assert (?item :grocery/open ?name)
+const OPEN: &str = "(rule (deduce (?item :grocery/open ?name))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))";
 
@@ -131,8 +133,8 @@ async fn it_stores_a_fact_with_no_premise() -> Result<()> {
 #[dialog_common::test]
 fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
     for rule in [
-        "(assert (item:1 :grocery/open ?name) (?name = \"milk\"))",
-        "(assert (item:1 :grocery/open ?name) :description \"To buy.\" (?name = \"milk\"))",
+        "(rule (deduce (item:1 :grocery/open ?name)) (?name = \"milk\"))",
+        "(rule (deduce (item:1 :grocery/open ?name)) :description \"To buy.\" (?name = \"milk\"))",
     ] {
         assert_eq!(rules(rule)?.len(), 1, "{rule}");
     }
@@ -153,7 +155,7 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     notebook.submit(MORE).await?;
     notebook
         .submit(
-            "(assert (?item :grocery/aisle* {?name \"dairy\"}) (?item :grocery/name ?name))
+            "(rule (deduce (?item :grocery/aisle* {?name \"dairy\"})) (?item :grocery/name ?name))
              (assert (item:1 :grocery/name \"milk\"))",
         )
         .await?;
@@ -163,13 +165,14 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     )
     .await?;
     assert_eq!(entries.len(), 1, "{entries:?}");
-    let weight = "(assert (?item :grocery/weight ?count) (?item :grocery/count ?count))";
+    let weight = "(rule (deduce (?item :grocery/weight ?count)) (?item :grocery/count ?count))";
     let error = refused(&format!("{MORE} {weight}"))?;
     assert!(
         matches!(&error, Error::Mistyped(said) if said.declared == "float"),
         "{error:?}"
     );
-    let error = refused("(assert (?item :grocery/top {:name ?n}) (?item :grocery/name ?n))")?;
+    let error =
+        refused("(rule (deduce (?item :grocery/top {:name ?n})) (?item :grocery/name ?n))")?;
     assert!(
         matches!(&error, Error::Refused(why) if why.contains("no concept of `:grocery/top` with its record")),
         "{error:?}"
@@ -177,21 +180,213 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     Ok(())
 }
 
-/// Two facts in one `assert` read as two writes and are a rule, which stores
-/// nothing: it is warned of. A rule with a variable is not.
+/// An `assert` stores its fact, so one with premises is refused with the rule
+/// it was, wherever it stands: with an attribute, of facts alone, in a
+/// template, and as what a template gives. The rule it shows is accepted.
 #[dialog_common::test]
-fn it_warns_of_a_rule_that_reads_as_two_writes() -> Result<()> {
-    let said = warnings("(assert (item:1 :grocery/name \"milk\") (item:1 :grocery/done false))")?;
-    assert!(
-        matches!(said.as_slice(), [one] if one.contains("write each in its own `(assert …)`")),
-        "{said:?}"
-    );
-    for text in [
-        "(assert (item:1 :grocery/done true) (item:1 :grocery/name _))",
-        "(assert (item:1 :grocery/done true) (?any :grocery/name \"milk\"))",
+fn it_refuses_an_assert_with_premises() -> Result<()> {
+    for (parts, given) in [
+        ("(?item :grocery/done true)", "(?item :grocery/tag* 1)"),
+        (
+            "(?item :grocery/done true)",
+            ":description \"Done.\" (?item :grocery/tag* 1)",
+        ),
+        (
+            "(item:1 :grocery/done true)",
+            "(item:1 :grocery/name \"milk\")",
+        ),
     ] {
-        assert_eq!(warnings(text)?, Vec::<String>::new(), "{text}");
+        let error = refused(&format!("(assert {parts} {given})"))?;
+        let rule = format!("(rule (deduce {parts}) {given})");
+        assert!(
+            matches!(&error, Error::Retired(old, now)
+                if old == "`(assert HEAD premise…)`" && now.contains(&rule)),
+            "{error:?}"
+        );
+        assert_eq!(rules(&rule)?.len(), 1, "{rule}");
     }
+    Ok(())
+}
+
+/// A rule of several `deduce` is as many rules, but it is one form of its
+/// document: what is said of it is said once, of the part as it is written,
+/// nothing of it is kept where a part is refused, and the forms after it are
+/// said where they stand.
+#[dialog_common::test]
+fn it_says_of_a_rule_of_several_deduces_where_it_is_written() -> Result<()> {
+    let done = "(deduce (?i :grocery/done true))";
+    for (text, meant) in [
+        (
+            format!("(rule {done} (deduce (?i :grocery/tag* \"x\")) (?i :grocery/name _))"),
+            "\"x\"",
+        ),
+        (
+            format!("(rule {done} (deduce (?i :grocery/tag* 1)) (?i :grocery/nome _))"),
+            ":grocery/nome",
+        ),
+        (
+            format!(
+                "(rule {done} (deduce (?i :grocery/tag* 1)) (?i :grocery/name _)) \
+                 (assert (item:1 :grocery/done 5))"
+            ),
+            "5",
+        ),
+    ] {
+        let checked = checked(&text)?;
+        let said: Vec<_> = checked.refusals().collect();
+        assert_eq!(said.len(), 1, "{text}: {said:?}");
+        let at = said[0].span.as_ref().and_then(|span| span.text(&text));
+        let at = at.with_context(|| format!("{text}: no place"))?;
+        assert!(at.contains(meant), "{text}: said of {at}");
+        assert_eq!(
+            said[0].path.first(),
+            Some(&dialog_notation::Segment::Item(usize::from(meant == "5"))),
+            "{text}"
+        );
+        assert!(checked.steps().is_empty(), "{text}");
+        // By form, only the form refused is left out, and it whole.
+        let mut analyzer = Analyzer::new()?;
+        analyzer.applied(&check(&analyzer, CLAIMS));
+        let by_form = check_forms(&analyzer, &text);
+        let again: Vec<_> = by_form.refusals().map(|said| &said.path).collect();
+        assert_eq!(again, [&said[0].path], "{text}");
+        assert_eq!(
+            by_form.steps().len(),
+            if meant == "5" { 2 } else { 0 },
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+/// Each conclusion of a rule holds while the conditions do, and goes with
+/// them.
+#[dialog_common::test]
+async fn it_concludes_each_of_several() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(rule (deduce (?i :grocery/done true)) (deduce (?i :grocery/tag* 1))
+               (?i :grocery/name \"milk\"))
+             (assert (item:1 :grocery/name \"milk\"))",
+        )
+        .await?;
+    let done = "(select (?i :grocery/done ?d))";
+    let tag = "(select (?i :grocery/tag* ?t))";
+    assert_eq!(
+        rows(&mut notebook, done).await?,
+        ["(item:1 :grocery/done true)"]
+    );
+    assert_eq!(
+        rows(&mut notebook, tag).await?,
+        ["(item:1 :grocery/tag* 1)"]
+    );
+    notebook
+        .submit("(assert (item:1 :grocery/name \"oats\"))")
+        .await?;
+    assert!(rows(&mut notebook, done).await?.is_empty());
+    assert!(rows(&mut notebook, tag).await?.is_empty());
+    Ok(())
+}
+
+/// A rule about syntax may conclude twice too, two expansions of two forms.
+#[dialog_common::test]
+async fn it_reads_a_rule_about_syntax_of_several_deduces() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let (_, said) = notebook
+        .submit(
+            "(rule (deduce (?f :syntax-expansion* `(assert (?i :grocery/done true))))
+                   (deduce (?f :syntax-warning* \"soon gone\"))
+               (?f :syntax-form `(app/done ?i)))",
+        )
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let (_, said) = notebook.submit("(app/done item:1)").await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].message.contains("soon gone"), "{said:?}");
+    assert_eq!(
+        rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
+        ["(item:1 :grocery/done true)"]
+    );
+    Ok(())
+}
+
+/// A template that would write one is refused where it is defined.
+#[dialog_common::test]
+async fn it_refuses_a_template_of_an_assert_with_premises() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let template = notebook
+        .submit(
+            "(rule (deduce (?f :syntax-expansion* `(assert (?i :grocery/done true) ... ?when)))
+               (?f :syntax-form `(app/done ?i ... ?when)))",
+        )
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&template, Err(Ok(Error::Retired(..)))),
+        "{template:?}"
+    );
+    Ok(())
+}
+
+/// A rule holds what it concludes while something else holds, or writes when
+/// it comes to, and never both. It has a conclusion of the one kind or the
+/// other, one fact a `deduce`, and a condition.
+#[dialog_common::test]
+fn it_refuses_a_rule_that_is_no_rule() -> Result<()> {
+    for (rule, why) in [
+        (
+            "(rule (deduce (?i :grocery/done true)) (assert (?i :grocery/tag* 1)) (?i :grocery/name _))",
+            "both deduces and writes",
+        ),
+        (
+            "(rule (deduce (?i :grocery/done true)) (retract (?i :grocery/tag* 1)) (?i :grocery/name _))",
+            "both deduces and writes",
+        ),
+        ("(rule (?i :grocery/name _))", "concludes nothing"),
+        (
+            "(rule (deduce (item:1 :grocery/done true)))",
+            "`(assert (item:1 :grocery/done true))`",
+        ),
+        (
+            "(rule (deduce (?i :grocery/done true) (?i :grocery/tag* 1)) (?i :grocery/name _))",
+            "is no one conclusion",
+        ),
+        (
+            "(rule (deduce) (?i :grocery/name _))",
+            "is no one conclusion",
+        ),
+    ] {
+        let error = refused(rule)?;
+        assert!(
+            matches!(&error, Error::Refused(said) if said.contains(why)),
+            "{rule}: {error:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Where the `deduce` stands among the parts says nothing, and several are
+/// as many rules, each the one it is written alone.
+#[dialog_common::test]
+fn it_is_one_rule_a_deduce_wherever_it_stands() -> Result<()> {
+    let done = "(deduce (?i :grocery/done true))";
+    let tagged = "(deduce (?i :grocery/tag* 1))";
+    let when = "(?i :grocery/name \"milk\")";
+    let one = rules(&format!("(rule {done} {when})"))?;
+    assert_eq!(one.len(), 1);
+    assert_eq!(rules(&format!("(rule {when} {done})"))?, one);
+    let other = rules(&format!("(rule {tagged} {when})"))?;
+    let both = [one, other].concat();
+    assert_eq!(rules(&format!("(rule {done} {tagged} {when})"))?, both);
+    assert_eq!(rules(&format!("(rule {done} {when} {tagged})"))?, both);
+    let named = checked(&format!(
+        "(rule {done} {tagged} {when} @name :app.grocery/milk)"
+    ))?;
+    assert!(named.refusals().next().is_none());
     Ok(())
 }
 
@@ -206,7 +401,7 @@ fn it_warns_of_a_rule_that_needs_a_command() -> Result<()> {
         "(_ :grocery/buy {:item ?item} :in :channel)",
         "(_ :grocery/buy {:item ?item} :in channel:outbox)",
     ] {
-        let text = format!("(assert (?item :grocery/done true) {command})");
+        let text = format!("(rule (deduce (?item :grocery/done true)) {command})");
         let said = warnings(&text)?;
         let effect = format!("(rule {command} (assert (?item :grocery/done true)))");
         assert!(
@@ -215,7 +410,7 @@ fn it_warns_of_a_rule_that_needs_a_command() -> Result<()> {
         );
         assert_eq!(warnings(&effect)?, Vec::<String>::new(), "{effect}");
     }
-    let text = "(assert (?item :grocery/done false)
+    let text = "(rule (deduce (?item :grocery/done false))
   (?item :grocery/name _)
   (unless (_ :grocery/pick! ?item)))";
     assert_eq!(warnings(text)?, Vec::<String>::new(), "{text}");
@@ -242,35 +437,34 @@ fn it_refuses_premises_where_nothing_is_concluded() -> Result<()> {
     Ok(())
 }
 
-/// A macro gives a rule by an `assert` with premises. Where a use gives it
-/// none, the same template gives a write.
+/// A macro gives a rule, and a use that gives it no condition is refused:
+/// what always holds is stored.
 #[dialog_common::test]
-async fn a_macro_gives_a_rule_or_a_write() -> Result<()> {
+async fn a_macro_gives_a_rule() -> Result<()> {
     let open = "(select (?item :grocery/open \"yes\"))";
-    for (used, premised) in [
-        ("(app/open ?i (?i :grocery/name \"milk\"))", true),
-        ("(app/open item:1)", false),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(CLAIMS).await?;
-        notebook
-            .submit(
-                "(assert (item:1 :grocery/name \"milk\"))
-                 (assert (?f :syntax-expansion* `(assert (?item :grocery/open \"yes\") ... ?when))
-                   (?f :syntax-form `(app/open ?item ... ?when)))",
-            )
-            .await?;
-        notebook.submit(used).await?;
-        let found = ["(item:1 :grocery/open \"yes\")"];
-        assert_eq!(rows(&mut notebook, open).await?, found, "{used}");
-        notebook
-            .submit("(retract (item:1 :grocery/name \"milk\"))")
-            .await?;
-        assert_eq!(
-            rows(&mut notebook, open).await?.is_empty(),
-            premised,
-            "{used}"
-        );
-    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(assert (item:1 :grocery/name \"milk\"))
+             (rule (deduce (?f :syntax-expansion*
+                 `(rule (deduce (?item :grocery/open \"yes\")) ... ?when)))
+               (?f :syntax-form `(app/open ?item ... ?when)))",
+        )
+        .await?;
+    let bare = notebook.submit("(app/open item:1)").await;
+    assert!(
+        matches!(&bare, Err(why) if format!("{why:#}").contains("has no condition")),
+        "{bare:?}"
+    );
+    notebook
+        .submit("(app/open ?i (?i :grocery/name \"milk\"))")
+        .await?;
+    let found = ["(item:1 :grocery/open \"yes\")"];
+    assert_eq!(rows(&mut notebook, open).await?, found);
+    notebook
+        .submit("(retract (item:1 :grocery/name \"milk\"))")
+        .await?;
+    assert!(rows(&mut notebook, open).await?.is_empty());
     Ok(())
 }

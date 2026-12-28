@@ -27,9 +27,9 @@ const CLAIMED: &str = "
     (concept :z/on :the app.z/on :as entity)
     (concept :z/entries :the app.z/entries :as natural)
     (concept :z/view :the app.z/view :as {:html any})
-    (assert (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
+    (rule (deduce (?p :z/entries (count ?m))) (?p :z/log {?k ?m}))
     (concept :z/top :the app.z/top :as {:n any})
-    (assert (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
+    (rule (deduce (?p :z/top {:n (max ?n)})) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.
 const VIEWS: [&str; 8] = [

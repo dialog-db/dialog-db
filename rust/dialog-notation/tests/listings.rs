@@ -42,10 +42,16 @@ fn claims(from: &str, into: &str) -> String {
 
 /// Each way to write a value into the claim, by name.
 const WRITES: [(&str, &str); 7] = [
-    ("rule", "(assert (?t :out/v* ?v) (?t :c/v ?v))"),
-    ("tied", "(assert (?t :out/v* ?v) (?t :c/v ?w) (?v = ?w))"),
-    ("member", "(assert (?t :out/v* ?v) (?t :c/r {:m ?v}))"),
-    ("into", "(assert (?t :out/r* {:m ?v}) (?t :c/v ?v))"),
+    ("rule", "(rule (deduce (?t :out/v* ?v)) (?t :c/v ?v))"),
+    (
+        "tied",
+        "(rule (deduce (?t :out/v* ?v)) (?t :c/v ?w) (?v = ?w))",
+    ),
+    (
+        "member",
+        "(rule (deduce (?t :out/v* ?v)) (?t :c/r {:m ?v}))",
+    ),
+    ("into", "(rule (deduce (?t :out/r* {:m ?v})) (?t :c/v ?v))"),
     (
         "effect",
         "(rule (?t :c/v ?v) @name :app/e (assert (?t :out/v* ?v)))",
@@ -104,7 +110,7 @@ fn it_takes_a_listing_within_the_claims_in_any_order() -> Result<()> {
     Ok(())
 }
 
-/// A listing with a case the claim does not list is refused in every
+/// A listing with a case the concept does not list is refused in every
 /// order of both: `Error::Unlisted`
 /// where a definition asserts it, and `Error::Mistyped` where a page sends
 /// it or an effect retracts it.
@@ -141,12 +147,12 @@ fn it_refuses_a_case_the_claim_does_not_list_in_any_order() -> Result<()> {
 fn it_makes_one_rule_however_a_listing_is_written() -> Result<()> {
     let concept = |from: &str| {
         format!(
-            "(concept :k/r :the xyz.k/r :as {{:a {from}}}) (assert (?x :k/r* {{:a ?v}}) (?x :c/v ?v))"
+            "(concept :k/r :the xyz.k/r :as {{:a {from}}}) (rule (deduce (?x :k/r* {{:a ?v}})) (?x :c/v ?v))"
         )
     };
     for write in [
-        "(assert (?t :out/v* ?v) (?t :c/v ?v))",
-        "(assert (?t :out/v* ?v) (?t :k/r* {:a ?v}))",
+        "(rule (deduce (?t :out/v* ?v)) (?t :c/v ?v))",
+        "(rule (deduce (?t :out/v* ?v)) (?t :k/r* {:a ?v}))",
     ] {
         let mut names = Vec::new();
         for from in listings(&[":done", ":todo"]) {
@@ -184,10 +190,10 @@ async fn it_concludes_a_case_of_a_listing_within_the_claims() -> Result<()> {
     {
         for into in listings(&[":done", ":todo"]) {
             for forms in [
-                "(assert (?t :out/v* ?v) (?t :c/v ?v))",
-                "(assert (?x :k/w* ?v) (?x :c/v ?v)) (assert (?t :out/v* ?v) (?t :k/w* ?v))",
-                "(assert (?x :k/r* {:a ?v}) (?x :c/v ?v))
-                 (assert (?t :out/v* ?v) (?t :k/r* {:a ?v}))",
+                "(rule (deduce (?t :out/v* ?v)) (?t :c/v ?v))",
+                "(rule (deduce (?x :k/w* ?v)) (?x :c/v ?v)) (rule (deduce (?t :out/v* ?v)) (?t :k/w* ?v))",
+                "(rule (deduce (?x :k/r* {:a ?v})) (?x :c/v ?v))
+                 (rule (deduce (?t :out/v* ?v)) (?t :k/r* {:a ?v}))",
             ] {
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(&claims(&from, &into)).await?;
@@ -243,7 +249,7 @@ fn read_claims(listing: &str) -> String {
 /// narrower one.
 #[dialog_common::test]
 fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
-    let into = |claim: &str| format!("(assert (?t :out/{claim}* ?v) (?t :k/r* {{:a ?v}}))");
+    let into = |claim: &str| format!("(rule (deduce (?t :out/{claim}* ?v)) (?t :k/r* {{:a ?v}}))");
     for listing in listings(&[":done", ":todo"]) {
         let claims = read_claims(&listing);
         for (reads, narrow) in [
@@ -260,7 +266,7 @@ fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
         ] {
             let mut bounds = Vec::new();
             for order in orders(&reads) {
-                let rule = format!("(assert (?x :k/r* {{:a ?v}}) {})", order.join(" "));
+                let rule = format!("(rule (deduce (?x :k/r* {{:a ?v}})) {})", order.join(" "));
                 let beside =
                     |cases: &str| format!("(concept :k/r :the xyz.k/r :as {{:a {cases}}}) {rule}");
                 let (cases, others) = match narrow {
@@ -303,7 +309,7 @@ fn it_refuses_a_member_whose_reads_list_no_common_case() -> Result<()> {
     for listing in listings(&[":done", ":todo"]) {
         let claims = read_claims(&listing);
         for order in orders(&["(?x :c/v* ?v)", "(?x :c/huge* ?v)"]) {
-            let concept = format!("(assert (?x :k/r* {{:a ?v}}) {})", order.join(" "));
+            let concept = format!("(rule (deduce (?x :k/r* {{:a ?v}})) {})", order.join(" "));
             let refused = refusal(&claims, &concept)?;
             assert!(
                 matches!(
@@ -323,11 +329,11 @@ fn it_refuses_a_member_whose_reads_list_no_common_case() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
     let definitions = [
-        "(assert (?x :k/r* {:a ?v}) (?x :c/v* ?v))",
-        "(assert (?x :k/r* {:a ?v}) (?x :c/again* ?v))",
-        "(assert (?x :k/r* {:a ?v}) (?x :c/again* ?v) (?x :c/over* ?v))",
+        "(rule (deduce (?x :k/r* {:a ?v})) (?x :c/v* ?v))",
+        "(rule (deduce (?x :k/r* {:a ?v})) (?x :c/again* ?v))",
+        "(rule (deduce (?x :k/r* {:a ?v})) (?x :c/again* ?v) (?x :c/over* ?v))",
     ];
-    let write = "(assert (?t :out/v* ?v) (?t :k/r* {:a ?v}))";
+    let write = "(rule (deduce (?t :out/v* ?v)) (?t :k/r* {:a ?v}))";
     for listing in listings(&[":done", ":todo"]) {
         let claims = format!(
             "{} (concept :k/r :the xyz.k/r :as {{:a [:done :todo]}})",
@@ -359,7 +365,7 @@ fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
 /// lists the same cases in another order.
 #[dialog_common::test]
 fn it_derives_into_a_declared_claim_of_the_same_cases() -> Result<()> {
-    let concept = "(assert (?x :k/r* {:a ?v}) (?x :c/v* ?v))";
+    let concept = "(rule (deduce (?x :k/r* {:a ?v})) (?x :c/v* ?v))";
     for listing in listings(&[":done", ":todo"]) {
         for declared in listings(&[":done", ":todo"]) {
             let claims = format!(
@@ -386,8 +392,8 @@ async fn it_answers_a_member_of_the_cases_every_read_lists() -> Result<()> {
                 .await?;
             notebook
                 .submit(&format!(
-                    "(assert (?x :k/r* {{:a ?v}}) {})
-                     (assert (?t :out/done* ?v) (?t :k/r* {{:a ?v}}))",
+                    "(rule (deduce (?x :k/r* {{:a ?v}})) {})
+                     (rule (deduce (?t :out/done* ?v)) (?t :k/r* {{:a ?v}}))",
                     order.join(" ")
                 ))
                 .await?;
@@ -427,7 +433,7 @@ fn it_checks_a_write_by_the_cases_every_read_lists() -> Result<()> {
         ] {
             let mut bounds = Vec::new();
             for order in orders(&reads) {
-                let write = format!("(assert (?t :out/done* ?v) {})", order.join(" "));
+                let write = format!("(rule (deduce (?t :out/done* ?v)) {})", order.join(" "));
                 let refused = refusal(&claims, &write)?;
                 match &refused {
                     None => assert!(narrow, "{listing} {write}"),
@@ -451,7 +457,7 @@ fn it_does_not_take_two_claims_of_one_attribute_for_two_reads() -> Result<()> {
          (concept :c/w :the xyz.c/v :as [:done :huge])
          (concept :out/done :the xyz.out/done :as [:done])";
     for name in ["v", "w"] {
-        let write = format!("(assert (?t :out/done* ?v) (?t :c/{name}* ?v))");
+        let write = format!("(rule (deduce (?t :out/done* ?v)) (?t :c/{name}* ?v))");
         let refused = refusal(claims, &write)?;
         assert!(
             matches!(&refused, Some(Error::Unlisted(_))),
@@ -482,7 +488,7 @@ fn it_judges_a_concept_of_a_declared_claim_alike_in_any_order() -> Result<()> {
                     refusal(
                         &claims,
                         &format!(
-                            "(assert (?x :k/r* {{:a ?v}}) (?x :c/{one}* ?v) (?x :c/{other}* ?v))"
+                            "(rule (deduce (?x :k/r* {{:a ?v}})) (?x :c/{one}* ?v) (?x :c/{other}* ?v))"
                         ),
                     )
                 });
@@ -504,7 +510,7 @@ fn it_judges_a_concept_of_a_declared_claim_alike_in_any_order() -> Result<()> {
 #[dialog_common::test]
 fn it_requires_a_member_a_read_requires_in_any_order() -> Result<()> {
     let write = "(concept :k/r :the xyz.k/r :as {:a [:done]})
-                 (assert (?x :k/r* {:a ?v}) (?x :c/done* ?v))";
+                 (rule (deduce (?x :k/r* {:a ?v})) (?x :c/done* ?v))";
     for declared in ["", "(concept :k/r :the xyz.k/r :as {:a [:done]})"] {
         let claims = format!("{} {declared}", read_claims("[:done :todo]"));
         for reads in [
@@ -513,7 +519,7 @@ fn it_requires_a_member_a_read_requires_in_any_order() -> Result<()> {
             ["(?x :c/k* (option ?v))", "(?x :c/done* ?v)"],
         ] {
             for order in orders(&reads) {
-                let concept = format!("(assert (?x :k/r* {{:a ?v}}) {})", order.join(" "));
+                let concept = format!("(rule (deduce (?x :k/r* {{:a ?v}})) {})", order.join(" "));
                 let refused = refusal(&claims, &format!("{concept} {write}"))?;
                 assert!(refused.is_none(), "{declared} {concept}: {refused:?}");
             }
@@ -568,13 +574,13 @@ async fn it_concludes_a_case_read_beside_a_keyword_or_an_entity() -> Result<()> 
             for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
                 let reads = order.join(" ");
                 for forms in [
-                    format!("(assert (?x :o/v* ?v) {reads})"),
+                    format!("(rule (deduce (?x :o/v* ?v)) {reads})"),
                     format!(
-                        "(assert (?x :app.k/w ?v) {reads}) (assert (?x :o/v* ?v) (?x :app.k/w ?v))"
+                        "(rule (deduce (?x :app.k/w ?v)) {reads}) (rule (deduce (?x :o/v* ?v)) (?x :app.k/w ?v))"
                     ),
                     format!(
-                        "(assert (?x :app.k/r {{:m ?v}}) {reads})
-                         (assert (?x :o/v* ?v) (?x :app.k/r {{:m ?v}}))"
+                        "(rule (deduce (?x :app.k/r {{:m ?v}})) {reads})
+                         (rule (deduce (?x :o/v* ?v)) (?x :app.k/r {{:m ?v}}))"
                     ),
                 ] {
                     let mut notebook = Notebook::open().await?;
@@ -613,8 +619,8 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
     for record in ["{:m ?w}", "{:m ?w :n _}"] {
         let rule = |reads: &str| -> Result<Option<String>> {
             let document = format!(
-                "{claims} (assert (?x :app.k/r {{:a ?v}}) {reads})
-                 (assert (?x :o/v* ?w) (?x :app.k/r {{:a {record}}}))"
+                "{claims} (rule (deduce (?x :app.k/r {{:a ?v}})) {reads})
+                 (rule (deduce (?x :o/v* ?w)) (?x :app.k/r {{:a {record}}}))"
             );
             let checked = check(&Analyzer::new()?, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
@@ -640,7 +646,7 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
     Ok(())
 }
 
-/// A write refused for a case the claim does not list names what the value
+/// A write refused for a case the concept does not list names what the value
 /// is read as in the same words in every order of the premises, whether
 /// the reads have a case in common or not.
 #[dialog_common::test]
@@ -658,7 +664,7 @@ fn it_names_what_an_unlisted_value_is_read_as_in_any_order() -> Result<()> {
         ),
     ] {
         for order in orders(&reads) {
-            let write = format!("(assert (?t :out/done* ?v) {})", order.join(" "));
+            let write = format!("(rule (deduce (?t :out/done* ?v)) {})", order.join(" "));
             let refused = refusal(&claims, &write)?;
             assert!(
                 matches!(&refused, Some(Error::Unlisted(refused)) if refused.bound == bound),
@@ -688,7 +694,7 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
              (concept :o/v :the xyz.o/v :as {into})"
         );
         for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
-            let concept = format!("(assert (?x :app.k/w ?v) {})", order.join(" "));
+            let concept = format!("(rule (deduce (?x :app.k/w ?v)) {})", order.join(" "));
             let retract = "(rule (?x :app.k/w ?v) @name :app/e (retract (?x :o/v* ?v)))";
             let refused = refusal(&claims, &format!("{concept} {retract}"))?;
             assert!(
@@ -710,8 +716,8 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
             );
             if into == "text" {
                 for write in [
-                    format!("{concept} (assert (?x :o/v* ?v) (?x :k/w ?v))"),
-                    format!("(assert (?x :o/v* ?v) {})", order.join(" ")),
+                    format!("{concept} (rule (deduce (?x :o/v* ?v)) (?x :k/w ?v))"),
+                    format!("(rule (deduce (?x :o/v* ?v)) {})", order.join(" ")),
                 ] {
                     let refused = refusal(&claims, &write)?;
                     assert!(
@@ -736,19 +742,19 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         (
             "[:done :todo]",
             "[:done]",
-            "the claim does not list `:todo`",
+            "the concept does not list `:todo`",
         ),
         (
             "[:todo :done :huge]",
             "[:done]",
-            "the claim does not list `:todo`, `:huge`",
+            "the concept does not list `:todo`, `:huge`",
         ),
         (
             "[:todo :todo :done]",
             "[:done]",
-            "the claim does not list `:todo`, which",
+            "the concept does not list `:todo`, which",
         ),
-        ("keyword", "[:done]", "need not be a case the claim lists"),
+        ("keyword", "[:done]", "need not be a case the concept lists"),
         ("entity", "keyword", "need not be a keyword"),
         ("[:huge]", "[:done]", nothing),
         ("[:done]", "text", nothing),
@@ -766,7 +772,7 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         assert_eq!(
             message.contains(&match into.starts_with('[') {
                 true => format!("read ?v as the cases where it is read, `({into} ?v)`"),
-                false => format!("read ?v through a claim of `{into}` over"),
+                false => format!("read ?v through a concept of `{into}` over"),
             }),
             said != nothing,
             "{message}"
@@ -798,7 +804,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
         match concept {
             None => effect(":c/a"),
             Some(read) => format!(
-                "(assert (?x :k/w* ?v) (?x :c/a ?v) (?x :c/b ?v) {read})
+                "(rule (deduce (?x :k/w* ?v)) (?x :c/a ?v) (?x :c/b ?v) {read})
                  {}",
                 effect(":k/w*")
             ),
@@ -906,7 +912,7 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
             ("(?x :app.k/r {:a ?v})", "(?t :app.k/r {:a ?v})", of_r),
         ] {
             for (source, said) in [(":c/v", Some(claim)), (":c/wide", None)] {
-                let concept = format!("(assert {head} (?x {source} ?v))");
+                let concept = format!("(rule (deduce {head}) (?x {source} ?v))");
                 let program = format!("{concept} {}", write(to, read));
                 let refused = refusal(claims, &program)?;
                 if to.starts_with("assert") {
@@ -985,8 +991,8 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
             "(rule (?t :c/label! ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
             "(rule (?t :c/label! ?l) @name :app/e READ (retract (?t :out/v* ?v)))",
             "(rule (?t :c/label! ?l) @name :app/e READ (assert (?t :out/k {?l ?v})))",
-            "(assert (?t :out/v* ?v) (?t :c/label ?l) READ)",
-            "(assert (?t :out/k {?l ?v}) (?t :c/label ?l) READ)",
+            "(rule (deduce (?t :out/v* ?v)) (?t :c/label ?l) READ)",
+            "(rule (deduce (?t :out/k {?l ?v})) (?t :c/label ?l) READ)",
             "(view/html (?t :app/button [:button {:onclick (:send/v! {:x ?v})} ?l])
                (?t :c/label ?l) READ)",
         ] {

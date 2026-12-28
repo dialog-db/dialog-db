@@ -91,7 +91,7 @@
 ; encoding), and neither can bind. YAML 129-132.
 
 ; A block's entry is stray when another of its entries sorts first.
-(assert (?b :block/stray-at* ?at)
+(rule (deduce (?b :block/stray-at* ?at))
   (?n :notebook/at* {?at ?b})
   (?other :notebook/at* {?first ?b})
   (?other <= ?n)
@@ -110,7 +110,7 @@
 
 (concept :notebook/block :the demo.notebook/block :as {:notebook entity :source text})
 ; One markdown block of a notebook, read whole.
-(assert (?b :notebook/block {:notebook ?n :source ?s})
+(rule (deduce (?b :notebook/block {:notebook ?n :source ?s}))
   (?b :block/notebook ?n :block/source ?s))
 
 ; A block and the block that follows it, or `case:none` at the document
@@ -290,7 +290,7 @@
 (concept :notebook/index-route :the xyz.tonk.notebook/index-route :as {:repo text :branch text})
 ; The notebook index (`/space/{repo}/notebook`): the space repository and
 ; branch, picked off the site entity.
-(assert (?site :notebook/index-route {:repo ?repo :branch ?branch})
+(rule (deduce (?site :notebook/index-route {:repo ?repo :branch ?branch}))
   (?site :site/repo ?repo :site/branch ?branch))
 
 ; The index is a notebook, a draft one: the same <tonk-notebook> opened on
@@ -314,7 +314,7 @@
 (concept :notebook/route :the xyz.tonk.notebook/route :as {:entity entity :repo text :branch text})
 ; A single notebook page (`/space/{repo}/notebook/{entity}`): the notebook
 ; entity, the space repository and branch, picked off the site entity.
-(assert (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
+(rule (deduce (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch}))
   (?site :site/entity ?entity :site/repo ?repo :site/branch ?branch))
 
 ; Its view, `(view notebook/route :ui …)` as it was, is a view in notebook-views.clj.
@@ -458,7 +458,7 @@
 ; constraint binds nothing, so the key is the position here.
 
 ; A placed block's position.
-(assert (?b :block/at* ?k)
+(rule (deduce (?b :block/at* ?k))
   (?n :notebook/at* {?k ?b})
   (unless (?b :block/stray-at* ?k)))
 

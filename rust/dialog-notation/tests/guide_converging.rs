@@ -26,7 +26,7 @@ const CLAIMS: &str = r#"
 "#;
 
 const LIST: &str = r#"
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -43,7 +43,7 @@ const LIST: &str = r#"
 
 const AMOUNT: &str = r#"
 ; How many to buy: the most anyone asked for.
-(assert (?item :grocery/amount ?most)
+(rule (deduce (?item :grocery/amount ?most))
   (?item :grocery/want* (max ?most)))
 "#;
 
@@ -215,7 +215,7 @@ const SHELF: &str = r#"
 "#;
 
 const SIZE: &str = r#"
-(assert (?shop :shop/size (count ?item))
+(rule (deduce (?shop :shop/size (count ?item)))
   (?item :grocery/shop ?shop))
 "#;
 

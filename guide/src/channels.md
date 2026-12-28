@@ -67,7 +67,7 @@ Both answer nothing. Three things follow from a command being this short-lived.
 **A rule cannot invoke one.** What a rule concludes holds for as long as its conditions do, and a fact in a channel lasts a turn. The two cannot both be true, so a rule that concludes a command is refused:
 
 ```clj
-(assert (_ :grocery/toggle! {:item ?item})
+(rule (deduce (_ :grocery/toggle! {:item ?item}))
   (?item :grocery/done true))
 ```
 

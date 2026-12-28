@@ -199,7 +199,12 @@ fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
             dialog_notation::Syntax::Said(form, _) => *form,
             form => form,
         })
-        .find(|form| form.applies() == Some("rule"))
+        .find(|form| {
+            form.applies() == Some("rule")
+                && form.operand().is_some_and(|parts| {
+                    parts.items.iter().all(|it| it.applies() != Some("deduce"))
+                })
+        })
         .expect("the flip");
     let core = phase::expand(&toggle)
         .map_err(|(_, e)| e)?
@@ -472,7 +477,7 @@ const PING: &str = r#"
   (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping! {:n ?n})}]))
 (concept :demo/expected :the demo.demo/expected :as any)
-(assert (?x :demo/expected ?e)
+(rule (deduce (?x :demo/expected ?e))
   (?x :demo/go ?n)
   ({:relation :demo.test/ping :payload {:n ?n}} entity-from ?e))"#;
 
@@ -1064,11 +1069,11 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     // payloads, so the concepts of their invocations are starred.
     notebook
         .submit(
-            "(concept :grocery/whole :the demo.grocery/whole :as any) (assert (?r :grocery/whole* ?e)
+            "(concept :grocery/whole :the demo.grocery/whole :as any) (rule (deduce (?r :grocery/whole* ?e))
                (?r :grocery/request* ?p)
                ({:relation :demo.grocery/toggle :payload ?p} entity-from ?e))
              (concept :grocery/written :the demo.grocery/written :as any)
-             (assert (?r :grocery/written* ?e)
+             (rule (deduce (?r :grocery/written* ?e))
                (?r :grocery/request* _)
                ({:relation :demo.grocery/toggle :payload {:item item:1}} entity-from ?e))",
         )
@@ -1099,11 +1104,11 @@ const SCHEDULE: &str = r#"
 (induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
          :assert #{(?todo :todo/scheduled* ?task)}})
 (concept :todo/dated-schedule :the app.todo/dated-schedule :as any)
-(assert (?todo :todo/dated-schedule ?task)
+(rule (deduce (?todo :todo/dated-schedule ?task))
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo :due "monday"}} entity-from ?task))
 (concept :todo/undated-schedule :the app.todo/undated-schedule :as any)
-(assert (?todo :todo/undated-schedule ?task)
+(rule (deduce (?todo :todo/undated-schedule ?task))
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo}} entity-from ?task))"#;
 
@@ -1322,7 +1327,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
                     (concept :note/card :the demo.note/card :as {:title text})
                     (concept :note/seen :the demo.note/seen :as text)
                     (concept :note/derived :the demo.note/derived :as any)
-                    (assert (?e :note/derived ?d)
+                    (rule (deduce (?e :note/derived ?d))
                       (?e :note/text ?t)
                       ({:relation :demo.note/text :payload ?t} entity-from ?d))"#;
     let mut notebook = Notebook::open().await?;
@@ -1712,7 +1717,7 @@ async fn it_deduces_from_a_command_in_a_named_channel_during_its_tick() -> Resul
     let rows = routed(
         "(induce {:when   #{(?i :mail/send! {:to ?t})}
                   :assert #{(?i :mail/relay {:to ?t} :in channel:outbox)}})
-(assert (?i :mail/got ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(rule (deduce (?i :mail/got ?t)) (?i :mail/relay {:to ?t} :in channel:outbox))
 (induce {:when   #{(?i :mail/got ?t)}
          :assert #{(?i :mail/kept* ?t)}})",
         &["(select (?i :mail/kept* ?t))", "(select (?i :mail/got ?t))"],

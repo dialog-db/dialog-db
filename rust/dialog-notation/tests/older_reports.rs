@@ -128,7 +128,7 @@ impl Replicas {
             assert_eq!(self.read(&select).await?, set(expected), "{deduce}");
             let concept = format!(
                 "(concept :out/c{at} :the xyz.out/c{at} :as {{:v natural}})
-                                   (assert (?p :out/c{at}* {{:v 1}}) {body})"
+                                   (rule (deduce (?p :out/c{at}* {{:v 1}})) {body})"
             );
             self.write(&concept).await?;
             let select = format!("(select (?p :out/c{at}* _))");
@@ -152,7 +152,7 @@ impl Replicas {
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/any* 1)}}}})"),
                 format!(
                     "(concept :out/c :the xyz.out/c :as {{:v natural}})
-                         (assert (?p :out/c* {{:v 1}}) {body})"
+                         (rule (deduce (?p :out/c* {{:v 1}})) {body})"
                 ),
             ] {
                 if document.starts_with("(select") && order[0] != premises[0] {
@@ -182,8 +182,8 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
     let mut replicas = Replicas::open(
         &[
             "(concept :c/v :the xyz.c/v :as integer)",
-            "(concept :k/w :the demo.k/w :as integer) (assert (?x :k/w ?v) (?x :c/v* (max ?v)))",
-            "(concept :k/s :the demo.k/s :as integer) (assert (?x :k/s* ?v) (?x :c/v* ?v))",
+            "(concept :k/w :the demo.k/w :as integer) (rule (deduce (?x :k/w ?v)) (?x :c/v* (max ?v)))",
+            "(concept :k/s :the demo.k/s :as integer) (rule (deduce (?x :k/s* ?v)) (?x :c/v* ?v))",
             "(assert (x:1 :c/v* 3)) (assert (x:1 :c/v* 5)) (assert (x:2 :c/v* 7))",
         ],
         &[],
@@ -264,7 +264,7 @@ const TIED: &[&str] = &[
      (concept :a/f :the xyz.a/f :as float) (concept :a/t :the xyz.a/t :as text)
      (concept :a/u :the xyz.a/u :as any) (concept :a/n8 :the xyz.a/n8 :as natural8)
      (concept :a/r :the xyz.a/r :as {:a integer}) (concept :out/any :the xyz.out/any :as any)",
-    "(concept :k/c :the demo.k/c :as {:x integer}) (assert (?p :k/c {:x ?x}) (?p :a/i ?x))",
+    "(concept :k/c :the demo.k/c :as {:x integer}) (rule (deduce (?p :k/c {:x ?x})) (?p :a/i ?x))",
 ];
 
 /// A variable tied to a constant that its read holds matches it, through a
@@ -352,8 +352,8 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
         "(concept :c/s :the xyz.c/s :as [:done :todo]) (concept :c/t :the xyz.c/t :as text)
          (concept :out/s :the xyz.out/s :as [:done :todo]) (concept :out/t :the xyz.out/t :as text)",
     )?;
-    kept("(assert (?x :app.k/w ?v) (?x :c/s ?v))")?;
-    let retracted = kept("(assert (?x :app.k/w ?v) (?x :c/t ?v))")?
+    kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))")?;
+    let retracted = kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))")?
         .ok_or_else(|| anyhow::anyhow!("a concept is a rule"))?;
     let retract = format!("(retract {retracted})");
     let verdict = |analyzer: &Analyzer, document: &str| -> Vec<String> {
@@ -384,7 +384,7 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
 fn it_checks_a_long_chain_of_concepts_that_hold_the_one_before_twice() -> Result<()> {
     let analyzer = Analyzer::new()?;
     let concept = |at: usize, reads: &str| {
-        format!("(assert (?x :app.k/w{at} {{:m ?v :n ?v}}) (?x {reads} ?v))")
+        format!("(rule (deduce (?x :app.k/w{at} {{:m ?v :n ?v}})) (?x {reads} ?v))")
     };
     let mut chain = vec![
         "(concept :c/t :the xyz.c/t :as text)".to_string(),
@@ -417,7 +417,7 @@ async fn it_compares_a_written_number_with_a_derived_float() -> Result<()> {
             r#"(deduce {:when #{(?t :h/r* ?v) (?v = 1.5)} :assert #{(?t :o/tied* "y")}})"#,
             r#"(deduce {:when #{(?t :h/r* 0.5)} :assert #{(?t :o/none* "y")}})"#,
             r#"(deduce {:when #{(?t :n/w* _) (unless (?t :h/r* 1.5))} :assert #{(?t :o/not* "y")}})"#,
-            r#"(assert (?t :k/read* {:v "y"}) (?t :h/r* 1.5))"#,
+            r#"(rule (deduce (?t :k/read* {:v "y"})) (?t :h/r* 1.5))"#,
         ],
         &[
             ("xyz.n/w", "n:1", Value::Float(1.0)),
@@ -480,7 +480,7 @@ async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
         replicas
             .write(&format!(
                 "(deduce {{:when #{{{body}}} :assert #{{(?q :o/{name}* ?y)}}}})
-                 (assert (?q :k/{name}* {{:v ?y}}) {body})"
+                 (rule (deduce (?q :k/{name}* {{:v ?y}})) {body})"
             ))
             .await?;
         for select in [

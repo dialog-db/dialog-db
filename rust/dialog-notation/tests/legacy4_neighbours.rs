@@ -189,7 +189,7 @@ async fn it_refuses_a_quotient_under_unless_it_cannot_ask_as_outside() -> Result
     let mut wrong = Vec::new();
     for document in [
         "(select (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
-        "(assert (?p :dst/any ?x) (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
+        "(rule (deduce (?p :dst/any ?x)) (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
          (unless ({:of ?x :by ?y} math-quotient ?r)))",
     ] {
         let refused = refusals(document);
@@ -201,7 +201,7 @@ async fn it_refuses_a_quotient_under_unless_it_cannot_ask_as_outside() -> Result
     let mut notebook = notebook(&["(assert (x:1 :src/n 3)) (assert (x:1 :src/d 0))"]).await?;
     let submitted = notebook
         .submit(
-            "(assert (?p :dst/any ?x) (?p :src/n ?x) (?p :src/d ?y) \
+            "(rule (deduce (?p :dst/any ?x)) (?p :src/n ?x) (?p :src/d ?y) \
              (unless ({:of ?x :by ?y} math-quotient _)))",
         )
         .await;
@@ -320,9 +320,9 @@ async fn it_sums_a_float_read_under_unless_as_outside_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_divides_by_no_zero() -> Result<()> {
     for rule in [
-        "(assert (?p :dst/any ?r) (?p :src/f ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient ?r))",
-        "(assert (?p :dst/any ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :by ?y} math-quotient ?r))",
-        "(assert (?p :dst/any ?r) (?p :src/n ?x) (?p :src/any ?y) ({:of ?x :by ?y} math-quotient ?r))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :src/f ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient ?r))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :by ?y} math-quotient ?r))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :src/n ?x) (?p :src/any ?y) ({:of ?x :by ?y} math-quotient ?r))",
     ] {
         let refused = refusals(rule);
         assert!(
@@ -331,7 +331,7 @@ async fn it_divides_by_no_zero() -> Result<()> {
         );
     }
     let mut notebook = notebook(&[
-        "(assert (?p :dst/any ?r) (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient ?r))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math-quotient ?r))",
         "(assert (x:1 :src/n 3)) (assert (x:1 :src/d 0))",
         "(assert (x:2 :src/n 3)) (assert (x:2 :src/d 2))",
     ])
@@ -341,7 +341,7 @@ async fn it_divides_by_no_zero() -> Result<()> {
     assert!(rows[0].contains("1.5"), "{rows:?}");
     // A float zero read from data divides nothing either (#1690).
     let mut floats = self::notebook(&[
-        "(assert (?p :dst/any ?r) (?p :src/f ?y) ({:of 3.5 :by ?y} math-quotient ?r))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :src/f ?y) ({:of 3.5 :by ?y} math-quotient ?r))",
         "(assert (x:1 :src/f 0.0))",
     ])
     .await?;
@@ -412,7 +412,7 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
     let mut wrong = Vec::new();
     for (document, declared, bound) in [
         (
-            "(assert (?p :dst/n ?x) (?p :src/any ?x) (?p :src/f ?x))",
+            "(rule (deduce (?p :dst/n ?x)) (?p :src/any ?x) (?p :src/f ?x))",
             "natural",
             "float",
         ),
@@ -423,7 +423,7 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
             "float",
         ),
         (
-            "(assert (?p :dst/n ?x) (?p :src/any ?x) (?p :src/t ?x))",
+            "(rule (deduce (?p :dst/n ?x)) (?p :src/any ?x) (?p :src/t ?x))",
             "natural",
             "text",
         ),
@@ -436,9 +436,9 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
         }
     }
     for document in [
-        "(assert (?p :dst/f2 ?x) (?p :src/f2 ?x) (?p :src/any ?x))",
-        "(assert (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f ?x))",
-        "(assert (?p :dst/n ?x) (?p :src/n ?x) (?p :src/f ?x))",
+        "(rule (deduce (?p :dst/f2 ?x)) (?p :src/f2 ?x) (?p :src/any ?x))",
+        "(rule (deduce (?p :dst/any ?x)) (?p :src/n ?x) (?p :src/f ?x))",
+        "(rule (deduce (?p :dst/n ?x)) (?p :src/n ?x) (?p :src/f ?x))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {
@@ -448,7 +448,7 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     let mut notebook = notebook(&["(assert (x:1 :src/f 0.1)) (assert (x:1 :src/any 0.1))"]).await?;
     let submitted = notebook
-        .submit("(assert (?p :dst/n ?x) (?p :src/any ?x) (?p :src/f ?x))")
+        .submit("(rule (deduce (?p :dst/n ?x)) (?p :src/any ?x) (?p :src/f ?x))")
         .await;
     assert!(
         matches!(
@@ -489,7 +489,8 @@ async fn it_refuses_arithmetic_of_what_holds_no_number() -> Result<()> {
             ("(?o = :x/y)", "keyword"),
             ("(?o = [1 2])", "a list"),
         ] {
-            let document = format!("(assert (?p :dst/any ?r) (?p :src/n _) {binding} {formula})");
+            let document =
+                format!("(rule (deduce (?p :dst/any ?r)) (?p :src/n _) {binding} {formula})");
             let refused = refusals(&document);
             // A deduce is closed over its `=` as a rule is (#1078), so the
             // refusal names what `?o` is tied to, not `?o` (#1147).
@@ -505,7 +506,7 @@ async fn it_refuses_arithmetic_of_what_holds_no_number() -> Result<()> {
     let mut notebook = notebook(&["(assert (x:1 :src/n 3))"]).await?;
     let submitted = notebook
         .submit(
-            r#"(assert (?p :dst/any ?r) (?p :src/n _) (?o = "a") ({:of ?o :with 2} math-sum ?r))"#,
+            r#"(rule (deduce (?p :dst/any ?r)) (?p :src/n _) (?o = "a") ({:of ?o :with 2} math-sum ?r))"#,
         )
         .await;
     assert!(

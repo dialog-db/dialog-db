@@ -26,7 +26,7 @@ const LIST: &str = r#"
   :as {:name text :shop text :done boolean})
 (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -63,13 +63,13 @@ const RECIPES: &str = r#"
 /// The first rules: an item is the food.
 const FOOD: &str = r#"
 ; What a planned dinner needs is on the grocery list.
-(assert (?food :grocery/name ?name)
+(rule (deduce (?food :grocery/name ?name))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?food :grocery/shop shop:market)
+(rule (deduce (?food :grocery/shop shop:market))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food))
 "#;
@@ -79,19 +79,19 @@ const NEED: &str = r#"
 (concept :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
 
 ; One dinner's need of one food, as a thing of its own.
-(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+(rule (deduce (?item :grocery/need {:dinner ?dinner :food ?food}))
   (?dinner :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}
    entity-from ?item))
 
 ; A need is on the grocery list, under the food's name.
-(assert (?item :grocery/name ?name)
+(rule (deduce (?item :grocery/name ?name))
   (?item :grocery/need {:food ?food})
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?item :grocery/shop shop:market)
+(rule (deduce (?item :grocery/shop shop:market))
   (?item :grocery/need _))
 "#;
 

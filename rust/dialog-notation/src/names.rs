@@ -112,7 +112,9 @@ where
     &'a S: Into<StoredRules<'a>>,
     E: Reader,
 {
-    let trees = parse_document(text).trees;
+    let mut parsed = parse_document(text);
+    let read = crate::rule::take(&mut parsed);
+    let trees = parsed.trees;
     let rules: StoredRules<'a> = store.into();
     let mut wanted = wanted(&trees);
     let (held, ..) = join3(
@@ -154,6 +156,7 @@ where
     }
     for aside in held.set_aside.iter().take(WARNED) {
         let at = wanted.get(&aside.name).copied().flatten();
+        let at = at.map(|at| read.form(at));
         let path = at.map(Segment::Item).into_iter().collect();
         let mut warning = Diagnostic::warned(None, path, aside.to_string());
         warning.span = warning.place(&checked.written);

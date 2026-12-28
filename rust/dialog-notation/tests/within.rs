@@ -52,10 +52,10 @@ const NOTEBOOKS: &str = r#"
 /// The same outline as a concept answering each entry, gathered.
 const ANSWERED: &str = r#"
     (concept :nb/entry :the xyz.nb/entry :as {:block entity :key text})
-    (assert (?n :nb/entry* {:key ?k :block ?b})
+    (rule (deduce (?n :nb/entry* {:key ?k :block ?b}))
       (?n :nb/blocks* {?k ?b}))
     (concept :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-    (assert (?n :nb/outline {:title ?t :blocks (distinct ?e)})
+    (rule (deduce (?n :nb/outline {:title ?t :blocks (distinct ?e)}))
       (?n :nb/title ?t)
       (?n :nb/entry* ?e))
 "#;
@@ -89,7 +89,7 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
     assert_eq!(
         outline(
             r#"(concept :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-               (assert (?n :nb/outline {:title ?t :blocks (distinct ?b)})
+               (rule (deduce (?n :nb/outline {:title ?t :blocks (distinct ?b)}))
                  (?n :nb/title ?t)
                  (?n :nb/blocks* {?k ?b}))"#
         )
@@ -113,7 +113,7 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     let error = refused(
         &mut notebook,
         r#"(concept :nb/leak :the xyz.nb/leak :as {:blocks any :key text})
-           (assert (?n :nb/leak {:key ?k :blocks (distinct ?b)})
+           (rule (deduce (?n :nb/leak {:key ?k :blocks (distinct ?b)}))
              (?n :nb/title ?t)
              (?n :nb/blocks* {?k ?b}))"#,
     )
@@ -129,7 +129,7 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
 /// read's term, at every key, `{_ (distinct ?b)}`.
 const FOLDED: &str = r#"
     (concept :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-    (assert (?n :nb/outline {:title ?t :blocks ?b})
+    (rule (deduce (?n :nb/outline {:title ?t :blocks ?b}))
       (?n :nb/title ?t)
       (?n :nb/blocks* {_ (distinct ?b)}))
 "#;
@@ -185,7 +185,7 @@ async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
     let error = refused(
         &mut notebook,
         r#"(concept :nb/two :the xyz.nb/two :as {:blocks any :title text})
-           (assert (?n :nb/two {:title ?t :blocks ?b})
+           (rule (deduce (?n :nb/two {:title ?t :blocks ?b}))
              (?n :nb/title ?t)
              (?n :nb/blocks* {_ (distinct ?b)})
              (?n :nb/title (distinct ?b)))"#,
@@ -208,7 +208,7 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
     let error = refused(
         &mut notebook,
         r#"(concept :nb/old :the xyz.nb/old :as {:blocks any :title text})
-           (assert (?n :nb/old {:title ?t :blocks ?b})
+           (rule (deduce (?n :nb/old {:title ?t :blocks ?b}))
              (?n :nb/title ?t)
              (?n :nb/blocks* (distinct ?b)))"#,
     )
@@ -230,8 +230,8 @@ async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
         (concept :c/y :the app.c/y :as text)
         (concept :c/req :the app.c/req :as {:x text :y text})
         (concept :c/r :the app.c/r :as {:x text :all natural})
-        (assert (?t :c/req* {:x ?x :y ?y}) (?t :c/x ?x) (?t :c/y* ?y))
-        (assert (?t :c/r {:x ?x :all (count ?y)}) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))
+        (rule (deduce (?t :c/req* {:x ?x :y ?y})) (?t :c/x ?x) (?t :c/y* ?y))
+        (rule (deduce (?t :c/r {:x ?x :all (count ?y)})) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))
         (assert (t:1 :c/x "a"))
         (assert (t:1 :c/y* "p"))
         (assert (t:1 :c/y* "q"))

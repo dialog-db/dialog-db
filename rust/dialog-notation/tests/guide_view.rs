@@ -28,7 +28,7 @@ const LIST: &str = r#"
 (concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
 
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))

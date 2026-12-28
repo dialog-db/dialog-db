@@ -112,7 +112,7 @@ async fn read(
         let body = body.join(" ");
         book.submit(&format!(
             "(concept :q/{name}-{at} :the demo.q/{name}-{at} :as {{:k text}})
-                              (assert (?m :q/{name}-{at}* {{:k ?k}}) {body})"
+                              (rule (deduce (?m :q/{name}-{at}* {{:k ?k}})) {body})"
         ))
         .await?;
         let (_, _standing, mut live) =
@@ -328,8 +328,8 @@ async fn it_answers_as_the_comparison_does_whatever_the_bound() -> Result<()> {
                 let kept = keys.iter().filter(|key| keeps(key, bound)).count();
                 let submitted = book
                     .submit(&format!(
-                        "(concept {name} :the eg.q/of-{at}-{by}-{side} :as {{:k text}})
-                         (assert (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
+                        "(concept :q/of-{at}-{by}-{side} :the eg.q/of-{at}-{by}-{side} :as {{:k text}})
+                         (rule (deduce (?c {name} {{:k ?k}})) (?c :l/log {{?k ?m}}) {comparison})"
                     ))
                     .await;
                 // A key given by `=` that no entry can have is refused.

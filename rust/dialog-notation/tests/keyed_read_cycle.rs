@@ -22,18 +22,18 @@ const READER: &str = r#"
 (concept :list/item :the xyz.list.item :as {text entity})
 (concept :todo/title :the xyz.todo/title :as text)
 (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
-(assert (?l :list/keyed* {:key ?k :member ?r})
+(rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
   (?l :list/item* {?k ?r}))
 (concept :todo/done :the xyz.todo/done :as text)
 (assert (todo:b :todo/title "b"))
-(assert (?t :todo/done "y")
+(rule (deduce (?t :todo/done "y"))
   (?l :list/item* {?k ?t}))
 "#;
 
 /// The rule concluding entries of the collection from what `todo/done`
 /// does not hold, which closes the cycle through the negation.
 const CONCLUDER: &str = r#"
-(assert (list:todos :list/item* {?x ?t})
+(rule (deduce (list:todos :list/item* {?x ?t}))
   (?t :todo/title ?x)
   (unless (?t :todo/done _)))
 "#;
@@ -43,11 +43,11 @@ const READER_AT_KEY: &str = r#"
 (concept :list/item :the xyz.list.item :as {text entity})
 (concept :todo/title :the xyz.todo/title :as text)
 (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
-(assert (?l :list/keyed* {:key ?k :member ?r})
+(rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
   (?l :list/item* {?k ?r}))
 (concept :todo/done :the xyz.todo/done :as text)
 (assert (todo:b :todo/title "b"))
-(assert (?t :todo/done "y")
+(rule (deduce (?t :todo/done "y"))
   (?l :list/item* {"b" ?t}))
 "#;
 
@@ -56,13 +56,13 @@ const READER_OPTIONAL: &str = r#"
 (concept :list/item :the xyz.list.item :as {text entity})
 (concept :todo/title :the xyz.todo/title :as text)
 (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
-(assert (?l :list/keyed* {:key ?k :member ?r})
+(rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
   (?l :list/item* {?k ?r}))
 (concept :todo/done :the xyz.todo/done :as text)
 (concept :todo/seen :the xyz.todo/seen :as text)
 (assert (todo:b :todo/title "b"))
 (assert (todo:b :todo/seen "s"))
-(assert (?t :todo/done "y")
+(rule (deduce (?t :todo/done "y"))
   (?t :todo/seen _)
   (list:todos :list/item* {"b" (option ?t)}))
 "#;
@@ -253,17 +253,17 @@ async fn a_negation_cycle_through_a_named_relation_is_set_aside() -> Result<()> 
            (concept :list/next :the xyz.list/next :as entity)
            (concept :todo/title :the xyz.todo/title :as text)
            (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
-           (assert (?l :list/keyed* {:key ?k :member ?r})
+           (rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
              (?l :list/item* {?k ?r}))
            (concept :todo/done :the xyz.todo/done :as text)
            (assert (todo:b :todo/title "b"))
-           (assert (?t :todo/done "y")
+           (rule (deduce (?t :todo/done "y"))
              (?l :list/next* ?t))"#,
     )
     .await?;
     submitted(
         &mut notebook,
-        r#"(assert (list:todos :list/next* ?t)
+        r#"(rule (deduce (list:todos :list/next* ?t))
              (?t :todo/title ?x)
              (unless (?t :todo/done _)))"#,
     )
@@ -289,7 +289,7 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     .await?;
     submitted(
         &mut notebook,
-        r#"(assert (?after :list/member* ?r)
+        r#"(rule (deduce (?after :list/member* ?r))
              (?l :list/member* ?r)
              (?l :list/next ?after))"#,
     )
@@ -345,13 +345,13 @@ async fn it_reports_a_rule_set_aside_under_its_stored_identity() -> Result<()> {
 (concept :doc/seen :the xyz.doc/seen :as text)
 "#;
     const A: &str = r#"
-(assert (?d :doc/tags* {?key ?label})
+(rule (deduce (?d :doc/tags* {?key ?label}))
   (?d :doc/label ?label)
   (?d :doc/key ?key)
   (unless (?d :doc/seen* ?label)))
 "#;
     const B: &str = r#"
-(assert (?d :doc/seen* ?tag)
+(rule (deduce (?d :doc/seen* ?tag))
   (?d :doc/tags* {"a" ?tag}))
 "#;
     for [first, last] in [[A, B], [B, A]] {

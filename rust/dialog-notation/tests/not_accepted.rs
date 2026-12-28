@@ -31,7 +31,7 @@ const CLAIMS: &str = r#"
 (concept :todo/rows :the xyz.todo/rows :as {:html any})
 (concept :todo/add :the xyz.todo/add :as {:title text})
 (concept :todo/item :the xyz.todo/item :as {:title text})
-(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x))
+(rule (deduce (?t :todo/item {:title ?x})) (?t :todo/title ?x))
 "#;
 
 /// A write in the agreed spelling, submitted with each case: a refused
@@ -74,8 +74,8 @@ const TITLES: &str = "(select (?t :todo/title ?x))";
 async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<()> {
     for (case, unknown) in [
         (
-            "(assert (todo {:of ?t :title ?x}) (?t :todo/title ?x))",
-            "(assert (todo {:of ?t :title ?x}) (?t :todo/title ?x))",
+            "(rule (deduce (todo {:of ?t :title ?x})) (?t :todo/title ?x))",
+            "(rule (deduce (todo {:of ?t :title ?x})) (?t :todo/title ?x))",
         ),
         (
             "(select (?t :todo/title ?x) (todo {:of ?t :title ?x}))",
@@ -103,11 +103,12 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
 /// channel.
 #[dialog_common::test]
 async fn it_refuses_the_older_command_concept() -> Result<()> {
-    let case = "(assert (todo/add {:title ?t}) (xyz.todo.add/title {:of _ :is ?t :in :channel}))";
+    let case =
+        "(rule (deduce (todo/add {:title ?t})) (xyz.todo.add/title {:of _ :is ?t :in :channel}))";
     let refusal = refused(case, TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form)
-            if form == "(assert (todo/add {:title ?t}) (xyz.todo.add/title {:of _ :in :channel :is ?t}))"),
+            if form == "(rule (deduce (todo/add {:title ?t})) (xyz.todo.add/title {:of _ :in :channel :is ?t}))"),
         "{refusal:?}"
     );
     Ok(())
@@ -178,7 +179,7 @@ async fn it_refuses_the_older_rule_about_syntax() -> Result<()> {
     let case = "(rule (?form :syntax-expansion* `(assert ?f)) (?form :syntax-form `(put ?f)))";
     let refusal = refused(case, TITLES).await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == case),
+        matches!(&refusal, Error::Refused(why) if why.contains("concludes nothing")),
         "{refusal:?}"
     );
     Ok(())
@@ -187,28 +188,41 @@ async fn it_refuses_the_older_rule_about_syntax() -> Result<()> {
 /// L8: `rule` with a name or a wrapper as its head.
 #[dialog_common::test]
 async fn it_refuses_the_older_rule() -> Result<()> {
-    for case in [
-        "(rule (todo/count-open ?l (count ?t)) (?t :todo/list ?l))",
-        r#"(rule (assert (todo:1 :todo/title "x")))"#,
-        r#"(rule (retract (todo:9 :todo/title "beside")))"#,
-        "(rule (report (?t :todo/title ?x)) (?t :todo/title ?x))",
+    for (case, why) in [
+        (
+            "(rule (todo/count-open ?l (count ?t)) (?t :todo/list ?l))",
+            "concludes nothing",
+        ),
+        (
+            r#"(rule (assert (todo:1 :todo/title "x")))"#,
+            "reads nothing",
+        ),
+        (
+            r#"(rule (retract (todo:9 :todo/title "beside")))"#,
+            "reads nothing",
+        ),
+        (
+            "(rule (report (?t :todo/title ?x)) (?t :todo/title ?x))",
+            "concludes nothing",
+        ),
     ] {
         let refusal = refused(case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Unknown(form) if form == case),
+            matches!(&refusal, Error::Refused(said) if said.contains(why)),
             "{case}: {refusal:?}"
         );
     }
     Ok(())
 }
 
-/// L9: `rule` with a fact as its head, the older word for `deduce`.
+/// L9: `rule` with a fact as its head, which says neither that it concludes
+/// the fact nor that it writes it.
 #[dialog_common::test]
 async fn it_refuses_rule_with_a_fact_head() -> Result<()> {
     let case = "(rule (?t :todo/count 1) (?t :todo/title ?x))";
     let refusal = refused(case, "(select (?t :todo/count ?n))").await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == case),
+        matches!(&refusal, Error::Refused(why) if why.contains("concludes nothing")),
         "{refusal:?}"
     );
     Ok(())
@@ -298,22 +312,22 @@ async fn it_refuses_id() -> Result<()> {
     Ok(())
 }
 
-/// L14: a write with premises that runs once. The older `rule` is
-/// unknown; and `{:once true}` after the fact of an `assert` is a premise,
-/// which it is not, as the `{:foo 2}` of a `deduce` is not.
+/// L14: a write with premises that runs once. `{:once true}` beside what a
+/// `rule` writes is a premise, which it is not, as the `{:foo 2}` of a
+/// `deduce` is not.
 #[dialog_common::test]
 async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     let case = r#"(rule (assert (todo:1 :todo/title "x")) (?l :todo/list _) {:once true})"#;
     let refusal = refused(case, TITLES).await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == case),
+        matches!(&refusal, Error::Refused(why) if why.contains("{:once true} is no fact")),
         "{refusal:?}"
     );
     // A struct after the fact is a part as any other, and here a premise.
     for case in [
-        r#"(assert (?t :todo/title "x") {:once true} (?t :todo/list _))"#,
-        r#"(assert (todo:1 :todo/title "x") {:once true})"#,
-        "(assert (?t :todo/count 1) {:foo 2} (?t :todo/list _))",
+        r#"(rule (deduce (?t :todo/title "x")) {:once true} (?t :todo/list _))"#,
+        r#"(rule (deduce (todo:1 :todo/title "x")) {:once true})"#,
+        "(rule (deduce (?t :todo/count 1)) {:foo 2} (?t :todo/list _))",
     ] {
         let refusal = refused(case, TITLES).await?;
         assert!(matches!(&refusal, Error::Refused(_)), "{case}: {refusal:?}");
@@ -412,7 +426,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     for word in ["top", "frob"] {
         let case = format!(
             "(concept :todo/top :the xyz.todo/top :as {{:x any}})
-                            (assert (?t :todo/top {{:x ({word} ?x)}}) (?t :todo/title ?x))"
+                            (rule (deduce (?t :todo/top {{:x ({word} ?x)}})) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, TITLES).await?;
         assert!(
@@ -426,7 +440,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     // stands, as the same head with no repeat at all is.
     for markup in ["[:ul (... [:li ?x])]", "[:ul [:li ?x]]"] {
         let case = format!(
-            "(assert (?l :todo/rows {{:html {markup}}}) (?t :todo/list ?l) (?t :todo/title ?x))"
+            "(rule (deduce (?l :todo/rows {{:html {markup}}})) (?t :todo/list ?l) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, "(select (?l :todo/rows ?h))").await?;
         assert!(
@@ -438,7 +452,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     for word in ["collect", "sum"] {
         let case = format!(
             "(concept :todo/c :the xyz.todo/c :as {{:x any}})
-                            (assert (?t :todo/c {{:x ({word} ?x)}}) (?t :todo/title ?x))"
+                            (rule (deduce (?t :todo/c {{:x ({word} ?x)}})) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, TITLES).await?;
         assert!(

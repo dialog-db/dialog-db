@@ -21,8 +21,8 @@ const CHAIN: &str = "(assert (p:1 :p/lo 3)) (assert (p:2 :p/up p:1)) (assert (p:
 const VALUES: &str = "(select (?p :k/a ?v))";
 const ERRORS: &str = "(select (?r :rule/error ?why))";
 
-const BASE: &str = "(assert (?p :k/a ?t) (?p :p/lo ?t))";
-const STEP: &str = "(assert (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t))";
+const BASE: &str = "(rule (deduce (?p :k/a ?t)) (?p :p/lo ?t))";
+const STEP: &str = "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t))";
 
 /// The type of `:k/a`, the rule that starts it and the rule that passes it
 /// along, and what a thing whose `:p/lo` is 3 has.
@@ -31,29 +31,34 @@ const FORMS: [(&str, &str, &str, &str); 7] = [
     (
         "integer",
         BASE,
-        "(assert (?p :k/a ?t) (?q :k/a ?t) (?p :p/up ?q))",
+        "(rule (deduce (?p :k/a ?t)) (?q :k/a ?t) (?p :p/up ?q))",
         "3",
     ),
     ("any", BASE, STEP, "3"),
     (
         "{:at integer}",
-        "(assert (?p :k/a {:at ?t}) (?p :p/lo ?t))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/lo ?t))",
         STEP,
         "{:at 3}",
     ),
     (
         "{:at integer}",
-        "(assert (?p :k/a {:at ?t}) (?p :p/lo ?t))",
-        "(assert (?p :k/a {:at ?t}) (?p :p/up ?q) (?q :k/a {:at ?t}))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/lo ?t))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/up ?q) (?q :k/a {:at ?t}))",
         "{:at 3}",
     ),
     (
         "any",
-        "(assert (?p :k/a {:at ?t}) (?p :p/lo ?t))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/lo ?t))",
         STEP,
         "{:at 3}",
     ),
-    ("entity", "(assert (?p :k/a ?p) (?p :p/lo ?t))", STEP, "p:1"),
+    (
+        "entity",
+        "(rule (deduce (?p :k/a ?p)) (?p :p/lo ?t))",
+        STEP,
+        "p:1",
+    ),
 ];
 
 async fn opened(texts: &[&str]) -> Result<Notebook> {
@@ -131,10 +136,10 @@ async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
 async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
     let claim = "(concept :k/a :the app.k/a :as integer)";
     for step in [
-        "(assert (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?t < 9))",
-        "(assert (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))",
-        "(assert (?p :k/a 4) (?p :p/up ?q) (?q :k/a 3))",
-        "(assert (?p :k/a 4) (?p :p/up ?q) (unless (?q :k/a 3)))",
+        "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t) (?t < 9))",
+        "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))",
+        "(rule (deduce (?p :k/a 4)) (?p :p/up ?q) (?q :k/a 3))",
+        "(rule (deduce (?p :k/a 4)) (?p :p/up ?q) (unless (?q :k/a 3)))",
     ] {
         let mut notebook = opened(&[CLAIMS, claim, BASE, CHAIN, step]).await?;
         let (errors, _) = notebook.submit(ERRORS).await?;
@@ -157,19 +162,19 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
     for (kind, step) in [
         (
             "integer",
-            &*format!("(assert (?p :k/a ?u) (?p :p/up ?q) (?q :k/a ?t) {count})"),
+            &*format!("(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) {count})"),
         ),
         (
             "integer",
-            &*format!("(assert (?p :k/a ?u) (?p :k/a ?t) {count})"),
+            &*format!("(rule (deduce (?p :k/a ?u)) (?p :k/a ?t) {count})"),
         ),
         (
             "any",
-            "(assert (?p :k/a {:at ?t}) (?p :p/up ?q) (?q :k/a ?t))",
+            "(rule (deduce (?p :k/a {:at ?t})) (?p :p/up ?q) (?q :k/a ?t))",
         ),
         (
             "any",
-            "(assert (?p :k/a {:at {:at ?t}}) (?p :p/up ?q) (?q :k/a {:at ?t}))",
+            "(rule (deduce (?p :k/a {:at {:at ?t}})) (?p :p/up ?q) (?q :k/a {:at ?t}))",
         ),
     ] {
         let claim = format!("(concept :k/a :the app.k/a :as {kind})");
@@ -198,7 +203,7 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
 /// they say).
 #[dialog_common::test]
 async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
-    let decides = "(assert (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))";
+    let decides = "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))";
     for (relation, value) in [
         (":k/a", "?t"),
         (":k/b", "?t"),
@@ -264,9 +269,10 @@ fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
 /// are saved. In one document as well, where a refusal saves none of it.
 #[dialog_common::test]
 async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
-    let record = "(assert (?p :k/a {:at ?t}) (?p :p/w ?q) (?q :k/a ?t))";
-    let other = "(assert (?p :k/a {:to ?t}) (?p :p/w ?q) (?q :k/a ?t))";
-    let sum = "(assert (?p :k/a ?u) (?p :p/w ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))";
+    let record = "(rule (deduce (?p :k/a {:at ?t})) (?p :p/w ?q) (?q :k/a ?t))";
+    let other = "(rule (deduce (?p :k/a {:to ?t})) (?p :p/w ?q) (?q :k/a ?t))";
+    let sum =
+        "(rule (deduce (?p :k/a ?u)) (?p :p/w ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))";
     let facts = "(assert (p:3 :p/w p:2)) (assert (p:4 :p/up p:2)) (assert (p:2 :p/up p:1)) \
                  (assert (p:1 :p/lo 3))";
     for (kind, making) in [
@@ -315,8 +321,8 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
 /// no value and decides on none: it is kept, and answers.
 #[dialog_common::test]
 async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
-    let base = "(assert (?t :app.k/n {:left ?n}) (?t :k/o ?n))";
-    let again = "(assert (?t :app.k/n {:left ?n}) (?t :app.k/n {:left ?n}))";
+    let base = "(rule (deduce (?t :app.k/n {:left ?n})) (?t :k/o ?n))";
+    let again = "(rule (deduce (?t :app.k/n {:left ?n})) (?t :app.k/n {:left ?n}))";
     let claims = "(concept :k/o :the app.k/o :as integer) (concept :rule/error :the dialog.rule/error :as text)";
     for rules in [[base, again], [again, base]] {
         let together = rules.join("\n");

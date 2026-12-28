@@ -50,7 +50,7 @@ const ITEM: &str = r#"
 
 const LINE: &str = r#"
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -61,13 +61,13 @@ const LEFT: &str = r#"
 (concept :grocery/left :the demo.grocery/left :as boolean)
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
 (concept :shop/left :the demo.shop/left :as natural)
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 "#;
 
@@ -125,7 +125,7 @@ async fn it_writes_a_fact_only_of_a_relation_a_claim_declares() -> Result<()> {
     assert!(matches!(refused, Error::Undeclared(..)), "{refused:?}");
     assert!(
         said.ends_with(
-            ":grocery/name is a relation no claim declares: declare it, \
+            ":grocery/name is a relation no concept declares: declare it, \
              `(concept :grocery/name :the domain.name/name :as text)`"
         ),
         "{said}"

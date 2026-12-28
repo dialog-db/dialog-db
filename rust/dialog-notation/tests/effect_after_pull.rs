@@ -122,6 +122,55 @@ where
     Ok(())
 }
 
+/// One replica names the milk and the other has it in stock, which only
+/// together file it. Whichever hears of the other first files it, a person
+/// moves it there, and it stays where they put it on both, whether the other
+/// replica had completed the match by itself or meets it as it pulls.
+async fn completes_a_match_from_both_sides<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let files = r#"(rule (?i :g/name _) (?i :g/stock "yes")
+        (assert (?i :g/aisle "unsorted")))"#;
+    let (name, stock) = (
+        r#"(assert (i:milk :g/name "milk"))"#,
+        r#"(assert (i:milk :g/stock "yes"))"#,
+    );
+    let aisle = "(select (i:milk :g/aisle* ?a))";
+    let filed = |at: &str| vec![format!("(i:milk :g/aisle* {at:?})")];
+    for [mine, others] in [[name, stock], [stock, name]] {
+        let mut both = two(&operator, &repository, files).await?;
+        let [theirs, ours] = &mut both;
+        theirs.submit(mine).await?;
+        ours.submit(others).await?;
+        assert!(rows(theirs, aisle).await?.is_empty(), "{mine}");
+        assert!(rows(ours, aisle).await?.is_empty(), "{mine}");
+        pull(theirs, ours).await?;
+        assert_eq!(rows(theirs, aisle).await?, filed("unsorted"), "{mine}");
+        let step = r#"(assert (i:milk :g/aisle "dairy"))"#;
+        let stays = r#"(i:milk :g/aisle* "dairy")"#;
+        exchange(&mut both, &[step], aisle, &[stays], mine).await?;
+    }
+
+    // Each completes it apart, and one moves it before they meet.
+    let mut both = two(&operator, &repository, files).await?;
+    for replica in &mut both {
+        replica.submit(name).await?;
+        replica.submit(stock).await?;
+        assert_eq!(rows(replica, aisle).await?, filed("unsorted"));
+    }
+    let [theirs, ours] = &mut both;
+    pull(ours, theirs).await?;
+    assert_eq!(rows(ours, aisle).await?, filed("unsorted"));
+    pull(theirs, ours).await?;
+    let step = r#"(assert (i:milk :g/aisle "dairy"))"#;
+    let stays = r#"(i:milk :g/aisle* "dairy")"#;
+    exchange(&mut both, &[step], aisle, &[stays], "apart").await
+}
+
 /// Butter is added, filed under "unsorted" by the effect and under "dairy" by
 /// a person. It stays there on both replicas, whatever the effect fires on: a
 /// stored fact, one concluded from it, one a command had stored, and a command
@@ -133,7 +182,7 @@ async fn keeps_an_edit<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let concluded = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
+    let concluded = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
         (rule (?i :g/known _) (assert (?i :g/aisle "unsorted")))"#;
     let command =
         format!("(rule (_ :g/add! {{:item ?i :name ?n}}) (assert (?i :g/name ?n)))\n{FILES}");
@@ -195,7 +244,7 @@ async fn keeps_an_edit_beside_own_writes<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let concluded = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
+    let concluded = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
         (rule (?i :g/known _) (assert (?i :g/aisle "unsorted")))"#;
     let adds = r#"(assert (item:1 :g/name "butter"))"#;
     let edit = r#"(assert (item:1 :g/aisle "dairy"))"#;
@@ -204,7 +253,7 @@ where
     for rules in [FILES, concluded] {
         for then in [
             r#"(assert (item:9 :g/name "jam"))"#,
-            "(assert (?i :g/stock ?n) (?i :g/other ?n))",
+            "(rule (deduce (?i :g/stock ?n)) (?i :g/other ?n))",
             r#"(rule (?i :g/price _) (assert (?i :g/other "priced")))"#,
         ] {
             let [mut theirs, mut ours] = two(&operator, &repository, rules).await?;
@@ -223,7 +272,7 @@ where
 
     // The item is known again by what the commit takes away: the effect runs
     // for the commit.
-    let hides = r#"(assert (?i :g/known ?n) (?i :g/name ?n) (unless (?i :g/tag "hidden")))
+    let hides = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n) (unless (?i :g/tag "hidden")))
         (rule (?i :g/known _) (assert (?i :g/aisle "unsorted")))"#;
     let [mut theirs, mut ours] = two(&operator, &repository, hides).await?;
     theirs.submit(adds).await?;
@@ -247,7 +296,7 @@ async fn keeps_an_edit_in_the_same_commit<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let concluded = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
+    let concluded = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
         (rule (?i :g/known _) (assert (?i :g/aisle "unsorted")))"#;
     let tags = r#"(rule (?i :g/name _) (assert (?i :g/tag* "new")))"#;
     let takes = r#"(rule (?i :g/name _) (retract (?i :g/tag "new")))"#;
@@ -330,7 +379,7 @@ async fn writes_a_count_both_had_replaced<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(assert (?l :g/items (count ?i)) (?i :g/list ?l) (?i :g/tag "in"))
+    let rules = r#"(rule (deduce (?l :g/items (count ?i))) (?i :g/list ?l) (?i :g/tag "in"))
         (induce {:on :g/other
                  :when #{(?i :g/other _) (?i :g/list ?l) (?l :g/items ?n)}
                  :assert #{(?l :g/total ?n)}})"#;
@@ -432,8 +481,9 @@ where
         .into_iter()
         .flat_map(|fold| [priced, folded].map(|effect| (fold, effect)));
     for ((fold, alone, together), effect) in cases {
-        let rules =
-            format!("(assert (?l :g/items {fold}) (?i :g/list ?l) (?i :g/price ?p))\n{effect}");
+        let rules = format!(
+            "(rule (deduce (?l :g/items {fold})) (?i :g/list ?l) (?i :g/price ?p))\n{effect}"
+        );
         let read = "(select (?l :g/total ?n))";
         let total = |n: i32| [format!("(list:1 :g/total {n})")];
         for [ours_first, theirs_first] in [[0, 0], [0, 3], [3, 0]] {
@@ -524,9 +574,9 @@ where
 {
     let stored = r#"(rule (?i :g/name _ :in memory:a)
         (assert (?i :g/aisle "unsorted" :in memory:a)))"#;
-    let concluded = r#"(assert (?i :g/known ?n :in memory:a) (?i :g/name ?n :in memory:a))
+    let concluded = r#"(rule (deduce (?i :g/known ?n :in memory:a)) (?i :g/name ?n :in memory:a))
         (rule (?i :g/known _ :in memory:a) (assert (?i :g/aisle "unsorted" :in memory:a)))"#;
-    let beside = r#"(assert (?i :g/known ?n) (?i :g/name ?n))
+    let beside = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n))
         (rule (?i :g/known _) (assert (?i :g/aisle "unsorted")))"#;
     let cases = [
         (stored, "memory:a"),
@@ -634,6 +684,9 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    completes_a_match_from_both_sides:
+        it_completes_a_match_from_both_sides_on_a_volatile_branch,
+        it_completes_a_match_from_both_sides_on_a_filesystem_branch;
     keeps_an_edit:
         it_keeps_an_edit_on_a_volatile_branch,
         it_keeps_an_edit_on_a_filesystem_branch;

@@ -146,8 +146,8 @@ async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
             let optional = format!("(?t {relation} (option {value}) :in _)");
             let there = "(?t :n/w* ?x)";
             for rule in [
-                format!("(assert {head} {optional} {there})"),
-                format!("(assert {head} {there} {optional})"),
+                format!("(rule (deduce {head}) {optional} {there})"),
+                format!("(rule (deduce {head}) {there} {optional})"),
             ] {
                 let mut replica = Replica::open(PROGRAM).await?;
                 replica.write(&rule).await?;
@@ -183,29 +183,29 @@ const CLAIMS: &str = "(concept :n/w :the app.n/w :as natural) (concept :h/one :t
 /// with the value that may be missing left out and kept.
 const RULES: [(&str, &str); 6] = [
     (
-        "(assert (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(rule (deduce (?a :h/r* ?x)) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(assert (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(rule (deduce (?a :h/r* ?x)) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
         "(concept :k/r :the demo.k/r :as {:x natural})
-         (assert (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+         (rule (deduce (?a :k/r* {:x ?x})) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
         "(concept :k/r :the demo.k/r :as {:x natural})
-         (assert (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+         (rule (deduce (?a :k/r* {:x ?x})) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(rule (deduce (?a :h/o* {:x ?x :y (option ?y)})) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/o* ?r",
     ),
     (
-        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(rule (deduce (?a :h/o* {:x ?x :y (option ?y)})) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/o* ?r",
     ),
 ];
@@ -217,7 +217,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
             // A read of a concept in a layer a variable names is refused.
-            let reads: &[&str] = match rule.starts_with("(assert") {
+            let reads: &[&str] = match rule.starts_with("(rule (deduce") {
                 true => &["", " :in _"],
                 false => &["", " :in _", " :in ?in"],
             };

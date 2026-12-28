@@ -67,9 +67,9 @@ const SAID: [&[&str]; 9] = [
         r#"(concept :a/kind :the xyz.a/on :as text) (concept :a/name :the xyz.a/name :as text)
            (concept :a/said :the xyz.a/said :as text) (concept :a/none :the xyz.a/none :as text)
            (concept :a/of-all :the xyz.c/on :as natural)
-           (assert (?t :a/said ?v) (?t :a/kind ?v))
-           (assert (?t :a/none ?n) (?t :a/name ?n) (unless (?t :a/kind _)))
-           (assert (?t :a/of-all (count ?v)) (?t :a/kind ?v))
+           (rule (deduce (?t :a/said ?v)) (?t :a/kind ?v))
+           (rule (deduce (?t :a/none ?n)) (?t :a/name ?n) (unless (?t :a/kind _)))
+           (rule (deduce (?t :a/of-all (count ?v))) (?t :a/kind ?v))
            (assert (t:1 :a/kind "x")) (assert (t:1 :a/name "one")) (assert (t:2 :a/name "two"))"#,
         "(select (?t :a/said ?v))",
         "(select (?t :a/none ?v))",
@@ -145,7 +145,7 @@ async fn it_reads_what_a_peer_wrote_and_follows_it() -> Result<()> {
     let (mut ours, theirs) = Notebook::open_two().await?;
     ours.submit(
         "(concept :a/of :the xyz.a/of :as text) (concept :a/said :the xyz.a/said :as text)
-         (assert (?t :a/said ?v) (?t :a/of ?v))",
+         (rule (deduce (?t :a/said ?v)) (?t :a/of ?v))",
     )
     .await?;
     let live = Live::new(ours.branch.clone());

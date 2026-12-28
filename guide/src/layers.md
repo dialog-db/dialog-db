@@ -76,7 +76,7 @@ What Bob wants in front of him is what is still to get in the shop he is in. Tha
 (concept :grocery/nearby :the demo.grocery/nearby :as boolean)
 
 ; What is still to get in the shop this device is in.
-(assert (?item :grocery/nearby true)
+(rule (deduce (?item :grocery/nearby true))
   (app:grocery :grocery/here ?shop :in :session)
   (?item :grocery/shop ?shop :grocery/left true))
 ```

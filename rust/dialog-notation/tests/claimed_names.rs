@@ -28,7 +28,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "(concept :todo/title :the app.todo/title :as text)
      (concept :todo/loud :the app.todo/loud :as any)";
-const LOUD: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x))";
+const LOUD: &str = "(rule (deduce (?t :todo/loud ?x)) (?t :todo/title ?x))";
 const MILK: &str = "(assert (todo:1 :todo/title \"milk\"))";
 const TITLES: &str = "(select (?t :todo/title ?x))";
 
@@ -215,7 +215,7 @@ on_both!(
 /// A concept is found by its name in a later document, by the claim its
 /// definition needs beside it: without one the definition is refused.
 async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let card = "(assert (?t :todo/card* {:title ?x}) (?t :todo/title ?x))";
+    let card = "(rule (deduce (?t :todo/card* {:title ?x})) (?t :todo/title ?x))";
     let cards = "(select (?t :todo/card* ?r))";
     desk.submit(&format!("{CLAIMS} {MILK}")).await?;
     assert!(matches!(
@@ -284,7 +284,7 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         TITLES,
         MILK,
         LOUD,
-        "(assert (?t :todo/title ?x) (?t :todo/loud ?x))",
+        "(rule (deduce (?t :todo/title ?x)) (?t :todo/loud ?x))",
         "(retract (rule :todo/title @name _))",
         "(select (?t :todo/title (text ?x)))",
     ] {
@@ -426,8 +426,8 @@ async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?t :m/note ?x))",
         "(assert (m:2 :m/note \"b\"))",
         "(retract (m:1 :m/note \"a\"))",
-        "(assert (?t :m/note ?x) (?t :m/in (text ?x)))",
-        "(assert (?t :m/note ?x) (?t :m/in (text ?x)))",
+        "(rule (deduce (?t :m/note ?x)) (?t :m/in (text ?x)))",
+        "(rule (deduce (?t :m/note ?x)) (?t :m/in (text ?x)))",
     ] {
         assert_eq!(desk.refused(text).await?, open, "{text}");
     }
@@ -847,7 +847,7 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     };
     // What is no claim, and a claim whose line would not be read as the claim
     // it is.
-    let junk = Value::String("no claim".into());
+    let junk = Value::String("no concept".into());
     let unwritable = {
         use dialog_corpus::Composite;
         let text = |text: &str| Value::String(text.into());
@@ -1224,7 +1224,7 @@ async fn it_resolves_a_name_said_of_a_rule_about_syntax() -> Result<()> {
         operator: &operator,
     };
     desk.submit(CLAIMS).await?;
-    let tagged = "(assert (?f :syntax-expansion* `(?t :todo/title ?x)) @my/tag \"a\"
+    let tagged = "(rule (deduce (?f :syntax-expansion* `(?t :todo/title ?x))) @my/tag \"a\"
                     (?f :syntax-form `(app/titled ?t ?x)))";
     let refused = desk.refused(tagged).await?;
     assert!(

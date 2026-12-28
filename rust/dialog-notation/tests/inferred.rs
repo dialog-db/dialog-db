@@ -18,7 +18,7 @@ use dialog_notation::{Analyzer, Error};
 /// The claims of a todo, and the concept of its model.
 const MODEL: &str = "(concept :todo/title :the app.todo/title :as text)
 (concept :todo/status :the app.todo/status :as [:done :todo])
-(assert (?todo :demo.todo/model {:title ?title :status ?status})
+(rule (deduce (?todo :demo.todo/model {:title ?title :status ?status}))
   (?todo :todo/title ?title)
   (?todo :todo/status ?status))";
 
@@ -108,9 +108,9 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
 fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
     let chain = "(concept :todo/title :the app.todo/title :as text)
        (concept :todo/status :the app.todo/status :as [:done :todo])
-       (assert (?t :demo.todo/third {:status ?s :title ?x}) (?t :demo.todo/second {:status ?s :title ?x}))
-       (assert (?t :demo.todo/second {:status ?s :title ?x}) (?t :demo.todo/first {:status ?s :title ?x}))
-       (assert (?t :demo.todo/first {:status ?s :title ?x}) (?t :todo/title ?x) (?t :todo/status ?s))";
+       (rule (deduce (?t :demo.todo/third {:status ?s :title ?x})) (?t :demo.todo/second {:status ?s :title ?x}))
+       (rule (deduce (?t :demo.todo/second {:status ?s :title ?x})) (?t :demo.todo/first {:status ?s :title ?x}))
+       (rule (deduce (?t :demo.todo/first {:status ?s :title ?x})) (?t :todo/title ?x) (?t :todo/status ?s))";
     let expected = record(&[("status", Type::Any), ("title", Type::Any)]);
     for name in ["demo.todo/first", "demo.todo/second", "demo.todo/third"] {
         assert_eq!(the_claim(chain, name)?.value, expected, "{name}");
@@ -127,8 +127,8 @@ fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
 fn it_infers_the_members_of_every_definition_of_a_concept() -> Result<()> {
     let text = "(concept :todo/title :the app.todo/title :as text)
        (concept :todo/status :the app.todo/status :as [:done :todo])
-       (assert (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))
-       (assert (?t :demo.todo/card {:title ?x :status ?s}) (?t :todo/title ?x) (?t :todo/status ?s))";
+       (rule (deduce (?t :demo.todo/card {:title ?x})) (?t :todo/title ?x))
+       (rule (deduce (?t :demo.todo/card {:title ?x :status ?s})) (?t :todo/title ?x) (?t :todo/status ?s))";
     assert!(refusals(text)?.is_empty());
     let Type::Record(members) = the_claim(text, "demo.todo/card")?.value else {
         panic!("a record");
@@ -141,8 +141,8 @@ fn it_infers_the_members_of_every_definition_of_a_concept() -> Result<()> {
     // Two definitions of one head are alternatives.
     let alternatives = "(concept :todo/title :the app.todo/title :as text)
        (concept :todo/note :the app.todo/note :as text)
-       (assert (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))
-       (assert (?t :demo.todo/card {:title ?x}) (?t :todo/note ?x))";
+       (rule (deduce (?t :demo.todo/card {:title ?x})) (?t :todo/title ?x))
+       (rule (deduce (?t :demo.todo/card {:title ?x})) (?t :todo/note ?x))";
     assert!(refusals(alternatives)?.is_empty());
     Ok(())
 }

@@ -103,11 +103,11 @@ async fn it_compares_a_number_written_as_the_result_by_value_in_every_form() -> 
                 let mut notebook = stored(
                     kind,
                     &[
-                        format!("(assert (?p :k/cell {{:x ?x}}) {read} {cell})"),
-                        format!("(assert (?p :k/tie {{:x ?x}}) {read} {bound} {tie})"),
-                        format!("(assert (?p :o/one* 1) {read} {cell})"),
-                        format!("(assert (?p :o/any* ?r) {read} {bound} {tie})"),
-                        format!("(assert (?p :o/int* ?r) {read} {bound} {tie})"),
+                        format!("(rule (deduce (?p :k/cell {{:x ?x}})) {read} {cell})"),
+                        format!("(rule (deduce (?p :k/tie {{:x ?x}})) {read} {bound} {tie})"),
+                        format!("(rule (deduce (?p :o/one* 1)) {read} {cell})"),
+                        format!("(rule (deduce (?p :o/any* ?r)) {read} {bound} {tie})"),
+                        format!("(rule (deduce (?p :o/int* ?r)) {read} {bound} {tie})"),
                         format!(
                             "(rule (?p :c/go! _) @name :app/cell {read} {cell}
                                (assert (?p :o/fired* :cell)))"
@@ -171,8 +171,8 @@ async fn it_answers_the_same_in_every_order_of_the_premises() -> Result<()> {
         let mut notebook = stored(
             "f",
             &[
-                format!("(assert (?p :k/v {{:x ?x}}) {body})"),
-                format!("(assert (?p :o/int* ?r) {body})"),
+                format!("(rule (deduce (?p :k/v {{:x ?x}})) {body})"),
+                format!("(rule (deduce (?p :o/int* ?r)) {body})"),
             ],
         )
         .await?;

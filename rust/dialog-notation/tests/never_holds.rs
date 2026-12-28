@@ -25,10 +25,10 @@ const CLAIMS: &str = "
 /// Each form that holds premises, `%` where they stand.
 const FORMS: [&str; 7] = [
     "(select (?n :n/f ?f) %)",
-    "(assert (?n :out/f* ?f) (?n :n/f ?f) %)",
+    "(rule (deduce (?n :out/f* ?f)) (?n :n/f ?f) %)",
     "(deduce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
     "(induce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
-    "(assert (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
+    "(rule (deduce (?n :it/is {:f ?f})) (?n :n/f ?f) %)",
     "(view/html (?n :it/page [:p ?f]) (?n :n/f ?f) %)",
     "(rule (?n :n/f! ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
 ];

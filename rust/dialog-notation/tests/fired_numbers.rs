@@ -44,7 +44,7 @@ async fn written(
              (concept :o/rule :the eg.o/rule :as any) (concept :o/effect :the eg.o/effect :as any)
              (concept :o/induce :the eg.o/induce :as any)"
         ),
-        format!("(assert (?x :o/rule* {value}) {head} {rest})"),
+        format!("(rule (deduce (?x :o/rule* {value})) {head} {rest})"),
         format!(
             "(induce {{:on {on} :when #{{{head} {rest}}} :assert #{{(?x :o/effect* {value})}}}}
                @name :ef.x/e)"

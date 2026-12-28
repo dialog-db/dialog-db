@@ -195,7 +195,7 @@
 ! (?c :todo/toggle! {:item ?todo}) is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`
 
 # effect / no head
-! (effect) has no head: an effect's first part is the fact of its trigger, `(rule (?todo :todo/toggle! {}) @name :app.todo/flip …)`
+! (rule) has no head: an effect's first part is the fact of its trigger, `(rule (?todo :todo/toggle! {}) @name :app.todo/flip …)`
 
 # effect / a head that is no fact
 ! (rule :todo/toggle! (assert (todo:1 :todo/seen true))) has no head: an effect's first part is the fact of its trigger, `(rule (?todo :todo/toggle! {}) @name :app.todo/flip …)`
@@ -214,7 +214,7 @@
 (deduce {:assert #{(item:1 :grocery/kind "fruit")} :name :grocery/kind})
 
 # concept / a head of two relations
-! (assert (?i {:grocery/a ?n :grocery/b ?n}) (?i :grocery/name ?n)) is taken by no rule
+! (rule (deduce (?i {:grocery/a ?n :grocery/b ?n})) (?i :grocery/name ?n)) is taken by no rule
 
 # concept-bound / markup bound by an equality
 (deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})

@@ -102,12 +102,15 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
                     }
                 }
                 for (form, rule) in [
-                    ("s", format!("(assert (?p :s/a{at} ?t) {body})")),
+                    ("s", format!("(rule (deduce (?p :s/a{at} ?t)) {body})")),
                     (
                         "w",
                         format!("(deduce {{:when #{{{body}}} :assert #{{(?p :w/a{at} ?t)}}}})"),
                     ),
-                    ("c", format!("(assert (?p :c/a{at} {{:v ?t}}) {body})")),
+                    (
+                        "c",
+                        format!("(rule (deduce (?p :c/a{at} {{:v ?t}})) {body})"),
+                    ),
                     (
                         "i",
                         format!("(induce {{:when #{{{body}}} :assert #{{(?p :i/a{at} ?t)}}}})"),
@@ -139,9 +142,9 @@ async fn answers_a_peers_rule<E: Writer + PullEnv>(
 ) -> Result<()> {
     let body = premises("{:m 1 ... _}", "", false).join(" ");
     let rule = format!(
-        "(concept :o/s :the xyz.o/s :as any)\n(assert (?p :o/s ?t) {body})\n\
+        "(concept :o/s :the xyz.o/s :as any)\n(rule (deduce (?p :o/s ?t)) {body})\n\
          (concept :o/c :the xyz.o/c :as {{:v any}})\n\
-         (assert (?p :o/c {{:v ?t}}) {body})"
+         (rule (deduce (?p :o/c {{:v ?t}})) {body})"
     );
     answered(
         main,

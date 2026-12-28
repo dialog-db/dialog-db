@@ -92,7 +92,7 @@ async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() ->
 const REVISIONS: &str = "(concept :rev/edition :the dialog.revision/edition :as natural)
 (concept :rev/issuer :the dialog.revision/issuer :as entity)
 (concept :rev/made :the app.rev/made :as {:edition natural :issuer entity})
-(assert (?r :rev/made {:edition ?e :issuer ?i}) (?r :rev/edition ?e) (?r :rev/issuer ?i))";
+(rule (deduce (?r :rev/made {:edition ?e :issuer ?i})) (?r :rev/edition ?e) (?r :rev/issuer ?i))";
 
 #[dialog_common::test]
 async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
@@ -115,7 +115,7 @@ async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
     notebook
         .submit(
             "(concept :rev/late :the app.rev/late :as integer)
-             (assert (x:1 :rev/late* ?e) (_ :rev/edition ?e) (?e > 0))",
+             (rule (deduce (x:1 :rev/late* ?e)) (_ :rev/edition ?e) (?e > 0))",
         )
         .await?;
     let late = values(&mut notebook, "(select (x:1 :rev/late* ?e))").await?;

@@ -3,7 +3,7 @@
 //! A rule whose head holds rows, or gathers them,
 //!
 //! ```clj
-//! (assert (?l :grocery/list {:name ?n :items [... (distinct ?t)]})
+//! (rule (deduce (?l :grocery/list {:name ?n :items [... (distinct ?t)]}))
 //!   (?l :list/name ?n) (?l :list/item* ?i) (?i :item/title ?t))
 //! ```
 //!
@@ -210,20 +210,24 @@ impl Body {
             &head.form(),
         )?;
         match <[Step; 1]>::try_from(steps) {
-            Ok([Step::Deduce(rule)]) => match DeductiveRule::decode(&rule.encode()) {
-                Ok(_) => Ok(*rule),
-                // What no replica reads back is refused where it is written,
-                // before the commit would.
-                Err(error) => Err(Error::Refused(format!(
-                    "the value is nested too deep for a replica to read its rule back: conclude \
-                     a part of it by a rule of its own and place that ({error})"
-                ))),
-            },
+            Ok([Step::Deduce(rule)]) => Ok(*rule),
             _ => Err(Error::Refused(format!(
                 "{} is stored as a rule, and no premise of it reads a fact",
                 head.form()
             ))),
         }
+    }
+}
+
+/// `rule`, which a branch is to hold: what no replica reads back is refused
+/// where it is written, before the commit would.
+fn readable(rule: DeductiveRule) -> Result<DeductiveRule, Error> {
+    match DeductiveRule::decode(&rule.encode()) {
+        Ok(_) => Ok(rule),
+        Err(error) => Err(Error::Refused(format!(
+            "the value is nested too deep for a replica to read its rule back: conclude a part of \
+             it by a rule of its own and place that ({error})"
+        ))),
     }
 }
 
@@ -325,7 +329,7 @@ impl Split<'_> {
         let domain = the
             .split_once('/')
             .map_or(the.as_str(), |(domain, _)| domain);
-        let rule = body.rule(&head(domain))?;
+        let rule = readable(body.rule(&head(domain))?)?;
         if !self.rules.contains(&rule) {
             self.rules.push(rule);
         }
@@ -397,11 +401,11 @@ impl Split<'_> {
             written => written.clone(),
         };
         self.negations(&mut body)?;
-        let rule = body.rule(&Fact {
+        let rule = readable(body.rule(&Fact {
             of,
             is,
             ..head.clone()
-        })?;
+        })?)?;
         self.rules.push(rule);
         Ok(())
     }

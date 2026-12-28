@@ -140,7 +140,7 @@ fn it_refuses_a_layer() -> Result<()> {
 async fn it_claims_what_a_macro_writes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let text = "(concept :app/greeting :the demo.app/greeting :as text)\n\
-                (assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))\n  \
+                (rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))\n  \
                   (?form :syntax-form `(app/greet ?who ?text)))\n\
                 (app/greet person:ada \"Hello\")";
     let (_, said) = notebook.submit(text).await?;
@@ -156,7 +156,7 @@ async fn it_claims_what_a_macro_writes() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_claim_a_macro_writes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let text = "(assert (?form :syntax-expansion* `(concept ?name :the ?the :as text))\n  \
+    let text = "(rule (deduce (?form :syntax-expansion* `(concept ?name :the ?the :as text)))\n  \
                   (?form :syntax-form `(app/texts ?name ?the)))";
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -183,7 +183,7 @@ fn it_refuses_a_claim_of_a_name_in_full() -> Result<()> {
 
 /// The words and spellings of before #2130, each beside the one that took its
 /// place.
-const OLDER: [(&str, &str); 13] = [
+const OLDER: [(&str, &str); 14] = [
     (
         "(effect (_ :g/buy! {:item ?i}) (assert (?i :g/done true)))",
         "(rule (_ :g/buy! {:item ?i}) (assert (?i :g/done true)))",
@@ -201,19 +201,23 @@ const OLDER: [(&str, &str); 13] = [
     ("(concept :g/tag :the :demo.g/tag :as text)", TAG),
     (
         "(concept (?i :g/open ?n) (?i :g/name ?n))",
+        "(rule (deduce (?i :g/open ?n)) (?i :g/name ?n))",
+    ),
+    (
         "(assert (?i :g/open ?n) (?i :g/name ?n))",
+        "(rule (deduce (?i :g/open ?n)) (?i :g/name ?n))",
     ),
     (
         "(concept (?i :g/open ?n) @name :g/shown (?i :g/name ?n))",
-        "(assert (?i :g/open ?n) @name :g/shown (?i :g/name ?n))",
+        "(rule (deduce (?i :g/open ?n)) @name :g/shown (?i :g/name ?n))",
     ),
     (
         "(concept (g:1 :g/name \"milk\"))",
         "(assert (g:1 :g/name \"milk\"))",
     ),
     (
-        "(assert (?f :syntax-claim* `(concept ?n :the demo.g/x :as text)) (?f :syntax-form `(app/x ?n)))",
-        "(assert (?f :syntax-concept* `(concept ?n :the demo.g/x :as text)) (?f :syntax-form `(app/x ?n)))",
+        "(rule (deduce (?f :syntax-claim* `(concept ?n :the demo.g/x :as text))) (?f :syntax-form `(app/x ?n)))",
+        "(rule (deduce (?f :syntax-concept* `(concept ?n :the demo.g/x :as text))) (?f :syntax-form `(app/x ?n)))",
     ),
 ];
 
@@ -267,7 +271,7 @@ async fn it_refuses_the_use_of_a_macro_that_writes_an_older_word() -> Result<()>
     ] {
         let mut notebook = Notebook::open().await?;
         let rule = format!(
-            "(assert (?f :syntax-expansion* `{template}) (?f :syntax-form `(app/texts ?n ?the)))"
+            "(rule (deduce (?f :syntax-expansion* `{template})) (?f :syntax-form `(app/texts ?n ?the)))"
         );
         if notebook.submit(&rule).await.is_err() {
             continue;

@@ -54,48 +54,48 @@ const MANY: &str = "(concept :app-k/b :the app.k/b :as any) (concept :app-k/r :t
 const CONCEPTS: [&[&str]; 9] = [
     // A definition that reads its own concept, beside one that does not.
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/e ?y) (?y :app-k/b* {:m ?v}))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/e ?y) (?y :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/b* {:m ?v}))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/r {:m ?v}))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/r {:m ?v}))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/r* {:m ?v}))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/r* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
     ],
     &[
-        "(assert (?x :app-k/b* ?v) (?x :c/e ?y) (?y :app-k/b* ?v))",
-        "(assert (?x :app-k/b* ?v) (?x :c/k ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* ?v))",
+        "(rule (deduce (?x :app-k/b* ?v)) (?x :c/e ?y) (?y :app-k/b* ?v))",
+        "(rule (deduce (?x :app-k/b* ?v)) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* ?v))",
     ],
     // Two definitions of two types, read by a concept.
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/i ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/i ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/t ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/t ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* ?v) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* ?v) (?x :c/i ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* ?v))",
+        "(rule (deduce (?x :app-k/b* ?v)) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* ?v)) (?x :c/i ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* ?v))",
     ],
 ];
 
@@ -104,25 +104,25 @@ const CONCEPTS: [&[&str]; 9] = [
 const READERS: [&[&str]; 4] = [
     // By a rule, by an effect, and with a type or an option written.
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :out/a* ?v) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v))",
+        "(rule (deduce (?x :out/a* ?v)) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
         "(induce {:on :c/go :when #{(_ :c/go ?y) (?y :app-k/b* {:m ?v})}
                   :assert #{(?y :out/f* ?v)}} @name :app.k/fires)",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m (option ?v)}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m (natural ?v)}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m (natural ?v)}))",
     ],
 ];
 
@@ -132,42 +132,42 @@ const MEMBERS: [&[&str]; 7] = [
     // A definition that may miss the member of its own concept it reads,
     // beside one that may not.
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/b* {:m (option ?v)}))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
     ],
     // A definition that reads its member as two number types.
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :out/a* 1) (?x :app-k/b* {:m 7}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v) (?x :c/i ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :out/a* 1)) (?x :app-k/b* {:m 7}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/t ?v))",
-        "(assert (?x :out/t* ?v) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v) (?x :c/i ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/t ?v))",
+        "(rule (deduce (?x :out/t* ?v)) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/e ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :c/e ?v) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v) (?x :c/i ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/e ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :c/e ?v) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/e ?v) (?x :app-k/b* {:m ?v}))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/e ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/e ?v) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/e ?v))",
     ],
     // A definition that reads its own member, which is there, and another
     // through an option.
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/b* {:m ?v}) (?x :c/r {:m (option ?v)}))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :c/r {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :app-k/b* {:m ?v}) (?x :app-k/r* {:m (option ?v)}))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :app-k/r* {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :c/k ?v))",
     ],
 ];
 
@@ -175,44 +175,44 @@ const MEMBERS: [&[&str]; 7] = [
 const CONSTANTS: [&[&str]; 8] = [
     // A definition whose member is a constant, in its head or by an equality.
     &[
-        r#"(assert (?x :app-k/b* {:m :open}) (?x :c/k _))"#,
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        r#"(rule (deduce (?x :app-k/b* {:m :open})) (?x :c/k _))"#,
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        r#"(assert (?x :app-k/b* {:m "t"}) (?x :c/k _))"#,
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        r#"(rule (deduce (?x :app-k/b* {:m "t"})) (?x :c/k _))"#,
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        r#"(assert (?x :app-k/b* {:m true}) (?x :c/k _))"#,
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        r#"(rule (deduce (?x :app-k/b* {:m true})) (?x :c/k _))"#,
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        r#"(assert (?x :app-k/b* {:m 1}) (?x :c/k _))"#,
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        r#"(rule (deduce (?x :app-k/b* {:m 1})) (?x :c/k _))"#,
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        r#"(assert (?x :app-k/b* {:m ?v}) (?x :c/k _) (?v = "t"))"#,
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        r#"(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k _) (?v = "t"))"#,
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* :open) (?x :c/k _))",
-        "(assert (?x :app-k/b* ?v) (?x :c/n ?v))",
-        "(assert (?x :app-k/r* ?v) (?x :app-k/b* ?v))",
+        "(rule (deduce (?x :app-k/b* :open)) (?x :c/k _))",
+        "(rule (deduce (?x :app-k/b* ?v)) (?x :c/n ?v))",
+        "(rule (deduce (?x :app-k/r* ?v)) (?x :app-k/b* ?v))",
     ],
     &[
-        r#"(assert (?x :app-k/b* {:m :open}) (?x :c/k _))"#,
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/n ?v))",
-        "(assert (?x :out/a* ?v) (?x :app-k/b* {:m ?v}))",
+        r#"(rule (deduce (?x :app-k/b* {:m :open})) (?x :c/k _))"#,
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/n ?v))",
+        "(rule (deduce (?x :out/a* ?v)) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        r#"(assert (?x :app-k/b* {:m 1}) (?x :c/k _))"#,
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :out/a* ?v) (?x :app-k/b* {:m (natural ?v)}))",
+        r#"(rule (deduce (?x :app-k/b* {:m 1})) (?x :c/k _))"#,
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :out/a* ?v)) (?x :app-k/b* {:m (natural ?v)}))",
     ],
 ];
 
@@ -339,7 +339,7 @@ async fn outcome(
         }
         let member = set
             .iter()
-            .any(|text| text.starts_with(&format!("(assert (?x {relation} {{")));
+            .any(|text| text.starts_with(&format!("(rule (deduce (?x {relation} {{")));
         let value = if member { "{:m ?v}" } else { "?v" };
         let select = format!("(select (?t {relation} {value}))");
         answers.extend(notebook.submit(&select).await?.0);
@@ -351,7 +351,7 @@ async fn outcome(
     let aside = notebook.submit(aside).await?.0;
     let mutual = set
         .iter()
-        .any(|text| text.starts_with("(assert (?x :app.k/b {:m ?v}) (?x :app.k/r "));
+        .any(|text| text.starts_with("(rule (deduce (?x :app.k/b {:m ?v})) (?x :app.k/r "));
     if mutual {
         assert!(aside.is_empty(), "{set:?}: {aside:?}");
     }
@@ -454,38 +454,38 @@ async fn it_reads_a_constant_member_alike_in_every_arrival() -> Result<()> {
 /// a record and a plain value.
 const SHAPES: [&[&str]; 7] = [
     &[
-        "(assert (?x :app-k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v :n ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/i ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m _ :n ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v :n ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/i ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m _ :n ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/i ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m _ :n (option ?v)}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v :n ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/i ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m _ :n (option ?v)}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* ?v) (?x :c/k ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* ?v)) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* ?v) (?x :c/k ?v))",
-        "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* ?v)) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* ?v))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :out/a* ?v) (?x :app-k/b* {:n ?v}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v :n ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :out/a* ?v)) (?x :app-k/b* {:n ?v}))",
     ],
     &[
-        "(assert (?x :app-k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(assert (?x :app-k/b* {:m ?v}) (?x :c/k ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v :n ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
         "(induce {:on :c/go :when #{(_ :c/go ?y) (?y :app-k/b* {:n ?v})}
                   :assert #{(?y :out/f* ?v)}} @name :app.k/fires)",
     ],
@@ -504,10 +504,10 @@ async fn it_reads_records_of_other_members_alike_in_every_arrival() -> Result<()
 /// alternatives, and nothing is said.
 #[dialog_common::test]
 fn it_warns_of_a_definition_of_other_members() -> Result<()> {
-    let wide = "(assert (?x :app.k/b {:m ?v :n ?v}) (?x :c/any ?v))";
-    let one = "(assert (?x :app.k/b {:m ?v}) (?x :c/i ?v))";
-    let plain = "(assert (?x :app.k/b ?v) (?x :c/i ?v))";
-    let same = "(assert (?x :app.k/b {:m ?v}) (?x :c/k ?v))";
+    let wide = "(rule (deduce (?x :app.k/b {:m ?v :n ?v})) (?x :c/any ?v))";
+    let one = "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/i ?v))";
+    let plain = "(rule (deduce (?x :app.k/b ?v)) (?x :c/i ?v))";
+    let same = "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/k ?v))";
     type Check = fn(&Analyzer, &str) -> Checked;
     for run in [check as Check, dialog_notation::compiler::check_forms] {
         let told = |analyzer: &mut Analyzer, text: &str| -> Vec<String> {
@@ -550,13 +550,13 @@ fn it_warns_of_a_definition_of_other_members() -> Result<()> {
 async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
     for (first, second, refused) in [
         (
-            "(assert (?x :app.k/b {:m ?v :n ?v}) (?x :c/any ?v))",
-            "(assert (?x :app.k/b {:m ?v}) (?x :c/i ?v))",
+            "(rule (deduce (?x :app.k/b {:m ?v :n ?v})) (?x :c/any ?v))",
+            "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/i ?v))",
             "(select (?x :app.k/b {:n ?v}))",
         ),
         (
-            "(assert (?x :app.k/b ?v) (?x :c/i ?v))",
-            "(assert (?x :app.k/b {:m ?v}) (?x :c/i ?v))",
+            "(rule (deduce (?x :app.k/b ?v)) (?x :c/i ?v))",
+            "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/i ?v))",
             "(select (?x :app.k/b {:n ?v}))",
         ),
     ] {
@@ -604,8 +604,8 @@ async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
 /// is retracted.
 #[dialog_common::test]
 async fn it_reads_a_concept_named_in_full_by_every_definition() -> Result<()> {
-    let first = "(assert (?x :demo.k/entry {:m ?v}) (?x :c/i ?v))";
-    let second = "(assert (?x :demo.k/entry {:m ?v :n ?v}) (?x :c/k ?v))";
+    let first = "(rule (deduce (?x :demo.k/entry {:m ?v})) (?x :c/i ?v))";
+    let second = "(rule (deduce (?x :demo.k/entry {:m ?v :n ?v})) (?x :c/k ?v))";
     let read = "(select (?x :demo.k/entry {:m ?v}))";
     let both = [
         "(c:1 :demo.k/entry {:m 1})",
@@ -707,8 +707,7 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: &[&str]) -> Re
             )
         })
         .collect();
-    let concepts =
-        "(concept :k/g :the xyz.k/g :as {:m any}) (assert (?x :k/g* {:m ?v}) (?x :c/t1* ?v))";
+    let concepts = "(concept :k/g :the xyz.k/g :as {:m any}) (rule (deduce (?x :k/g* {:m ?v})) (?x :c/t1* ?v))";
     assert!(!verdict(&base, &format!("{claims}{concepts}")).contains(&"refused".to_string()));
     landed(&mut base, &format!("{claims}{concepts}"));
 
@@ -739,7 +738,7 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: &[&str]) -> Re
             for left in 0..TYPES.len() {
                 for right in 0..TYPES.len() {
                     let (left, right) = (first(left), second(right));
-                    let head = "(assert (?x :k/p* {:m ?v})";
+                    let head = "(rule (deduce (?x :k/p* {:m ?v}))";
                     assert_eq!(
                         verdict(&analyzer, &format!("{head} {left} {right})")),
                         verdict(&analyzer, &format!("{head} {right} {left})")),
@@ -770,9 +769,9 @@ fn it_types_a_member_alike_under_a_narrower_claim() -> Result<()> {
 async fn answers_a_peers_reader_once_its_member_is_defined<E: Writer>(
     mut notebooks: Vec<Notebook<E>>,
 ) -> Result<()> {
-    const HELD: &str = "(assert (?x :app.k/b {:m ?v}) (?x :c/i ?v))";
-    const WIDE: &str = "(assert (?x :app.k/b {:m ?v :n ?v}) (?x :c/k ?v))";
-    const READER: &str = "(assert (?x :out/a* ?v) (?x :app.k/b {:n ?v}))";
+    const HELD: &str = "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/i ?v))";
+    const WIDE: &str = "(rule (deduce (?x :app.k/b {:m ?v :n ?v})) (?x :c/k ?v))";
+    const READER: &str = "(rule (deduce (?x :out/a* ?v)) (?x :app.k/b {:n ?v}))";
     const SELECT: &str = "(select (?t :out/a* ?v))";
     let rules = |analyzer: &mut Analyzer, text: &str| -> (Vec<String>, Changes) {
         let checked = landed(analyzer, text);
@@ -868,10 +867,10 @@ async fn it_answers_a_peers_reader_once_its_member_is_defined_on_a_filesystem_br
 /// type written in the read gives the same rule, `(text ?v)`. Both are
 /// held, both answer, and a read of anything else answers as before.
 async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
-    const DEFINED: &str = "(assert (?x :app-k/b* {:m ?v}) (?x :c/t ?v))
-        (assert (?x :app-k/b* {:m ?v}) (?x :c/i ?v))";
-    const NEW: &str = "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m ?v}))";
-    const OLD: &str = "(assert (?x :app-k/r* {:m ?v}) (?x :app-k/b* {:m (text ?v)}))";
+    const DEFINED: &str = "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/t ?v))
+        (rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/i ?v))";
+    const NEW: &str = "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))";
+    const OLD: &str = "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m (text ?v)}))";
     notebook.submit(BASE).await?;
     notebook.submit(MANY).await?;
     notebook.submit(DEFINED).await?;
@@ -939,9 +938,9 @@ async fn it_stores_only_values_of_the_type_through_a_coalesce() -> Result<()> {
             .submit(&format!(
                 r#"(concept :out/w :the xyz.out/w :as text)
                    (concept :raw/w :the xyz.out/w :as any)
-                   (assert (?x :app-k/p* ?v) (?x :c/any ?v))
-                   (assert (?x :app-k/m* {{:m ?v}}) (?x :c/any ?v))
-                   (assert (?x :out/w* ?v) {read}
+                   (rule (deduce (?x :app-k/p* ?v)) (?x :c/any ?v))
+                   (rule (deduce (?x :app-k/m* {{:m ?v}})) (?x :c/any ?v))
+                   (rule (deduce (?x :out/w* ?v)) {read}
                      ({{:source ?u :fallback "none"}} coalesce ?v))"#
             ))
             .await?;
@@ -963,9 +962,9 @@ fn it_types_a_generic_member_by_the_claim_written() -> Result<()> {
     landed(&mut analyzer, BASE);
     landed(
         &mut analyzer,
-        "(assert (?x :app.k/b {:m ?v}) (?x :c/t ?v)) (concept :k/w :the app.k/w :as {:m text})",
+        "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/t ?v)) (concept :k/w :the app.k/w :as {:m text})",
     );
-    let concept = "(assert (?x :k/w* {:m ?v}) (?x :app.k/b {:m ?v}))";
+    let concept = "(rule (deduce (?x :k/w* {:m ?v})) (?x :app.k/b {:m ?v}))";
     assert_eq!(check(&analyzer, concept).refusals().count(), 0);
     let second = landed(
         &mut analyzer,
@@ -1006,8 +1005,8 @@ fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Resul
                     assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
                     let program = format!(
                         "(concept :out/w :the xyz.out/w :as {into}) {claim}
-                         (assert (?x {name} {head}) (?x :c/any ?v))
-                         (assert (?x :out/w* ?v) (?x {name} {read}))"
+                         (rule (deduce (?x {name} {head})) (?x :c/any ?v))
+                         (rule (deduce (?x :out/w* ?v)) (?x {name} {read}))"
                     );
                     let checked = landed(&mut analyzer, &program);
                     let refused: Vec<_> = checked

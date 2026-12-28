@@ -164,7 +164,7 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         ),
         // The short form of a rule has no `:when`.
         (
-            r#"(assert (?n :n/b ?x) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
+            r#"(rule (deduce (?n :n/b ?x)) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
             |error| matches!(error, Error::Retired(..)),
             "as a premise of its own, `(unless ",
         ),
@@ -453,7 +453,7 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let unless: String = (0..count)
             .map(|at| format!("(unless (?n :n/tag* \"t{at}\")) "))
             .collect();
-        let text = format!("{CLAIMS} (assert (?n :n/b ?x) (?n :n/a ?x) {unless})");
+        let text = format!("{CLAIMS} (rule (deduce (?n :n/b ?x)) (?n :n/a ?x) {unless})");
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
             let analyzer = Analyzer::new()?;

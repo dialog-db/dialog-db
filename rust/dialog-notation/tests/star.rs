@@ -355,9 +355,9 @@ const CARDS: &str = r#"
     (concept :doc/local :the app.doc/local :as {:rank integer :title text})
     (concept :doc/shared :the app.doc/shared :as {:rank integer :title text})
     (concept :doc/card :the demo.doc/card :as {:rank any :title any})
-    (assert (?d :doc/card {:rank (max ?r) :title ?t})
+    (rule (deduce (?d :doc/card {:rank (max ?r) :title ?t}))
       (?d :doc/local* {:rank ?r :title ?t}))
-    (assert (?d :doc/card {:rank (max ?r) :title ?t})
+    (rule (deduce (?d :doc/card {:rank (max ?r) :title ?t}))
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
 /// The card a select answers, for each document, sorted.
@@ -425,9 +425,9 @@ async fn it_picks_across_sources_in_one_rule_that_reads_them_all() -> Result<()>
             "{CARD_CLAIMS}
              (concept :doc/any :the app.doc/any :as {{:rank integer :title text}})
              (concept :doc/card :the demo.doc/card :as {{:rank any :title any}})
-             (assert (?d :doc/any* {{:rank ?r :title ?t}}) (?d :doc/local* {{:rank ?r :title ?t}}))
-             (assert (?d :doc/any* {{:rank ?r :title ?t}}) (?d :doc/shared* {{:rank ?r :title ?t}}))
-             (assert (?d :doc/card {{:rank (max ?r) :title ?t}}) (?d :doc/any* {{:rank ?r :title ?t}}))"
+             (rule (deduce (?d :doc/any* {{:rank ?r :title ?t}})) (?d :doc/local* {{:rank ?r :title ?t}}))
+             (rule (deduce (?d :doc/any* {{:rank ?r :title ?t}})) (?d :doc/shared* {{:rank ?r :title ?t}}))
+             (rule (deduce (?d :doc/card {{:rank (max ?r) :title ?t}})) (?d :doc/any* {{:rank ?r :title ?t}}))"
         ))
         .await?;
     notebook.submit(ANT).await?;
@@ -496,13 +496,13 @@ const CARD_CLAIMS: &str = r#"
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
     (concept :doc/card :the demo.doc/card :as {:rank any :title any})
-    (assert (?d :doc/card {:rank (max ?r) :title ?t})
+    (rule (deduce (?d :doc/card {:rank (max ?r) :title ?t}))
       (?d :doc/local* {:rank ?r :title ?t}))"#;
 
 /// The definition of the card that reads the shared claim.
 const SHARED_CARD: &str = r#"
     (concept :doc/card :the demo.doc/card :as {:rank any :title any})
-    (assert (?d :doc/card {:rank (max ?r) :title ?t})
+    (rule (deduce (?d :doc/card {:rank (max ?r) :title ?t}))
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
 /// Zebra from local at 2, of `doc:a`.
@@ -520,7 +520,7 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
             "{CARD_CLAIMS}
-             (assert (?d :app.doc/card {{:rank (max ?r) :title ?t}})
+             (rule (deduce (?d :app.doc/card {{:rank (max ?r) :title ?t}}))
                (?d :doc/shared* {{:rank ?r :title ?t}}))"
         ))
         .await?;
@@ -625,7 +625,7 @@ async fn it_picks_a_record_in_the_layer_the_head_names() -> Result<()> {
     book.submit(
         "(concept :a/rank :the xyz.a/rank :as integer)
          (concept :a/best :the xyz.a/best :as {:rank integer})
-         (assert (?t :a/best {:rank (max ?r)} :in :session) (?t :a/rank* ?r))",
+         (rule (deduce (?t :a/best {:rank (max ?r)} :in :session)) (?t :a/rank* ?r))",
     )
     .await?;
     book.submit("(assert (x:1 :a/rank* 4)) (assert (x:1 :a/rank* 3))")
@@ -649,7 +649,7 @@ async fn it_picks_among_values_of_several_types() -> Result<()> {
     book.submit(
         "(concept :a/rank :the xyz.a/rank :as any)
          (concept :a/best :the xyz.a/best :as {:rank any})
-         (assert (?t :a/best {:rank (max ?r)}) (?t :a/rank* ?r))",
+         (rule (deduce (?t :a/best {:rank (max ?r)})) (?t :a/rank* ?r))",
     )
     .await?;
     book.submit(
@@ -726,7 +726,7 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
     ] {
         let refused = refusals(&format!(
             r#"(concept :doc/local :the app.doc/local :as {{:rank integer :at integer :title text}})
-               (assert (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
+               (rule (deduce (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}}))
                  (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
         ))?;
         assert!(

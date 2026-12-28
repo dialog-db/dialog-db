@@ -42,7 +42,7 @@ const TODO: &str = r#"
     (concept :todo/text :the xyz.todo/text :as text)
     (concept :todo/state :the xyz.todo/state :as [:open :done])
     (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :text text})
-    (assert (?t :todo/item {:list ?l :text ?x :state ?s})
+    (rule (deduce (?t :todo/item {:list ?l :text ?x :state ?s}))
       (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
 
     ; Adding a to-do, and completing one: commands, held on the channel
@@ -126,7 +126,7 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
                (select (?t :todo/text ?x))
                (concept :todo/add :the xyz.todo/add :as {:todo entity :list entity :text text})
                (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :text text})
-               (assert (?t :todo/item {:list ?l :text ?x :state ?s})
+               (rule (deduce (?t :todo/item {:list ?l :text ?x :state ?s}))
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (concept :todo/list :the xyz.todo/list :as entity)
                (concept :todo/text :the xyz.todo/text :as text)
@@ -168,7 +168,7 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
                (concept :todo/text :the xyz.todo/text :as text)
                (concept :todo/state :the xyz.todo/state :as [:open :done])
                (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :text text})
-               (assert (?t :todo/item {:list ?l :text ?x :state ?s})
+               (rule (deduce (?t :todo/item {:list ?l :text ?x :state ?s}))
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (concept :todo/add :the xyz.todo/add :as {:list entity :text text})
                (induce {:when   #{(_ :todo/add! {:list ?l :text ?x})
@@ -273,7 +273,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
             r#"(concept :move/to :the xyz.move/to :as entity)
                (concept :move/at :the xyz.move/at :as text)
                (concept :block/placed :the xyz.block/placed :as {:at text})
-               (assert (?x :block/placed* {:at ?p}) (?b :notebook/entry* {?p ?x}))
+               (rule (deduce (?x :block/placed* {:at ?p})) (?b :notebook/entry* {?p ?x}))
                (induce {:when   #{(?x :move/to ?b)
                                   (?x :move/at ?p)}
                         :assert #{(?b :notebook/entry* {?p ?x})}})
@@ -295,7 +295,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     notebook
         .submit(
             "(concept :block/stray :the xyz.block/stray :as {:at text})
-             (assert (?x :block/stray* {:at ?p})
+             (rule (deduce (?x :block/stray* {:at ?p}))
                (?b :notebook/entry* {?p ?x})
                (?b :notebook/entry* {?q ?y})
                (?q < ?p))",
@@ -412,16 +412,16 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
             r#"(concept :todo/text :the xyz.todo/text :as text)
                (concept :todo/state :the xyz.todo/state :as [:open :done])
                (concept :todo/item :the xyz.todo/item :as {:state [:done :open] :text text})
-               (assert (?t :todo/item {:text ?x :state ?s})
+               (rule (deduce (?t :todo/item {:text ?x :state ?s}))
                  (?t :todo/text ?x)
                  (?t :todo/state ?s))
                (assert (todo:1 :todo/text "Call mom" :todo/state :open))
                (assert (todo:2 :todo/text "Buy milk" :todo/state :done))
                (assert (todo:3 :todo/text "No state"))
                (concept :todo/said :the xyz.todo/said :as {:text any})
-               (assert (?t :todo/said {:text ?x}) (?t :todo/item {:text ?x}))
+               (rule (deduce (?t :todo/said {:text ?x})) (?t :todo/item {:text ?x}))
                (concept :todo/shown :the xyz.todo/shown :as text)
-               (assert (?t :todo/shown ?x) (?t :todo/text ?x) (?t :todo/state _))"#,
+               (rule (deduce (?t :todo/shown ?x)) (?t :todo/text ?x) (?t :todo/state _))"#,
         )
         .await?;
     assert_eq!(
@@ -460,11 +460,11 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
                (assert (pair:1 :pair/left "a" :pair/right "a"))
                (assert (pair:2 :pair/left "a" :pair/right "b"))
                (concept :pair/same :the xyz.pair/same :as {:left text})
-               (assert (?p :pair/same {:left ?l})
+               (rule (deduce (?p :pair/same {:left ?l}))
                  (?p :pair/left ?l :pair/right ?r)
                  (?l = ?r))
                (concept :pair/other :the xyz.pair/other :as {:left text})
-               (assert (?p :pair/other {:left ?l})
+               (rule (deduce (?p :pair/other {:left ?l}))
                  (?p :pair/left ?l :pair/right ?r)
                  (unless (?l = ?r)))"#,
         )
@@ -504,7 +504,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
                                     ({{:member ?x :after ?lo :before ?hi}} position ?at)}}
                         :assert #{{(?b :notebook/entry* {{?at ?x}})}}}})
                (concept :block/between :the xyz.block/between :as {{:at text}})
-               (assert (?x :block/between* {{:at ?k}})
+               (rule (deduce (?x :block/between* {{:at ?k}}))
                  (?b :notebook/entry* {{?k ?x}})
                  (?b :notebook/entry* {{?lo block:a}})
                  (?b :notebook/entry* {{?hi block:c}})
@@ -705,10 +705,10 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     );
     let before = notebook.branch.revision();
     for written in [
-        "(assert (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
-        "(assert (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity-from ?t))",
-        "(assert (?t :todo/request {:list ?l :text \"d\"} :in :channel) (?t :todo/list ?l))",
-        "(assert (?t :todo/request! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+        "(rule (deduce (?t :todo/add! {:list ?l :text \"d\"})) (?t :todo/list ?l))",
+        "(rule (deduce (?t :todo/add! {:list ?l :text \"d\"})) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity-from ?t))",
+        "(rule (deduce (?t :todo/request {:list ?l :text \"d\"} :in :channel)) (?t :todo/list ?l))",
+        "(rule (deduce (?t :todo/request! {:list ?l :text \"d\"})) (?t :todo/list ?l))",
     ] {
         let result = notebook.submit(written).await;
         assert!(
@@ -768,10 +768,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
         .await?;
     let before = notebook.branch.revision();
     for written in [
-        "(assert (?d :mail/body ?t :in :channel) (?d :doc/title ?t))",
-        "(assert (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))",
-        "(assert (?d :mail/queued! ?t) (?d :doc/title ?t))",
-        "(assert (?d :mail/note! {:text ?t}) (?d :doc/title ?t))",
+        "(rule (deduce (?d :mail/body ?t :in :channel)) (?d :doc/title ?t))",
+        "(rule (deduce (?d :mail/body ?t :in channel:outbox)) (?d :doc/title ?t))",
+        "(rule (deduce (?d :mail/queued! ?t)) (?d :doc/title ?t))",
+        "(rule (deduce (?d :mail/note! {:text ?t})) (?d :doc/title ?t))",
         "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
     ] {
         let result = notebook.submit(written).await;
@@ -789,7 +789,7 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
         );
     }
     // Nor where the premises bind its layer to what is none.
-    let misplaced = "(assert (?d :mail/body ?t :in ?t) (?d :doc/title ?t))";
+    let misplaced = "(rule (deduce (?d :mail/body ?t :in ?t)) (?d :doc/title ?t))";
     let result = notebook.submit(misplaced).await;
     assert!(
         matches!(
@@ -801,7 +801,7 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     assert_eq!(notebook.branch.revision(), before, "nothing is installed");
     // A concept concludes into a channel no more than a `deduce` does.
     let placed = notebook
-        .submit("(assert (?d :mail/card {:text ?t} :in channel:outbox) (?d :doc/title ?t))")
+        .submit("(rule (deduce (?d :mail/card {:text ?t} :in channel:outbox)) (?d :doc/title ?t))")
         .await;
     assert!(
         matches!(
@@ -865,7 +865,11 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
             "?l",
             "entity",
         ),
-        ("(assert (?t :k/d ?l) (?t :k/raw ?l))", "?l", "keyword"),
+        (
+            "(rule (deduce (?t :k/d ?l)) (?t :k/raw ?l))",
+            "?l",
+            "keyword",
+        ),
     ] {
         let refused = notebook
             .submit(text)
@@ -899,7 +903,7 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Tied to a variable read through the listing: taken.
     notebook
-        .submit("(assert (?t :k/d ?l) (?t :k/lvl ?m) (?l = ?m))")
+        .submit("(rule (deduce (?t :k/d ?l)) (?t :k/lvl ?m) (?l = ?m))")
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?t :k/d ?v))").await?,
@@ -1148,7 +1152,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
     let described = concept(&format!(
         "{claims}(concept :t/card :the xyz.t/card :as {{:title text :due (option text)}})
 ; A card, its due date where one is.
-(assert (?t :t/card {{:title ?x :due (option ?d)}})
+(rule (deduce (?t :t/card {{:title ?x :due (option ?d)}}))
   ; Its title.
   (?t :t/title ?x)
   ; Its due date, where it has one.
@@ -1180,7 +1184,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
     // Optional in one fact of several relations, nothing described.
     let inline = concept(&format!(
         "{claims}(concept :t/card :the xyz.t/card :as {{:due (option text) :title text}})
-                 (assert (?t :t/card {{:title ?x :due ?d}})
+                 (rule (deduce (?t :t/card {{:title ?x :due ?d}}))
   (?t :t/title ?x :t/due (option ?d)))"
     ))?;
     assert_eq!(
@@ -1200,7 +1204,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
     let keyed = concept(
         "(concept :n/at :the xyz.n.at :as {position entity})
 (concept :n/placed :the demo.n/placed :as {:at text :block entity})
-(assert (?n :n/placed* {:at ?k :block ?b}) (?n :n/at* {?k ?b}))",
+(rule (deduce (?n :n/placed* {:at ?k :block ?b})) (?n :n/at* {?k ?b}))",
     )?;
     assert_eq!(
         keyed,
@@ -1247,7 +1251,7 @@ const DROPPABLE: &str = r#"(concept :todo/title :the xyz.todo/title :as text)
     (concept :todo/state :the xyz.todo/state :as [:open :done])
     (concept :todo/list :the xyz.todo/list :as entity)
     (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :title text})
-    (assert (?t :todo/item {:title ?title :state ?s :list ?l})
+    (rule (deduce (?t :todo/item {:title ?title :state ?s :list ?l}))
       (?t :todo/title ?title)
       (?t :todo/state ?s)
       (?t :todo/list ?l))
@@ -1424,7 +1428,7 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
                (concept :todo/list :the xyz.todo/list :as entity)
                (concept :todo/tag :the xyz.todo/tag :as text)
                (concept :todo/item :the xyz.todo/item :as {:list entity :state [:done :open] :title text})
-               (assert (?i :todo/item {:list ?l :title ?t :state ?s})
+               (rule (deduce (?i :todo/item {:list ?l :title ?t :state ?s}))
                  (?i :todo/title ?t)
                  (?i :todo/state ?s)
                  (?i :todo/list ?l))
@@ -1499,9 +1503,9 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
 /// read gives the least or the greatest of what is held. A concept with
 /// no elector chooses nothing: the read gives every claim. The elector
 /// written on a premise's value is
-/// `it_elects_by_the_elector_on_a_premise_over_a_listed_type`.
+/// `it_elects_by_the_elector_on_a_premise_as_the_head_does`.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing"]
+#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type are refused until a ranking by the listing is written (#1195)"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
@@ -1509,10 +1513,10 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
             "(concept :account/status :the xyz.account/status
                :as [:suspended :active :registered :archived])
              (concept :account/least :the xyz.account/least :as {:status any})
-             (assert (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (rule (deduce (?a :account/least {:status (min ?s)})) (?a :account/status* ?s))
              (concept :account/latest :the xyz.account/latest :as {:status any})
-             (assert (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))
-             (assert (?a :account/statuses* {:status ?s}) (?a :account/status* ?s))",
+             (rule (deduce (?a :account/latest {:status (max ?s)})) (?a :account/status* ?s))
+             (rule (deduce (?a :account/statuses* {:status ?s})) (?a :account/status* ?s))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1547,32 +1551,28 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     Ok(())
 }
 
-/// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise, `(?a :account/status*
-/// (min ?s))`, is accepted, its member typed by the claim the premise
-/// reads, and elects alike: one row an account, the claim the head's
-/// elector chooses. Before, the member was typed `entity` and the
-/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
-/// over a listing waits for A2 and is pinned by the head's test; this
-/// one holds whichever they choose. A rule writing the elected value
-/// where text stands is still refused, `Error::Mistyped` (a guard: that
-/// write check typed the elected read before this fix too), and the
-/// concepts answer after it as they did before it.
+/// An elector on the value of a concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise reads,
+/// and elects as the head's does: one row an account. Before, a member typed by
+/// a claim narrower than `entity` was typed `entity` and the concept refused,
+/// `Error::Mistyped`. A rule writing the elected value where text stands is
+/// refused so, and the concepts answer after it as they did before it. Over a
+/// listing of cases both are refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
+async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(concept :account/status :the xyz.account/status
-               :as [:suspended :active :registered :archived])
-             (concept :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
-             (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
-             (concept :account/topmost :the xyz.account/topmost :as {:status [:active :archived :registered :suspended]})
-             (assert (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
+               :as entity)
+             (concept :account/standing :the xyz.account/standing :as {:status entity})
+             (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* (min ?s)))
+             (concept :account/topmost :the xyz.account/topmost :as {:status entity})
+             (rule (deduce (?a :account/topmost {:status ?s})) (?a :account/status* (max ?s)))
              (concept :account/least :the xyz.account/least :as {:status any})
-             (assert (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (rule (deduce (?a :account/least {:status (min ?s)})) (?a :account/status* ?s))
              (concept :account/latest :the xyz.account/latest :as {:status any})
-             (assert (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))",
+             (rule (deduce (?a :account/latest {:status (max ?s)})) (?a :account/status* ?s))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1609,7 +1609,7 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
     elect(&mut notebook, "account/standing", "account/least").await?;
     elect(&mut notebook, "account/topmost", "account/latest").await?;
     let note = "(concept :account/note :the xyz.account/note :as text)
-                (assert (?a :account/note ?s) (?a :account/status* (min ?s)))";
+                (rule (deduce (?a :account/note ?s)) (?a :account/status* (min ?s)))";
     let refused = notebook.submit(note).await;
     assert!(
         matches!(
@@ -1626,8 +1626,8 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
 }
 
 /// An elector on a premise's value over a `keyword` claim, `(?a
-/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
-/// type does: the member is typed `keyword`, the claim's, where before it
+/// :badge/tag* (min ?k))`, is accepted and runs as one over an entity
+/// does: the member is typed `keyword`, the claim's, where before it
 /// was taken for `entity` and the concept refused, `Error::Mistyped`.
 /// Each account answers once, with the claim the head's elector chooses.
 #[dialog_common::test]
@@ -1637,9 +1637,9 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
         .submit(
             "(concept :badge/tag :the xyz.badge/tag :as keyword)
              (concept :badge/first :the xyz.badge/first :as {:tag keyword})
-             (assert (?a :badge/first {:tag ?k}) (?a :badge/tag* (min ?k)))
+             (rule (deduce (?a :badge/first {:tag ?k})) (?a :badge/tag* (min ?k)))
              (concept :badge/least :the xyz.badge/least :as {:tag any})
-             (assert (?a :badge/least {:tag (min ?k)}) (?a :badge/tag* ?k))",
+             (rule (deduce (?a :badge/least {:tag (min ?k)})) (?a :badge/tag* ?k))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1681,7 +1681,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
             "(concept :pref/tag :the xyz.pref/tag :as text)
              (concept :pref/note :the xyz.pref/note :as text)
              (concept :pref/first :the xyz.pref/first :as {:s (option text)})
-             (assert (?a :pref/first {:s ?s})
+             (rule (deduce (?a :pref/first {:s ?s}))
                (?a :pref/tag* (min ?s)) (?a :pref/note (option ?s)))",
         )
         .await?;
@@ -1698,8 +1698,8 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
     let kind = "(deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
                  :assert #{(?form :syntax-expansion* `(concept ?name :the xyz.memo/note :as {:text text}))
-                           (?form :syntax-expansion* `(assert (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)";
-    let rule = "(assert (?t :out/v ?x) (?t :memo/note {:text ?x}))";
+                           (?form :syntax-expansion* `(rule (deduce (?t ?name {:text ?x})) (?t :memo/text ?x)))}} @name :app/memo-kind)";
+    let rule = "(rule (deduce (?t :out/v ?x)) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
     let open = || async {
         let mut notebook = Notebook::open().await?;
@@ -1762,7 +1762,7 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
 async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
     let list = r#"(concept :list/name :the xyz.list/name :as text)
         (concept :list/label :the xyz.list/label :as {:name text})
-        (assert (?l :list/label {:name ?n}) (?l :list/name ?n))
+        (rule (deduce (?l :list/label {:name ?n})) (?l :list/name ?n))
         (assert (list:1 :list/name "real"))"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(list).await?;
@@ -1770,11 +1770,11 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
     assert_eq!(labelled, vec![r#"(list:1 :list/label {:name "real"})"#]);
     for (text, name) in [
         (
-            r#"(assert (?l :dialog.n.c.abcdefghijklmnopqrstuvwxyz/is "forged") (?l :list/name ?n))"#,
+            r#"(rule (deduce (?l :dialog.n.c.abcdefghijklmnopqrstuvwxyz/is "forged")) (?l :list/name ?n))"#,
             "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is",
         ),
         (
-            r#"(assert (?l :dialog.n/x "forged") (?l :list/name ?n))"#,
+            r#"(rule (deduce (?l :dialog.n/x "forged")) (?l :list/name ?n))"#,
             "dialog.n/x",
         ),
         (
@@ -1812,9 +1812,9 @@ async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(concept :memo/text :the xyz.memo/text :as text)
         (concept :memo/note :the xyz.memo/note :as text)
         (deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax-expansion* `(assert (?t ?name ?x) (?t :memo/text ?x)))}} @name :memo-kind)";
+                 :assert #{(?form :syntax-expansion* `(rule (deduce (?t ?name ?x)) (?t :memo/text ?x)))}} @name :memo-kind)";
     let card = "(concept :memo/card :the xyz.memo/card :as {:text any})
-                (assert (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
+                (rule (deduce (?t :memo/card {:text ?x})) (?t :memo/note ?x))";
     let declare = "(app/memo-kind :memo/note)";
     for order in [[kind, declare, card], [kind, card, declare]] {
         let mut notebook = Notebook::open().await?;
@@ -1856,7 +1856,7 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
     for text in [
         format!(
             "{claims} (concept :x/shown :the demo.x/shown :as {{:v any}})
-                          (assert (?t :x/shown {{:v ?z}}) (?t :x/in ?w))"
+                          (rule (deduce (?t :x/shown {{:v ?z}})) (?t :x/in ?w))"
         ),
         format!(
             "{claims} (induce {{:when   #{{(?t :x/in ?w)}}
@@ -1926,15 +1926,15 @@ async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
         for text in [
             format!(
                 "(concept :m/card :the demo.m/card :as {{:v any}})
-                     (assert (?t :m/card {{:v ?x}}) (?t :{name} ?x))"
+                     (rule (deduce (?t :m/card {{:v ?x}})) (?t :{name} ?x))"
             ),
             format!(
                 "(concept :m/card :the demo.m/card :as {{:v any}})
-                     (assert (?t :m/card {{:v (min ?x)}}) (?t :{name} ?x))"
+                     (rule (deduce (?t :m/card {{:v (min ?x)}})) (?t :{name} ?x))"
             ),
             format!(
                 "(concept :m/card :the demo.m/card :as {{:v any}})
-                     (assert (?t :m/card {{:v ?x}}) (?t :{name} (min ?x)))"
+                     (rule (deduce (?t :m/card {{:v ?x}})) (?t :{name} (min ?x)))"
             ),
             format!("(assert (x:1 :{name} \"a\"))"),
             format!("(select (?t :{name} ?x))"),
@@ -1958,9 +1958,9 @@ async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
     let claim = "(concept :a/v :the xyz.a/v :as text)";
     for name in ["a/", "/a", "a//b", "a/b/"] {
         for text in [
-            format!("{claim} (assert (?t :{name} {{:v ?x}}) (?t :a/v ?x))"),
+            format!("{claim} (rule (deduce (?t :{name} {{:v ?x}})) (?t :a/v ?x))"),
             format!("(concept :{name} :the xyz.go/subject :as {{:subject entity}})"),
-            format!("{claim} (assert (?t :{name} ?x) (?t :a/v ?x))"),
+            format!("{claim} (rule (deduce (?t :{name} ?x)) (?t :a/v ?x))"),
         ] {
             let mut notebook = Notebook::open().await?;
             let before = notebook.branch.revision();
@@ -1990,7 +1990,7 @@ async fn it_derives_an_attribute_in_a_concepts_domain() -> Result<()> {
                (concept :todo/list :the xyz.todo/list :as entity)
                (concept :todo/state :the xyz.todo/state :as [:open :done])
                (concept :todo/home :the xyz.todo/home :as {:name text})
-               (assert (?t :todo/home {:name ?n})
+               (rule (deduce (?t :todo/home {:name ?n}))
                  (?t :todo/list ?l)
                  (?l :list/name ?n))
                (assert (list:home :list/name "Home"))
@@ -2189,7 +2189,7 @@ async fn it_reads_and_writes_a_backlink_through_a_concept() -> Result<()> {
         .submit(
             r#"(concept :todo/list :the xyz.todo/list :as entity)
                (concept :list/item :the xyz.list/item :as {:todo entity})
-               (assert (?l :list/item* {:todo ?t}) (?t :todo/list ?l))
+               (rule (deduce (?l :list/item* {:todo ?t})) (?t :todo/list ?l))
                (assert (todo:1 :todo/list list:home))
                (assert (todo:2 :todo/list list:home))
                (assert (todo:3 :todo/list list:work))"#,
@@ -2221,7 +2221,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
             r#"(concept :person/name :the io.person/name :as text)
                (concept :contact/email :the io.contact/email :as text)
                (concept :person/author :the io.person/author :as {:email text :name text})
-               (assert (?p :person/author* {:name ?n :email ?e})
+               (rule (deduce (?p :person/author* {:name ?n :email ?e}))
                  (?p :person/name* ?n)
                  (?p :contact/email* ?e))
                (assert (person:ada :person/name* "Ada" :contact/email* "ada@example.com"))
@@ -2275,12 +2275,12 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
 
                (concept :shop/offer :the demo.shop/offer :as {:name text :price natural})
                ; What costs less than ten.
-               (assert (?i :shop/offer {:name ?n :price ?p})
+               (rule (deduce (?i :shop/offer {:name ?n :price ?p}))
                  (?i :item/name ?n :item/price ?p)
                  (?p < 10))
 
                (concept :shop/pair :the demo.shop/pair :as {:with entity :total natural})
-               (assert (?a :shop/pair* {:with ?b :total ?t})
+               (rule (deduce (?a :shop/pair* {:with ?b :total ?t}))
                  (?a :shop/offer {:price (natural ?p)})
                  (?b :shop/offer {:price (natural ?q)})
                  (?p < ?q)
@@ -2344,7 +2344,7 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
 
     // A refusal by the analyzer says where the part it is about is.
     let refused = notebook
-        .submit("(assert (?a :seen/n ?n)\n  (?a :a/n ?n)\n  (frobnicate ?a))")
+        .submit("(rule (deduce (?a :seen/n ?n))\n  (?a :a/n ?n)\n  (frobnicate ?a))")
         .await
         .expect_err("nothing says what frobnicate is");
     assert!(
@@ -2373,7 +2373,7 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
 
                (concept :shop/offer :the demo.shop/offer :as {:name text :price natural})
                ; What costs less than ten.
-               (assert (?i :shop/offer {:name ?n :price ?p})
+               (rule (deduce (?i :shop/offer {:name ?n :price ?p}))
                  (?i :item/name ?n :item/price ?p)
                  (?p < 10))
 
@@ -2384,7 +2384,7 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
                         :assert #{(?i :stock/count ?n)}})
 
                (concept :shop/dear :the demo.shop/dear :as {:name text})
-               (assert (?i :shop/dear {:name ?n})
+               (rule (deduce (?i :shop/dear {:name ?n}))
                  (?i :item/name ?n :item/price ?p)
                  (?p > 100))"#,
         )
@@ -2477,7 +2477,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
         .submit(&format!(
             "{MOVE}
              (concept :todo/moving :the xyz.todo/moving :as {{:from entity :to entity}})
-             (assert (?t :todo/moving* {{:to ?to :from ?from}})
+             (rule (deduce (?t :todo/moving* {{:to ?to :from ?from}}))
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
              (induce {{:when   #{{(?t :todo/moving* {{:to ?to}})}}
@@ -2515,9 +2515,9 @@ async fn it_derives_a_relation_from_itself() -> Result<()> {
              (assert (person:cal :fam/parent* person:dee))
 
              (concept :fam/ancestor :the demo.fam/ancestor :as {:descendant entity})
-             (assert (?a :fam/ancestor* {:descendant ?c})
+             (rule (deduce (?a :fam/ancestor* {:descendant ?c}))
                (?a :fam/parent* ?c))
-             (assert (?a :fam/ancestor* {:descendant ?c})
+             (rule (deduce (?a :fam/ancestor* {:descendant ?c}))
                (?a :fam/parent* ?b)
                (?b :fam/ancestor* {:descendant ?c}))",
         )
@@ -2783,7 +2783,7 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     notebook
         .submit(
             "(concept :note/by :the xyz.note/by :as {:author any})
-                 (assert (?n :note/by* {:author ?who}) (?n :note/about {:author ?who}))",
+                 (rule (deduce (?n :note/by* {:author ?who})) (?n :note/about {:author ?who}))",
         )
         .await?;
     assert_eq!(
@@ -3220,7 +3220,7 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
         report(
             &mut notebook,
             "(concept :form/read :the syntax.form/read :as {:head any :op any :var any})
-             (assert (?f :form/read {:head ?h :var ?v :op ?o})
+             (rule (deduce (?f :form/read {:head ?h :var ?v :op ?o}))
                (?f :form/head ?h :form/var ?v :form/op ?o))
              (select (?f :form/read {:head ?h :var ?v :op ?o}))"
         )
@@ -3232,7 +3232,10 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
         .submit(r#"(concept :form/text :the /text :as text)"#)
         .await
         .map_err(|error| error.downcast::<Error>());
-    assert!(matches!(claim, Err(Ok(Error::Refused(_)))));
+    assert!(
+        matches!(claim, Err(Ok(Error::InvalidRelation(_)))),
+        "{claim:?}"
+    );
     Ok(())
 }
 
@@ -3390,7 +3393,7 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
             r#"(concept :todo/list :the xyz.todo/list :as entity)
                (concept :todo/n :the xyz.todo/n :as integer)
                (concept :todo/item :the xyz.todo/item :as {:list entity :n integer})
-               (assert (?t :todo/item {:list ?l :n ?n})
+               (rule (deduce (?t :todo/item {:list ?l :n ?n}))
                  (?t :todo/list ?l)
                  (?t :todo/n ?n))
                (concept :todo/add :the xyz.todo/add :as {:list entity :n integer})
@@ -3449,7 +3452,7 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
     let rows = report(
         &mut notebook,
         "(concept :tour/morning :the demo.tour/morning :as {:total any :with entity})
-         (assert (?a :tour/morning* {:with ?b :total ?t})
+         (rule (deduce (?a :tour/morning* {:with ?b :total ?t}))
            (?a :todo/hours ?p)
            (?b :todo/hours ?q)
            (?p < ?q)
@@ -3841,7 +3844,7 @@ async fn it_runs_a_document_at_the_limits_of_a_name() -> Result<()> {
         .submit(&format!(
             r#"(concept :t/name :the {attribute} :as text)
                (concept :t/card :the xyz.t/card :as {{:name text}})
-               (assert (?x :t/card {{:name ?n}}) (?x :t/name ?n))
+               (rule (deduce (?x :t/card {{:name ?n}})) (?x :t/name ?n))
                (assert (t:1 :t/name "kept"))"#
         ))
         .await?;
@@ -3976,19 +3979,19 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         // A deduction is held to the same: what it concludes every reader
         // of the relation sees, a branch's reports of its rules included.
         (
-            "(assert (?t :meta/description ?n) (?t :t/n ?n))",
+            "(rule (deduce (?t :meta/description ?n)) (?t :t/n ?n))",
             "dialog.meta/description",
         ),
         (
             "(concept :rule/invalid :the dialog.rule/invalid :as text)
-             (assert (?t :rule/invalid* ?n) (?t :t/n ?n))",
+             (rule (deduce (?t :rule/invalid* ?n)) (?t :t/n ?n))",
             "dialog.rule/invalid",
         ),
         // Into the session, where the engine admits the write, the
         // check refuses it all the same, of a deduction as of an induction.
         (
             "(concept :rule/aside :the dialog.rule/set-aside :as text)
-             (assert (?t :rule/aside* ?n :in :session) (?t :t/n ?n))",
+             (rule (deduce (?t :rule/aside* ?n :in :session)) (?t :t/n ?n))",
             "dialog.rule/set-aside",
         ),
         (
@@ -4051,7 +4054,7 @@ async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
              (concept :rule/reads :the dialog.rule/reads :as entity)
              (concept :rule/on :the dialog.rule/on :as entity)
              (concept :p/card :the xyz.p/card :as {:n text})
-             (assert (?t :p/card {:n ?n}) (?t :p/n ?n))",
+             (rule (deduce (?t :p/card {:n ?n})) (?t :p/n ?n))",
         )
         .await?;
     notebook.submit(r#"(assert (x:1 :p/n "a"))"#).await?;
@@ -4107,7 +4110,7 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
         "(induce {:when   #{(?t :t/n ?n)}
                   :assert #{(?t :rule/source ?n)}})",
         "(induce {:when #{(?t :t/n ?n)} :assert #{(?t :rule/source ?n)}})",
-        "(assert (?t :rule/source ?n) (?t :t/n ?n))",
+        "(rule (deduce (?t :rule/source ?n)) (?t :t/n ?n))",
         r#"(concept :rule/sent :the dialog.rule/source :as {:text text})
            (assert (rule:1 :rule/sent {:text "not a rule"} :in :channel))"#,
     ] {
@@ -4303,13 +4306,13 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
         .await?;
     for (text, answers) in [
         (
-            "(concept :c/top :the xyz.c/top :as {:v any}) (assert (?t :c/top {:v (max ?v)}) (?t :c/v* ?v))
+            "(concept :c/top :the xyz.c/top :as {:v any}) (rule (deduce (?t :c/top {:v (max ?v)})) (?t :c/v* ?v))
              (select (?t :c/top {:v ?v}))",
             "(c:1 :c/top {:v 3})",
         ),
         ("(select (?t :c/v* (max ?v)))", "(c:1 :c/v* 3)"),
         (
-            "(concept :d/top :the xyz.d/top :as {:v any}) (assert (?t :d/top {:v (max ?v)}) (?t :d/v* ?v))
+            "(concept :d/top :the xyz.d/top :as {:v any}) (rule (deduce (?t :d/top {:v (max ?v)})) (?t :d/v* ?v))
              (select (?t :d/top {:v ?v}))",
             r#"(d:1 :d/top {:v "a"})"#,
         ),
@@ -4405,7 +4408,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         // read folds, whichever document defines it.
         (
             "(concept :k/d :the xyz.k/d :as {:a text})
-             (assert (?x :k/d {:a ?n}) (?x :c/name ?n))
+             (rule (deduce (?x :k/d {:a ?n})) (?x :c/name ?n))
              (concept :out/t :the xyz.out/t :as text)
              (select (?t :out/t (max ?v)) (?t :k/d {:a ?v}))",
             vec![r#"(c:1 :out/t "one")"#, r#"(c:3 :out/t "three")"#],
@@ -4494,8 +4497,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (concept :out/s :the xyz.out/s :as symbol)
              (concept :out/y :the xyz.out/y :as bytes)
              (concept :out/i8 :the xyz.out/i8 :as integer8)
-             (assert (?x :xyz.k/w ?v) (?x :c/k ?v))
-             (assert (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
+             (rule (deduce (?x :xyz.k/w ?v)) (?x :c/k ?v))
+             (rule (deduce (?x :xyz.k/f {:a ?n})) (?x :c/k ?n))
              (assert (c:1 :c/v* 3))",
         )
         .await?;
@@ -4576,14 +4579,15 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                 if why.contains("syntax-read") && why.contains("supplied formula"))
             },
         ),
+        // The cases of a listing have no order to pick by.
+        (
+            "(select (?t :out/level (max ?v)) (?t :c/kw ?v))",
+            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "[:low :high]"),
+        ),
         // Only a head of a word folds.
-        ("(select (?t :out/level (max ?v)) (?t :c/kw ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/level") && why.contains("a claim of [:low :high]"))
-        }),
         ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":out/kw") && why.contains("a claim of keyword"))
+                if why.contains(":out/kw") && why.contains("a concept of keyword"))
         }),
         // A premise relation no claim declares is refused as the select
         // refuses it, naming the claim to write, never as a concept.
@@ -4607,11 +4611,11 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // `symbol` and `bytes` are words whose values are not ordered.
         (
             "(select (?t :out/s (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("a claim of symbol")),
+            |error| matches!(error, Error::Unsupported(why) if why.contains("a concept of symbol")),
         ),
         (
             "(select (?t :out/y (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("a claim of bytes")),
+            |error| matches!(error, Error::Unsupported(why) if why.contains("a concept of bytes")),
         ),
         // A number of another size is a misfit as for a rule's write.
         ("(select (?t :out/i8 (max ?v)) (?t :c/v* ?v))", |error| {
@@ -4649,7 +4653,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // `boolean` is a word whose values are not ordered.
         ("(select (?t :out/b (max ?v)) (?t :c/ok ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":out/b") && why.contains("a claim of boolean")
+                if why.contains(":out/b") && why.contains("a concept of boolean")
                     && why.contains("ordered"))
         }),
         // A misfit is said as the head's fold, not a rule's write.
@@ -4660,7 +4664,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         }),
         ("(select (?t :out/any (max ?v)) (?t :c/v* ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":out/any") && why.contains("a claim of any"))
+                if why.contains(":out/any") && why.contains("a concept of any"))
         }),
         // A `_` subject is refused by the head's reading, as before, on
         // any head.
@@ -4732,17 +4736,17 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
     // refused as one an earlier document defined is, in the head's words.
     for (document, says) in [
         (
-            "(assert (?x :xyz.k/z ?v) (?x :c/k ?v))
+            "(rule (deduce (?x :xyz.k/z ?v)) (?x :c/k ?v))
              (select (?t :out/m (max ?v)) (?t :xyz.k/z ?v))",
             "folds ?v, which a read of what a rule concludes binds",
         ),
         (
-            "(assert (?x :xyz.k/z ?v) (?x :c/k ?v))
+            "(rule (deduce (?x :xyz.k/z ?v)) (?x :c/k ?v))
              (select (?t :out/m (max ?v)) (?t :xyz.k/z ?w) (?v = ?w))",
             "folds ?v, which a read of what a rule concludes binds",
         ),
         (
-            "(assert (?x :xyz.k/z ?v) (?x :c/k ?v))
+            "(rule (deduce (?x :xyz.k/z ?v)) (?x :c/k ?v))
              (select (?t :xyz.k/z (max ?v)) (?t :c/v* ?v))",
             "which a rule concludes",
         ),
@@ -4750,7 +4754,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // defines one, have no claim yet either.
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax-expansion* `(assert (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
+                      :assert #{(?form :syntax-expansion* `(rule (deduce (?t ?name ?x)) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :xyz.k/q)
              (select (?t :out/m (max ?v)) (?t :xyz.k/q ?v))",
             "folds ?v, which a read of what a rule concludes binds",
@@ -4763,7 +4767,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax-expansion* `(assert (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
+                      :assert #{(?form :syntax-expansion* `(rule (deduce (?t ?name ?x)) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :xyz.k/q)
              (select (?t :xyz.k/q (max ?v)) (?t :c/v* ?v))",
             "which a rule concludes",
@@ -4771,7 +4775,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // A concept or a view written with its relation in full holds its
         // own claim: refused as in a later document.
         (
-            "(assert (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
+            "(rule (deduce (?x :xyz.k/f {:a ?n})) (?x :c/k ?n))
              (select (?t :out/m (max ?v)) (?t :xyz.k/f {:a ?v}))",
             "folds ?v, which a read of what a rule concludes binds",
         ),
@@ -4782,7 +4786,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "folds ?v, which a read of what a rule concludes binds",
         ),
         (
-            "(assert (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
+            "(rule (deduce (?x :xyz.k/f {:a ?n})) (?x :c/k ?n))
              (select (?t :xyz.k/f (max ?v)) (?t :c/v* ?v))",
             "which a rule concludes",
         ),
@@ -4830,7 +4834,7 @@ async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
         let claim = format!("(concept :k/z :the xyz.k/z :as {value})");
         let mut rules = Vec::new();
         for rule in [
-            format!("(assert (?x :k/z {head}) {body})"),
+            format!("(rule (deduce (?x :k/z {head})) {body})"),
             format!("(deduce {{:when #{{{body}}} :assert #{{(?x :k/z {head})}}}})"),
         ] {
             let rule = format!("{claim} {rule}");
@@ -4861,8 +4865,9 @@ async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook.submit(DEFINED).await?;
         let before = notebook.branch.revision();
-        let concept =
-            format!("(concept :k/z :the xyz.k/z :as {value}) (assert (?x :k/z {head}) {body})");
+        let concept = format!(
+            "(concept :k/z :the xyz.k/z :as {value}) (rule (deduce (?x :k/z {head})) {body})"
+        );
         let refused = notebook.submit(&concept).await.expect_err(&concept);
         let error = refused.downcast_ref::<Error>();
         assert!(
@@ -4888,8 +4893,8 @@ async fn it_folds_what_a_claimed_concept_concludes() -> Result<()> {
          (concept :out/m :the xyz.out/m :as integer)
          (concept :k/w :the xyz.k/w :as integer)
          (concept :k/z :the xyz.k/z :as integer)
-         (assert (?x :k/w* ?v) (?x :c/v* ?v))
-         (assert (?x :k/z 7) (?x :c/v* _))
+         (rule (deduce (?x :k/w* ?v)) (?x :c/v* ?v))
+         (rule (deduce (?x :k/z 7)) (?x :c/v* _))
          (assert (c:1 :c/v* 1))
          (assert (c:1 :c/v* 3))";
     for (select, answered) in [
@@ -4965,10 +4970,10 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
         format!(
             "(deduce {{:when #{{(?form :syntax-form `(app/mc ?n ?f ?a))}}
                        :assert #{{(?form :syntax-expansion* `(concept ?n :the ?f :as {kind})) (?form :syntax-expansion* `{other})}}}} @name :app/mc)
-             (app/mc :k/c :xyz.k/c :k/a)"
+             (app/mc :k/c xyz.k/c :k/a)"
         )
     };
-    let concept = "(assert (?t ?a ?x) (?t :c/k ?x))";
+    let concept = "(rule (deduce (?t ?a ?x)) (?t :c/k ?x))";
     for other in [concept] {
         for split in [true, false] {
             let run = |defined: String, select: &'static str| async move {
@@ -5010,7 +5015,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     // layout: what a form stands for is each of its forms.
     for other in [
         "(assert (c:9 :c/k 4))",
-        "(assert (?t :out/m ?x) (?t :c/k ?x))",
+        "(rule (deduce (?t :out/m ?x)) (?t :c/k ?x))",
     ] {
         for split in [true, false] {
             let mut notebook = Notebook::open().await?;
@@ -5142,7 +5147,7 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
 const HOME: &str = r#"(concept :todo/name :the xyz.todo/name :as text)
 (concept :todo/where :the xyz.todo/where :as text)
 (concept :todo/home :the xyz.todo/home :as {:name text})
-(assert (?t :todo/home {:name ?n}) (?t :todo/name ?n) (?t :todo/where "home"))
+(rule (deduce (?t :todo/home {:name ?n})) (?t :todo/name ?n) (?t :todo/where "home"))
 (assert (todo:1 :todo/name "Tea"))
 (assert (todo:1 :todo/where "home"))"#;
 
@@ -5424,10 +5429,10 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
-                            (?form :syntax-expansion* `(assert (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
+                            (?form :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(concept :k/a :the xyz.k/a :as {:x natural})
-                           (assert (?t :k/a {:x ?x}) (?t :c/k ?x))";
-    const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
+                           (rule (deduce (?t :k/a {:x ?x})) (?t :c/k ?x))";
+    const USE: &str = "(app/mc :k/a xyz.k/a :k/b)";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
     let one = vec!["(c:1 :k/a {:x 1})"];
     for (order, documents, answered) in [
@@ -5468,9 +5473,9 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
-                            (?form :syntax-expansion* `(assert (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
-    const CONCEPT: &str = "(assert (?t :k/a {:y ?x}) (?t :c/k ?x))";
-    const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
+                            (?form :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}} @name :app/mc)";
+    const CONCEPT: &str = "(rule (deduce (?t :k/a {:y ?x})) (?t :c/k ?x))";
+    const USE: &str = "(app/mc :k/a xyz.k/a :k/b)";
     for (order, document) in [
         ("concept first", format!("{CONCEPT} {USE}")),
         ("use first", format!("{USE} {CONCEPT}")),
@@ -5484,7 +5489,7 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
             .map_err(|error| error.downcast::<Error>());
         assert!(
             matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why.contains("no claim of `:k/a` with its record")),
+                if why.contains("no concept of `:k/a` with its record")),
             "{order}: {refused:?}"
         );
         assert_eq!(notebook.branch.revision(), before, "{order}");
@@ -5920,7 +5925,7 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
          (concept :d/f :the xyz.d/f :as float)
          (concept :o/t :the xyz.o/t :as text)";
     for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
-        let rule = format!("(assert (?c :o/t ?n) {})", order.join(" "));
+        let rule = format!("(rule (deduce (?c :o/t ?n)) {})", order.join(" "));
         let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?,
             &format!("{CLAIMS} {rule}"),
@@ -5953,7 +5958,7 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:html any}))
-                            (?form :syntax-expansion* `(assert (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
+                            (?form :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}} @name :app/mc)";
     const VIEW: &str = "(view/html (?t :k/a [:b ?x]) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:html ?x}))";
     const WRITTEN: &str = "(concept :k/n :the xyz.k/n :as natural) (assert (c:1 :k/n 5))";
@@ -5969,11 +5974,11 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             "a claim a rule about syntax holds over a view's relation",
             VIEW.to_string(),
             SELECT,
-            "(app/mc :k/a :xyz.k/a :k/b)".to_string(),
+            "(app/mc :k/a xyz.k/a :k/b)".to_string(),
             true,
         ),
         (
-            "a claim of another attribute over a claim of an earlier document",
+            "a concept of another attribute over one of an earlier document",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
             "(concept :k/n :the abc.k/n :as natural)".to_string(),
@@ -5991,14 +5996,14 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             "two claims rules about syntax hold, in one document",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
-            "(app/mc :k/a :xyz.k/a :k/b) (app/mc :k/a :abc.k/a :k/c)".to_string(),
+            "(app/mc :k/a xyz.k/a :k/b) (app/mc :k/a abc.k/a :k/c)".to_string(),
             false,
         ),
         (
             "a view between two claims rules about syntax hold",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
-            format!("(app/mc :k/a :xyz.k/a :k/b) {VIEW} (app/mc :k/a :abc.k/a :k/c)"),
+            format!("(app/mc :k/a xyz.k/a :k/b) {VIEW} (app/mc :k/a abc.k/a :k/c)"),
             false,
         ),
     ];
@@ -6049,7 +6054,7 @@ async fn it_reads_a_concept_past_a_peers_facts_of_another_attribute_of_its_name(
             "(concept :c/k :the xyz.c/k :as natural)
              (assert (c:1 :c/k 1))
              (concept :k/a :the xyz.k/a :as {:x natural})
-             (assert (?t :k/a {:x ?x}) (?t :c/k ?x))",
+             (rule (deduce (?t :k/a {:x ?x})) (?t :c/k ?x))",
         )
         .await?;
     let statement = dialog_query::AttributeStatement {
