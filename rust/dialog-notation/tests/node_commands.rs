@@ -28,16 +28,16 @@ use spellings::orders;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-    (claim :look/into :the xyz.look/into :as entity)
-    (claim :look/name :the xyz.look/name :as text)
-    (claim :fill/v :the xyz.fill/v :as text)
-    (claim :node/probe :the dialog.node.probe/node :as entity)
-    (claim :node/fetch :the dialog.node.fetch/node :as entity)
-    (claim :node/probed :the dialog.node.probed/node :as entity)
-    (claim :node/probed-local :the dialog.node.probed/local :as boolean)
-    (claim :node/fetched :the dialog.node.fetched/node :as entity)
-    (claim :node/fetched-local :the dialog.node.fetched/local :as boolean)
-    (claim :node/held :the xyz.node/held :as boolean)";
+    (concept :look/into :the xyz.look/into :as entity)
+    (concept :look/name :the xyz.look/name :as text)
+    (concept :fill/v :the xyz.fill/v :as text)
+    (concept :node/probe :the dialog.node.probe/node :as entity)
+    (concept :node/fetch :the dialog.node.fetch/node :as entity)
+    (concept :node/probed :the dialog.node.probed/node :as entity)
+    (concept :node/probed-local :the dialog.node.probed/local :as boolean)
+    (concept :node/fetched :the dialog.node.fetched/node :as entity)
+    (concept :node/fetched-local :the dialog.node.fetched/local :as boolean)
+    (concept :node/held :the xyz.node/held :as boolean)";
 
 /// Opening a node fetches it, and each answer is kept for the session.
 const RULES: &str = "
@@ -143,7 +143,10 @@ async fn it_lets_an_induction_alone_invoke_the_two() -> Result<()> {
     let probe = "dialog.node.probe/node";
     let fetch = "dialog.node.fetch/node";
     for (text, attribute) in [
-        ("(assert (?n :node/probe ?n) (?n :look/name _))", probe),
+        (
+            "(rule (deduce (?n :node/probe ?n)) (?n :look/name _))",
+            probe,
+        ),
         ("(assert (node:1 :node/fetch! node:1))", fetch),
         ("(assert (node:1 :node/fetch node:1))", fetch),
         (
@@ -169,22 +172,22 @@ async fn it_lets_an_induction_alone_invoke_the_two() -> Result<()> {
         ),
         // The same relation as an entry of a dictionary over its domain.
         (
-            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+            r#"(concept :nf/d :the dialog.node.fetch :as {text entity})
                (induce {:when #{(_ :look/into! ?n)} :retract #{(?n :nf/d {"node" ?n} :in :channel)}})"#,
             fetch,
         ),
         (
-            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+            r#"(concept :nf/d :the dialog.node.fetch :as {text entity})
                (induce {:when #{(_ :look/into! ?n)} :retract #{(?n :nf/d! {"node" ?n})}})"#,
             fetch,
         ),
         (
-            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+            r#"(concept :nf/d :the dialog.node.fetch :as {text entity})
                (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :nf/d {"node" ?n} :in :channel)}})"#,
             fetch,
         ),
         (
-            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+            r#"(concept :nf/d :the dialog.node.fetch :as {text entity})
                (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :nf/d! {"node" ?n})}})"#,
             fetch,
         ),
@@ -194,12 +197,12 @@ async fn it_lets_an_induction_alone_invoke_the_two() -> Result<()> {
             "dialog.node.probed/local",
         ),
         (
-            "(claim :node/other :the dialog.node.other/node :as entity)
+            "(concept :node/other :the dialog.node.other/node :as entity)
              (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/other! ?n)}})",
             "dialog.node.other/node",
         ),
         (
-            "(claim :rule/invalid :the dialog.rule/invalid :as text)
+            "(concept :rule/invalid :the dialog.rule/invalid :as text)
              (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :rule/invalid! \"no\")}})",
             "dialog.rule/invalid",
         ),
@@ -293,7 +296,7 @@ async fn it_reads_a_node_named_only_where_it_is_held() -> Result<()> {
     let origin = Origin::counting().await?;
     let root = elsewhere(&origin).await?;
     let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
-    let claims = "(claim :node/size :the xyz.node/size :as natural)";
+    let claims = "(concept :node/size :the xyz.node/size :as natural)";
     let probing = probing(&OPENED.map(String::from));
     author
         .submit(&format!(
@@ -303,7 +306,7 @@ async fn it_reads_a_node_named_only_where_it_is_held() -> Result<()> {
         ))
         .await?;
     for order in orders(&premises) {
-        let rule = format!("(assert (?n :node/size ?size) {})", order.join(" "));
+        let rule = format!("(rule (deduce (?n :node/size ?size)) {})", order.join(" "));
         let (reader, branch) = origin.replica().await?;
         let mut analyzer = Analyzer::new()?;
         analyzer.applied(&check(&analyzer, &format!("{CLAIMS} {claims}")));

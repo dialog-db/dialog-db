@@ -67,7 +67,7 @@ Both answer nothing. Three things follow from a command being this short-lived.
 **A rule cannot invoke one.** What a rule concludes holds for as long as its conditions do, and a fact in a channel lasts a turn. The two cannot both be true, so a rule that concludes a command is refused:
 
 ```clj
-(assert (_ :grocery/toggle! {:item ?item})
+(rule (deduce (_ :grocery/toggle! {:item ?item}))
   (?item :grocery/done true))
 ```
 
@@ -85,10 +85,10 @@ The list would be more use at the shop if it said what things cost. Dialog canno
 That is a command again, with one difference. `:channel` is the channel an app's own effects listen on. A channel can also have a name of its own, and such a channel has an **outside end**, where the program that embeds Dialog reads what was written. An effect writes there by naming the layer, with no `!`:
 
 ```clj
-(claim :shop/quote :the demo.shop/quote :as {:item entity :name text})
+(concept :shop/quote :the demo.shop/quote :as {:item entity :name text})
 
 ; Adding an item also asks what it costs.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (:shop/quote {:item ?item :name ?name} :in channel:prices)))
 ```
 
@@ -125,11 +125,11 @@ loop {
 The host does its work, which here is a request to a price service, and then it does *not* write the price into the repository. It says what happened, the way a page says that a checkbox changed: it invokes a command.
 
 ```clj
-(claim :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
-(claim :grocery/price :the demo.grocery/price :as natural)
+(concept :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
+(concept :grocery/price :the demo.grocery/price :as natural)
 
 ; A price that comes back is kept with the item.
-(effect (_ :grocery/priced! {:item ?item :cents ?cents})
+(rule (_ :grocery/priced! {:item ?item :cents ?cents})
   (?item :grocery/name _)
   (assert (?item :grocery/price ?cents)))
 ```
@@ -183,20 +183,20 @@ Everything an app does to the world can take this shape: sending a mail, showing
 Dialog can be the one who answers, too. The list is stored in a [search tree](./tree.md) of [nodes](./nodes.md), and a rule can read them. Say that Bob wants to see what his list looks like in there:
 
 ```clj
-(claim :look/open :the demo.look/open :as entity)
-(claim :look/at :the demo.look/at :as entity)
-(claim :node/kind :the demo.node/kind :as text)
-(claim :node/attribute :the demo.node/attribute :as text)
+(concept :look/open :the demo.look/open :as entity)
+(concept :look/at :the demo.look/at :as entity)
+(concept :node/kind :the demo.node/kind :as text)
+(concept :node/attribute :the demo.node/attribute :as text)
 
 ; Opening a node looks at it for as long as the app is open.
-(effect (_ :look/open! ?node)
+(rule (_ :look/open! ?node)
   (assert (look:1 :look/at* ?node :in :session)))
 
 ; What the node is, and the attributes of the facts it holds.
-(assert (?node :node/kind ?kind)
+(rule (deduce (?node :node/kind ?kind))
   (look:1 :look/at* ?node :in :session)
   (?node tree-node {:kind ?kind}))
-(assert (?node :node/attribute* ?attribute)
+(rule (deduce (?node :node/attribute* ?attribute))
   (look:1 :look/at* ?node :in :session)
   (?node tree-entry {:key ?key})
   (?key key-part {:kind "attribute" :text ?attribute}))
@@ -213,7 +213,7 @@ Dialog can be the one who answers, too. The list is stored in a [search tree](./
 | `(?asset tree-value {…})` | The bytes of a value too large for its entry, which the entry names as its `:spill` |
 | `(?key key-part {…})`, `(?bytes separator-part {…})` | Each part of a key or of a separator, with its `:kind` and its `:text` |
 
-Something else has to say which node. A tree does not list its nodes, so a rule that asks for the kind of every node there is, `(assert (?node :node/kind ?kind) (?node tree-node {:kind ?kind}))`, is refused. Here a command says it, and the first node comes from the app, which knows the root of its branch.
+Something else has to say which node. A tree does not list its nodes, so a rule that asks for the kind of every node there is, `(rule (deduce (?node :node/kind ?kind)) (?node tree-node {:kind ?kind}))`, is refused. Here a command says it, and the first node comes from the app, which knows the root of its branch.
 
 **Reading a node downloads it** if it is not on this device, as [any read does](./storage.md#reading-fetch-on-demand). Whether it was here already cannot be seen in what a rule answers. That is good for a rule, whose answer must be the same on every device. It is awkward for a page that shows the tree: a rule that read each child of an open node to show its kind would download them all, and Bob opened one.
 
@@ -227,26 +227,26 @@ So whether a node is here is asked by a command, and so is the download. Dialog 
 An effect invokes them, and other effects receive the answers:
 
 ```clj
-(claim :node/fetch :the dialog.node.fetch/node :as entity)
-(claim :node/fetched :the dialog.node.fetched/node :as entity)
-(claim :node/fetched-local :the dialog.node.fetched/local :as boolean)
-(claim :node/probe :the dialog.node.probe/node :as entity)
-(claim :node/probed :the dialog.node.probed/node :as entity)
-(claim :node/probed-local :the dialog.node.probed/local :as boolean)
-(claim :node/here :the demo.node/here :as boolean)
+(concept :node/fetch :the dialog.node.fetch/node :as entity)
+(concept :node/fetched :the dialog.node.fetched/node :as entity)
+(concept :node/fetched-local :the dialog.node.fetched/local :as boolean)
+(concept :node/probe :the dialog.node.probe/node :as entity)
+(concept :node/probed :the dialog.node.probed/node :as entity)
+(concept :node/probed-local :the dialog.node.probed/local :as boolean)
+(concept :node/here :the demo.node/here :as boolean)
 
 ; Opening a node downloads it, and asks which of the nodes it names are here.
-(effect (_ :look/open! ?node)
+(rule (_ :look/open! ?node)
   (assert (:node/fetch! ?node)))
-(effect (_ :look/open! ?node)
+(rule (_ :look/open! ?node)
   (?node tree-span {:node ?child})
   (assert (:node/probe! ?child)))
 
 ; Each answer is kept for as long as the app is open.
-(effect (?ask :node/fetched! ?node)
+(rule (?ask :node/fetched! ?node)
   (?ask :node/fetched-local! ?here)
   (assert (?node :node/here ?here :in :session)))
-(effect (?ask :node/probed! ?node)
+(rule (?ask :node/probed! ?node)
   (?ask :node/probed-local! ?here)
   (assert (?node :node/here ?here :in :session)))
 ```
