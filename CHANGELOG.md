@@ -6545,6 +6545,41 @@ rested on what this session had seen gave one document two verdicts.
 Restoring the clauses from the branch instead would let a rule a peer
 wrote refuse a local read that has an answer.
 
+### An element that shows a missing value is left out however the value is read
+
+[#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118).
+
+An element that shows a missing value is not drawn. Two kinds of view drew it
+empty: one that shows a second optional member of a record, and one where
+another premise reads the value too:
+
+```clj
+(?s :o/r {:t ?t :n (option ?e) :m (option ?f)})
+(?p = [:p ?t [:b ?e] [:i ?f]])                    ; drew <i></i>
+
+(?s :o/n (option ?e))
+({:source ?e :fallback "-"} coalesce ?x)
+(?p = [:p {:lang ?x} ?t [:b ?e]])                 ; drew <b></b>
+```
+
+What this changes for you:
+
+- **Results differ**: both leave the element out now. To draw something in its
+  place, show what `coalesce` gives, `[:b ?x]`.
+- **Results differ**: where the outermost element shows such a value itself,
+  `[:p {:lang ?x} ?e]`, there is no page while it is missing.
+- **Results differ**: a missing value that a row of a list shows takes away that
+  row. It took the page away where the page's handler sends the value too, or
+  where the page shows another member of the same record.
+- **Refused, and accepted before**: a row that shows nothing but optional
+  members of a record of a field of many values, `[:li [:u ?n] [:b ?m]]` over
+  `(?p :o/r* {:n (option ?n) :m (option ?m)})`. It is `ShapeError::Unread`, as
+  it is over fields: nothing the row shows says which rows there are. Show a
+  member that is always there.
+
+Why: whether an element is drawn must depend on its value alone, not on how the
+value is read or on what else reads it.
+
 ### What a page leaves out for a missing value does not depend on the order of its premises
 
 [#2123](https://github.com/dialog-db/dialog-db/pull/2123), for [#2083](https://github.com/dialog-db/dialog-db/issues/2083).

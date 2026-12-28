@@ -3966,6 +3966,170 @@ async fn it_leaves_out_the_same_element_of_a_row_in_every_order() -> Result<()> 
     .await
 }
 
+/// Each optional member of a record is taken by itself, as a field that is
+/// read by a premise of its own is.
+#[dialog_common::test]
+async fn it_leaves_out_what_shows_a_missing_member_of_a_record() -> Result<()> {
+    let card = "(?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)})";
+    leaves_out_the_same(
+        &["(?p :s/title _)", card],
+        &[
+            (
+                "[:main [:h1 ?t] [:u ?n] [:b ?m]]",
+                [
+                    "<main><h1>T</h1></main>",
+                    "<main><h1>T</h1><u>N</u></main>",
+                    "<main><h1>T</h1><u>N</u><b>M</b></main>",
+                    "<main><h1>T</h1><b>M</b></main>",
+                ],
+            ),
+            (
+                "[:main [:em [:u ?n] [:b ?m]] [:i ?m]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em><u>N</u><b>M</b></em><i>M</i></main>",
+                    "<main><i>M</i></main>",
+                ],
+            ),
+            (
+                "[:main {:title ?n} ?t [:b ?m]]",
+                [
+                    "",
+                    "<main title=\"N\">T</main>",
+                    "<main title=\"N\">T<b>M</b></main>",
+                    "",
+                ],
+            ),
+            (
+                "[:main {:onclick (:s/both! {:n ?n :m ?m})} [:u ?n] [:b ?m]]",
+                [
+                    "<main></main>",
+                    "<main><u>N</u></main>",
+                    "<main><u>N</u><b>M</b></main>",
+                    "<main><b>M</b></main>",
+                ],
+            ),
+        ],
+    )
+    .await?;
+    // A row that shows one is left out alone: the page has the others.
+    leaves_out_the_same(
+        &["(?p :s/title _)", card, "(?p :s/has* ?a)"],
+        &[(
+            "[:main ?t [:i ?m] ... (distinct [:li ?a ?n [:b ?m]])]",
+            [
+                "<main>T</main>",
+                "<main>T<li>e:1N</li></main>",
+                "<main>T<i>M</i><li>e:1N<b>M</b></li></main>",
+                "<main>T<i>M</i></main>",
+            ],
+        )],
+    )
+    .await
+}
+
+/// Of a field of many records, a row leaves out what its own record lacks,
+/// whatever another record has.
+#[dialog_common::test]
+async fn it_leaves_out_what_a_record_of_many_lacks() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(
+        &mut notebook,
+        r#"(assert (page:1 :s/title "T"))
+           (assert (page:1 :s/cards* {:t "T" :n "A"}))
+           (assert (page:1 :s/cards* {:t "T" :m "B"}))"#,
+    )
+    .await?;
+    let body = [
+        "(?p :s/title _)",
+        "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})",
+        "(?view = [:main ... (distinct [:li ?t [:u ?n] [:b ?m]])])",
+    ];
+    let mut page =
+        model::page(&notebook, &body.map(String::from)).map_err(|told| anyhow::anyhow!(told))?;
+    page.step(&notebook).await?;
+    assert_eq!(
+        model::canon(&page.html()),
+        model::canon("<main><li>T<u>A</u></li><li>T<b>B</b></li></main>")
+    );
+    Ok(())
+}
+
+/// What reads the value beside it changes nothing: the element that shows
+/// it is left out where it is missing, and what the other premise says of a
+/// missing value is still said.
+#[dialog_common::test]
+async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> {
+    let name = "(?p :s/name (option ?n))";
+    let or = "({:source ?n :fallback \"-\"} coalesce ?x)";
+    leaves_out_the_same(
+        &["(?p :s/title _)", name, or],
+        &[
+            (
+                "[:main {:title ?x} [:u ?n]]",
+                [
+                    "<main title=\"-\"></main>",
+                    "<main title=\"N\"><u>N</u></main>",
+                    "<main title=\"N\"><u>N</u></main>",
+                    "<main title=\"-\"></main>",
+                ],
+            ),
+            (
+                "[:main {:title ?x} ?n]",
+                [
+                    "",
+                    "<main title=\"N\">N</main>",
+                    "<main title=\"N\">N</main>",
+                    "",
+                ],
+            ),
+        ],
+    )
+    .await?;
+    leaves_out_the_same(
+        &["(?p :s/title _)", name, or, "(?p :s/has* ?a)"],
+        &[(
+            "[:main ?x [:u ?n] ... (distinct [:li ?a ?n])]",
+            [
+                "<main>-</main>",
+                "<main>N<u>N</u><li>e:1N</li></main>",
+                "<main>N<u>N</u><li>e:1N</li></main>",
+                "<main>-</main>",
+            ],
+        )],
+    )
+    .await?;
+    leaves_out_the_same(
+        &["(?p :s/title _)", name, "(unless (?n = \"M\"))"],
+        &[(
+            "[:main [:u ?n]]",
+            [
+                "<main></main>",
+                "<main><u>N</u></main>",
+                "<main><u>N</u></main>",
+                "<main></main>",
+            ],
+        )],
+    )
+    .await?;
+    // A handler of the page is given the value, missing or not.
+    leaves_out_the_same(
+        &["(?p :s/title ?t)", name, "(?p :s/has* ?a)"],
+        &[(
+            "[:main {:onclick (:s/both! {:n ?n :m ?t})} [:p ?t] ... (distinct [:li ?a ?n])]",
+            [
+                "<main><p>T</p></main>",
+                "<main><p>T</p><li>e:1N</li></main>",
+                "<main><p>T</p><li>e:1N</li></main>",
+                "<main><p>T</p></main>",
+            ],
+        )],
+    )
+    .await
+}
+
 /// Of three values that may be missing, two shown in one element and one of
 /// those in another too, each is taken by itself.
 #[dialog_common::test]
@@ -4022,6 +4186,12 @@ async fn it_leaves_out_the_same_element_of_an_inner_row_in_every_order() -> Resu
 async fn leaves_out_the_same(premises: &[&str], shown: &[(&str, [&str; 4])]) -> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, model::DOC).await?;
+    write(
+        &mut notebook,
+        r#"(assert (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)})
+             (?p :s/title ?t) (?p :s/name (option ?n)) (?p :s/at (option ?m)))"#,
+    )
+    .await?;
     write(
         &mut notebook,
         r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1))

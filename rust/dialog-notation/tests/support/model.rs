@@ -55,6 +55,10 @@ pub const DOC: &str = r#"
     (claim :s/log :the xyz.s.log :as {text entity})
     (claim :s/label :the xyz.s.label :as {text text})
     (claim :s/both :the xyz.s/both :as {:n (option text) :m (option text)})
+    (claim :s/card :the xyz.s/card
+      :as {:t (option text) :n (option text) :m (option text)})
+    (claim :s/cards* :the xyz.s/cards
+      :as {:t text :n (option text) :m (option text)})
     (claim :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.

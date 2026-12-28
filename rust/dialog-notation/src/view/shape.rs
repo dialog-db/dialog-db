@@ -583,111 +583,150 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
     }
 }
 
-/// `value` and `premises` with each element that mentions a variable
-/// only an optional read binds drawn once where it has a value and not
-/// at all where it has none, as one that mentions a field of
-/// cardinality many is drawn once a value (the maintainer, 2026-12-03,
+/// `value` and `premises` with each element that mentions a variable an
+/// optional read binds drawn once where it has a value and not at all
+/// where it has none, as one that mentions a field of cardinality many is
+/// drawn once a value (the maintainer, 2026-12-03,
 /// `design/macros/gaps.md` rows 8 and 63). The outermost element of its
 /// layer that mentions the variable is repeated, `[:li ?name (...
 /// [:small ?note])]`, and the read made required, so the repeat has a
 /// row where the field has a value and none where it has none. Where the
-/// layer's own element mentions it, in its text or an attribute, the
-/// read is made required alone: that layer has no row without it, and
-/// nothing in it is repeated. Where a handler of the layer sends the
-/// field as well, the read stays optional, so the handler sends the
-/// command without the field where it is absent (a required field so
-/// sent is refused, `Error::Unfilled`), and the repeated element reads
-/// it again, required, under a name of its own: only that element is
-/// left out. A variable another premise reads too, or that only a
-/// handler sends, is left as it is.
+/// layer's own element mentions it, in its text or an attribute, that
+/// layer has no row without it, and nothing in it is repeated.
+///
+/// Where the read is needed as it is written too, it stays optional, and
+/// what shows the value reads it again, required, under a name of its own,
+/// so nothing else is left out with it ([`Optional::is_shared`]). A missing
+/// value is met by no value, so the second read finds the value the first
+/// one does or nothing.
 ///
 /// Each variable is taken by itself, on the page as it is written: what one
 /// repeats is still an element of its layer for the next ([`LIFTED`]). An
 /// element that shows two of them is left out where either has no value, in
-/// whatever order the premises stand.
+/// whatever order the premises stand and the members of a record are named.
 pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
     let mut value = value.clone();
-    for at in 0..premises.len() {
-        if let Some((label, key, variable)) = optional_member(&premises[at]) {
-            let elsewhere = premises
-                .iter()
-                .enumerate()
-                .any(|(other, premise)| other != at && names(premise).contains(&variable));
-            if elsewhere || !mentions(&value, &variable) {
+    let written = premises.clone();
+    for (at, premise) in written.iter().enumerate() {
+        for read in Optional::of(premise) {
+            let variable = &read.variable;
+            if !mentions(&value, variable) {
                 continue;
             }
-            // The record is read for its other members too, so the read
-            // stays as written, the member optional, and the layer keeps
-            // its row where the member is absent. The element that shows
-            // the member reads the record again, the member required and
-            // under a name of its own, so it alone is left out.
-            let renamed = BTreeMap::from([(
-                variable.clone(),
-                Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
-            )]);
-            if let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed) {
-                value = shown;
-                let read = with_member(&premises[at], &label, &key, |member| {
-                    filled(member, &renamed)
-                });
-                premises.push(read);
-                continue;
+            let ordered = orders(&value, variable);
+            let shared = read.is_shared(at, &written) || sends(&value, variable);
+            // The page's own element shows it: the page has no row without
+            // it, whatever else reads it.
+            if (shared || ordered) && !is_own(&value, variable) {
+                let renamed = BTreeMap::from([(
+                    variable.clone(),
+                    Syntax::Variable(crate::syntax::tagged(variable, "shown")),
+                )]);
+                let (shown, touched) = lifted(&value, variable, true, &renamed);
+                if touched == Some(Touched::Repeated) || (shared && touched.is_some()) {
+                    value = shown;
+                    premises.push(read.again(premise, &renamed));
+                    continue;
+                }
             }
-            // The layer's own element shows it: it has no row without it.
-            let (shown, touched) = lifted(&value, &variable, true, &BTreeMap::new());
+            let (shown, touched) = lifted(&value, variable, true, &BTreeMap::new());
             if touched.is_none() {
                 continue;
             }
             value = shown;
-            premises[at] = with_member(&premises[at], &label, &key, Syntax::clone);
-            continue;
-        }
-        let Some((label, variable)) = optional_read(&premises[at]) else {
-            continue;
-        };
-        let elsewhere = premises
-            .iter()
-            .enumerate()
-            .any(|(other, premise)| other != at && names(premise).contains(&variable));
-        if elsewhere || !mentions(&value, &variable) {
-            continue;
-        }
-        // A handler that sends the field too sends it absent where it is:
-        // the read stays optional for the row the handler is in, and the
-        // element that shows the field reads it again, required, under a
-        // name of its own, so it alone is left out where the field is. So
-        // it is where the field orders the rows that show it.
-        let renamed = BTreeMap::from([(
-            variable.clone(),
-            Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
-        )]);
-        if (sends(&value, &variable) || orders(&value, &variable))
-            && let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed)
-        {
-            value = shown;
-            if let Syntax::Application(_, operand) = &premises[at]
-                && let Some(required) = operand.terms.get(&label).and_then(required)
-            {
-                let mut read = premises[at].clone();
-                if let Syntax::Application(_, operand) = &mut read {
-                    operand.terms.insert(label, filled(&required, &renamed));
-                }
-                premises.push(read);
-            }
-            continue;
-        }
-        let (shown, touched) = lifted(&value, &variable, true, &BTreeMap::new());
-        if touched.is_none() {
-            continue;
-        }
-        value = shown;
-        if let Syntax::Application(_, operand) = &mut premises[at]
-            && let Some(required) = operand.terms.get(&label).and_then(required)
-        {
-            operand.terms.insert(label, required);
+            premises[at] = read.required(&premises[at], &BTreeMap::new());
         }
     }
     (laid(&value), premises)
+}
+
+/// A field a premise reads optional, `(r {:of ?x :field (:optional (:one
+/// (:text ?v)))})`, or a member of a record it reads, `(r ?x card: (:one
+/// {:title (:text ?t) :due (option (:text ?d)) ... _}))`.
+struct Optional {
+    /// The field of the premise.
+    label: String,
+    /// The member of the record the field holds, where it is one's.
+    member: Option<Syntax>,
+    /// What stands for its value.
+    variable: String,
+}
+
+impl Optional {
+    /// Each optional read of `premise`.
+    fn of(premise: &Syntax) -> Vec<Optional> {
+        let Syntax::Application(_, operand) = premise else {
+            return Vec::new();
+        };
+        let read = |label: &str, member: Option<&Syntax>, inner: &Syntax| {
+            let names = names(inner);
+            let [variable] = names.as_slice() else {
+                return None;
+            };
+            Some(Optional {
+                label: label.to_string(),
+                member: member.cloned(),
+                variable: variable.clone(),
+            })
+        };
+        let mut found = Vec::new();
+        for (label, term) in &operand.terms {
+            found.extend(required(term).and_then(|inner| read(label, None, &inner)));
+            if let Some(Syntax::Map(entries)) = record_of(term) {
+                found.extend(entries.iter().filter_map(|(key, member)| {
+                    read(label, Some(key), crate::phase::option(member)?)
+                }));
+            }
+        }
+        found
+    }
+
+    /// Whether something else needs the read as it is written, the value
+    /// missing or not: another of `written` names the variable, or the
+    /// premise it stands in, `at`, reads more than this. What a handler
+    /// sends is asked of the page.
+    fn is_shared(&self, at: usize, written: &[Syntax]) -> bool {
+        self.member.is_some()
+            || matches!(&written[at], Syntax::Application(_, operand)
+                if operand.terms.keys().any(|label| label != "of" && *label != self.label))
+            || written
+                .iter()
+                .enumerate()
+                .any(|(other, premise)| other != at && names(premise).contains(&self.variable))
+    }
+
+    /// `premise`, read again for this value alone: required, its variable
+    /// named as `renamed` says. The subject of a record of a field of one
+    /// value tells which record it is, so its other members have names of
+    /// their own here, and tie nothing to the rows that show them. A record
+    /// of a field of many values is told by them, so there they stay.
+    fn again(&self, premise: &Syntax, renamed: &BTreeMap<String, Syntax>) -> Syntax {
+        let mut read = self.required(premise, renamed);
+        if self.member.is_some()
+            && let Syntax::Application(_, operand) = &mut read
+            && let Some(term) = operand.terms.get_mut(&self.label)
+        {
+            let shown = renamed.values().flat_map(names).collect::<Vec<_>>();
+            unshared(term, &shown, &format!("beside {}", self.variable));
+        }
+        read
+    }
+
+    /// `premise` with this read required, its variable named as `renamed`
+    /// says. What else it reads stays as written.
+    fn required(&self, premise: &Syntax, renamed: &BTreeMap<String, Syntax>) -> Syntax {
+        if let Some(member) = &self.member {
+            return with_member(premise, &self.label, member, |inner| filled(inner, renamed));
+        }
+        let mut read = premise.clone();
+        if let Syntax::Application(_, operand) = &mut read
+            && let Some(term) = operand.terms.get_mut(&self.label)
+            && let Some(inner) = required(term)
+        {
+            *term = filled(&inner, renamed);
+        }
+        read
+    }
 }
 
 /// `term`, a field read optional, read as required: `(:optional …)` taken
@@ -713,41 +752,27 @@ fn required(term: &Syntax) -> Option<Syntax> {
     }
 }
 
-/// The field and the variable of `premise` where it reads one field
-/// optional, `(r {:of ?x :field (:optional (:one (:text ?v)))})`.
-fn optional_read(premise: &Syntax) -> Option<(String, String)> {
-    let Syntax::Application(_, operand) = premise else {
-        return None;
+/// Gives every name but `kept` of the record that `term` reads one of its
+/// own, told by `tag`, where it is of a field of one value, `(:one {…})`.
+fn unshared(term: &mut Syntax, kept: &[String], tag: &str) {
+    let Syntax::Application(operator, wrapper) = term else {
+        return;
     };
-    operand
-        .terms
-        .iter()
-        .find_map(|(label, term)| match names(&required(term)?).as_slice() {
-            [variable] => Some((label.clone(), variable.clone())),
-            _ => None,
-        })
-}
-
-/// The field, the member and the variable of `premise` where it reads a
-/// record whose member is optional, `(r ?x card: (:one {:title (:text
-/// ?t) :due (option (:text ?d)) ... _}))`.
-fn optional_member(premise: &Syntax) -> Option<(String, Syntax, String)> {
-    let Syntax::Application(_, operand) = premise else {
-        return None;
+    let one = operator.as_label() == Some("one");
+    let [inner] = wrapper.items.as_mut_slice() else {
+        return;
     };
-    operand.terms.iter().find_map(|(label, term)| {
-        let record = record_of(term)?;
-        let Syntax::Map(entries) = record else {
-            return None;
+    if !one {
+        return unshared(inner, kept, tag);
+    }
+    if matches!(inner, Syntax::Map(_)) {
+        let own = |name: String| {
+            let own = Syntax::Variable(crate::syntax::tagged(&name, tag));
+            (name, own)
         };
-        entries.iter().find_map(|(key, member)| {
-            let inner = crate::phase::option(member)?;
-            match names(inner).as_slice() {
-                [variable] => Some((label.clone(), key.clone(), variable.clone())),
-                _ => None,
-            }
-        })
-    })
+        let others = names(inner).into_iter().filter(|name| !kept.contains(name));
+        *inner = filled(inner, &others.map(own).collect());
+    }
 }
 
 /// The record a field's term reads, under the wrappers a read puts
@@ -887,10 +912,10 @@ fn laid(tree: &Syntax) -> Syntax {
 /// `tree`, the top of a layer where `top`, with the outermost element
 /// in it that mentions `variable` repeated, and whether an element
 /// mentions it: one repeated, or the layer's own element, which then has
-/// no row without it. A repeat's row is the top of a layer of its own; a
-/// record's entries, and an element's attributes and text, are its
-/// layer's. A record that is no element, `{:title ?t :note ?n}`, holds
-/// an absent field absent.
+/// no row without it. What shows it is given it as `renamed` names it. A
+/// repeat's row is the top of a layer of its own; a record's entries, and
+/// an element's attributes and text, are its layer's. A record that is no
+/// element, `{:title ?t :note ?n}`, holds an absent field absent.
 fn lifted(
     tree: &Syntax,
     variable: &str,
@@ -899,18 +924,10 @@ fn lifted(
 ) -> (Syntax, Option<Touched>) {
     match tree {
         Syntax::Tuple(items) if top => {
-            // The layer's own element shows it, in its text or an
-            // attribute: the layer has no row without it, and nothing in
-            // it is repeated.
-            let own = items.iter().enumerate().any(|(index, item)| {
-                index > 0
-                    && !matches!(item, Syntax::Tuple(_))
-                    && !is_lifted(item)
-                    && !is_repeat(item)
-                    && mentions(item, variable)
-            });
-            if own {
-                return (tree.clone(), Some(Touched::Own));
+            // The layer's own element shows it: the layer has no row
+            // without it, and nothing in it is repeated.
+            if is_own(tree, variable) {
+                return (filled(tree, renamed), Some(Touched::Own));
             }
             let mut touched = None;
             let items = items
@@ -1001,6 +1018,22 @@ fn lifted(
             )
         }
         other => (other.clone(), None),
+    }
+}
+
+/// Whether `tree`, the top of a layer, shows `variable` in its own text or
+/// an attribute, and not in an element inside it alone. The top of a page is
+/// the element its record holds, `{:html [:main …]}`.
+fn is_own(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Tuple(items) => items.iter().skip(1).any(|item| {
+            !matches!(item, Syntax::Tuple(_))
+                && !is_lifted(item)
+                && !is_repeat(item)
+                && mentions(item, variable)
+        }),
+        Syntax::Map(entries) => entries.iter().any(|(_, entry)| is_own(entry, variable)),
+        _ => false,
     }
 }
 
