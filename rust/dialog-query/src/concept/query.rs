@@ -170,6 +170,10 @@ fn extract_concluded(source: &Match, terms: &Parameters) -> Result<Match, Evalua
 /// reads as `value` just where what the rule concludes does.
 fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
     let analysis = rule.analysis();
+    // What the head reads apart from the body is met once it is read so.
+    if analysis.types.concluded_as(field).is_some() {
+        return false;
+    }
     let mut having = (analysis.premises()).filter(|premise| {
         let named = variables(slice::from_ref(*premise));
         named.contains(field)

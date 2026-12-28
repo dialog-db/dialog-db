@@ -5867,10 +5867,13 @@ What this changes for you:
   where the rule reads the number through another type (`natural`, or a decimal
   of other places) or computes it: it is looked for among all the rows the rule
   concludes.
-- A rule that reads a `decimal` and concludes a sized whole number, `natural8`
-  of a `decimal`, reads the number through that type as it does one read as a
-  `natural` or a `float`: a stored 4.3 is concluded as 4. It was concluded as
-  4.3, so a read of 4, also through a second rule, did not find it.
+- A rule that reads a `number:` or a `decimal:` and concludes a sized whole
+  number, `natural:8`, reads the number through that type once its body holds,
+  as it does one read as `any` or a `float:`: a stored 4.3 is concluded as 4,
+  and a 300 is not concluded. They were concluded as 4.3 and 300, so a read of
+  4, also through a second rule, did not find the first. Only a rule built in
+  Rust reads a `number:`. An effect writes what it did. Nothing stored is
+  rewritten: a stored rule answers so from the upgrade on.
 
 Why: the number was put into the rule's body as one written there, which is
 met by the number stored. What is asked for is the number the rule concludes.

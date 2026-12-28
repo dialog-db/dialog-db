@@ -7,7 +7,9 @@ use dialog_peer::helpers::{Seed, test_session_with_peer};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term};
+use dialog_query::type_system::Type as Kind;
+use dialog_query::types::Any;
+use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term, Type};
 use serde_json::{Value as Json, json};
 
 use super::cold_lookup_tests::{Env, REPLICA, replica_of};
@@ -213,6 +215,145 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
         }
     }
     assert!(asked > 0 && wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// The number `value` is read as by a field typed `kind`, or none where it
+/// reads no such number: said here for each type by itself, not by the types
+/// the engine reads with.
+fn read_as(kind: Option<&str>, value: f64) -> Option<f64> {
+    let down = value.floor();
+    match kind {
+        None | Some("number:" | "float:" | "decimal:") => Some(value),
+        Some("natural:") => (down >= 0.0).then_some(down),
+        Some("integer:") => Some(down),
+        Some("natural:8") => (0.0..256.0).contains(&down).then_some(down),
+        Some("decimal:2") => Some((value * 100.0 + 1e-9).floor() / 100.0),
+        Some(kind) => panic!("{kind} is not said here"),
+    }
+}
+
+/// The number a rule concludes under `head` of one its body reads as `read`
+/// through `body`.
+///
+/// Two kinds of head are no lens yet for a number the body names a type for,
+/// which is the bug #2005 and not what they should answer: one of `natural:`
+/// or `integer:` leaves a fraction out, and one of `decimal:2` does not round.
+fn concluded(body: Option<&str>, head: Option<&str>, read: f64) -> Option<f64> {
+    let stated = matches!(body, Some("number:" | "float:" | "decimal:" | "decimal:2"));
+    match head {
+        Some("natural:" | "integer:") if stated && read.fract() != 0.0 => None,
+        Some("decimal:2") if stated => Some(read),
+        head => read_as(head, read),
+    }
+}
+
+/// [`derive`], its body a read of the size's attribute itself, through a
+/// variable of the type `body`.
+fn derive_from_attribute(relation: &str, body: &str, head: &str) -> Result<DeductiveRule> {
+    let kind: Type = serde_json::from_value(body.into())?;
+    let size = Term::<Any>::typed_var("size", Kind::from(kind));
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": both(relation, Some(head)) },
+        "when": [
+            {
+                "assert": { "the": { "symbol:": "item/size" }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": serde_json::to_value(size)? }
+            },
+            {
+                "assert": { "with": { "name": { "the": "item/name", "as": "text:" } } },
+                "where": { "this": var("this"), "name": var("name") }
+            }
+        ]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// Which items a rule concludes, and which number of each. A comparison of a
+/// read that asks for a number with one that asks for none cannot see a row
+/// that both leave out.
+#[dialog_common::test]
+async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
+    let sizes = [4.0, 300.0, -4.0, 4.3, 3.7, -0.5, 4.369];
+    let mut held = Vec::new();
+    for size in sizes {
+        held.push((size, Value::Float(size)));
+        held.push((size, Value::Decimal(size.to_string().parse()?)));
+    }
+    held.push((4.0, Value::UnsignedInt(4)));
+    held.push((-4.0, Value::SignedInt(-4)));
+    let mut rules = Vec::new();
+    let mut refused = Vec::new();
+    for body in TYPES {
+        for head in TYPES {
+            let relation = format!("concluded{}", rules.len());
+            match derive(&relation, body, head) {
+                Some(rule) => rules.push((relation, body, head, rule)),
+                None => refused.push((body.unwrap_or("any"), head.unwrap_or("any"))),
+            }
+        }
+    }
+    assert_eq!(
+        refused,
+        [
+            ("integer:", "natural:"),
+            ("float:", "natural:"),
+            ("float:", "integer:"),
+            ("float:", "decimal:"),
+            ("decimal:", "natural:"),
+            ("decimal:", "integer:"),
+            ("decimal:", "float:"),
+        ]
+    );
+    for body in ["number:", "decimal:"] {
+        let relation = format!("concluded{}", rules.len());
+        let rule = derive_from_attribute(&relation, body, "natural:8")?;
+        rules.push((relation, Some(body), Some("natural:8"), rule));
+    }
+    let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+        let mut facts = Vec::new();
+        for (at, (_, size)) in held.iter().enumerate() {
+            for (the, is) in [
+                ("item/size", size.clone()),
+                ("item/name", Value::String(format!("{at}"))),
+            ] {
+                let (the, of) = (the.parse()?, format!("item:{at}").parse()?);
+                facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::One));
+            }
+        }
+        let mut writes = upstream.transaction();
+        for (_, _, _, rule) in &rules {
+            writes = writes.assert(rule);
+        }
+        writes
+            .integrate(facts.into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let mut wrong = Vec::new();
+    for (relation, body, head, _) in &rules {
+        let found = rows(&branch, &env, (relation, *head), None).await?;
+        for (at, (size, stored)) in held.iter().enumerate() {
+            let expected = read_as(*body, *size).and_then(|read| concluded(*body, *head, read));
+            let item = format!("item:{at}");
+            let found = found.iter().find(|(this, _)| *this == item);
+            let same = match (found, expected) {
+                (Some((_, found)), Some(expected)) => found.reads_as(&Value::Float(expected)),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                wrong.push(format!(
+                    "{relation}, {body:?} into {head:?}, {stored:?}: {found:?} for {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
 }
 

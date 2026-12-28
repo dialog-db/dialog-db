@@ -794,17 +794,15 @@ pub(crate) fn analyze_head(
                 .any(|operand| !operand.optional && operand.variable == name)
     };
     // What a rule deduces is what a read of the field reads, whatever number
-    // type the body read it in. An effect writes a number the field's type
-    // does not have as the number it is, where the body reads any number.
-    let seen = match kind {
-        RuleKind::Deductive => Primitive::NUMBERS,
-        RuleKind::Inductive => Primitive::NUMERIC,
-    };
-    let mut types = TypeEnv::infer_requiring(&premises, &head, &required, seen).map_err(|err| {
-        AnalysisError::Inference {
-            reason: err.to_string(),
-        }
-    })?;
+    // type the body read it in. An effect writes a decimal the field's type
+    // does not have as the number it is.
+    let decimals = matches!(kind, RuleKind::Deductive);
+    let mut types =
+        TypeEnv::infer_requiring(&premises, &head, &required, decimals).map_err(|err| {
+            AnalysisError::Inference {
+                reason: err.to_string(),
+            }
+        })?;
 
     // Premises can be written in any order. A producer may establish
     // a tighter bound for an intermediate after its consumer was seen.

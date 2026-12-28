@@ -233,7 +233,7 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
     ) -> Result<Self, InferenceError> {
-        Self::infer_requiring(premises, head, &|_| false, Primitive::NUMERIC)
+        Self::infer_requiring(premises, head, &|_| false, false)
     }
 
     /// [`Self::infer_for`] for a head that concludes nothing without the
@@ -241,8 +241,9 @@ impl TypeEnv {
     /// member binds is present where another member requires it, so the
     /// rule concludes from the rows that hold it.
     ///
-    /// A sized field of the head reads through its type a number the body
-    /// has typed within `seen`.
+    /// With `decimals`, a sized head reads what a read of `decimal:` or
+    /// `number:` binds apart from the body, as it does what a concept read of
+    /// `float:` binds ([`Self::concluded_apart`]).
     ///
     /// A rule stored before such a head was refused where it is written is
     /// read so (see [`Self::relaxed`]).
@@ -250,21 +251,21 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
-        seen: Primitive,
+        decimals: bool,
     ) -> Result<Self, InferenceError> {
-        Self::infer_by(premises, head, required, seen, Slots::AsHeld)
+        Self::infer_by(premises, head, required, decimals, Slots::AsHeld)
             // Two slots of one premise may each conflict, and the refusal
             // says the first visited, so a rule refused is inferred again
             // with each premise's slots by name: one rule is refused with
             // one message in every process. A rule accepted pays nothing.
-            .or_else(|_| Self::infer_by(premises, head, required, seen, Slots::ByName))
+            .or_else(|_| Self::infer_by(premises, head, required, decimals, Slots::ByName))
     }
 
     fn infer_by(
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
-        seen: Primitive,
+        decimals: bool,
         slots: Slots,
     ) -> Result<Self, InferenceError> {
         let mut ctx = Context::new();
@@ -502,7 +503,7 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
-        let mut concluded = Self::concluded_apart(premises, head);
+        let mut concluded = Self::concluded_apart(premises, head, decimals);
         for (field, declared) in head {
             let Some(var) = named.get(field) else {
                 continue;
@@ -549,7 +550,7 @@ impl TypeEnv {
                 .sized_view()
                 .filter(|view| open.sized_view() != Some(*view))
                 .is_some()
-                && membership.intersect(seen) == Some(membership);
+                && membership.intersect(Primitive::NUMERIC) == Some(membership);
             if !viewed
                 && (membership == target.primitive_part()
                     || !membership.includes(target.primitive_part()))
@@ -1548,8 +1549,13 @@ impl TypeEnv {
     /// compared with nothing, so the read takes it through the type. In both,
     /// a value the head is asked for is one to look up where it is read.
     /// A concept read of a `float:` field is of neither: it gives none of its
-    /// fractions to a type of whole numbers.
-    fn concluded_apart(premises: &[Premise], head: &[(String, Kind)]) -> BTreeMap<String, Kind> {
+    /// fractions to a type of whole numbers. With `decimals`, nor is a read
+    /// through a number type that holds decimals.
+    fn concluded_apart(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        decimals: bool,
+    ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
         for (field, declared) in head {
             if declared.sized_view().is_none() {
@@ -1568,7 +1574,7 @@ impl TypeEnv {
         }
         let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
         let reads = Self::number_reads(premises, &[]);
-        let floats = Self::read_as_floats(premises);
+        let fractional = Self::read_as_fractions(premises, decimals);
         concluded.retain(|field, kind| {
             let ways = reads.get(field).map(Vec::as_slice).unwrap_or_default();
             let own = kind.number_reading();
@@ -1599,30 +1605,50 @@ impl TypeEnv {
                     && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
             }
             let sized = ways.iter().any(|way| way.sized_view().is_some());
-            mentions != 1 || !read || sized || floats.contains(field)
+            mentions != 1 || !read || sized || fractional.contains(field)
         });
         concluded
     }
 
-    /// The variables a concept read of `premises` binds through `float:`.
-    fn read_as_floats(premises: &[Premise]) -> HashSet<String> {
+    /// The variables a concept read of `premises` binds through `float:`, or
+    /// with `decimals` one of either kind through a number type that holds
+    /// decimals.
+    fn read_as_fractions(premises: &[Premise], decimals: bool) -> HashSet<String> {
         let float = Primitive::from(ValueType::Float);
-        let mut floats = HashSet::new();
+        let holds_decimals = |kind: &Kind| {
+            let own = kind.primitive_part();
+            decimals
+                && kind.sized_view().is_none()
+                && own.contains(ValueType::Decimal)
+                && Primitive::NUMBERS.union(Primitive::NOTHING).includes(own)
+        };
+        let mut read = HashSet::new();
         for premise in premises {
-            let Premise::Assert(Proposition::Concept(query)) = premise else {
-                continue;
-            };
-            for (field, term) in query.terms.iter() {
-                let way =
-                    field_kind(&query.predicate, field).and_then(|kind| kind.number_reading());
-                if let Some((name, way)) = term.name().zip(way)
-                    && way.primitive_part() == float
-                {
-                    floats.insert(name.to_string());
+            match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    if let Some(name) = query.is().name()
+                        && query.is().kind().as_ref().is_some_and(holds_decimals)
+                    {
+                        read.insert(name.to_string());
+                    }
                 }
+                Premise::Assert(Proposition::Concept(query)) => {
+                    for (field, term) in query.terms.iter() {
+                        if let Some((name, kind)) =
+                            term.name().zip(field_kind(&query.predicate, field))
+                            && (holds_decimals(&kind)
+                                || kind
+                                    .number_reading()
+                                    .is_some_and(|way| way.primitive_part() == float))
+                        {
+                            read.insert(name.to_string());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-        floats
+        read
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -2699,8 +2725,7 @@ mod tests {
         for premises in [[read.clone(), built.clone()], [built, read]] {
             let env = TypeEnv::infer(&premises)?;
             assert!(env.get("y").expect("y inferred").is_optional());
-            let env =
-                TypeEnv::infer_requiring(&premises, &[], &|name| name == "y", Primitive::NUMERIC)?;
+            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y", false)?;
             assert!(!env.get("y").expect("y inferred").is_optional());
         }
         Ok(())
