@@ -143,7 +143,7 @@ Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts
    :on     _})
 ```
 
-`:on` is the trigger: of the facts the premises read, the one whose arrival fires the rule. The parts of an effect stand in any order, so their order does not say which it is, and `_` leaves it to the next step.
+`:on` is the trigger: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of an effect stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -175,7 +175,7 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
    :on     :demo.grocery/toggle})
 ```
 
-The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the one relation it reads. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
+The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the relation it reads, or the set of them where it reads several: `:on #{:demo.grocery/done :demo.grocery/shop}`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
 A name is looked up in the text's own claims first, and then among the claims the repository stores. Two people may have claimed one name. Where their claims differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two claims is refused, and the error lists them, with the claim to write in the text. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
 

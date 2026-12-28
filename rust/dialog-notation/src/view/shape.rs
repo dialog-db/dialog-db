@@ -31,6 +31,7 @@
 //! compares with what is expected of the rule.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dialog_corpus::Value;
 use thiserror::Error;
@@ -39,6 +40,7 @@ use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
+use crate::phase::primitive::Fact;
 use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
@@ -134,6 +136,9 @@ pub struct Shaped {
     pub laid: Vec<dialog_query::DeductiveRule>,
     /// The rules it is stored as, the author's last ([`super::stored`]).
     pub stored: Vec<dialog_query::DeductiveRule>,
+    /// What [`stored`](Self::stored) was made of: its value and premises as
+    /// written, a read of another shape a read, and the fact it concludes.
+    pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Fact)>>,
     /// What it is written as beside its author's rule, for another program
     /// to draw it by ([`super::synced`]).
     pub source: Option<Value>,
@@ -1520,12 +1525,15 @@ fn shown<'a>(
 impl Shaped {
     /// Whether `other` is the same rule: of the same relation and
     /// subject, with the same value over the same premises, whatever is
-    /// said of it.
+    /// said of it. Its value and premises are those [`elided`] leaves, where
+    /// a member that may be missing can look like one that is always there;
+    /// the parts tell them apart, by what tells their rows apart.
     pub(crate) fn same_rule(&self, other: &Shaped) -> bool {
         self.name == other.name
             && self.subject == other.subject
             && self.value == other.value
             && self.premises == other.premises
+            && self.parts == other.parts
     }
 
     /// The premises of the parts it gathers whose holes `asked` does
@@ -1671,6 +1679,7 @@ impl Shaped {
             warnings: Vec::new(),
             laid: Vec::new(),
             stored: Vec::new(),
+            stored_of: None,
             source: None,
             replaced: None,
             reads: BTreeSet::new(),

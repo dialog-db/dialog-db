@@ -957,6 +957,60 @@ async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
     Ok(())
 }
 
+/// So does one that differs in whether a member may be missing alone: the
+/// value of a field of many tells its rows apart where it is always there, and
+/// not where it may be missing, though the element that shows it needs it
+/// either way.
+#[dialog_common::test]
+async fn it_replaces_a_view_that_reads_a_member_as_always_there() -> Result<()> {
+    let view = |by: &str| {
+        format!(
+            "(view/html (?l :list/view [:ul ... (distinct [:li ?t [:b ?n ?b]])])
+               (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t)
+               (?i :item/note (option ?n)) (?i :item/by* {by}))"
+        )
+    };
+    let two = r#"[:ul [:li "Milk" [:b "fat" "Ann"]] [:li "Milk" [:b "fat" "Bob"]]]"#;
+    let one = r#"[:ul [:li "Milk" [:b "fat" "Ann"] [:b "fat" "Bob"]]]"#;
+    let (may, always) = ("(option ?b)", "?b");
+    for [(first, before), (then, after)] in
+        [[(may, one), (always, two)], [(always, two), (may, one)]]
+    {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = Program::open(&branch, &env).await?;
+        for text in [
+            "(claim :item/note :the app.item/note :as text)",
+            "(claim :item/by :the app.item/by :as text)",
+            r#"(assert (l:1 :list/name "Groceries"))"#,
+            r#"(assert (i:1 :item/list l:1 :item/title "Milk" :item/note "fat"))"#,
+            r#"(assert (i:1 :item/by* "Ann")) (assert (i:1 :item/by* "Bob"))"#,
+        ] {
+            author.write(text).await?;
+        }
+        let mut rules = Vec::new();
+        for (by, drawn) in [(first, before), (then, after)] {
+            rules.push(stored(&author.write(&view(by)).await?, "app.list/view")?);
+            // A program that did not define it draws the one stored.
+            let reader = Program::open(&branch, &env).await?;
+            for program in [&author, &reader] {
+                let (rows, shown, said) = program.ask(SHOWN).await?;
+                assert!(shown && said.is_empty(), "{by}: {said:?}");
+                assert!(rows.len() == 1 && rows[0].contains(drawn), "{by}: {rows:?}");
+            }
+        }
+        assert_ne!(rules[0], rules[1]);
+        let stands = said_of(&branch, &env, "dialog.meta/shape").await?;
+        assert_eq!(
+            stands,
+            std::slice::from_ref(&rules[1]),
+            "{first}, then {then}"
+        );
+    }
+    Ok(())
+}
+
 /// A form is drawn of a rule that stands: where a peer takes the rule's body
 /// away and leaves the rest, a page shows what a select answers, nothing.
 #[dialog_common::test]
