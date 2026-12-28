@@ -578,7 +578,7 @@ const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
     ("one name written", [[3, 4, 6], [6, 7, 9]]),
     ("16 names", [[8, 9, 13], [11, 12, 16]]),
     ("every fact of one name", [[2, 3, 3], [5, 6, 6]]),
-    ("every fact of 16 names", [[3, 4, 4], [6, 7, 7]]),
+    ("every fact of 16 names", [[2, 3, 4], [5, 6, 7]]),
     ("a rule that reads a name", [[4, 5, 4], [7, 8, 7]]),
     ("rule and effect", [[5, 6, 7], [7, 8, 9]]),
     ("a stored word and a name", [[3, 3, 7], [6, 6, 10]]),
