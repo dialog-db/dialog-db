@@ -480,7 +480,8 @@ Why: what a page says in one place does not depend on what stands beside it.
 
 ### An element that shows a missing value is left out however the value is read
 
-[#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118).
+[#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118)
+and [#2228](https://github.com/dialog-db/dialog-db/issues/2228).
 
 An element that shows a missing value is not drawn. Two kinds of view drew it
 empty: one that shows a second optional member of a record, and one where
@@ -504,14 +505,53 @@ What this changes for you:
 - **Results differ**: a missing value that a row of a list shows takes away that
   row. It took the page away where the page's handler sends the value too, or
   where the page shows another member of the same record.
+- **Results differ**: which rows a list has is told by all a row shows, also by
+  what an element shows that may be left out. Two items that both say "Milk", in
+  `[:li ?t [:em ?n ?i]]` with `?n` read `(option ?n)`, are two rows and no longer
+  one with two `<em>`. Records of a field of many are told apart by the members
+  their row shows, whether a member may be missing or not, and a row draws no
+  member of another record. A value of a field of many that may be missing still
+  tells no row apart: an item with two notes is one row with the element twice.
 - **Refused, and accepted before**: a row that shows nothing but optional
   members of a record of a field of many values, `[:li [:u ?n] [:b ?m]]` over
-  `(?p :o/r* {:n (option ?n) :m (option ?m)})`. It is `ShapeError::Unread`, as
-  it is over fields: nothing the row shows says which rows there are. Show a
-  member that is always there.
+  `(?p :o/r* {:n (option ?n) :m (option ?m)})`, as it is over fields: nothing
+  the row shows says which rows there are. Show a member that is always there.
+  Both are `ShapeError::Nameless`, which says so. Over fields it was
+  `ShapeError::Crossed` or `Unread`.
 
 Why: whether an element is drawn must depend on its value alone, not on how the
-value is read or on what else reads it.
+value is read or on what else reads it, and which rows a list has must not
+depend on whether a value may be missing.
+
+### An open page follows its view as it follows a fact
+
+[#2280](https://github.com/dialog-db/dialog-db/pull/2280), [#2148](https://github.com/dialog-db/dialog-db/issues/2148).
+
+`Live::follow(&analyzer, text, &env)` keeps a select of a view on a page by the
+view the branch holds now. One that another device stores is drawn when it syncs
+in, one defined again replaces what the page shows, and one uninstalled leaves it.
+The same holds for a view placed in another.
+
+What this changes for you:
+
+- A page calls `Live::follow` in place of `check` and `Live::watch`.
+  `Followed::poll` gives a `Shown`: `Unchanged`; `Changed`, a frame for the mount
+  the page has; `Drawn`, the places and the first frame of another view, which the
+  page mounts in place of what it shows; or `Rows`, the answers where no view is
+  drawn.
+- Of several views of one relation the page draws the one stored last, also where
+  its own program defines one. `Followed::said` gives the warnings: that several
+  stand, or that one is not drawn and why.
+- A program that applies its text again stores its view again, and that one is
+  the last from then on.
+- `Live::watch` keeps a select by the view it was checked with, as before.
+- A poll that fails for one list of a page, its blocks out of reach, keeps what
+  the other lists said, and the next poll that does not fail tells it. Before,
+  the page went without that change until the list changed again. This holds for
+  `Live::watch` too.
+
+Why: a view is a rule, and a query follows the rules that answer it as they
+sync. The page read its view once, when it was opened.
 
 ### An open page follows its view as it follows a fact
 
@@ -4562,6 +4602,19 @@ document that defines it is refused when it is read again. An effect stored
 while the concept was there goes on firing for what the concept answers, and
 storing it again under its name does not replace it.
 
+### A read over the end of a block waits no more often than one within a block
+
+[#2188](https://github.com/dialog-db/dialog-db/pull/2188)
+
+A replica that holds none of the blocks a read needs waits for them level by level. A read whose range lay over two neighbouring blocks of the tree went down to the first, back up, and down again to the second: one wait more, and two or more where the blocks hang under different nodes. Both are now read together, level by level.
+
+What this changes for you:
+
+- A cold read of a few neighbouring rows takes as many round trips wherever the tree splits: one for each level of the tree and one for the rows.
+- A reader that stops in the first of the two blocks may have asked for the second as well, and does not wait for it. Of a read over three blocks and more it waits for the first alone, as before. It may ask for index nodes further on in the range, and now and then for one block more, where those nodes come sooner than the first block's.
+
+Why: the nodes above say already that the range goes on, so the second wait bought nothing.
+
 ### Breaking: a stack is replicated with its layers, which are merged after each pull
 
 [#2066](https://github.com/dialog-db/dialog-db/pull/2066), for [#1780](https://github.com/dialog-db/dialog-db/issues/1780).
@@ -4708,6 +4761,30 @@ What this changes for you:
   that no concept reads it.
 
 Why: the refusal was true of most premises and helped with none.
+
+### Many lookups by value in a derived relation cost one read of it
+
+[#2194](https://github.com/dialog-db/dialog-db/pull/2194), for [#2108](https://github.com/dialog-db/dialog-db/issues/2108).
+
+`(hit ?t ?w)` where `(big ?t ?n)` and `(small ?n ?w)` asks `big` for each `?n`.
+Where rules give `big`, every such lookup went through all of its rows: with
+1,000 facts on each side the read took seconds and gigabytes, and with 4,000 the
+process ran out of memory. Now the relation is read once for all the lookups,
+and each finds its rows by their value.
+
+What this changes for you:
+
+- Such a read takes time and memory in step with the facts on both sides, not
+  with one times the other. 4,000 on each side take about 40 ms.
+- The same holds for a reader of a recursion, by any field it knows, and of a
+  concept with folds.
+- Answers and round trips are the same.
+- One lookup still reads the whole derived relation, as before. A relation that
+  is stored is read by the value alone.
+
+Why: the lookups ask one question that depends on none of them. Where a relation
+holds one value, that value is elected among all a thing was given, so the
+relation has to be read whole; for all the lookups together, not for each.
 
 ### A cold read of a stack asks its layers together
 

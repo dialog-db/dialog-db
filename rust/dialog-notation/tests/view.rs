@@ -4120,79 +4120,6 @@ async fn it_leaves_out_what_a_record_of_many_lacks() -> Result<()> {
     Ok(())
 }
 
-/// What reads the value beside it changes nothing: the element that shows
-/// it is left out where it is missing, and what the other premise says of a
-/// missing value is still said.
-#[dialog_common::test]
-async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> {
-    let name = "(?p :s/name (option ?n))";
-    let or = "({:source ?n :fallback \"-\"} coalesce ?x)";
-    leaves_out_the_same(
-        &["(?p :s/title _)", name, or],
-        &[
-            (
-                "[:main {:title ?x} [:u ?n]]",
-                [
-                    "<main title=\"-\"></main>",
-                    "<main title=\"N\"><u>N</u></main>",
-                    "<main title=\"N\"><u>N</u></main>",
-                    "<main title=\"-\"></main>",
-                ],
-            ),
-            (
-                "[:main {:title ?x} ?n]",
-                [
-                    "",
-                    "<main title=\"N\">N</main>",
-                    "<main title=\"N\">N</main>",
-                    "",
-                ],
-            ),
-        ],
-    )
-    .await?;
-    leaves_out_the_same(
-        &["(?p :s/title _)", name, or, "(?p :s/has* ?a)"],
-        &[(
-            "[:main ?x [:u ?n] ... (distinct [:li ?a ?n])]",
-            [
-                "<main>-</main>",
-                "<main>N<u>N</u><li>e:1N</li></main>",
-                "<main>N<u>N</u><li>e:1N</li></main>",
-                "<main>-</main>",
-            ],
-        )],
-    )
-    .await?;
-    leaves_out_the_same(
-        &["(?p :s/title _)", name, "(unless (?n = \"M\"))"],
-        &[(
-            "[:main [:u ?n]]",
-            [
-                "<main></main>",
-                "<main><u>N</u></main>",
-                "<main><u>N</u></main>",
-                "<main></main>",
-            ],
-        )],
-    )
-    .await?;
-    // A handler of the page is given the value, missing or not.
-    leaves_out_the_same(
-        &["(?p :s/title ?t)", name, "(?p :s/has* ?a)"],
-        &[(
-            "[:main {:onclick (:s/both! {:n ?n :m ?t})} [:p ?t] ... (distinct [:li ?a ?n])]",
-            [
-                "<main><p>T</p></main>",
-                "<main><p>T</p><li>e:1N</li></main>",
-                "<main><p>T</p><li>e:1N</li></main>",
-                "<main><p>T</p></main>",
-            ],
-        )],
-    )
-    .await
-}
-
 /// A count and a list say what they say alone, whatever a list beside them
 /// shows and whether a member has a value for it. The list leaves out what
 /// shows a missing value, and nothing else does.
@@ -4330,6 +4257,547 @@ async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What an element that may be left out shows tells the rows of its list
+/// apart, as it does where the value is always there: two items of one text
+/// are two rows, each with its own element, and never one row with two.
+#[dialog_common::test]
+async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() -> Result<()> {
+    let page = |row: &str, name: &str| -> Vec<String> {
+        [
+            "(?p :s/title _)",
+            "(?p :s/has* ?i)",
+            "(?i :s/at ?t)",
+            "(?i :s/tag* ?g)",
+            name,
+            &format!("(?view = [:main ... (distinct {row})])"),
+        ]
+        .iter()
+        // Only a row that shows the tag reads it.
+        .filter(|premise| row.contains("?g") || !premise.contains("?g"))
+        .map(ToString::to_string)
+        .collect()
+    };
+    let facts = r#"(assert (page:1 :s/title "T"))
+        (assert (page:1 :s/has* a:1)) (assert (page:1 :s/has* a:2)) (assert (page:1 :s/has* a:3))
+        (assert (a:1 :s/at "Milk")) (assert (a:2 :s/at "Milk")) (assert (a:3 :s/at "Eggs"))
+        (assert (a:1 :s/tag* "x")) (assert (a:1 :s/tag* "y")) (assert (a:2 :s/tag* "x"))
+        (assert (a:3 :s/tag* "x"))
+        (assert (a:1 :s/name "fat")) (assert (a:2 :s/name "oat")) (assert (a:3 :s/name "big"))"#;
+    // Each row with the element of a:1, of a:2 and of a:3.
+    for (row, elements) in [
+        (
+            "[:li ?t [:em ?n]]",
+            ["<em>fat</em>", "<em>oat</em>", "<em>big</em>"],
+        ),
+        (
+            "[:li ?t [:em ?n ?i]]",
+            ["<em>fata:1</em>", "<em>oata:2</em>", "<em>biga:3</em>"],
+        ),
+        (
+            "[:li ?t [:em ?n ?i] [:b ?n]]",
+            [
+                "<em>fata:1</em><b>fat</b>",
+                "<em>oata:2</em><b>oat</b>",
+                "<em>biga:3</em><b>big</b>",
+            ],
+        ),
+        (
+            "[:li ?t [:div [:em ?i] [:b ?n]]]",
+            [
+                "<div><em>a:1</em><b>fat</b></div>",
+                "<div><em>a:2</em><b>oat</b></div>",
+                "<div><em>a:3</em><b>big</b></div>",
+            ],
+        ),
+        ("[:li ?t [:em ?n ?i ?g]]", ["", "", ""]),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        write(&mut notebook, model::DOC).await?;
+        write(&mut notebook, facts).await?;
+        let may = page(row, "(?i :s/name (option ?n))");
+        let always = page(row, "(?i :s/name ?n)");
+        let mut rng = model::Rng::new(7);
+        let mut pages = Vec::new();
+        for _ in 0..6 {
+            let mut page = model::page(&notebook, &rng.shuffled(&may))
+                .map_err(|told| anyhow::anyhow!("{row}: {told}"))?;
+            page.step(&notebook).await?;
+            pages.push(page);
+        }
+        let mut every = model::page(&notebook, &always).map_err(|told| anyhow::anyhow!(told))?;
+        every.step(&notebook).await?;
+        for page in &pages {
+            assert_eq!(
+                model::canon(&page.html()),
+                model::canon(&every.html()),
+                "{row}"
+            );
+        }
+        if row.contains("?g") {
+            continue;
+        }
+        let drawn = |[one, two, three]: [&str; 3]| {
+            let rows = format!("<li>Milk{one}</li><li>Milk{two}</li><li>Eggs{three}</li>");
+            model::canon(&format!("<main>{rows}</main>"))
+        };
+        let [one, two, three] = elements;
+        for (change, elements) in [
+            ("(assert (page:1 :s/title \"U\"))", [one, two, three]),
+            ("(retract (a:1 :s/name \"fat\"))", ["", two, three]),
+            ("(retract (a:3 :s/name \"big\"))", ["", two, ""]),
+            ("(assert (a:1 :s/name \"fat\"))", [one, two, ""]),
+            ("(retract (a:2 :s/name \"oat\"))", [one, "", ""]),
+        ] {
+            write(&mut notebook, change).await?;
+            for page in &mut pages {
+                page.step(&notebook).await?;
+                assert_eq!(
+                    model::canon(&page.html()),
+                    drawn(elements),
+                    "{row}: {change}"
+                );
+            }
+            let mut afresh = model::page(&notebook, &may).map_err(|told| anyhow::anyhow!(told))?;
+            afresh.step(&notebook).await?;
+            assert_eq!(
+                model::canon(&afresh.html()),
+                drawn(elements),
+                "{row}: {change}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A thing with two notes is one row with the element twice: a value of a field
+/// of many that may be missing tells no row apart, whether something else reads
+/// it too or not. A member of a record does, being part of what the record is.
+#[dialog_common::test]
+async fn it_repeats_an_element_for_each_value_that_may_be_missing() -> Result<()> {
+    let of = ["(?p :s/title _)", "(?p :s/has* ?i)", "(?i :s/at ?t)"];
+    let tag = "(?i :s/tag* (option ?g))";
+    let facts = [
+        r#"(assert (page:1 :s/has* a:1)) (assert (page:1 :s/has* a:2))"#,
+        r#"(assert (a:1 :s/at "Milk")) (assert (a:2 :s/at "Eggs"))"#,
+        r#"(assert (a:1 :s/tag* "x")) (assert (a:1 :s/tag* "y"))"#,
+    ];
+    let row = ["<li>Eggs</li>", "<li>Milk<em>x</em><em>y</em></li>"];
+    let view = "[:main ... (distinct [:li ?t [:em ?g]])]";
+    let mut body = of.to_vec();
+    body.push(tag);
+    draws_in_every_order(&body, view, &facts, &row).await?;
+    body.push("(unless (?p :s/title ?g))");
+    draws_in_every_order(&body, view, &facts, &row).await?;
+    let records = [
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :n "C"}))"#,
+    ];
+    let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
+    draws_in_every_order(
+        &[of[0], cards],
+        "[:main ... (distinct [:li ?t [:b ?n]])]",
+        &records,
+        &["<li>T<b>A</b></li>", "<li>T<b>C</b></li>"],
+    )
+    .await
+}
+
+/// The rows a page of `body` draws in every order of its premises, live from
+/// before `writes` and after each, and afresh after them all, sorted: each
+/// is `drawn` at the last.
+async fn draws_in_every_order(
+    body: &[&str],
+    view: &str,
+    writes: &[&str],
+    drawn: &[&str],
+) -> Result<()> {
+    fn rows(page: &str) -> Vec<String> {
+        let mut rows: Vec<String> = page
+            .trim_start_matches("<main>")
+            .trim_end_matches("</main>")
+            .split_inclusive("</li>")
+            .map(ToString::to_string)
+            .collect();
+        rows.sort();
+        rows
+    }
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(&mut notebook, r#"(assert (page:1 :s/title "T"))"#).await?;
+    let bodies: Vec<Vec<String>> = orders_of(body)
+        .into_iter()
+        .map(|order| {
+            let mut written: Vec<String> = order.iter().map(ToString::to_string).collect();
+            written.push(format!("(?view = {view})"));
+            written
+        })
+        .collect();
+    let page = |notebook: &Notebook, body: &[String]| {
+        model::page(notebook, body).map_err(|told| anyhow::anyhow!("{body:?}: {told}"))
+    };
+    let mut open = Vec::new();
+    for body in &bodies {
+        open.push((body, page(&notebook, body)?));
+    }
+    for change in writes {
+        write(&mut notebook, change).await?;
+        for (body, live) in &mut open {
+            live.step(&notebook).await?;
+            let mut fresh = page(&notebook, body)?;
+            fresh.step(&notebook).await?;
+            assert_eq!(
+                rows(&live.html()),
+                rows(&fresh.html()),
+                "{body:?} after {change}"
+            );
+        }
+    }
+    for (body, live) in &open {
+        assert_eq!(rows(&live.html()), drawn, "{body:?}");
+    }
+    Ok(())
+}
+
+/// A record of a field of many that lacks a member is drawn without it,
+/// whatever other record agrees in the rest and has one, and in whatever
+/// order the premises stand. So is a value of a field of many a handler
+/// sends as well: each row shows its own.
+#[dialog_common::test]
+async fn it_draws_no_member_of_another_record() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
+    let view = "[:main ... (distinct [:li ?t [:u ?n] [:b ?m]])]";
+    let records = [
+        r#"(assert (page:1 :s/cards* {:t "T"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :m "B"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A" :m "C"}))"#,
+    ];
+    let all = [
+        "<li>T</li>",
+        "<li>T<b>B</b></li>",
+        "<li>T<u>A</u></li>",
+        "<li>T<u>A</u><b>C</b></li>",
+    ];
+    draws_in_every_order(&[title, cards], view, &records, &all).await?;
+    let mut back = records.to_vec();
+    back.push(r#"(retract (page:1 :s/cards* {:t "T"}))"#);
+    draws_in_every_order(&[title, cards], view, &back, &all[1..]).await?;
+
+    // Another field read as the same value says which records there are.
+    let at = "(?p :s/at (option ?m))";
+    draws_in_every_order(&[title, cards, at], view, &records[..2], &["<li>T</li>"]).await?;
+    let mut said = records[..2].to_vec();
+    said.push(r#"(assert (page:1 :s/at "B"))"#);
+    draws_in_every_order(&[title, cards, at], view, &said, &["<li>T<b>B</b></li>"]).await?;
+
+    // What else reads the member leads to no other record.
+    draws_in_every_order(
+        &[title, cards, "({:source ?m :fallback \"-\"} coalesce ?x)"],
+        "[:main ... (distinct [:li ?t ?x [:u ?n] [:b ?m]])]",
+        &records,
+        &[
+            "<li>T-</li>",
+            "<li>T-<u>A</u></li>",
+            "<li>TB<b>B</b></li>",
+            "<li>TC<u>A</u><b>C</b></li>",
+        ],
+    )
+    .await?;
+    let mut said = records.to_vec();
+    said.push(r#"(assert (page:1 :s/at "B"))"#);
+    draws_in_every_order(
+        &[title, cards, "(unless (?p :s/at ?m))"],
+        view,
+        &said,
+        &[all[0], all[2], all[3]],
+    )
+    .await?;
+
+    draws_in_every_order(
+        &[title, "(?p :s/has* ?a)", "(?a :s/tag* (option ?n))"],
+        "[:main ... (distinct [:li {:onclick (:s/both! {:n ?n :m \"c\"})} ?a [:u ?n]])]",
+        &[
+            "(assert (page:1 :s/has* e:1))",
+            r#"(assert (e:1 :s/tag* "x"))"#,
+            r#"(assert (e:1 :s/tag* "y"))"#,
+        ],
+        &["<li>e:1<u>x</u></li>", "<li>e:1<u>y</u></li>"],
+    )
+    .await
+}
+
+/// A row is told apart by what it shows, and not by what a row inside it shows
+/// of the same record: records of one title stand under it once, with a row for
+/// each that has the members, as where the members are always there. A title
+/// whose records lack them stands with none. What an element of the outer row
+/// shows, there or not, tells it apart as ever.
+#[dialog_common::test]
+async fn it_groups_records_by_what_the_outer_row_shows() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
+    let records = [
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :n "C" :m "D"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "U"}))"#,
+    ];
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n ?m])])]",
+        &records,
+        &["<li>T<p>AB</p><p>CD</p></li>", "<li>U</li>"],
+    )
+    .await?;
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]",
+        &records,
+        &["<li>T<p>A</p><p>C</p><q>B</q><q>D</q></li>", "<li>U</li>"],
+    )
+    .await?;
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t [:b ?m] ... (distinct [:p ?n])])]",
+        &records,
+        &[
+            "<li>T</li>",
+            "<li>T<b>B</b><p>A</p></li>",
+            "<li>T<b>D</b><p>C</p></li>",
+            "<li>U</li>",
+        ],
+    )
+    .await?;
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n ... (distinct [:q ?m])])])]",
+        &records,
+        &["<li>T<p>A<q>B</q></p><p>C<q>D</q></p></li>", "<li>U</li>"],
+    )
+    .await?;
+    let mut more = records.to_vec();
+    more.push(r#"(assert (page:1 :s/cards* {:t "U" :n "A"}))"#);
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n [:b ?m]])])]",
+        &more,
+        &[
+            "<li>T<p>A<b>B</b></p><p>C<b>D</b></p></li>",
+            "<li>U<p>A</p></li>",
+        ],
+    )
+    .await?;
+    // Lists beside each other: each shows what it has, whatever another lacks.
+    let beside = [
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :m "B"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "U" :m "D"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "V"}))"#,
+    ];
+    let view = "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]";
+    for (records, drawn) in [
+        (&beside[..1], &["<li>T<p>A</p></li>"][..]),
+        (
+            &beside[..],
+            &[
+                "<li>T<p>A</p><q>B</q></li>",
+                "<li>U<q>D</q></li>",
+                "<li>V</li>",
+            ],
+        ),
+    ] {
+        draws_in_every_order(&[title, cards], view, records, drawn).await?;
+    }
+    Ok(())
+}
+
+/// Over records that have every member, a page draws the same whether it reads
+/// them `(option …)` or not: what may be missing changes only what is drawn
+/// where it is.
+#[dialog_common::test]
+async fn it_draws_optional_members_that_are_there_as_required_ones() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(&mut notebook, r#"(assert (page:1 :s/title "P"))"#).await?;
+    for [t, n, m] in [
+        ["T", "A", "B"],
+        ["T", "C", "D"],
+        ["T", "A", "D"],
+        ["U", "A", "B"],
+        ["U", "D", "A"],
+    ] {
+        for field in ["cards", "full"] {
+            let record = format!("{{:t {t:?} :n {n:?} :m {m:?}}}");
+            let fact = format!("(assert (page:1 :s/{field}* {record}))");
+            write(&mut notebook, &fact).await?;
+        }
+    }
+    let mut wrong = Vec::new();
+    for row in [
+        "[:li ?t ?n ?m]",
+        "[:li ?t [:u ?n] [:b ?m]]",
+        "[:li [:u ?n] ?t [:b ?m \"-\" ?n]]",
+        "[:li [:u ?n ?t] [:b ?m]]",
+        "[:li ?t [:b ?m]]",
+        "[:li ?t ... (distinct [:p ?n ?m])]",
+        "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+        "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?n ?m])]",
+        "[:li ?t [:b ?m] ... (distinct [:p ?n])]",
+        "[:li ?t [:b ?m] ... (distinct [:p ?m ?n])]",
+        "[:li ?t ... (distinct [:p ?n ... (distinct [:q ?m])])]",
+        "[:li ?t ... (distinct [:p ?n [:b ?m]])]",
+        "[:li ?t [:div [:u ?n] ... (distinct [:q ?m])]]",
+        "[:li ?n ... (distinct [:p ?t [:b ?m]])]",
+        "[:li ?t [:u ?n] ... (distinct [:p [:b ?m] ?t])]",
+    ] {
+        let mut drawn = Vec::new();
+        for read in [
+            "(?p :s/full* {:t ?t :n ?n :m ?m})",
+            "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})",
+            "(?p :s/cards* {:m (option ?m) :n (option ?n) :t ?t})",
+        ] {
+            let body = [
+                "(?p :s/title _)".to_string(),
+                read.to_string(),
+                format!("(?view = [:main ... (distinct {row})])"),
+            ];
+            let page = model::page(&notebook, &body);
+            let mut page = page.map_err(|told| anyhow::anyhow!("{body:?}: {told}"))?;
+            page.step(&notebook).await?;
+            drawn.push(page.html());
+        }
+        if drawn.iter().any(|page| *page != drawn[0]) {
+            wrong.push(format!("{row}\n  {}", drawn.join("\n  ")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A row that shows only what may be missing, each in an element of its own,
+/// is told by none of them: it is refused, of fields and of a record's
+/// members, naming the row as written and what to do, and doing it is
+/// accepted.
+#[dialog_common::test]
+fn it_refuses_a_row_told_only_by_what_may_be_missing() -> Result<()> {
+    let analyzer = analyzer()?;
+    let refusal = |premises: &str, row: &str| {
+        let text = format!(
+            "{}
+             (view/html (?p :s/view ?view) (?p :s/title _) {premises}
+               (?view = [:main ... (distinct {row})]))",
+            model::DOC
+        );
+        check(&analyzer, &text)
+            .refusals()
+            .map(|told| (told.refusal.clone(), told.message.clone()))
+            .next()
+    };
+    let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
+    let fields = "(?p :s/has* ?a) (?a :s/name (option ?n)) (?a :s/at (option ?m))";
+    let row = "[:li [:u ?n] [:b ?m]]";
+    for (premises, instead) in [
+        (cards, "show a member that is always there"),
+        (
+            fields,
+            "show a value that is always there, or read one of these without `option`",
+        ),
+    ] {
+        let refused = refusal(premises, row);
+        assert!(
+            matches!(
+                &refused,
+                Some((Some(Error::Shape(ShapeError::Nameless { shown, .. })), message))
+                    if shown == "?n, ?m" && message.contains(instead) && message.contains(row)
+            ),
+            "{premises}: {refused:?}"
+        );
+    }
+    let required = "(?p :s/has* ?a) (?a :s/name ?n) (?a :s/at (option ?m))";
+    for (premises, row) in [
+        (cards, "[:li ?t [:u ?n] [:b ?m]]"),
+        (fields, "[:li ?a [:u ?n] [:b ?m]]"),
+        (required, row),
+    ] {
+        let refused = refusal(premises, row);
+        assert!(refused.is_none(), "{premises} {row}: {refused:?}");
+    }
+    Ok(())
+}
+
+/// What reads the value beside it changes nothing: the element that shows
+/// it is left out where it is missing, and what the other premise says of a
+/// missing value is still said.
+#[dialog_common::test]
+async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> {
+    let name = "(?p :s/name (option ?n))";
+    let or = "({:source ?n :fallback \"-\"} coalesce ?x)";
+    leaves_out_the_same(
+        &["(?p :s/title _)", name, or],
+        &[
+            (
+                "[:main {:title ?x} [:u ?n]]",
+                [
+                    "<main title=\"-\"></main>",
+                    "<main title=\"N\"><u>N</u></main>",
+                    "<main title=\"N\"><u>N</u></main>",
+                    "<main title=\"-\"></main>",
+                ],
+            ),
+            (
+                "[:main {:title ?x} ?n]",
+                [
+                    "",
+                    "<main title=\"N\">N</main>",
+                    "<main title=\"N\">N</main>",
+                    "",
+                ],
+            ),
+        ],
+    )
+    .await?;
+    leaves_out_the_same(
+        &["(?p :s/title _)", name, or, "(?p :s/has* ?a)"],
+        &[(
+            "[:main ?x [:u ?n] ... (distinct [:li ?a ?n])]",
+            [
+                "<main>-</main>",
+                "<main>N<u>N</u><li>e:1N</li></main>",
+                "<main>N<u>N</u><li>e:1N</li></main>",
+                "<main>-</main>",
+            ],
+        )],
+    )
+    .await?;
+    leaves_out_the_same(
+        &["(?p :s/title _)", name, "(unless (?n = \"M\"))"],
+        &[(
+            "[:main [:u ?n]]",
+            [
+                "<main></main>",
+                "<main><u>N</u></main>",
+                "<main><u>N</u></main>",
+                "<main></main>",
+            ],
+        )],
+    )
+    .await?;
+    // A handler of the page is given the value, missing or not.
+    leaves_out_the_same(
+        &["(?p :s/title ?t)", name, "(?p :s/has* ?a)"],
+        &[(
+            "[:main {:onclick (:s/both! {:n ?n :m ?t})} [:p ?t] ... (distinct [:li ?a ?n])]",
+            [
+                "<main><p>T</p></main>",
+                "<main><p>T</p><li>e:1N</li></main>",
+                "<main><p>T</p><li>e:1N</li></main>",
+                "<main><p>T</p></main>",
+            ],
+        )],
+    )
+    .await
 }
 
 /// Of three values that may be missing, two shown in one element and one of
