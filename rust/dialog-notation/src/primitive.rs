@@ -360,8 +360,8 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),
         Syntax::Reference(name) => Term::Symbol(name.clone()),
         application if application.is_formula() => Term::Formula(Box::new(formula(application)?)),
-        // Bytes have no written form. A view's own rules hold some, for a value
-        // that is missing where it tells rows apart (`view/stored.rs`).
+        // Bytes are what a compiled view tells a missing value by, inside a
+        // `coalesce`: a document has no way to write them.
         Syntax::Map(_)
         | Syntax::Tuple(_)
         | Syntax::Constant(Value::Composite(_) | Value::Bytes(_)) => Term::Struct(node.clone()),
