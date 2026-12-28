@@ -14,6 +14,121 @@ says how to cut a release.
 
 ## Unreleased
 
+## 0.5.1 (2026-12-28)
+
+### Read this before you upgrade
+
+**Upgrade every replica of a space.** 0.5.0 can lose facts when replicas sync,
+and can bring back facts that were retracted. A replica still on 0.5.0 goes on
+doing so, and passes the result on to the replicas that pull from it, upgraded
+or not. 0.5.0 and 0.5.1 read each other's folders and sync with each other, so
+you can upgrade one at a time. An app that updates itself has nothing to run
+first: 0.5.1 opens a folder 0.5.0 wrote as it is. One exception: if the folder
+was moved or copied, open it with 0.5.1 before 0.5.0 opens it there, since
+0.5.0 gives its spaces a new identity.
+
+**The upgrade repairs nothing.** A fact already lost does not come back, also
+not by pulling from a replica that still has it: assert it again. A fact that
+came back stays until it is retracted again.
+
+#### Nothing is lost any more when
+
+- replicas sync after a fact was written again, retracted, or replaced on one
+  of them;
+- you retract one of several values that one commit wrote;
+- you commit while a sync is merging a layer;
+- your program saves a dictionary's entry that a rule also gives a value (a
+  save an effect makes can still be left out);
+- a backup is used on a second machine beside the original: the sync of the
+  second is refused, with what to do, where it dropped commits.
+
+#### An app opens where it did not
+
+- Two first starts at the same moment make one key and one home.
+- A peer's folder that was moved, copied or restored elsewhere opens with its
+  spaces.
+
+#### One bad rule or record no longer stops the rest
+
+- A rule this release cannot use, one with a field that is always absent, and
+  one that tests for what it concludes itself are set aside. Everything else
+  answers.
+- A rule that doubles its own text without end fails its own read and no
+  longer ends the process. A rule that joins a text to itself some thirty
+  times in its body still can, as in 0.5.0 (#1375).
+- A delegation that cannot be read is skipped, and a refusal comes quickly
+  however many there are.
+
+#### Answers that were wrong or missing
+
+- `starts-with` finds every match.
+- Writing the number an attribute already has changes nothing, whether it was
+  written as `1` or `1.0`.
+- A read after a write that was reported landed finds it, also when several
+  callers write at once.
+- An export with long bytes in it can be read back whole.
+
+#### Also
+
+- A signing key on disk can no longer be read by other users of the machine.
+- In a browser, large values left unread no longer stop the sync.
+- A space that has moved to 0.6 is refused with `NewerFormat` on pull and on
+  push. The device goes on reading and writing what it has, and its edits
+  reach the others once it is upgraded. An app has to handle that error to ask
+  its user to update.
+
+#### What to look out for
+
+- **Do not rely on a durable layer of your own before 0.6.** On 0.5, one that
+  two replicas write into can lose facts for good when one takes changes with
+  a plain pull, or when a sync gives up or fails halfway (#2207).
+- When one commit wrote two values of an attribute, and a later write replaces
+  one of them, a merge can still take out both (#1419). Written in two
+  commits, both are safe.
+- A live query over a rule that reads a relation under `max:` or `min:` and
+  joins another premise by that value can keep a row of the former greatest or
+  least value, until something else about it changes. A fresh read is right
+  (#2214).
+- An effect that runs again on another replica when a fact is pulled can still
+  undo an edit of what it wrote (#2164). The cure is in 0.6.
+- A branch that a program opened twice before its remote was connected cannot
+  read what a later pull brought until it is opened again or the program
+  restarts; nothing is lost (#2269). Tonk does not do this on an ordinary
+  path.
+- A third peer that takes the commits of two copies of one folder from two
+  different remotes can still take the one's for the other's (#1832).
+- Somebody who may write to your space can falsely claim to have seen commits
+  of yours. Your pull is then refused until the claim is taken back.
+
+#### What changes for a program that only reads and writes facts
+
+Four entries of the changelog say Breaking. Such a program can notice two:
+
+- **#1810**, if its folder is moved or copied, or a space's files are gone.
+  Opening a recorded space whose files are nowhere answers
+  `StorageError::Missing`; before, it could make an empty space under that
+  name. A copy of a folder opens the spaces in the copy, where it opened the
+  original's.
+- **#1832**, if two copies of one folder both write and sync: a pull that
+  dropped commits before is refused with `WriterRacedItself`.
+
+It does not notice #1681, unless it makes spaces or keys with `create` in
+several processes at once (`AlreadyExists`) or has a storage provider of its
+own, nor #1843, unless it stores rules.
+
+#### If you build on the Rust crates
+
+- `Revision` has a new field, `format`: add `format: Fields::default()`, or
+  use `Revision::new`. `Revision::advance` and `Revision::merge` return a
+  `Result`.
+- An exhaustive `match` needs new arms: `StorageError::Missing`, and those of
+  `HistoryError`, `DialogCorpusError` and `ResolveError`.
+- Where you take `StorageError::NotFound` to mean "not on this device", take
+  `StorageError::Missing` too.
+- A storage provider of your own has to answer the new effect
+  `credential::Create`, whose error is `CreateError`.
+- `DeductiveRule::covering` returns an `Option`.
+
 ### A delegation this replica cannot read costs itself and no other
 
 [#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
