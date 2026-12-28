@@ -14,13 +14,13 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-(claim :s/v :the xyz.s/v :as any)
-(claim :s/f :the xyz.s/v :as float)
-(claim :s/n :the xyz.s/v :as natural)
-(claim :w/f :the xyz.w/f :as float)
-(claim :w/n :the xyz.w/n :as natural)
-(claim :w/i :the xyz.w/i :as integer)
-(claim :o/v :the xyz.o/v :as any)";
+(concept :s/v :the xyz.s/v :as any)
+(concept :s/f :the xyz.s/v :as float)
+(concept :s/n :the xyz.s/v :as natural)
+(concept :w/f :the xyz.w/f :as float)
+(concept :w/n :the xyz.w/n :as natural)
+(concept :w/i :the xyz.w/i :as integer)
+(concept :o/v :the xyz.o/v :as any)";
 
 /// What `ask` answers over the claims once each of `steps` is submitted.
 async fn after(steps: &[&str], ask: &str) -> Result<Vec<String>> {
@@ -75,7 +75,7 @@ async fn it_stores_every_digit_and_reads_it_through_a_type() -> Result<()> {
         let stored = format!("(x:1 :s/v {written})");
         for write in [
             format!("(assert (x:1 :s/v {written}))"),
-            format!("(assert (x:1 :s/v ?n) (?n = {written}))"),
+            format!("(rule (deduce (x:1 :s/v ?n)) (?n = {written}))"),
         ] {
             let write = [write.as_str()];
             assert_eq!(after(&write, "(select (?p :s/v ?v))").await?, [&*stored]);
@@ -112,7 +112,7 @@ async fn it_finds_the_number_a_premise_writes() -> Result<()> {
                 "{body}: {rows:?}"
             );
             for rule in [
-                format!("(assert (?p :o/v 1) {body})"),
+                format!("(rule (deduce (?p :o/v 1)) {body})"),
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
             ] {
                 let rows = after(&[&facts, &rule], "(select (?p :o/v ?v))").await?;
@@ -128,7 +128,7 @@ async fn it_finds_the_number_a_premise_writes() -> Result<()> {
 async fn it_concludes_the_number_a_rule_writes() -> Result<()> {
     for (written, _, _) in LONG {
         for rule in [
-            format!("(assert (?p :o/v {written}) (?p :s/v ?x))"),
+            format!("(rule (deduce (?p :o/v {written})) (?p :s/v ?x))"),
             format!("(deduce {{:when #{{(?p :s/v ?x)}} :assert #{{(?p :o/v {written})}}}})"),
             format!(
                 "(deduce {{:when #{{(?p :s/v ?x) (?n = {written})}} :assert #{{(?p :o/v ?n)}}}})"
@@ -232,7 +232,7 @@ async fn it_computes_with_a_long_fraction_as_a_float() -> Result<()> {
             "{body}: {rows:?}"
         );
         for rule in [
-            format!("(assert (?p :o/v 1) {body})"),
+            format!("(rule (deduce (?p :o/v 1)) {body})"),
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
         ] {
             let rows = after(&[facts, &rule], "(select (?p :o/v ?v))").await?;

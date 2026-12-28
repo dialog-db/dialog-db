@@ -481,7 +481,7 @@ pub fn declarable(name: &str) -> bool {
 /// holds a space, so nothing written is it.
 pub(crate) const WHILE: &str = "assert while";
 
-/// The older word of the same rule, `(concept HEAD premise…)`. It is still
+/// The older word of the same rule, `(rule (deduce HEAD) premise…)`. It is still
 /// read. It is also how a macro of Dialog's own gives a rule that has no
 /// premise, since `(assert HEAD)` is a write.
 pub(crate) const CONCEPT: &str = "concept";
@@ -676,7 +676,7 @@ pub enum Syntax {
     Map(Vec<(Syntax, Syntax)>),
     /// A tuple, `[a b]`.
     Tuple(Vec<Syntax>),
-    /// An application with what is said of it, `(assert … @name
+    /// An application with what is said of it, `(rule (deduce …) @name
     /// :todo/card)`: the application with none of it among its parts, and
     /// each relation in the order written. The way to a part of the
     /// application is the same with it and without it.
@@ -1168,7 +1168,7 @@ impl Syntax {
     /// that concludes a relation while its premises hold, which is
     /// [`WHILE`] in either of its spellings.
     ///
-    /// `(assert HEAD premise…)` is such a rule, and `(assert FACT)` is a
+    /// `(rule (deduce HEAD) premise…)` is such a rule, and `(assert FACT)` is a
     /// write, read by `assert`. What follows the head is its attributes, each
     /// a keyword and its value, then its premises.
     pub(crate) fn word(&self) -> Option<&str> {

@@ -1196,7 +1196,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, an `(assert head …)`, closed over its body's equalities
+/// `definition`, a `(rule (deduce head) …)`, closed over its body's equalities
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
@@ -1310,7 +1310,7 @@ pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
     })
 }
 
-/// `(effect part :key value… part…)`, its premises and what it writes in
+/// `(rule part :key value… part…)`, its premises and what it writes in
 /// whatever order, closed over the equalities among its premises, as
 /// [`closed_core`] closes the `induce` it stands for.
 pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
