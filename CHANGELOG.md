@@ -7991,10 +7991,10 @@ What this changes for you:
   later one. A poll that had to fetch is not turned to the other way, so
   finding out adds no round trip.
 - On a replica that fetches what it reads, a poll fetches what a peer changed
-  where the window was before along with what changed where it is, so that a
-  window that swings between places does not wait for it a level later. One
-  that has gone on to four new places in a row is watched where it was last,
-  and everywhere again from where it comes back.
+  everywhere the window was before along with what changed where it is, so
+  that a window that comes back near a place, or moves on over it, does not
+  wait for it a level later. Past some ten thousand rows it was over, it
+  starts to remember anew.
 - `Subscription::recomputes` counts a poll answered by one evaluation, and
   `maintenances` does not. A test that asserts either across a window's move
   sees other numbers.
