@@ -39,7 +39,7 @@ use dialog_query::source::{
 };
 use dialog_query::type_system::reads_concluded;
 use dialog_query::unmade::{self, LeavesOut, Question};
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
+use dialog_query::{DeductiveRule, InductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::{KeyRanges, Manifest};
 use futures_util::future::{join, join_all, try_join, try_join_all};
@@ -4764,12 +4764,17 @@ impl QueryEnv<'_> {
     /// left out, for a firing that writes only the matches that `counts`.
     pub(crate) async fn settle_left_out_of(
         &self,
-        rule: &Entity,
+        rule: &InductiveRule,
         counts: impl Fn(&Match) -> bool + ConditionalSync,
     ) {
-        let (own, theirs): (Vec<_>, Vec<_>) = take(&mut *self.shared.unmade())
+        let unmade = take(&mut *self.shared.unmade());
+        if unmade.is_empty() {
+            return;
+        }
+        let rule = rule.this();
+        let (own, theirs): (Vec<_>, Vec<_>) = unmade
             .into_iter()
-            .partition(|kind| **kind.rows[0].rules() == *slice::from_ref(rule));
+            .partition(|kind| **kind.rows[0].rules() == *slice::from_ref(&rule));
         self.shared.unmade().extend(theirs);
         if !own.is_empty() {
             let missing = Box::pin(self.ask_left_out(own, counts, 0)).await;

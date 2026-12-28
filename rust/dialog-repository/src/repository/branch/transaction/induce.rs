@@ -2973,11 +2973,13 @@ async fn evaluate_seed<'a, 'r>(
             return Ok(None);
         };
         let analysis = rule.analysis();
-        let premises = premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
-        let maker = Maker::new([rule.this()], premises.clone(), analysis.types.clone());
+        let body = || premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
+        // Made for a plan with a step that makes a value alone: a body is
+        // planned for each row that fires it, and few make one.
+        let maker = || Maker::new([rule.this()], body(), analysis.types.clone());
         let plan =
-            Planner::with_types(premises, analysis.types.clone()).plan_seeded(&scope, &matched)?;
-        Ok(plan.map(|plan| (plan.made_by(|| maker.clone()), matched)))
+            Planner::with_types(body(), analysis.types.clone()).plan_seeded(&scope, &matched)?;
+        Ok(plan.map(|plan| (plan.made_by(maker), matched)))
     };
     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
     else {

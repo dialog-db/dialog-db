@@ -773,7 +773,7 @@ async fn matches_at(
     let mut scope = Environment::new();
     let mut asked = Vec::new();
     match within {
-        None => asked.push((premises, Match::new())),
+        None => asked.push((None, Match::new())),
         Some((read, entities)) => {
             if let Some(name) = read.of.name() {
                 scope.add(name);
@@ -787,18 +787,24 @@ async fn matches_at(
                     None if seed.bind(&read.of, of).is_err() => continue,
                     None => {}
                 }
-                let premises = premises.iter().map(|premise| read.named(premise, entity));
-                asked.push((premises.collect(), seed));
+                asked.push((Some((read, entity)), seed));
             }
         }
     }
     let mut plans = Vec::with_capacity(asked.len());
-    for (premises, seed) in asked {
+    for (within, seed) in asked {
         let types = &rule.analysis().types;
-        let plan = Planner::with_types(premises.clone(), Arc::clone(types))
+        let body = || match within {
+            Some((read, entity)) => {
+                let premises = premises.iter().map(|premise| read.named(premise, entity));
+                premises.collect()
+            }
+            None => premises.clone(),
+        };
+        let plan = Planner::with_types(body(), Arc::clone(types))
             .plan(&scope)
             .map_err(|error| Unread::Planning(error.to_string()))?;
-        let maker = || Maker::new([rule.this()], premises.clone(), Arc::clone(types));
+        let maker = || Maker::new([rule.this()], body(), Arc::clone(types));
         let plan = plan.made_by(|| match within.and_then(|(read, _)| read.of.name()) {
             Some(name) => maker().about(name),
             None => maker(),
@@ -1015,7 +1021,7 @@ async fn touched_matches(
         reads.any(|(at, read)| read.row(matched).is_some_and(|row| touched(at, &row)))
     };
     matches.retain(fired);
-    view.settle_left_out_of(&rule.this(), fired).await;
+    view.settle_left_out_of(rule, fired).await;
     Ok(matches)
 }
 
