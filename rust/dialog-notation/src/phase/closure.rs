@@ -1330,14 +1330,14 @@ pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
     })
 }
 
-/// `(effect trigger :name name premise… (assert fact)… (retract fact)…)`
-/// closed over the equalities among its premises, its trigger one of
-/// them, as [`closed_core`] closes the `induce` it stands for.
+/// `(effect part :key value… part…)`, its premises and what it writes in
+/// whatever order, closed over the equalities among its premises, as
+/// [`closed_core`] closes the `induce` it stands for.
 pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
     let Syntax::Application(operator, operand) = effect else {
         return Ok(effect.clone());
     };
-    let Some((trigger, mut rest)) = operand.items.split_first() else {
+    let Some((first, mut rest)) = operand.items.split_first() else {
         return Ok(effect.clone());
     };
     let mut attributes = Vec::new();
@@ -1347,25 +1347,22 @@ pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
         attributes.extend([key.clone(), value.clone()]);
         rest = after;
     }
-    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = rest
-        .iter()
+    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = std::iter::once(first)
+        .chain(rest)
         .cloned()
         .partition(|part| matches!(part.applies(), Some("assert" | "retract")));
-    let mut body = vec![trigger.clone()];
-    body.extend(premises);
     let named = attributes.len();
     let head = Syntax::Tuple(attributes.into_iter().chain(writes).collect());
-    let (head, body) = closed_deduction(&head, &body)?;
-    // The trigger is a read and no equality, so it is still the first.
-    let (Syntax::Tuple(mut attributes), Some((trigger, premises))) = (head, body.split_first())
-    else {
+    let (head, premises) = closed_deduction(&head, &premises)?;
+    let Syntax::Tuple(mut attributes) = head else {
         return Ok(effect.clone());
     };
     let writes = attributes.split_off(named);
-    let mut items = vec![trigger.clone()];
+    // The attributes stand after the first part, whichever is left first.
+    let mut parts = premises.into_iter().chain(writes);
+    let mut items: Vec<Syntax> = parts.next().into_iter().collect();
     items.extend(attributes);
-    items.extend(premises.iter().cloned());
-    items.extend(writes);
+    items.extend(parts);
     Ok(Syntax::Application(
         operator.clone(),
         Parameters {
