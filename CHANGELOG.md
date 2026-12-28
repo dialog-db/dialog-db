@@ -5470,7 +5470,7 @@ A number was matched by a different rule in each place that matched one. The nat
 
 There is one definition now, and every read asks it:
 
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. [#1592](https://github.com/dialog-db/dialog-db/issues/1592) is to read them through the claim's type instead.
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. Since [#1592](https://github.com/dialog-db/dialog-db/issues/1592) it is read through the claim's type instead, as the entry for it says.
 - **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
@@ -8916,12 +8916,17 @@ What this changes for you:
 - **A `count` beside a written number** counts each stored fact read as it: with
   `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
   gave 1.
-- **Cost.** A read under cardinality one waits one round trip more on a new
-  replica where a stored number is not the one written: the cell it is in is
-  read to see which value wins. Where many are not, each cell is read, as for a
-  read of as many rows: 1,000 fractions from `4.0` to `4.999` under `integer`
-  are found by `4` in 7 round trips, where 2 found the one `4.0`. A read that
-  finds only whole numbers waits no longer and asks for no more.
+- **Cost.** On a new replica, a read that finds the rows it found before waits
+  at most one round trip more. It asks for the range of numbers the type reads
+  as the one written, where it asked for that number alone, and other
+  attributes' numbers in the range are fetched as well: 16,000 fractions of one
+  are about 45 blocks ([#1889](https://github.com/dialog-db/dialog-db/issues/1889)).
+  A row that is found now and was not costs what any row found costs: under
+  cardinality one its cell is read, to see which value wins. 1,000 fractions
+  from `4.0` to `4.999` under `integer` are found by `4` in 4 round trips, where
+  1 found the one `4.0`.
+- **A read over several layers** goes on in the layers that have answered while
+  it waits for the others, and takes fewer round trips for it.
 
 Why: a type says how a relation's numbers are seen. That a written `4` and a
 variable that is `4` found different rows was a surprise in every form.
