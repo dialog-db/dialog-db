@@ -151,7 +151,7 @@ where
             }
             // Whoever creates after any failed load learns here why the load
             // failed.
-            Err(credential::CredentialError::AlreadyExists(_)) => Err(StorageError::AlreadyExists(
+            Err(credential::CreateError::AlreadyExists(_)) => Err(StorageError::AlreadyExists(
                 match identity.load().perform(&store).await {
                     Ok(_) => key,
                     Err(error) => format!("{key}, whose identity cannot be read: {error}"),

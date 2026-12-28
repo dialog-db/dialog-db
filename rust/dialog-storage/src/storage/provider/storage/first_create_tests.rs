@@ -11,6 +11,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use dialog_capability::{Capability, Provider, Subject, did};
 use dialog_common::ConditionalSync;
 use dialog_credentials::Credential;
+use dialog_effects::credential::CredentialError;
 use dialog_effects::storage::{
     Create, Directory, Load, Location, LocationExt as _, Storage as StorageFx, StorageError,
 };
@@ -123,4 +124,18 @@ async fn it_says_why_the_identity_it_does_not_replace_cannot_be_read() -> anyhow
     );
     assert_eq!(std::fs::read(&identity)?, b"no identity");
     Ok(())
+}
+
+/// A program that names every credential error 0.5.0 had goes on compiling:
+/// this stops compiling when [`CredentialError`] gets a variant.
+#[dialog_common::test]
+async fn it_has_the_credential_errors_of_0_5_0() {
+    let is_missing = |error: CredentialError| match error {
+        CredentialError::NotFound(_) => true,
+        CredentialError::Storage(_)
+        | CredentialError::Corrupted(_)
+        | CredentialError::Withheld(_) => false,
+    };
+    assert!(is_missing(CredentialError::NotFound("app".into())));
+    assert!(!is_missing(CredentialError::Storage("app".into())));
 }

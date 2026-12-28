@@ -7,7 +7,9 @@ use dialog_effects::credential::prelude::{
     CreateCredentialExt, LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt,
     SaveCredentialExt, SaveSecretExt,
 };
-use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save, Secret};
+use dialog_effects::credential::{
+    Create, CreateError, CredentialError, Load, Retract, Save, Secret,
+};
 use dialog_varsig::Principal;
 
 use super::Volatile;
@@ -45,7 +47,7 @@ impl Provider<Create<Credential>> for Volatile
 where
     Self: ConditionalSend + ConditionalSync,
 {
-    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CreateError> {
         let key = self.scoped_key(&format!("key/{}", input.address()));
         let credential = input.credential();
 
@@ -62,7 +64,7 @@ where
             .values()
             .any(|session| session.credentials.contains_key(&key))
         {
-            return Err(CredentialError::AlreadyExists(key));
+            return Err(CreateError::AlreadyExists(key));
         }
         let session = sessions.entry(did).or_default();
         session.credentials.insert(key, export);

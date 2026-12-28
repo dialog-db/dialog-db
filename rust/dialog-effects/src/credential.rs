@@ -7,7 +7,7 @@
 //!   └── Credential (ability: /credential)
 //!         ├── Key { address: String }
 //!         │   ├── Save<Credential> → Result<(), CredentialError>
-//!         │   ├── Create<Credential> → Result<(), CredentialError>
+//!         │   ├── Create<Credential> → Result<(), CreateError>
 //!         │   └── Load<Credential> → Result<Credential, CredentialError>
 //!         └── Site { address: String }
 //!             ├── Save<Secret> → Result<(), CredentialError>
@@ -143,7 +143,7 @@ impl Effect for Save<Secret> {
 ///
 /// Looking and saving are one step: of any number of creates of one address,
 /// in whatever processes or tabs, one succeeds. Every other one is refused
-/// with [`CredentialError::AlreadyExists`] and changes nothing, where a
+/// with [`CreateError::AlreadyExists`] and changes nothing, where a
 /// [`Save`] would have replaced what is there.
 #[derive(Debug, Clone, Serialize, Deserialize, Attenuate)]
 pub struct Create<T> {
@@ -163,7 +163,7 @@ impl Attenuation for Create<dialog_credentials::Credential> {
 }
 
 impl Effect for Create<dialog_credentials::Credential> {
-    type Output = Result<(), CredentialError>;
+    type Output = Result<(), CreateError>;
 }
 
 /// Load a credential or secret from storage.
@@ -253,11 +253,6 @@ pub enum CredentialError {
     #[error("Credential not found: {0}")]
     NotFound(String),
 
-    /// A credential is kept at the given address already, and a create
-    /// does not replace it.
-    #[error("Credential already exists: {0}")]
-    AlreadyExists(String),
-
     /// Storage error while reading or writing a credential.
     #[error("Storage error: {0}")]
     Storage(String),
@@ -270,6 +265,22 @@ pub enum CredentialError {
     /// by its owner.
     #[error("Credential withheld: {0}")]
     Withheld(String),
+}
+
+/// Why a [`Create`] did not save its credential.
+///
+/// A type of its own, so that a `match` over every [`CredentialError`] goes
+/// on compiling: no other operation meets a credential that is in its way.
+#[derive(Debug, Error)]
+pub enum CreateError {
+    /// A credential is kept at the given address already, and a create
+    /// does not replace it.
+    #[error("Credential already exists: {0}")]
+    AlreadyExists(String),
+
+    /// The store could not be asked, or could not save it.
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
 }
 
 impl From<StorageError> for CredentialError {

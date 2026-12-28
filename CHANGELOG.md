@@ -328,12 +328,10 @@ What this changes for you:
   process was quicker. `storage::Create` also answers it for a space on disk
   that this process had not loaded; before, it silently replaced the space's
   identity. Where that identity cannot be read, the error says why.
-- There is a new effect, `credential::Create<Credential>`, and a new
-  `CredentialError::AlreadyExists`. A storage provider of your own has to
-  implement the effect to serve as a space.
-- A `match` on `CredentialError` that names every variant no longer compiles.
-  One that asks whether a credential is missing, as `credential_is_missing` in
-  tonk does, needs `CredentialError::AlreadyExists(_) => false,`.
+- There is a new effect, `credential::Create<Credential>`, with an error of
+  its own, `credential::CreateError`. A storage provider of your own has to
+  implement the effect to serve as a space. `CredentialError` has the variants
+  it had, so a `match` over all of them goes on compiling.
 - A file that is being written has a random name beside its target until it is
   whole, `<name>.<16 hex digits>.tmp`, where it was named by process id. On a
   filesystem without hard links a directory of keys also holds an empty

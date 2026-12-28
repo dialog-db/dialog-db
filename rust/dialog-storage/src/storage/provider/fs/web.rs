@@ -1183,8 +1183,8 @@ mod tests {
     use crate::helpers::{test_credential, unique_did, unique_name};
     use dialog_effects::MethodExt as _;
     use dialog_effects::archive::prelude::*;
-    use dialog_effects::credential::CredentialError;
     use dialog_effects::credential::prelude::*;
+    use dialog_effects::credential::{CreateError, CredentialError};
     use dialog_effects::memory::prelude::*;
 
     use dialog_varsig::Principal as _;
@@ -1223,8 +1223,8 @@ mod tests {
         )
         .await;
         let kept = match (one, two) {
-            (Ok(()), Err(CredentialError::AlreadyExists(_))) => &keys[0],
-            (Err(CredentialError::AlreadyExists(_)), Ok(())) => &keys[1],
+            (Ok(()), Err(CreateError::AlreadyExists(_))) => &keys[0],
+            (Err(CreateError::AlreadyExists(_)), Ok(())) => &keys[1],
             other => panic!("not one of two creates wrote: {other:?}"),
         };
         assert_eq!(key.load().perform(&provider).await?.did(), kept.did());

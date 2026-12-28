@@ -8,7 +8,9 @@ use dialog_effects::credential::prelude::{
     CreateCredentialExt, LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt,
     SaveCredentialExt, SaveSecretExt,
 };
-use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save, Secret};
+use dialog_effects::credential::{
+    Create, CreateError, CredentialError, Load, Retract, Save, Secret,
+};
 use js_sys::Uint8Array;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -48,7 +50,7 @@ impl Provider<Load<Credential>> for IndexedDb {
 
 #[dialog_capability::provider]
 impl Provider<Create<Credential>> for IndexedDb {
-    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CreateError> {
         let idb_key = format!("key/{}", input.address());
         let export = input
             .credential()
@@ -70,7 +72,7 @@ impl Provider<Create<Credential>> for IndexedDb {
                     .await
                     .map_err(|e| CredentialError::Storage(e.to_string()))?;
                 if kept.is_some() {
-                    return Err(CredentialError::AlreadyExists(idb_key));
+                    return Err(CreateError::AlreadyExists(idb_key));
                 }
                 object_store
                     .put(&js_val, Some(&key))

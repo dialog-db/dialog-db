@@ -172,12 +172,9 @@ where
             .perform(&space)
             .await
             .map_err(|error| match error {
-                credential::CredentialError::AlreadyExists(_) => {
-                    storage::StorageError::AlreadyExists(format!(
-                        "{:?}/{}",
-                        location.directory, location.name
-                    ))
-                }
+                credential::CreateError::AlreadyExists(_) => storage::StorageError::AlreadyExists(
+                    format!("{:?}/{}", location.directory, location.name),
+                ),
                 error => failed(error),
             })?;
         self.kept.insert(

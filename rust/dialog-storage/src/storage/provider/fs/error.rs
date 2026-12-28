@@ -1,7 +1,7 @@
 //! Error types for filesystem storage operations.
 
 use dialog_capability::access::AuthorizeError;
-use dialog_effects::credential::CredentialError;
+use dialog_effects::credential::{CreateError, CredentialError};
 use thiserror::Error;
 
 /// Errors that can occur during filesystem operations.
@@ -22,6 +22,12 @@ pub enum FileSystemError {
     /// Path containment violation (attempted to escape base directory).
     #[error("Containment violation: {0}")]
     Containment(String),
+}
+
+impl From<FileSystemError> for CreateError {
+    fn from(error: FileSystemError) -> Self {
+        Self::Credential(error.into())
+    }
 }
 
 impl From<FileSystemError> for CredentialError {

@@ -21,7 +21,7 @@ use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::{
     CreateCredentialExt, LoadCredentialExt, RetractCredentialExt, SaveCredentialExt,
 };
-use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save};
+use dialog_effects::credential::{Create, CreateError, CredentialError, Load, Retract, Save};
 
 const CREDENTIAL: &str = "credential";
 const KEY: &str = "key";
@@ -51,11 +51,11 @@ impl Provider<Load<Credential>> for FileSystem {
 
 #[dialog_capability::provider]
 impl Provider<Create<Credential>> for FileSystem {
-    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CreateError> {
         let handle = self.credential_key(input.address())?;
         let bytes = input.credential().to_identity_bytes();
         if !handle.create_atomic(&bytes).await? {
-            return Err(CredentialError::AlreadyExists(input.address().to_string()));
+            return Err(CreateError::AlreadyExists(input.address().to_string()));
         }
         Ok(())
     }

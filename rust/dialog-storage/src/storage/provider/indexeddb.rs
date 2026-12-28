@@ -413,7 +413,13 @@ pub enum IndexedDbError {
 }
 
 use dialog_capability::access::AuthorizeError;
-use dialog_effects::credential::CredentialError;
+use dialog_effects::credential::{CreateError, CredentialError};
+
+impl From<IndexedDbError> for CreateError {
+    fn from(error: IndexedDbError) -> Self {
+        Self::Credential(error.into())
+    }
+}
 
 impl From<IndexedDbError> for CredentialError {
     fn from(e: IndexedDbError) -> Self {
