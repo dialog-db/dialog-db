@@ -17,10 +17,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim :a/f :the xyz.a/f :as float)
-    (claim :a/n :the xyz.a/n :as natural)
-    (claim :a/t :the xyz.a/t :as text)
-    (claim :o/v :the xyz.o/v :as any)";
+    (concept :a/f :the xyz.a/f :as float)
+    (concept :a/n :the xyz.a/n :as natural)
+    (concept :a/t :the xyz.a/t :as text)
+    (concept :o/v :the xyz.o/v :as any)";
 
 /// Reads each number of a subject, by the type of its claim.
 const READS: &str = "(?p :a/t ?x) (?p :a/f ?y) (?p :a/n ?n)";
@@ -174,7 +174,10 @@ async fn it_asks_under_unless_for_the_number_as_written_there() -> Result<()> {
         for body in bodies(number, premise) {
             for (word, rule) in [
                 ("select", None),
-                ("assert", Some(format!("(assert (?p :o/v 1) {body})"))),
+                (
+                    "assert",
+                    Some(format!("(rule (deduce (?p :o/v 1)) {body})")),
+                ),
                 (
                     "deduce",
                     Some(format!(
