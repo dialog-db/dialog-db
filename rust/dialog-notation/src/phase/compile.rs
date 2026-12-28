@@ -117,24 +117,19 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
 ///
 /// An `induce` invokes the commands the engine answers for anyone
 /// ([`is_answered`]), a probe and a fetch of a node, into the channel, where
-/// the engine takes them. Nothing else of `dialog.` is written there, nor
-/// these by anything else.
+/// the engine takes them. It asserts one, by its attribute: a retraction
+/// invokes nothing, and an entry of a dictionary over the domain,
+/// `{"node" ?n}`, is no command. Nothing else of `dialog.` is written there,
+/// nor these by anything else.
 fn dialog_owned(definition: &Definition) -> Result<(), Error> {
-    let invoked = |fact: &Fact, attribute: &str| {
+    let invoked = |fact: &Fact| {
         definition.kind == Kind::Induce
-            && is_answered(attribute)
+            && matches!(&fact.the, The::Attribute(attribute) if is_answered(attribute))
             && fact.layer.as_label() == Some(primitive::CHANNEL)
     };
-    if let Some(retracted) = (definition.retract.iter())
-        .filter_map(|fact| match &fact.the {
-            The::Attribute(attribute) => Some(attribute),
-            _ => None,
-        })
-        .find(|attribute| is_answered(attribute))
-    {
-        return Err(Error::DialogOwned(retracted.clone()));
-    }
-    for fact in definition.assert.iter().chain(&definition.retract) {
+    let asserted = definition.assert.iter().map(|fact| (fact, invoked(fact)));
+    let retracted = definition.retract.iter().map(|fact| (fact, false));
+    for (fact, invokes) in asserted.chain(retracted) {
         let attribute = match &fact.the {
             The::Attribute(attribute) => attribute.clone(),
             The::Entry {
@@ -153,8 +148,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             && attribute
                 .strip_prefix(dialog_query::notation::NAMESPACE)
                 .is_some_and(|rest| rest.starts_with('.'));
-        if crate::compile::writes_into_dialog(&attribute) && !notation && !invoked(fact, &attribute)
-        {
+        if crate::compile::writes_into_dialog(&attribute) && !notation && !invokes {
             return Err(Error::DialogOwned(attribute));
         }
         // That two rules are approved together is a member's to write,

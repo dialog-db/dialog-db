@@ -163,6 +163,31 @@ async fn it_lets_an_induction_alone_invoke_the_two() -> Result<()> {
             "(induce {:when #{(_ :look/into! ?n)} :retract #{(?n :node/probe ?n)}})",
             probe,
         ),
+        (
+            "(induce {:when #{(_ :look/into! ?n)} :retract #{(?n :node/fetch! ?n)}})",
+            fetch,
+        ),
+        // The same relation as an entry of a dictionary over its domain.
+        (
+            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+               (induce {:when #{(_ :look/into! ?n)} :retract #{(?n :nf/d {"node" ?n} :in :channel)}})"#,
+            fetch,
+        ),
+        (
+            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+               (induce {:when #{(_ :look/into! ?n)} :retract #{(?n :nf/d! {"node" ?n})}})"#,
+            fetch,
+        ),
+        (
+            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+               (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :nf/d {"node" ?n} :in :channel)}})"#,
+            fetch,
+        ),
+        (
+            r#"(claim :nf/d :the dialog.node.fetch :as {text entity})
+               (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :nf/d! {"node" ?n})}})"#,
+            fetch,
+        ),
         // The answers are the engine's to give.
         (
             "(induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/probed-local! true)}})",
