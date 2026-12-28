@@ -1083,9 +1083,10 @@ What this changes for you:
   `screen_history` and `observe_revisions` in `dialog-corpus`, allocate once a
   call. Their signatures are the same.
 
-Why: the linker gives a WebAssembly module 1 MiB of stack unless its host asks
-for more, and a sync came close to that before a host had made a call of its
-own.
+Why: a thread of a Rust program has 2 MiB unless it asks for more, and in a
+test that syncs from two replicas at once an optimized sync ran over them. In a
+browser a sync was never near the 1 MiB a WebAssembly module gets: it took 128
+KiB before and takes 88.
 
 #### Compatibility and migration
 
