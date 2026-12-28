@@ -125,7 +125,7 @@ async fn it_writes_a_fact_only_of_a_relation_a_claim_declares() -> Result<()> {
     assert!(matches!(refused, Error::Undeclared(..)), "{refused:?}");
     assert!(
         said.ends_with(
-            ":grocery/name is a relation no claim declares: declare it, \
+            ":grocery/name is a relation no concept declares: declare it, \
              `(concept :grocery/name :the domain.name/name :as text)`"
         ),
         "{said}"
