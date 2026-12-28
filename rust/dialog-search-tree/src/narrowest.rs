@@ -3,7 +3,8 @@
 
 use dialog_capability::Provider;
 use dialog_common::{Blake3Hash, ConditionalSync};
-use futures_util::future::try_join_all;
+use futures_util::future::{FutureExt as _, try_join_all};
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 
 use rkyv::{
     bytecheck::CheckBytes,
@@ -84,6 +85,11 @@ impl RangeExtent {
         !self.spread && !self.edges.is_empty()
     }
 
+    /// Whether all of it is read, so that how many entries it holds is known.
+    fn is_through(&self) -> bool {
+        !self.spread && self.edges.is_empty()
+    }
+
     /// Read the next level, where it [is open](Self::is_open).
     async fn descend<K, V, Env>(&mut self, storage: &Env) -> Result<(), DialogSearchTreeError>
     where
@@ -161,13 +167,25 @@ impl Extents {
     /// The read that finds fewest entries, the first of several that find
     /// alike; none where there is no read.
     ///
-    /// All go down together, a level of every tree in a round trip, and stop
-    /// where one is known to find no more than any other. So of the one that
-    /// is answered nothing was read that a scan of it does not read, and of
-    /// each other no more than the way down to it and the leaves it begins
-    /// and ends on.
+    /// The first is the one that is read where nothing speaks for another,
+    /// and `together` is of how many entries what follows is asked for at
+    /// once. Every range goes down by itself, as a scan of it would, so one
+    /// whose nodes are held is through at once. It is chosen
+    ///
+    /// - which is known to find no more than any other;
+    /// - which is through and found one entry or none, as none can save more
+    ///   than that one;
+    /// - once the first is through and found no more than `together`, the one
+    ///   that found fewest by then. To wait for the others would take a round
+    ///   trip that the first, read alone, does not.
+    ///
+    /// So the first is never waited for longer than a scan of it waits, unless
+    /// it finds more than that. Of the one that is answered nothing was read
+    /// that a scan of it does not read, and of each other no more than the way
+    /// down to it and the leaves it begins and ends on.
     pub async fn narrowest<K, V, Env>(
         mut self,
+        together: u64,
         storage: &Env,
     ) -> Result<Option<usize>, DialogSearchTreeError>
     where
@@ -180,33 +198,71 @@ impl Extents {
             + Provider<Preload<PersistentNode<K, V>>>
             + ConditionalSync,
     {
+        let mut read = FuturesUnordered::new();
+        let ranges = |at: usize, trees: &Vec<_>| (0..trees.len()).map(move |tree| (at, tree));
+        let mut others = (self.reads.iter().enumerate())
+            .flat_map(|(at, trees)| ranges(at, trees))
+            .collect::<Vec<_>>();
+        // What was read since it was last decided. The first begins alone, so
+        // that one whose nodes are held asks for nothing of the others.
+        let first = self.reads.first().map_or(0, Vec::len);
+        let mut told: Vec<(usize, usize)> = others.drain(..first).collect();
         loop {
-            if let Some(first) = self.decided() {
-                return Ok(Some(first));
+            if let Some(chosen) = self.decided().or_else(|| self.enough(together)) {
+                return Ok(Some(chosen));
             }
-            let ranges = self.reads.iter_mut().flatten();
-            let level: Vec<_> = ranges
-                .filter(|range| range.is_open())
-                .map(|range| range.descend::<K, V, Env>(storage))
-                .collect();
-            if level.is_empty() {
-                drop(level);
-                return Ok(self.smallest());
+            for (at, tree) in told.drain(..) {
+                let mut range = self.reads[at][tree].clone();
+                if range.is_open() {
+                    read.push(async move {
+                        range.descend::<K, V, Env>(storage).await?;
+                        Ok::<_, DialogSearchTreeError>(((at, tree), range))
+                    });
+                }
             }
-            try_join_all(level).await?;
+            // All that came in by now is taken in before it is decided.
+            let next = match read.next().now_or_never().flatten() {
+                None if !others.is_empty() => {
+                    told.append(&mut others);
+                    continue;
+                }
+                None => read.next().await,
+                next => next,
+            };
+            let Some(mut next) = next else {
+                return Ok(self.fewest(0..self.reads.len()));
+            };
+            loop {
+                let ((at, tree), range) = next?;
+                self.reads[at][tree] = range;
+                told.push((at, tree));
+                match read.next().now_or_never().flatten() {
+                    Some(more) => next = more,
+                    None => break,
+                }
+            }
         }
     }
 
-    /// The read that finds fewest as far as is known, the first of several.
-    fn smallest(&self) -> Option<usize> {
-        let size = |read: &[RangeExtent]| {
-            read.iter()
-                .fold(0u64, |size, range| size.saturating_add(range.most()))
-        };
-        let sizes = self.reads.iter().map(|read| size(read)).enumerate();
-        sizes
-            .min_by_key(|(at, size)| (*size, *at))
-            .map(|(at, _)| at)
+    /// At most how many entries the read `at` finds.
+    fn most(&self, at: usize) -> u64 {
+        let sizes = self.reads[at].iter().map(RangeExtent::most);
+        sizes.fold(0, u64::saturating_add)
+    }
+
+    /// Of `reads` the one that finds fewest as far as is known, the first of
+    /// several.
+    fn fewest(&self, reads: impl Iterator<Item = usize>) -> Option<usize> {
+        reads.min_by_key(|at| (self.most(*at), *at))
+    }
+
+    /// The read to begin with before more is known, as
+    /// [`narrowest`](Self::narrowest) says.
+    fn enough(&self, together: u64) -> Option<usize> {
+        let through = |at: &usize| self.reads[*at].iter().all(RangeExtent::is_through);
+        let fewest = self.fewest((0..self.reads.len()).filter(through))?;
+        let first = through(&0) && self.most(0) <= together;
+        (first || self.most(fewest) <= 1).then_some(fewest)
     }
 
     /// The read that is sure to find no more than any other, in each tree.
@@ -220,5 +276,268 @@ impl Extents {
                 .enumerate()
                 .all(|(other, read)| other == *at || found(&self.reads[*at], read))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::future::{Future, poll_fn};
+    use std::ops::Range;
+    use std::pin::pin;
+    use std::task::{Poll, Waker};
+
+    use anyhow::Result;
+    use dialog_capability::Provider;
+    use dialog_common::{Blake3Hash, Buffer, Held, Holds};
+    use dialog_effects::archive::{ArchiveError, Load};
+    use futures_util::TryStreamExt as _;
+    use futures_util::future::try_join_all;
+    use parking_lot::Mutex;
+
+    use super::Extents;
+    use crate::helpers::{Blocks, test_subject};
+    use crate::{Delta, PersistentNode, PersistentTree};
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    /// How many entries are looked up at once.
+    const TOGETHER: u64 = 256;
+
+    type Tree = PersistentTree<[u8; 4], Vec<u8>>;
+
+    /// Blocks far away: what is asked for is answered a round trip later, with
+    /// all that was asked for by then, and is held from then on.
+    #[derive(Default)]
+    struct Remote {
+        blocks: Blocks,
+        state: Mutex<Asked>,
+    }
+
+    #[derive(Default)]
+    struct Asked {
+        held: BTreeSet<Blake3Hash>,
+        asked: BTreeSet<Blake3Hash>,
+        waiting: Vec<Waker>,
+    }
+
+    /// What some work took: its round trips and the blocks they brought.
+    #[derive(Debug, Default)]
+    struct Took {
+        trips: usize,
+        blocks: BTreeSet<Blake3Hash>,
+    }
+
+    impl Remote {
+        /// What `work` answers, and what it took.
+        async fn rounds<T>(&self, work: impl Future<Output = T>) -> (T, Took) {
+            let mut work = pin!(work);
+            let mut took = Took::default();
+            let answer = poll_fn(|context| {
+                loop {
+                    if let Poll::Ready(answer) = work.as_mut().poll(context) {
+                        return Poll::Ready(answer);
+                    }
+                    let mut state = self.state.lock();
+                    let asked = std::mem::take(&mut state.asked);
+                    assert!(!asked.is_empty(), "it waits for something else");
+                    took.trips += 1;
+                    took.blocks.extend(asked.iter().cloned());
+                    state.held.extend(asked);
+                    let waiting = std::mem::take(&mut state.waiting);
+                    drop(state);
+                    waiting.into_iter().for_each(Waker::wake);
+                }
+            });
+            (answer.await, took)
+        }
+
+        /// Hold nothing.
+        fn forget(&self) {
+            *self.state.lock() = Asked::default();
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<Load> for Remote {
+        async fn execute(&self, load: Load) -> Result<Option<Buffer>, ArchiveError> {
+            poll_fn(|context| {
+                let mut state = self.state.lock();
+                if state.held.contains(&load.digest) {
+                    return Poll::Ready(());
+                }
+                state.asked.insert(load.digest.clone());
+                state.waiting.push(context.waker().clone());
+                Poll::Pending
+            })
+            .await;
+            Ok(self.blocks.get(&load.digest))
+        }
+    }
+
+    /// Holds no node, so that every one is asked for as a block.
+    impl Holds for Remote {
+        fn held(&self, _key: &str) -> Option<Held> {
+            None
+        }
+
+        fn hold(&self, _key: String, _handle: Held) {}
+    }
+
+    crate::reads_nodes_through_blocks!(Remote);
+
+    /// A tree of the numbers `held`, stored in `remote`.
+    async fn tree_of(held: impl IntoIterator<Item = u32>, remote: &Remote) -> Result<Tree> {
+        let mut edit = Tree::empty_in(test_subject()).edit();
+        for number in held {
+            edit = edit
+                .insert(number.to_be_bytes(), vec![7; 40], &remote.blocks)
+                .await?;
+        }
+        let mut delta: Delta<_, PersistentNode<[u8; 4], Vec<u8>>> = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        remote.blocks.flush(&mut delta);
+        Ok(tree)
+    }
+
+    /// The read chosen of `ranges`, each over all of `trees`.
+    async fn chosen(
+        trees: &[Tree],
+        ranges: &[Range<u32>],
+        remote: &Remote,
+    ) -> Result<(Option<usize>, Took)> {
+        let reads = ranges.iter().map(|range| {
+            let [lower, upper] = [range.start, range.end].map(|edge| edge.to_be_bytes().to_vec());
+            let over = |tree: &Tree| tree.range_extent(lower.clone(), upper.clone());
+            trees.iter().map(over).collect()
+        });
+        let extents = Extents::new(reads.collect());
+        let choosing = extents.narrowest::<[u8; 4], Vec<u8>, _>(TOGETHER, remote);
+        let (chosen, took) = remote.rounds(choosing).await;
+        Ok((chosen?, took))
+    }
+
+    /// How many entries of `range` all `trees` hold, as a scan reads them of
+    /// every one at once.
+    async fn scanned(trees: &[Tree], range: &Range<u32>, remote: &Remote) -> Result<(usize, Took)> {
+        let scans = trees.iter().map(|tree| {
+            let range = range.start.to_be_bytes()..range.end.to_be_bytes();
+            tree.stream_range(range, remote).try_collect::<Vec<_>>()
+        });
+        let (found, took) = remote.rounds(try_join_all(scans)).await;
+        Ok((found?.iter().map(Vec::len).sum(), took))
+    }
+
+    /// Trees of different heights over the same numbers, alone and together.
+    async fn heights(remote: &Remote) -> Result<Vec<Vec<Tree>>> {
+        let small = tree_of((0..300).map(|at| at * 67), remote).await?;
+        let middle = tree_of((0..2_000).map(|at| at * 10 + 3), remote).await?;
+        let large = tree_of((0..20_000).map(|at| at + 1), remote).await?;
+        Ok(vec![
+            vec![large.clone()],
+            vec![small.clone()],
+            vec![small.clone(), large.clone()],
+            vec![large, small, middle],
+        ])
+    }
+
+    /// Of a range of a few entries and one of many it is the first that is
+    /// chosen, whichever is named first, in one tree and over trees of
+    /// different height. To choose it and then scan it waits no more often
+    /// than to scan it alone, and of the other no more is read than its way
+    /// down and two leaves in each tree.
+    #[dialog_common::test]
+    async fn it_chooses_the_range_that_holds_fewest() -> Result<()> {
+        let remote = Remote::default();
+        for trees in heights(&remote).await? {
+            for at in (0..18_000).step_by(1_777) {
+                let few = at..at + 5;
+                for many in [6_000..12_000, 0..20_000, 19_000..20_500] {
+                    remote.forget();
+                    let (held, alone) = scanned(&trees, &few, &remote).await?;
+                    remote.forget();
+                    let (more, _) = scanned(&trees, &many, &remote).await?;
+                    assert!(held < more, "{held} of {few:?}, {more} of {many:?}");
+                    for turned in [false, true] {
+                        let mut ranges = [few.clone(), many.clone()];
+                        if turned {
+                            ranges.reverse();
+                        }
+                        let case = format!("{} trees, {ranges:?}", trees.len());
+                        remote.forget();
+                        let (first, choosing) = chosen(&trees, &ranges, &remote).await?;
+                        assert_eq!(first, Some(usize::from(turned)), "{case}");
+                        let (_, then) = scanned(&trees, &few, &remote).await?;
+                        let trips = choosing.trips + then.trips;
+                        assert_eq!(trips, alone.trips, "{case}: trips");
+                        let beside = choosing.blocks.difference(&alone.blocks).count();
+                        assert!(beside <= 4 * trees.len(), "{case}: {beside} blocks beside");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The range that is named first, as what is read where nobody asks, is
+    /// not kept waiting: to choose and then scan what is chosen takes no more
+    /// round trips than to scan the first, however few the others hold and
+    /// however little of the first there is, unless it holds more than is
+    /// looked up at once.
+    #[dialog_common::test]
+    async fn it_keeps_the_first_waiting_for_no_other() -> Result<()> {
+        let remote = Remote::default();
+        for trees in heights(&remote).await? {
+            for first in [0..1, 30..90, 5_000..5_070, 19_990..20_000, 30_000..30_001] {
+                for other in [7_777..7_778, 0..2, 12_000..12_200, 40_000..40_001] {
+                    remote.forget();
+                    let (held, alone) = scanned(&trees, &first, &remote).await?;
+                    assert!(held as u64 <= TOGETHER);
+                    remote.forget();
+                    let ranges = [first.clone(), other.clone()];
+                    let (at, choosing) = chosen(&trees, &ranges, &remote).await?;
+                    let one = &ranges[at.expect("one of two")];
+                    let (found, then) = scanned(&trees, one, &remote).await?;
+                    let case = format!("{} trees, {ranges:?}", trees.len());
+                    assert!(found <= held, "{case}: {found} for {held}");
+                    let trips = choosing.trips + then.trips;
+                    assert!(trips <= alone.trips, "{case}: {trips}, {}", alone.trips);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the first is held, nothing is asked for of the others.
+    #[dialog_common::test]
+    async fn it_asks_for_nothing_where_the_first_is_held() -> Result<()> {
+        let remote = Remote::default();
+        let trees = [tree_of((0..20_000).map(|at| at * 2), &remote).await?];
+        let first = 30_000..30_020;
+        assert_eq!(scanned(&trees, &first, &remote).await?.0, 10);
+        let ranges = [first, 9_000..9_001];
+        let (at, took) = chosen(&trees, &ranges, &remote).await?;
+        assert_eq!((at, took.trips), (Some(0), 0), "{took:?}");
+        Ok(())
+    }
+
+    /// Of ranges that hold alike the first is chosen, and none of no ranges.
+    /// A tree that holds nothing is a range that finds nothing.
+    #[dialog_common::test]
+    async fn it_chooses_the_first_of_those_that_hold_alike() -> Result<()> {
+        let remote = Remote::default();
+        let empty = Tree::empty_in(test_subject());
+        let trees = [tree_of(0..5_000, &remote).await?, empty.clone()];
+        let ranges = [40..42, 3_000..3_002, 4_500..4_502];
+        assert_eq!(chosen(&trees, &ranges, &remote).await?.0, Some(0));
+        assert_eq!(chosen(&trees, &[], &remote).await?.0, None);
+        let (at, took) = chosen(&[empty], &ranges, &remote).await?;
+        assert_eq!((at, took.trips), (Some(0), 0));
+        // One that finds nothing at all is the one to begin with.
+        remote.forget();
+        let ranges = [40..42, 9_000..9_500];
+        assert_eq!(chosen(&trees, &ranges, &remote).await?.0, Some(1));
+        Ok(())
     }
 }

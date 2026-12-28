@@ -2,7 +2,7 @@ use crate::{Branch, Select};
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{DialogCorpusError, Selector, selector::Constrained};
+use dialog_corpus::{DialogCorpusError, Narrowest, Selector, selector::Constrained};
 use dialog_search_tree::{Extents, nodes};
 
 /// The branch's fact index with remote fallback.
@@ -20,7 +20,7 @@ impl<'a> BranchClaims<'a> {
     }
 
     /// Which of `selectors` finds fewest facts of this branch
-    /// ([`Narrowest`](dialog_corpus::Narrowest)).
+    /// ([`Narrowest`]).
     pub async fn narrowest<S>(
         self,
         selectors: Vec<Selector<Constrained>>,
@@ -38,7 +38,9 @@ impl<'a> BranchClaims<'a> {
             let extent = Select::new(self.branch, selector).extent(store.clone());
             reads.push(extent.await?.into_iter().collect());
         }
-        Ok(Extents::new(reads).narrowest(&store).await?)
+        Ok(Extents::new(reads)
+            .narrowest(Narrowest::TOGETHER, &store)
+            .await?)
     }
 }
 

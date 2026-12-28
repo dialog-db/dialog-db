@@ -45,11 +45,14 @@ impl Command for AtHand {
 
 /// Command for asking which of several reads finds fewest facts: its place
 /// among them, the first of those that find alike, or `None` where nothing
-/// is known of them.
+/// is known of them. The first is the read that would be made if nobody
+/// asked.
 ///
 /// Answered from the nodes a scan of each reads first, over every line that
-/// is read, and only as far as it takes to tell them apart. A scan of the
-/// one answered then waits for nothing longer than if nobody had asked
+/// is read, and only as far as it takes to tell them apart. It does not wait
+/// for the others once the first is known to find no more than
+/// [`TOGETHER`](Self::TOGETHER), so nothing waits longer than if nobody had
+/// asked
 /// ([`Extents::narrowest`](dialog_search_tree::Extents::narrowest)), where
 /// [`Estimate`] reads the leaves at both ends of a range before a scan would
 /// ask for those between them.
@@ -57,6 +60,12 @@ impl Command for AtHand {
 /// A planner asks where several reads may begin a query and what each costs
 /// follows from how many facts there are.
 pub struct Narrowest;
+
+impl Narrowest {
+    /// How many facts a join looks up at once: that many take the round
+    /// trips one takes, so finding fewer would save none.
+    pub const TOGETHER: u64 = 256;
+}
 
 impl Command for Narrowest {
     type Input = Vec<Selector<Constrained>>;

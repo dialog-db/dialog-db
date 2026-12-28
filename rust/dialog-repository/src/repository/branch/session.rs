@@ -2863,7 +2863,7 @@ impl Provider<Narrowest> for QueryEnv<'_> {
             extents.collect::<Result<Vec<_>, _>>()
         });
         let extents = Extents::new(try_join_all(reads).await?);
-        Ok(extents.narrowest(&env).await?)
+        Ok(extents.narrowest(Narrowest::TOGETHER, &env).await?)
     }
 }
 
