@@ -17,7 +17,7 @@ use dialog_notation::view::mount::Mount;
 use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Checked, Error, answer, apply, check_on};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
-use dialog_repository::{Branch, RepositoryExt as _};
+use dialog_repository::Branch;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
