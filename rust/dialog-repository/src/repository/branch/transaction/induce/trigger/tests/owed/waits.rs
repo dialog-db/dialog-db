@@ -4,7 +4,7 @@
 use dialog_corpus::DialogCorpusError;
 
 use dialog_query::rule::canonical::Trigger;
-use dialog_query::rule::statement::{RuleFact, index_attrs};
+use dialog_query::rule::statement::{RuleFact, index_attrs, on_attr};
 
 use super::behind::{LOG, commit_without, root};
 use super::once::{NEXT, go_on, minted_as};
@@ -343,7 +343,6 @@ async fn lacking<S: PeerSpace>(
     Ok(())
 }
 
-/// `changes` as written into `layer`, or into the primary.
 /// What `(uninstall rule:…)` writes of a rule `gone` takes back: it takes the
 /// facts the rule is found by and leaves its body.
 fn uninstalled(gone: &Changes) -> Changes {
@@ -362,6 +361,7 @@ fn uninstalled(gone: &Changes) -> Changes {
     changes
 }
 
+/// `changes` as written into `layer`, or into the primary.
 fn placed(layer: &str, changes: Changes) -> Result<Changes> {
     Ok(match layer {
         PRIMARY => changes,
@@ -416,11 +416,13 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
                 "replaced",
                 "by-a-peer",
                 "by-a-peer-alone",
+                "uninstalled-by-a-peer",
+                "uninstalled-by-a-peer-alone",
             ] {
                 // What a peer writes into a layer arrives with the layer, and
                 // nothing is retracted from one while another does not read
                 // (see `refuses_apart`).
-                let by_peer = how.starts_with("by-a-peer");
+                let by_peer = how.contains("by-a-peer");
                 if holder != PRIMARY && (by_peer || why != "value") {
                     continue;
                 }
@@ -442,16 +444,20 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
                     branch.refresh(&operator).await?;
                     let pull = theirs.pull(Download::MinimalRanges).from(&branch);
                     pull.perform(&operator).await?;
-                    alone!(theirs, &operator, gone.clone());
+                    let takes = match how.starts_with("uninstalled") {
+                        true => uninstalled(&gone),
+                        false => gone.clone(),
+                    };
+                    alone!(theirs, &operator, takes);
                     let pull = branch.pull(Download::MinimalRanges).from(&theirs);
                     pull.perform(&operator).await?;
                     branch.refresh(&operator).await?;
-                    match how {
-                        "by-a-peer" => {
+                    match how.ends_with("alone") {
+                        true => alone!(branch, &operator, note("doc:61")?),
+                        false => {
                             let note = note("doc:61")?;
                             commit_without(&repo, &operator, case, &away, note).await?;
                         }
-                        _ => alone!(branch, &operator, note("doc:61")?),
                     }
                 } else {
                     let changes = match how {
@@ -1135,6 +1141,73 @@ async fn uninstalls<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> 
     Ok(())
 }
 
+/// An effect is found by every relation its body reads. One that loses a fact
+/// it is found by, here or as a peer took it, waits on while it holds another,
+/// and fires once the layer is back. It waits no more once the last has gone,
+/// though each went in a save of its own.
+async fn loses_one<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let whole = effect(None, None)?;
+    let mut gone = Changes::new();
+    whole.clone().retract(&mut gone);
+    let keeps: Entity = "on:cmd/done".parse()?;
+    let (mut one, mut rest) = (Changes::new(), Changes::new());
+    let mut lost = 0;
+    for (of, the, change) in uninstalled(&gone).iter() {
+        let is = change.value().clone();
+        let first = *the == on_attr() && is != Value::Entity(keeps.clone());
+        lost += usize::from(first);
+        let fact = RuleFact {
+            the: the.clone(),
+            of: of.clone(),
+            is,
+        };
+        fact.retract(if first { &mut one } else { &mut rest });
+    }
+    assert!(lost > 0, "the effect is found by another relation too");
+    let named = |listed: Vec<WaitingEffect>| -> Vec<Option<Entity>> {
+        let effects = listed.into_iter().map(|it| it.effect);
+        effects.filter(Option::is_some).collect()
+    };
+    for by_peer in [false, true] {
+        for last in [false, true] {
+            let case = &format!("loses-one-{by_peer}-{last}");
+            let branch = holding(&repo, &operator, case, vec![whole.clone()], &minted).await?;
+            let away = [(root(&minted), Fault::Away)];
+            commit_without(&repo, &operator, case, &away, done(&["doc:2"])?).await?;
+            let takes = [Some(one.clone()), last.then(|| rest.clone())];
+            for (at, takes) in takes.into_iter().flatten().enumerate() {
+                if by_peer {
+                    let theirs = repo.branch(&format!("{case}-peer-{at}"));
+                    let theirs = theirs.open().perform(&operator).await?;
+                    branch.refresh(&operator).await?;
+                    let pull = theirs.pull(Download::MinimalRanges).from(&branch);
+                    pull.perform(&operator).await?;
+                    alone!(theirs, &operator, takes);
+                    let pull = branch.pull(Download::MinimalRanges).from(&theirs);
+                    pull.perform(&operator).await?;
+                    branch.refresh(&operator).await?;
+                    let note = note(&format!("doc:7{at}"))?;
+                    commit_without(&repo, &operator, case, &away, note).await?;
+                } else {
+                    commit_without(&repo, &operator, case, &away, takes).await?;
+                }
+                let listed = named(waiting(&repo, &operator, case, &away).await?);
+                let expected = (at == 0).then(|| Some(whole.this()));
+                assert_eq!(listed, Vec::from_iter(expected), "{case}: {at}");
+            }
+            HeldCaches::of(&operator).clear();
+            branch.refresh(&operator).await?;
+            let mut fires = vec![fired(&branch, &operator).await?];
+            fires.extend(after(&branch, &operator).await?);
+            let expected = (!last).then(|| row("doc:2", "a"));
+            assert_eq!(fires.concat(), Vec::from_iter(expected), "{case}");
+        }
+    }
+    Ok(())
+}
+
 /// An effect fires on whichever fact completes its row, so one completed while
 /// a layer is away, by the fact it is not named for, fires once it is back.
 async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
@@ -1164,6 +1237,9 @@ async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
 }
 
 on_both_providers! {
+    loses_one:
+        it_waits_on_while_one_fact_finds_it_on_a_volatile_replica,
+        it_waits_on_while_one_fact_finds_it_on_a_filesystem_replica;
     completed:
         it_fires_what_was_completed_while_a_layer_was_away_on_a_volatile_replica,
         it_fires_what_was_completed_while_a_layer_was_away_on_a_filesystem_replica;

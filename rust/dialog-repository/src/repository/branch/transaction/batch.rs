@@ -2364,12 +2364,16 @@ where
         ))
         .await?;
     }
-    let written_in = shares.iter().chain(ticks.iter().flatten());
-    owing.withdraw(withdraw::withdrawals(
-        &changes,
-        !retracted.is_empty(),
-        written_in,
-    ));
+    // Boxed, and only where a rule may go: most commits withdraw none.
+    let written_in = || shares.iter().chain(ticks.iter().flatten());
+    let withdraws = !retracted.is_empty()
+        || withdraw::unfiles(&changes)
+        || written_in().any(|(_, share)| share.has_recorded());
+    if withdraws {
+        let primary = view.to_source();
+        let withdrawn = withdraw::withdrawals(&changes, &primary, written_in(), &composite, env);
+        owing.withdraw(Box::pin(withdrawn).await?);
+    }
     let machinery = machinery(&changes);
     // The layers the link declares in the primary, looked for only in a
     // link through a stack that writes a declaration at all.

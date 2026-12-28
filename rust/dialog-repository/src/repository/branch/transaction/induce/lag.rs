@@ -28,7 +28,7 @@ use dialog_corpus::history::{Edition, Version};
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
     Cardinality, Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey,
-    Fact, Instruction, Key, KeyViewConstruct, State, Value,
+    Fact, Instruction, Key, KeyViewConstruct, Relation, State, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::rule::statement::Reach;
@@ -48,7 +48,7 @@ use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
 };
-use crate::repository::branch::transaction::withdraw::withdrawn_rules;
+use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
@@ -92,20 +92,40 @@ pub(super) struct Arrivals<'a> {
 impl Arrivals<'_> {
     /// Forget what the rules that left the primary since the last commit were
     /// left owed. Those of a layer are told by what it holds ([`lag`]).
-    fn leave(&mut self) {
+    ///
+    /// An effect leaves with its body, and with the last fact it is found by,
+    /// which `head` tells where one of them left: it is read where the walk of
+    /// what arrived was.
+    async fn leave(
+        &mut self,
+        head: &Revision,
+        archive: &ArchiveScope,
+        store: &dyn TreeEnv,
+    ) -> Result<(), CommitError> {
         if self.owing.behind.is_empty() {
-            return;
+            return Ok(());
         }
         let (own, source) = (memory_layer(), source_attr());
         let rows = self.rows.iter().filter(|(layer, _)| *layer == own);
-        let bodies = rows.flat_map(|(_, rows)| rows);
-        let bodies = bodies.filter(|row| row.fact().the == source);
-        let gone = withdrawn_rules(bodies.map(|row| {
-            let fact = row.fact();
-            (&fact.of, &fact.is, !matches!(row, Instruction::Retract(_)))
+        let rows: Vec<&Instruction> = rows.flat_map(|(_, rows)| rows).collect();
+        let written = |the: Relation| {
+            let rows = rows.iter().filter(move |row| row.fact().the == the);
+            rows.map(|row| {
+                let fact = row.fact();
+                (&fact.of, &fact.is, !matches!(row, Instruction::Retract(_)))
+            })
+        };
+        let mut gone = withdrawn_rules(written(source));
+        let on = on_attr();
+        let unfiled = unfiled_effects(written(on.clone())).into_keys();
+        let unfiled = unfiled.filter(|effect| !gone.contains(effect));
+        let unfiled = try_join_all(unfiled.map(async |effect| {
+            let held = on_entity(archive, &head.tree, &on, &effect, store).await?;
+            Ok::<_, CommitError>(held.is_empty().then_some(effect))
         }));
+        gone.extend(unfiled.await?.into_iter().flatten());
         if gone.is_empty() {
-            return;
+            return Ok(());
         }
         self.owing.restart(&own, &gone);
         for turn in &mut self.turns {
@@ -114,6 +134,7 @@ impl Arrivals<'_> {
                 rules.retain(|rule| !gone.contains(rule));
             }
         }
+        Ok(())
     }
 
     /// Read each layer of `beside` at those lines too.
@@ -353,7 +374,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             },
             ..Arrivals::default()
         };
-        arrivals.leave();
+        Box::pin(arrivals.leave(head, &archive, store)).await?;
         return Ok(arrivals);
     }
     let now = Stand {
@@ -492,7 +513,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         arrivals.turns.push(*turn);
     }
     arrivals.stand = Some(now);
-    arrivals.leave();
+    Box::pin(arrivals.leave(head, &archive, store)).await?;
     Ok(arrivals)
 }
 
