@@ -911,7 +911,7 @@ fn dialog_owned(attribute: &str) -> String {
     }
     if dialog_corpus::tree::is_answered(attribute) {
         return format!(
-            "`{attribute}` is a command Dialog-DB answers: an `induce` sends it, by the name \
+            "`{attribute}` is a command Dialog-DB answers: an `induce` invokes it, by the name \
              of its claim with a `!`, and nothing else writes it"
         );
     }

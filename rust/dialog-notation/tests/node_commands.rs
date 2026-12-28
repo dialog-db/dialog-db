@@ -1,4 +1,4 @@
-//! An `induce` sends the two commands about nodes the engine answers, a
+//! An `induce` invokes the two commands about nodes the engine answers, a
 //! probe and a fetch, and no other of `dialog.`'s (#2106). A node a person
 //! opens is fetched; the nodes it names are asked after, not fetched.
 
@@ -70,16 +70,16 @@ fn refused(text: &str) -> Result<Vec<Error>> {
         .collect())
 }
 
-/// Send `(_ :look/into! node)` through `stack` and run what it leads to
+/// Invoke `(_ :look/into! node)` through `stack` and run what it leads to
 /// until no command is left.
 async fn open(stack: &Stack, at: usize, node: &Entity, env: &Env) -> Result<()> {
-    let sent = AttributeStatement {
+    let invoked = AttributeStatement {
         the: "xyz.look/into".parse::<Relation>()?.into(),
-        of: format!("send:{at}").parse()?,
+        of: format!("invocation:{at}").parse()?,
         is: Value::Entity(node.clone()),
         cardinality: Some(Cardinality::One),
     };
-    let report = stack.invoke(sent).perform(env).await?;
+    let report = stack.invoke(invoked).perform(env).await?;
     let mut effect = report.effect().perform(env).await?;
     for _ in 0..8 {
         anyhow::ensure!(effect.failed().is_empty(), "{:?}", effect.failed());
@@ -134,12 +134,12 @@ fn filling() -> String {
         .join("\n")
 }
 
-/// Only an `induce` sends one of the two, into the channel: a deduction, a
+/// Only an `induce` invokes one of the two, into the channel: a deduction, a
 /// document's own assert, a write into a layer that keeps it, a named
 /// channel, a retraction and any other name of `dialog.` are refused, and
 /// nothing is written.
 #[dialog_common::test]
-async fn it_lets_an_induction_alone_send_the_two() -> Result<()> {
+async fn it_lets_an_induction_alone_invoke_the_two() -> Result<()> {
     let probe = "dialog.node.probe/node";
     let fetch = "dialog.node.fetch/node";
     for (text, attribute) in [
@@ -193,12 +193,12 @@ async fn it_lets_an_induction_alone_send_the_two() -> Result<()> {
         assert_eq!(notebook.branch.revision(), before, "{text}");
     }
     let said = refused("(assert (node:1 :node/fetch! node:1))")?[0].to_string();
-    assert!(said.contains("an `induce` sends it"), "{said}");
-    for sent in [
+    assert!(said.contains("an `induce` invokes it"), "{said}");
+    for invoked in [
         "(induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/probe! ?n)}})",
         "(induce {:when #{(_ :look/into! ?n)} :assert #{(:node/fetch! ?n)}})",
     ] {
-        assert_eq!(refused(sent)?, [], "{sent}");
+        assert_eq!(refused(invoked)?, [], "{invoked}");
     }
     Ok(())
 }
@@ -313,7 +313,7 @@ async fn it_reads_a_node_named_only_where_it_is_held() -> Result<()> {
 }
 
 /// What a rule a peer wrote can ask for. It fetches a node nobody opened,
-/// where a command sent here fires it: a rule of the repository is trusted to
+/// where a command invoked here fires it: a rule of the repository is trusted to
 /// spend this replica's requests, as one that reads such a node by
 /// `tree-node` already is. It gains nothing by it: the node is of this same
 /// repository, and what is known of it is kept for the session and is written

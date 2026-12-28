@@ -115,12 +115,12 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
 /// rules. In every layer, a session layer's included, where a branch keeps
 /// what it set aside (`dialog.rule/set-aside`).
 ///
-/// An `induce` sends the commands the engine answers for anyone
+/// An `induce` invokes the commands the engine answers for anyone
 /// ([`is_answered`]), a probe and a fetch of a node, into the channel, where
 /// the engine takes them. Nothing else of `dialog.` is written there, nor
 /// these by anything else.
 fn dialog_owned(definition: &Definition) -> Result<(), Error> {
-    let sent = |fact: &Fact, attribute: &str| {
+    let invoked = |fact: &Fact, attribute: &str| {
         definition.kind == Kind::Induce
             && is_answered(attribute)
             && fact.layer.as_label() == Some(primitive::CHANNEL)
@@ -153,7 +153,8 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             && attribute
                 .strip_prefix(dialog_query::notation::NAMESPACE)
                 .is_some_and(|rest| rest.starts_with('.'));
-        if crate::compile::writes_into_dialog(&attribute) && !notation && !sent(fact, &attribute) {
+        if crate::compile::writes_into_dialog(&attribute) && !notation && !invoked(fact, &attribute)
+        {
             return Err(Error::DialogOwned(attribute));
         }
         // That two rules are approved together is a member's to write,

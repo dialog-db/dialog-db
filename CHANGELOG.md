@@ -153,7 +153,7 @@ What this changes for you:
 
 Why: every other kind of value is drawn as it is written.
 
-### An `induce` asks whether a node of the tree is held, and fetches it
+### A rule invokes the probe and the fetch of a tree node
 
 [#2174](https://github.com/dialog-db/dialog-db/pull/2174), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
 
@@ -164,7 +164,7 @@ Why: every other kind of value is drawn as it is written.
 
 What this changes for you:
 
-- An `induce` may send `dialog.node.probe/node` and `dialog.node.fetch/node`, the two
+- An `induce` may invoke `dialog.node.probe/node` and `dialog.node.fetch/node`, the two
   commands `dialog_repository::holdings` answers, into the channel. It was refused as a
   write into `dialog.`, `Error::DialogOwned`.
 - Anything else that writes one of the two is refused as before: a deduction, an assert

@@ -178,6 +178,93 @@ What the price means for the list is in the list, as an effect, and not in Rust.
 
 Everything an app does to the world can take this shape: sending a mail, showing a notification, printing the list. An effect says that it should happen, into a channel. The host does it. If there is something to report, the host invokes a command, and an effect decides what the report means.
 
+## Asking Dialog about its own tree
+
+Dialog can be the one who answers, too. The list is stored in a [search tree](./tree.md) of [nodes](./nodes.md), and a rule can read them. Say that Bob wants to see what his list looks like in there:
+
+```clj
+(claim :look/open :the demo.look/open :as entity)
+(claim :look/at* :the demo.look/at :as entity)
+(claim :node/kind :the demo.node/kind :as text)
+(claim :node/attribute* :the demo.node/attribute :as text)
+
+; Opening a node looks at it for as long as the app is open.
+(effect (_ :look/open! ?node)
+  (assert (look:1 :look/at* ?node :in :session)))
+
+; What the node is, and the attributes of the facts it holds.
+(assert (?node :node/kind ?kind)
+  (look:1 :look/at* ?node :in :session)
+  (?node tree-node {:kind ?kind}))
+(assert (?node :node/attribute* ?attribute)
+  (look:1 :look/at* ?node :in :session)
+  (?node tree-entry {:key ?key})
+  (?key key-part {:kind "attribute" :text ?attribute}))
+```
+
+`tree-node` and `tree-entry` are written like a [formula](./model.md): what is read, the word, and a record of what is wanted from it.
+
+| Written | Gives |
+|---|---|
+| `(?node tree-node {…})` | What the node is: its `:kind`, `"index"` or `"segment"` for a leaf, its `:size` in bytes, its `:count` of children or entries, and the settings at its front |
+| `(?node tree-span {…})` | Each child of an index node: `:node`, and the `:separator` its keys start at |
+| `(?node tree-entry {…})` | Each entry of a leaf, or each change an index node holds for its children: its `:key`, its `:state`, and who wrote it |
+| `(?node tree-block {…})` | The node's bytes, as they are stored |
+| `(?asset tree-value {…})` | The bytes of a value too large for its entry, which the entry names as its `:spill` |
+| `(?key key-part {…})`, `(?bytes separator-part {…})` | Each part of a key or of a separator, with its `:kind` and its `:text` |
+
+Something else has to say which node. A tree does not list its nodes, so a rule that asks for the kind of every node there is, `(assert (?node :node/kind ?kind) (?node tree-node {:kind ?kind}))`, is refused. Here a command says it, and the first node comes from the app, which knows the root of its branch.
+
+**Reading a node downloads it** if it is not on this device, as [any read does](./storage.md#reading-fetch-on-demand). Whether it was here already cannot be seen in what a rule answers. That is good for a rule, whose answer must be the same on every device. It is awkward for a page that shows the tree: a rule that read each child of an open node to show its kind would download them all, and Bob opened one.
+
+So whether a node is here is asked by a command, and so is the download. Dialog is the host that answers:
+
+| Command | Dialog | Answers with |
+|---|---|---|
+| `dialog.node.probe/node` | looks whether the node is here, and downloads nothing | `dialog.node.probed/node`, `dialog.node.probed/local` |
+| `dialog.node.fetch/node` | downloads the node if it is not here | `dialog.node.fetched/node`, `dialog.node.fetched/local` |
+
+An effect invokes them, and other effects receive the answers:
+
+```clj
+(claim :node/fetch :the dialog.node.fetch/node :as entity)
+(claim :node/fetched :the dialog.node.fetched/node :as entity)
+(claim :node/fetched-local :the dialog.node.fetched/local :as boolean)
+(claim :node/probe :the dialog.node.probe/node :as entity)
+(claim :node/probed :the dialog.node.probed/node :as entity)
+(claim :node/probed-local :the dialog.node.probed/local :as boolean)
+(claim :node/here :the demo.node/here :as boolean)
+
+; Opening a node downloads it, and asks which of the nodes it names are here.
+(effect (_ :look/open! ?node)
+  (assert (:node/fetch! ?node)))
+(effect (_ :look/open! ?node)
+  (?node tree-span {:node ?child})
+  (assert (:node/probe! ?child)))
+
+; Each answer is kept for as long as the app is open.
+(effect (?ask :node/fetched! ?node)
+  (?ask :node/fetched-local! ?here)
+  (assert (?node :node/here ?here :in :session)))
+(effect (?ask :node/probed! ?node)
+  (?ask :node/probed-local! ?here)
+  (assert (?node :node/here ?here :in :session)))
+```
+
+An answer is two facts about one entity, the command's, so the effects that receive it join the two. After Bob opens the root, his page knows it and each child, with `true` or `false` for whether it is here. It can draw the children he has and mark the others, and nothing was downloaded but the node he opened. What a command cannot get, because no device it can reach has the node, is answered with `false` too.
+
+The answers go to `:session`. Which nodes a device holds is about that device, so Alice has no use for it.
+
+These two are the only commands of Dialog's own that an effect may invoke. A rule cannot, and neither can a text at the top level: every other name that starts with `dialog.` is Dialog's to write, and a program that writes one is refused.
+
+The program that embeds Dialog switches the answers on, once for each stack:
+
+```rust
+holdings::provide(&stack, env.clone())?;
+```
+
+Without that line the commands are invoked and nobody answers.
+
 ## The entity of a command
 
 A command is written without an entity, and a fact always has one. Dialog derives it from the relation and the value, with the formula `entity-from`. In full, a toggle is:
@@ -196,9 +283,10 @@ The layer is no part of it. That is why [adding](./commands.md#adding-an-item) c
 | `(:name! VALUE)` | A fact in `:channel`, for one turn |
 | `(assert (:name VALUE :in :channel))` | The same fact, spelled out |
 | `(assert (:name VALUE :in channel:NAME))` | A fact in a channel of that name, which the host reads from outside |
+| `(?node tree-node {…})` | Reads a node of the search tree that something else names, and downloads it if need be |
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_channels.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_channels.rs), the host's part with the same reader, read by `rows`, which does not wait. A channel and its two ends are [`dialog-repository/src/channel.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/channel.rs), and the reader is [`stack/arrivals.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack/arrivals.rs) beside it. The meaning of `!` is pinned by [`channel_shorthand.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/channel_shorthand.rs).
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_channels.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_channels.rs), the host's part with the same reader, read by `rows`, which does not wait. A channel and its two ends are [`dialog-repository/src/channel.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/channel.rs), and the reader is [`stack/arrivals.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack/arrivals.rs) beside it. The commands about nodes are answered by [`stack/holdings.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack/holdings.rs), and what a rule reads of a node is in [`dialog-query/src/resolver.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-query/src/resolver.rs). The meaning of `!` is pinned by [`channel_shorthand.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/channel_shorthand.rs).
 
 </div>
