@@ -33,7 +33,7 @@ use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
-use crate::formula::decimal::{bound, declaration};
+use crate::formula::decimal::{self, bound, declaration};
 use crate::pattern::Pattern;
 use crate::planner::categorize;
 use crate::premise::Negation;
@@ -46,7 +46,7 @@ use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label, Trigger};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
-use crate::supplied::{ANALYZE, EXPAND, READ};
+use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
 use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
@@ -790,6 +790,11 @@ pub(crate) fn analyze_head(
             {
                 Some(ANALYZE)
             }
+            Proposition::Resolver(resolver)
+                if matches!(**resolver, ResolverQuery::SyntaxStored(_)) =>
+            {
+                Some(STORED)
+            }
             _ => None,
         }
     }) {
@@ -818,13 +823,19 @@ pub(crate) fn analyze_head(
         .filter_map(|(_, spec)| spec.by.as_ref()?.name())
         .map(str::to_string)
         .collect();
-    let required = |name: &str| {
-        ranked.iter().any(|ranked| ranked == name)
-            || operands
-                .iter()
-                .any(|operand| !operand.optional && operand.variable == name)
+    // Every variable the head concludes nothing without: a concept's entity
+    // and each entry's key as much as its values.
+    let required: Vec<String> = match writes {
+        None => conclusion.required_operands().collect(),
+        Some(_) => operands
+            .iter()
+            .filter(|operand| !operand.optional)
+            .map(|operand| operand.variable.clone())
+            .collect(),
     };
-    let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
+    let required: Vec<String> = ranked.into_iter().chain(required).collect();
+    let requires = |name: &str| required.iter().any(|required| required == name);
+    let mut types = TypeEnv::infer_requiring(&premises, &head, &requires).map_err(|err| {
         AnalysisError::Inference {
             reason: err.to_string(),
         }
@@ -834,12 +845,13 @@ pub(crate) fn analyze_head(
     // a tighter bound for an intermediate after its consumer was seen.
     // Only positive premises establish bounds for other premises.
     let mut scales = BTreeMap::new();
+    let declares = decimal::declares(&types);
     loop {
         let mut changed = false;
         let mut failure = None;
         for premise in &mut premises {
             if let Premise::Assert(Proposition::Formula(query)) = premise {
-                match query.check_decimal(&types, &head, &mut scales) {
+                match query.check_decimal(&types, declares, &head, &mut scales) {
                     Ok(tighter) => changed |= tighter,
                     Err(error) => failure = Some(error),
                 }
@@ -854,7 +866,7 @@ pub(crate) fn analyze_head(
     }
     for premise in &mut premises {
         if let Premise::Unless(Negation(Proposition::Formula(query))) = premise {
-            query.check_decimal(&types, &[], &mut scales.clone())?;
+            query.check_decimal(&types, declares, &[], &mut scales.clone())?;
         }
     }
     let mut entries = Vec::with_capacity(reduce.len());
@@ -1077,15 +1089,6 @@ pub(crate) fn analyze_head(
     let types = Arc::new(types);
 
     // Required heads must not admit `Nothing`.
-    let required: Vec<String> = match writes {
-        None => conclusion.required_operands().collect(),
-        Some(_) => operands
-            .iter()
-            .filter(|operand| !operand.optional)
-            .map(|operand| operand.variable.clone())
-            .collect(),
-    };
-    let required: Vec<String> = ranked.into_iter().chain(required).collect();
     let absent = |types: &TypeEnv| {
         required
             .iter()

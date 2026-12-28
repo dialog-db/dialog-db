@@ -8,7 +8,7 @@
 //! that nor a variable's name says what a plan costs.
 
 use std::cell::{Cell, OnceCell};
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 use std::mem::replace;
 
@@ -186,6 +186,23 @@ struct Place {
     own: usize,
 }
 
+/// What a premise sorts by among those that cost the same, first to last.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Rank<'a> {
+    any_relation: bool,
+    several: bool,
+    written: Reverse<usize>,
+    /// When a variable the premise holds was last bound, where it may give
+    /// [several](Order::several) rows for each, and 0 elsewhere.
+    ///
+    /// A read by what was bound before the last read finds the same for each
+    /// row that one gave: taken now it only multiplies them, and it finds no
+    /// less later. One by what was just bound finds something else for each,
+    /// and nothing for some, which are then not read for again.
+    latest: Reverse<usize>,
+    called: (Option<&'a Relation>, Option<&'a str>),
+}
+
 /// The ordering of a body's premises into a plan.
 pub(super) struct Order<'a> {
     costs: Costs<'a>,
@@ -359,9 +376,20 @@ impl<'a> Order<'a> {
         enabled.len()
     }
 
-    /// The first of `tied` ([`compare`](Self::compare)).
-    fn first(&self, way: &Way, tied: impl Iterator<Item = usize>) -> Option<usize> {
-        tied.min_by(|one, other| self.compare(way, *one, *other))
+    /// The first of `tied` ([`compare`](Self::compare)). A body of a thousand
+    /// premises may be one tie at each step, so what each is ranked by is
+    /// read once.
+    fn first(&self, way: &Way, mut tied: impl Iterator<Item = usize>) -> Option<usize> {
+        let mut first = tied.next()?;
+        let mut least = self.rank(way, first);
+        for at in tied {
+            let rank = self.rank(way, at);
+            let order = least.cmp(&rank);
+            if order.then_with(|| self.stand(first, at)) == Ordering::Greater {
+                (first, least) = (at, rank);
+            }
+        }
+        Some(first)
     }
 
     /// Whether a range moves what a premise of the body costs.
@@ -479,20 +507,33 @@ impl<'a> Order<'a> {
     /// gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
-    /// then one that reads by what was bound [latest](Self::latest). Then by
+    /// then one that reads by what was bound [latest](Rank::latest). Then by
     /// what it is called, by its shape, then by where else the variables it
     /// holds occur. Two still tied swap under a renaming that leaves the body what
     /// it is, so the plans that go on from each read the same. Nothing asks
     /// what a variable is called ([`places`](Self::places)).
     fn compare(&self, way: &Way, one: usize, other: usize) -> Ordering {
-        self.any_relation(one)
-            .cmp(&self.any_relation(other))
-            .then_with(|| self.several(way, one).cmp(&self.several(way, other)))
-            .then_with(|| self.written(other).cmp(&self.written(one)))
-            .then_with(|| self.latest(way, other).cmp(&self.latest(way, one)))
-            .then_with(|| self.called(one).cmp(&self.called(other)))
-            .then_with(|| self.shape(one).cmp(self.shape(other)))
-            .then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
+        let ranks = self.rank(way, one).cmp(&self.rank(way, other));
+        ranks.then_with(|| self.stand(one, other))
+    }
+
+    /// What [`compare`](Self::compare) looks at before it encodes anything.
+    fn rank(&self, way: &Way, index: usize) -> Rank<'_> {
+        let several = self.several(way, index);
+        let since = if several { way.offers[index].since } else { 0 };
+        Rank {
+            any_relation: self.any_relation(index),
+            several,
+            written: Reverse(self.written(index)),
+            latest: Reverse(since),
+            called: self.called(index),
+        }
+    }
+
+    /// The order of two premises of one [`Rank`].
+    fn stand(&self, one: usize, other: usize) -> Ordering {
+        let shapes = self.shape(one).cmp(self.shape(other));
+        shapes.then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
     }
 
     /// Whether the premise at `index` reads facts of whatever relation its
@@ -531,20 +572,6 @@ impl<'a> Order<'a> {
             .name()
             .is_some_and(|layer| !way.bound.contains(layer));
         finds_layer || (read.cardinality() == Cardinality::Many && !read.is().is_bound(&way.bound))
-    }
-
-    /// When a variable the premise at `index` holds was last bound, where it
-    /// may give [several](Self::several) rows for each, and 0 elsewhere.
-    ///
-    /// A read by what was bound before the last read finds the same for each
-    /// row that one gave: taken now it only multiplies them, and it finds no
-    /// less later. One by what was just bound finds something else for each,
-    /// and nothing for some, which are then not read for again.
-    fn latest(&self, way: &Way, index: usize) -> usize {
-        match self.several(way, index) {
-            true => way.offers[index].since,
-            false => 0,
-        }
     }
 
     /// How long the value is that the premise at `index` reads a relation
