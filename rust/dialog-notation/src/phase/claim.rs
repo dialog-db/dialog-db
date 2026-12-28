@@ -79,7 +79,7 @@ use crate::written::{Path, Segment};
 
 use super::resolve::{self, Fit};
 use super::view::Bound;
-use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
+use super::{Refusal, is_type_word, listing, member, option, typed, typed_number, written_type};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,6 +410,25 @@ impl Type {
                     self.form()
                 )),
             };
+        }
+        // One written with its type, `(natural 1)`, is held as the bare number
+        // is, whatever type wrote it. A read by a type of whole numbers would
+        // answer `(float 1.5)` with 1, so none takes it.
+        if let Some((_, number)) = typed_number(value) {
+            return self.misfit(number).map(|_| {
+                let instead = match (self, number) {
+                    (Type::Word(word), _) if word == "text" => {
+                        format!(": as text it is `\"{number}\"`")
+                    }
+                    (Type::Word(word), Syntax::Constant(Value::Float(float)))
+                        if self::number(word) && float.fract() != 0.0 =>
+                    {
+                        ": write the whole number meant".to_string()
+                    }
+                    _ => String::new(),
+                };
+                format!("`{value}` is no {}{instead}", self.form())
+            });
         }
         match (self, value) {
             (_, Syntax::Variable(_) | Syntax::Blank) | (Type::Any, _) => None,
