@@ -78,7 +78,8 @@ pub fn name_attr() -> CorpusRelation {
 /// The `dialog.rule/trigger` attribute: the attribute an inductive rule
 /// written as an effect fires on, by its identifier, a symbol, beside its
 /// body, which holds it too. A writer finds an effect to revoke by it
-/// and the name beside it.
+/// and the name beside it. An effect that needs two commands is under each
+/// of them ([`InductiveRule::triggers`]).
 pub fn trigger_attr() -> CorpusRelation {
     static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/trigger").into());
     THE.clone()
@@ -396,13 +397,14 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .collect()
 }
 
-/// What an inductive rule fires on, where it is written with a trigger:
-/// the value of its `dialog.rule/trigger`, a symbol.
-fn trigger(rule: &InductiveRule) -> Option<Value> {
-    // It was checked as a relation's name when the rule was labeled or
+/// What a revoke finds an inductive rule by, where it is written with a
+/// trigger: the values of its `dialog.rule/trigger`, symbols
+/// ([`InductiveRule::triggers`]).
+fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
+    // Each was checked as a relation's name when the rule was labeled or
     // its body decoded (`InductiveRule::labeled`), by a parse stricter
-    // than this one.
-    rule.label().trigger.as_ref().map(|trigger| {
+    // than this one, or is a relation a premise reads.
+    rule.triggers().map(|trigger| {
         Value::Symbol(
             trigger
                 .parse::<CorpusRelation>()
@@ -578,7 +580,7 @@ impl Statement for &InductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
-        if let Some(is) = trigger(self) {
+        for is in triggers(self) {
             update.record(
                 trigger_attr(),
                 rule_entity.clone(),
@@ -601,7 +603,7 @@ impl Statement for &InductiveRule {
         for on in on_entities(self) {
             update.unrecord(on_attr(), rule_entity.clone(), Value::Entity(on));
         }
-        if let Some(is) = trigger(self) {
+        for is in triggers(self) {
             update.unrecord(trigger_attr(), rule_entity.clone(), is);
         }
     }

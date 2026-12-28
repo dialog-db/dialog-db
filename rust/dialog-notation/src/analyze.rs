@@ -1574,6 +1574,23 @@ impl Analyzer {
             .any(|(_, tree)| !read_values(tree, attribute).is_empty())
     }
 
+    /// What each attribute a rule kept concludes is concluded from: the
+    /// attributes those rules read, by the attribute.
+    pub(crate) fn concluded_from(&self) -> BTreeMap<String, BTreeSet<String>> {
+        use crate::phase::primitive::Definition;
+        let mut from: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (_, tree) in &self.stored {
+            for attribute in deduced(tree) {
+                let Ok(definition) = Definition::read(tree) else {
+                    continue;
+                };
+                let read = definition.read_attributes().map(str::to_string);
+                from.entry(attribute).or_default().extend(read);
+            }
+        }
+        from
+    }
+
     /// The first rule kept on a branch that reads or writes `relation`.
     pub(crate) fn stored_reading(&self, shaped: &crate::view::shape::Shaped) -> bool {
         let only = std::collections::BTreeMap::from([(shaped.name.clone(), shaped.clone())]);

@@ -918,6 +918,41 @@ on_both!(
     it_sets_aside_a_claim_a_peer_wrote_that_is_none_on_a_filesystem_branch
 );
 
+/// A claim stored under a name in full, as an older check took with a star,
+/// `(claim :app.do/part* :the app.do.form/part :as any)`, names nothing: a use
+/// of the name in full is told to claim the relation it spells, as where
+/// nothing is stored, and the claim it is told to write is taken.
+async fn names_nothing_in_full<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let text = "(claim :k/part :the app.do/part :as text) (assert (f:1 :k/part \"door\"))";
+    desk.submit(text).await?;
+    let older = stored("(claim :do/part :the app.do.form/part :as any)")?;
+    let under = Meta {
+        the: "dialog.claim/value".parse()?,
+        of: "app.do/part:".parse()?,
+        is: older.value.clone(),
+    };
+    desk.arrive(|changes| under.assert(changes)).await?;
+    let claim = "(claim :do/part :the app.do/part :as text)";
+    for relation in [":app.do/part*", ":app.do/part"] {
+        let select = format!("(select (f:1 {relation} ?part))");
+        let refused = desk.refused(&select).await?;
+        assert_eq!(refused, Error::Undeclared(relation.to_string()));
+        assert!(refused.to_string().contains(claim), "{refused}");
+    }
+    assert_eq!(
+        desk.submit(&format!("{claim} (select (f:1 :do/part ?part))"))
+            .await?,
+        ["(f:1 :do/part \"door\")"]
+    );
+    Ok(())
+}
+
+on_both!(
+    names_nothing_in_full,
+    it_names_nothing_by_a_claim_stored_under_a_name_in_full_on_a_volatile_branch,
+    it_names_nothing_by_a_claim_stored_under_a_name_in_full_on_a_filesystem_branch
+);
+
 /// The entities the claim `stored` is stored on.
 async fn places<E: Writer>(desk: &Desk<'_, E>, stored: &StoredClaim) -> Result<Vec<String>> {
     let all = AttributeQueryAll::new(

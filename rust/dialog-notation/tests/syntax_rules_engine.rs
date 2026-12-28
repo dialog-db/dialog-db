@@ -51,26 +51,26 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The claims of the relations the rules of `app/do` reach their result
 /// through.
 const DO_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
 "#;
 
 /// `app/do` as facts of its form: each fact an effect asserts, each one
 /// it retracts, and the one `induce` that pulls them.
 const DO_RULES: [&str; 3] = [
-    r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+    r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
-    r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract
+    r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))"#,
 ];
 
 /// The claims and the rules of `app/do`, the rules in the order written
@@ -346,20 +346,20 @@ async fn the_result_compiles() -> Result<()> {
 /// The claims of the relations the rules of `app/assert-each` reach its
 /// expansion through.
 const EACH_CLAIMS: &str = r#"
-(claim :app.each/effect* :the app.each.form/effect :as any)
+(claim :app-each/effect :the app.each.form/effect :as any)
 "#;
 
 /// `app/assert-each` as facts of its form: an effect for each fact it
 /// names, and the one `app/do` they come to. Its expansion is a form the
 /// rules of `app/do` take in the next round.
 const EACH_RULES: [&str; 2] = [
-    r#"(assert (?f :app.each/effect* `(assert ?fact)) @name :app.each/effect
+    r#"(assert (?f :app-each/effect* `(assert ?fact)) @name :app.each/effect
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app.each/do
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
 ];
 
 /// The rules of `app/do` and of `app/assert-each` together.
@@ -701,16 +701,16 @@ async fn a_form_nothing_says_the_meaning_of_is_unknown() -> Result<()> {
 fn guarded_rules() -> String {
     format!(
         r#"{}
-(claim :app.do/known* :the app.do.form/known :as any)
-(assert (?f :app.do/known* `(assert ?fact)) @name :app.do/known-assert
-  (?f :app.do/assert* ?fact))
-(assert (?f :app.do/known* `(retract ?fact)) @name :app.do/known-retract
-  (?f :app.do/retract* ?fact))
+(claim :app-do/known :the app.do.form/known :as any)
+(assert (?f :app-do/known* `(assert ?fact)) @name :app.do/known-assert
+  (?f :app-do/assert* ?fact))
+(assert (?f :app-do/known* `(retract ?fact)) @name :app.do/known-retract
+  (?f :app-do/retract* ?fact))
 (assert (?f :syntax-error* "an effect of app/do is (assert fact) or (retract fact)")
   @name :app.do/effects
   (?f :syntax-form `(app/do {{:effect #{{... ?effects}} ... ?keys}}))
   (?effects collection-member ?effect)
-  (unless (?f :app.do/known* ?effect)))"#,
+  (unless (?f :app-do/known* ?effect)))"#,
         do_rules(false)
     )
 }
@@ -1628,12 +1628,12 @@ async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
 /// The claims of the relations the rules of the whole core form reach
 /// their results through.
 const CORE_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/derive* :the app.do.form/derive :as any)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
+(claim :app-do/derive :the app.do.form/derive :as any)
 (claim :do/writes :the app.do.form/writes :as boolean)
 (claim :do/derives :the app.do.form/derives :as boolean)
-(claim :app.each/effect* :the app.each.form/effect :as any)
+(claim :app-each/effect :the app.each.form/effect :as any)
 "#;
 
 /// `fixtures/core-form.clj` as rules on the engine: `app/do` with its
@@ -1647,61 +1647,61 @@ const CORE_CLAIMS: &str = r#"
 /// its expansion.
 const CORE_RULES: [&str; 14] = [
     // The facts of a `do`, one rule a kind of effect.
-    r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+    r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
-    r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract
+    r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
-    r#"(assert (?f :app.do/derive* ?fact) @name :app.do/derive
+    r#"(assert (?f :app-do/derive* ?fact) @name :app.do/derive
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     // Whether it writes, and whether it derives.
     r#"(assert (?f :do/writes true) @name :app.do/writes-what-it-asserts
-  (?f :app.do/assert* ?fact))"#,
+  (?f :app-do/assert* ?fact))"#,
     r#"(assert (?f :do/writes true) @name :app.do/writes-what-it-retracts
-  (?f :app.do/retract* ?fact))"#,
+  (?f :app-do/retract* ?fact))"#,
     r#"(assert (?f :do/derives true) @name :app.do/derives
-  (?f :app.do/derive* ?fact))"#,
+  (?f :app-do/derive* ?fact))"#,
     // Writing: the one `induce`. Deriving: the one `deduce`. A `do` of
     // both stands for the two.
     r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/writes true)
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))"#,
     r#"(assert (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/derives true)
-  (?f :app.do/derive* (distinct ?derives)))"#,
+  (?f :app-do/derive* (distinct ?derives)))"#,
     // The effect each fact of a form over `do` stands for.
-    r#"(assert (?f :app.each/effect* `(assert ?fact)) @name :app.each/assert
+    r#"(assert (?f :app-each/effect* `(assert ?fact)) @name :app.each/assert
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
-    r#"(assert (?f :app.each/effect* `(retract ?fact)) @name :app.each/retract
+    r#"(assert (?f :app-each/effect* `(retract ?fact)) @name :app.each/retract
   (?f :syntax-form `(app/retract-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
-    r#"(assert (?f :app.each/effect* `(derive ?fact)) @name :app.each/derive
+    r#"(assert (?f :app-each/effect* `(derive ?fact)) @name :app.each/derive
   (?f :syntax-form `(app/derive-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
     // The `do` a form over it stands for: its expansion.
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app/assert-each
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app/retract-each
   (?f :syntax-form `(app/retract-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app/derive-each
   (?f :syntax-form `(app/derive-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
 ];
 
 /// Deriving one fact, the last of the fixture's forms over `do`.
@@ -1827,11 +1827,11 @@ async fn the_core_form_comes_to_what_the_expander_before_gave() -> Result<()> {
 /// The claims of the relations the port of `fixtures/core-form.clj`
 /// keeps the facts of a form under.
 const PORT_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/derive* :the app.do.form/derive :as any)
-(claim :app.do/writes* :the app.do.form/writes :as boolean)
-(claim :app.do/derives* :the app.do.form/derives :as boolean)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
+(claim :app-do/derive :the app.do.form/derive :as any)
+(claim :app-do/writes :the app.do.form/writes :as boolean)
+(claim :app-do/derives :the app.do.form/derives :as boolean)
 "#;
 
 /// `app/do` of `fixtures/core-form.clj` in the new style: the facts of the form (each fact an effect asserts,
@@ -1841,74 +1841,74 @@ const PORT_CLAIMS: &str = r#"
 const PORT_DO: [(&str, &str); 11] = [
     (
         "app.do/assert",
-        r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+        r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
     ),
     (
         "app.do/retract",
-        r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract
+        r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     ),
     (
         "app.do/derive",
-        r#"(assert (?f :app.do/derive* ?fact) @name :app.do/derive
+        r#"(assert (?f :app-do/derive* ?fact) @name :app.do/derive
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     ),
     (
         "app.do/assert-key",
-        r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert-key
+        r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert-key
   (?f :syntax-form `(app/do {:assert #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/retract-key",
-        r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract-key
+        r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract-key
   (?f :syntax-form `(app/do {:retract #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/deduce-key",
-        r#"(assert (?f :app.do/derive* ?fact) @name :app.do/deduce-key
+        r#"(assert (?f :app-do/derive* ?fact) @name :app.do/deduce-key
   (?f :syntax-form `(app/do {:deduce #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/writes-assert",
-        r#"(assert (?f :app.do/writes* true) @name :app.do/writes-assert
-  (?f :app.do/assert* ?fact))"#,
+        r#"(assert (?f :app-do/writes* true) @name :app.do/writes-assert
+  (?f :app-do/assert* ?fact))"#,
     ),
     (
         "app.do/writes-retract",
-        r#"(assert (?f :app.do/writes* true) @name :app.do/writes-retract
-  (?f :app.do/retract* ?fact))"#,
+        r#"(assert (?f :app-do/writes* true) @name :app.do/writes-retract
+  (?f :app-do/retract* ?fact))"#,
     ),
     (
         "app.do/derives",
-        r#"(assert (?f :app.do/derives* true) @name :app.do/derives
-  (?f :app.do/derive* ?fact))"#,
+        r#"(assert (?f :app-do/derives* true) @name :app.do/derives
+  (?f :app-do/derive* ?fact))"#,
     ),
     (
         "app.do/induce",
         r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
-  (?f :app.do/writes* true)
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/writes* true)
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))"#,
     ),
     (
         "app.do/deduce",
         r#"(assert (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
-  (?f :app.do/derives* true)
-  (?f :app.do/derive* (distinct ?derives)))"#,
+  (?f :app-do/derives* true)
+  (?f :app-do/derive* (distinct ?derives)))"#,
     ),
 ];
 

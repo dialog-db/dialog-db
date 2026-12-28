@@ -32,10 +32,11 @@ use crate::rule::reference;
 use crate::rule::statement::{self, Reach, direct_reach};
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
-use crate::{Environment, Parameters, Proposition, Term};
+use crate::{Environment, Parameters, Proposition, Term, Value};
 use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
@@ -201,6 +202,42 @@ impl InductiveRule {
     /// The attribute this rule fires on, where it is written with one.
     pub fn label(&self) -> &Label {
         &self.spelling().label
+    }
+
+    /// The attributes this rule is listed by: the one it fires on,
+    /// and, where that is a command, every other command it reads, as it
+    /// fires in the one round that holds them all. None for a rule written
+    /// with no trigger.
+    pub fn triggers(&self) -> impl Iterator<Item = &str> {
+        let trigger = self.label().trigger.as_deref();
+        let commands: BTreeSet<&str> = match trigger {
+            Some(_) => self.commands(),
+            None => BTreeSet::new(),
+        };
+        let others = match trigger.is_some_and(|trigger| commands.contains(trigger)) {
+            true => commands,
+            false => BTreeSet::new(),
+        };
+        let others = others
+            .into_iter()
+            .filter(move |other| Some(*other) != trigger);
+        trigger.into_iter().chain(others)
+    }
+
+    /// The attributes this rule reads on a channel where they must hold.
+    fn commands(&self) -> BTreeSet<&str> {
+        let mut commands = BTreeSet::new();
+        for premise in &self.analysis.premises {
+            let Premise::Assert(Proposition::Attribute(query)) = premise else {
+                continue;
+            };
+            let on_channel = matches!(query.layer().as_constant(), Some(Value::Entity(layer))
+                if layer.as_str().starts_with("channel:"));
+            if let (true, Some(Value::Symbol(read))) = (on_channel, query.the().as_constant()) {
+                commands.insert(read.as_str());
+            }
+        }
+        commands
     }
 
     /// Which premises of [`analysis`](Self::analysis) read the trigger

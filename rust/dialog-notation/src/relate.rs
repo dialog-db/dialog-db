@@ -15,7 +15,7 @@
 //! of a claim, it is one more name the claim is stored under.
 //! It and `@description "…"` are the only keys with no namespace: what
 //! is written under any other could not be taken back by a document. A name
-//! is what a revoke finds an effect by ([`called`]).
+//! is read by [`called`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
