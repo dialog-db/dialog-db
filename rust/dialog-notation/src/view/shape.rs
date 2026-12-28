@@ -1074,9 +1074,11 @@ fn with_member(
 }
 
 /// Whether `tree` shows `variable`, a handler's fields left out: what a
-/// handler sends is no part of what an element shows.
+/// handler sends is no part of what an element shows. Nor is a value marked
+/// `(option ?x)`: it is left out by itself, and what holds it stands.
 fn mentions(tree: &Syntax, variable: &str) -> bool {
     match tree {
+        _ if crate::phase::option(tree).is_some() => false,
         Syntax::Variable(name) => name == variable,
         Syntax::Tuple(items) => items.iter().any(|item| mentions(item, variable)),
         Syntax::Map(entries) => entries.iter().any(|(key, entry)| {
@@ -3912,9 +3914,16 @@ impl ValueHost {
     /// it: a list has no such row. A record is held without a member that is
     /// missing, and markup with a blank in its place.
     fn render(&self, shape: &Shape, rows: &[&Row]) -> Option<Syntax> {
+        // A list ends before its last part where that is marked `(option …)` and
+        // missing.
+        let ended = |items: &[Shape]| {
+            let last = items.last().and_then(optional);
+            let last = last.map(|held| untyped(held).unwrap_or(held));
+            matches!(last, Some(Shape::Hole(name)) if Self::hole(name, rows).is_none())
+        };
         let spliced = |items: &[Shape]| {
             let mut out = Vec::new();
-            for item in items {
+            for item in &items[..items.len() - usize::from(ended(items))] {
                 match item {
                     Shape::Repeat(part) => out.extend(self.rows(*part, rows)),
                     other => out.push(self.render(other, rows)?),

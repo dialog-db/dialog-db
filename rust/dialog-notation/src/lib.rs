@@ -384,6 +384,7 @@ impl Error {
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
+            Error::PartMissing(a, b, c) => Error::PartMissing(say(&a), b, say(&c)),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -1105,6 +1106,15 @@ pub enum Error {
          value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
+    /// A list a rule writes, the first, has a part, the second, that may be
+    /// missing and isn't its last. What stands behind it would stand in its
+    /// place where it is missing. The third is the record to write instead.
+    #[error(
+        "`{0}` holds `{1}`, which may be missing, before its end: where there is none, what stands \
+         behind it would stand in its place. Write a record, `{2}`, which leaves the member out, \
+         or write `(option {1})` as the last part"
+    )]
+    PartMissing(String, String, String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.

@@ -31,6 +31,11 @@
 //! not say so. One that another premise reads plainly is there in every row,
 //! and stands plain.
 //!
+//! A list says it of its last part alone, `[?name (option ?nick)]`, and ends
+//! before it where there is none. Without a part before that, what stands
+//! behind it would stand in its place, so a mark there is refused, in what a
+//! rule reads too, and a record is advised.
+//!
 //! Since the premise gives every subject a row, it says nothing of which
 //! subjects there are: another premise has to.
 
@@ -41,6 +46,7 @@ use super::core::{Core, Kind};
 use super::view::Bound;
 use super::{fact_parts, formula_parts, is_data, listing, member, option, wrapped, written_type};
 use crate::Error;
+use crate::pattern::rest_of;
 use crate::primitive::{LIST, listed};
 use crate::syntax::{Syntax, unwritten};
 use crate::view::shape::spread::{Gather, is_rows, said};
@@ -56,6 +62,10 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize,
         })
         .collect();
     unsaid.extend(unmarked_equal(premises, relations));
+    for (at, premise) in premises.iter().enumerate() {
+        let inside = misplaced(premise, false).into_iter();
+        unsaid.extend(inside.map(|error| (at, error)));
+    }
     unsaid
 }
 
@@ -80,6 +90,7 @@ fn unmarked_equal(premises: &[&Syntax], relations: &Relations) -> Vec<(usize, Er
     let missing = Missing {
         names: missing(premises),
         types: types.clone(),
+        drawn: false,
     };
     let mut refused = Vec::new();
     for (at, whole, record) in records {
@@ -93,24 +104,34 @@ fn unmarked_equal(premises: &[&Syntax], relations: &Relations) -> Vec<(usize, Er
     refused
 }
 
-/// The variable and the record of `premise`, an equality of the two,
-/// `(?card = {:name ?name})`, whichever is written first.
+/// The variable and the record or the list of `premise`, an equality of the
+/// two, `(?card = {:name ?name})`, whichever is written first.
 fn record_equal(premise: &Syntax) -> Option<(&str, &Syntax)> {
     match formula_parts(premise)? {
-        (Syntax::Variable(whole), "=", record @ Syntax::Map(_))
-        | (record @ Syntax::Map(_), "=", Syntax::Variable(whole)) => Some((whole, record)),
+        (Syntax::Variable(whole), "=", record @ (Syntax::Map(_) | Syntax::Tuple(_)))
+        | (record @ (Syntax::Map(_) | Syntax::Tuple(_)), "=", Syntax::Variable(whole)) => {
+            Some((whole, record))
+        }
         _ => None,
     }
 }
 
-/// Whether the premise at `at`, an equality of a variable and a record,
-/// builds the record: no other premise says what the variable is, and it
+/// Whether the premise at `at`, an equality of a variable and a record
+/// or a list builds it: no other premise says what the variable is, and it
 /// names each member, as a pattern with `...` does not.
 fn builds(premises: &[&Syntax], at: usize) -> bool {
-    let Some((whole, Syntax::Map(entries))) = record_equal(premises[at]) else {
+    let Some((whole, built)) = record_equal(premises[at]) else {
         return false;
     };
     let rest = |(key, _): &(Syntax, Syntax)| matches!(key, Syntax::Reference(name) if name == crate::pattern::REST);
+    let open = match built {
+        Syntax::Map(entries) => entries.iter().any(rest),
+        Syntax::Tuple(items) => items
+            .iter()
+            .filter_map(rest_of)
+            .any(|rest| plain(rest).is_some() || *rest == Syntax::Blank),
+        _ => false,
+    };
     let said = |(other, premise): (usize, &&Syntax)| {
         let mut named = Vec::new();
         if other != at && premise.applies() != Some("unless") {
@@ -118,7 +139,7 @@ fn builds(premises: &[&Syntax], at: usize) -> bool {
         }
         named.iter().any(|name| name == whole)
     };
-    !entries.iter().any(rest) && !premises.iter().enumerate().any(said)
+    !open && !premises.iter().enumerate().any(said)
 }
 
 /// The variables that may hold nothing where each of `premises` holds:
@@ -170,11 +191,17 @@ fn missing(premises: &[&Syntax]) -> BTreeSet<String> {
 /// whose record holds in a plain variable what may be missing, with its place
 /// among those asserted, `true`, or retracted.
 pub(crate) fn unmarked_written(core: &Core, relations: &Relations) -> Vec<(bool, usize, Error)> {
+    let mut refused = Vec::new();
+    for (asserts, facts) in [(true, &core.assert), (false, &core.retract)] {
+        for (at, fact) in facts.iter().enumerate() {
+            let inside = misplaced(&fact.form, false).into_iter();
+            refused.extend(inside.map(|error| (asserts, at, error)));
+        }
+    }
     let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
     let Some(missing) = Missing::of(&premises, relations) else {
-        return Vec::new();
+        return refused;
     };
-    let mut refused = Vec::new();
     for (asserts, facts) in [(true, &core.assert), (false, &core.retract)] {
         for (at, fact) in facts.iter().enumerate() {
             let Some((subject, relation, value)) = fact_parts(&fact.form) else {
@@ -260,6 +287,8 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
             };
             for (key, value) in entries {
                 let Some(key) = member(key) else { continue };
+                let page = missing.drawn();
+                let missing = if key == PAGE { &page } else { missing };
                 let field = members.iter().find(|(named, _)| named == key);
                 let field = field.map(|(_, field)| field);
                 let Some(name) = missing.held(value) else {
@@ -276,26 +305,127 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
                 }));
             }
         }
-        // The parts of a list, and what an element of a page holds, are
-        // looked at for what is folded or repeated among them alone.
         (None, Syntax::Tuple(items)) => {
-            let folds = items.iter().filter(|item| Folded::of(item).is_some());
-            folds.for_each(|item| refused.extend(omitted(form, item, None, missing)));
-            let inner = items.iter().filter(|item| matches!(item, Syntax::Tuple(_)));
-            inner.for_each(|item| refused.extend(omitted(form, item, None, missing)));
+            if !(missing.drawn && is_element(items)) {
+                refused.extend(parted(form, written, items, missing));
+            }
+            // What an element of a page holds is looked at for what is folded
+            // or repeated in it alone.
+            for item in items {
+                if missing.held(item).is_none() && option(item).is_none() {
+                    refused.extend(omitted(form, item, None, missing));
+                }
+            }
         }
         _ => {}
     }
     refused
 }
 
+/// The member of a record that holds a page.
+const PAGE: &str = "html";
+
+/// Whether `items` are those of an element, `[:li ?name]`, where they stand in
+/// a page. Elsewhere they are a list that starts with a keyword.
+fn is_element(items: &[Syntax]) -> bool {
+    items.first().and_then(Syntax::as_label).is_some()
+}
+
+/// The refusal of the list `written` of `items`, for its first part that is a
+/// plain variable that may be missing.
+fn parted(form: &Syntax, written: &Syntax, items: &[Syntax], missing: &Missing) -> Option<Error> {
+    let at = items.iter().position(|item| missing.held(item).is_some())?;
+    let part = &items[at];
+    if !is_last(items, at) {
+        return Some(before_end(written, items, at));
+    }
+    let name = missing.held(part)?;
+    Some(missing.refused(form, part, name, None, |_| {
+        let ends = [&items[..at], &[super::apply("option", vec![part.clone()])]].concat();
+        let ends = Syntax::Tuple(ends).to_string();
+        (written.to_string(), Way::Last(ends))
+    }))
+}
+
+/// The refusal of each list in `written` that marks a part `(option …)` that
+/// isn't its last. Without its last part a list is shorter. Without another,
+/// what stands behind it would stand in its place. `drawn` says that
+/// `written` stands in a page, whose elements are no lists.
+fn misplaced(written: &Syntax, drawn: bool) -> Vec<Error> {
+    match written {
+        _ if is_data(written) => Vec::new(),
+        Syntax::Tuple(items) => {
+            let marked = |at: &usize| option(&items[*at]).is_some() && !is_last(items, *at);
+            let at = (0..items.len()).find(marked);
+            let at = at.filter(|_| !(drawn && is_element(items)));
+            let inside = items.iter().flat_map(|item| misplaced(item, drawn));
+            let refused = at.map(|at| before_end(written, items, at));
+            refused.into_iter().chain(inside).collect()
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .flat_map(|(key, value)| misplaced(value, drawn || member(key) == Some(PAGE)))
+            .collect(),
+        Syntax::Application(_, operand) => {
+            let parts = operand.items.iter().chain(operand.terms.values());
+            parts.flat_map(|part| misplaced(part, drawn)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the part at `at` is the last of the list of `items`, with no run of
+/// others in it, `... ?rest`.
+fn is_last(items: &[Syntax], at: usize) -> bool {
+    let run = |item: &Syntax| is_rows(item) || rest_of(item).is_some();
+    at + 1 == items.len() && !items.iter().any(run)
+}
+
+/// The refusal of the list `written` of `items`, whose part at `at` may be
+/// missing and isn't its last.
+fn before_end(written: &Syntax, items: &[Syntax], at: usize) -> Error {
+    let held = |item: &Syntax| option(item).unwrap_or(item).clone();
+    let mut rows = Vec::new();
+    let mut members: Vec<(Syntax, Syntax)> = Vec::new();
+    for (other, item) in items.iter().enumerate() {
+        let value = held(item);
+        if is_rows(item) || rest_of(item).is_some() {
+            rows.push(item.clone());
+        } else if let Some(name) = plain(&value).map(str::to_string) {
+            let value = match other == at || option(item).is_some() {
+                true => super::apply("option", vec![value]),
+                false => value,
+            };
+            members.push((Syntax::Reference(name), value));
+        }
+    }
+    if !rows.is_empty() {
+        members.push((Syntax::Reference("rest".into()), Syntax::Tuple(rows)));
+    }
+    Error::PartMissing(
+        written.to_string(),
+        held(&items[at]).to_string(),
+        Syntax::Map(members).to_string(),
+    )
+}
+
 /// The variables of a rule that may hold nothing, and the type each is read as.
 struct Missing {
     names: BTreeSet<String>,
     types: BTreeMap<String, Bound>,
+    /// Whether what is looked at stands in a page.
+    drawn: bool,
 }
 
 impl Missing {
+    /// These, in a page.
+    fn drawn(&self) -> Self {
+        Missing {
+            drawn: true,
+            ..self.without(None)
+        }
+    }
+
     /// What `premises` leave missing, `None` where there is nothing.
     fn of(premises: &[&Syntax], relations: &Relations) -> Option<Self> {
         let names = missing(premises);
@@ -304,7 +434,11 @@ impl Missing {
         }
         let written: Vec<Syntax> = premises.iter().map(|premise| (*premise).clone()).collect();
         let types = super::view::types_written(&written, relations);
-        Some(Missing { names, types })
+        Some(Missing {
+            names,
+            types,
+            drawn: false,
+        })
     }
 
     fn has(&self, name: &str) -> bool {
@@ -322,6 +456,7 @@ impl Missing {
         Missing {
             names: kept.cloned().collect(),
             types: self.types.clone(),
+            drawn: self.drawn,
         }
     }
 
@@ -884,6 +1019,8 @@ pub enum Way {
     /// The whole of what a rule concludes, writes or retracts, by that word,
     /// with its mark.
     Whole(&'static str, String),
+    /// The list with the mark on its last part, `[?name (option ?nick)]`.
+    Last(String),
     /// The key of a row, which has no mark.
     Key,
     /// No way but to keep the rows that have it: the concept needs it.
@@ -936,6 +1073,11 @@ impl std::fmt::Display for Omitted {
                 f,
                 "{form} is {done} as if {variable} always had a value, and only an `(option …)` \
                  reads it: write `{marked}`, by which it is not {done} where there is none{or}"
+            ),
+            Way::Last(marked) => write!(
+                f,
+                "`{written}` holds {variable} as if it always had a value, and only an `(option \
+                 …)` reads it: write `{marked}`, which ends before it where there is none{or}"
             ),
             Way::Key => write!(
                 f,
