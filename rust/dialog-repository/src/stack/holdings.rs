@@ -34,6 +34,12 @@
 //! provider's failure: the command gets a `dialog.command/failed` row
 //! with the reason, as any command's does.
 //!
+//! A rule may answer an answer with another command, and the effects of
+//! those are a chain ([`Effect`](crate::Effect)). Within one chain a node is
+//! fetched once, and probed once and once more when it was fetched since:
+//! asked for again, it could only be answered the same, so the command fails
+//! and says so. A command invoked anew is answered anew.
+//!
 //! ```no_run
 //! # use dialog_repository::{Branch, StackEnv, holdings};
 //! # async fn example<Env>(branch: Branch, env: Env) -> anyhow::Result<()>
@@ -55,11 +61,12 @@ use dialog_capability::Provider as Performs;
 use dialog_capability::Subject;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Changes, Statement as _, Update as _, Value};
+use dialog_corpus::{Changes, Fact, Statement as _, Update as _, Value};
 use dialog_query::attribute::{Cardinality, Relation};
 use dialog_query::{AttributeDescriptor, ConceptDescriptor};
 use dialog_search_tree::nodes;
 
+use super::chain::Ask;
 use crate::{Command, CommitError, Failure, Provider, Stack, channel_layer};
 
 /// The command asking whether a node is held: its value is the node.
@@ -97,6 +104,24 @@ pub fn fetch() -> ConceptDescriptor {
     command(dialog_query::the!("dialog.node.fetch/node"))
 }
 
+/// The entity the command of `rows` names under `the`.
+fn named<'r>(rows: &'r [Fact], the: &str) -> Option<&'r Value> {
+    rows.iter()
+        .find(|row| row.the.as_str() == the)
+        .map(|row| &row.is)
+}
+
+/// What the command of `rows` asks for under `the`.
+fn ask(rows: &[Fact], the: &str) -> Option<Ask> {
+    match named(rows, the)? {
+        Value::Entity(node) => Some(Ask {
+            node: node.clone(),
+            fetching: the == FETCH,
+        }),
+        _ => None,
+    }
+}
+
 /// The answer to one node command: whether the replica holds the node it
 /// names, fetching it first when `fetching`, as the two facts of the
 /// answer, written into `channel:` on the command's own entity.
@@ -110,11 +135,7 @@ where
     Env: Performs<nodes::Read<CorpusNode>> + ConditionalSend + ConditionalSync,
 {
     let asked = if fetching { FETCH } else { PROBE };
-    let node = command
-        .rows()
-        .iter()
-        .find(|row| row.the.to_string() == asked)
-        .map(|row| &row.is);
+    let node = named(command.rows(), asked);
     let Some(Value::Entity(node)) = node else {
         return Err(Failure::new(format!("{asked} names no entity: {node:?}")));
     };
@@ -171,6 +192,10 @@ where
         let env = env.clone();
         Provider::new(concept, move |command| {
             answer(command, subject.clone(), env.clone(), fetching)
+        })
+        .asked(match fetching {
+            true => |rows| ask(rows, FETCH),
+            false => |rows| ask(rows, PROBE),
         })
     };
     [provider(&probe(), false), provider(&fetch(), true)]

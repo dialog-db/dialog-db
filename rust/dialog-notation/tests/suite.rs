@@ -292,6 +292,8 @@ mod narrowing;
 mod natural_and_integer;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_chain.rs"]
+mod node_chain;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]

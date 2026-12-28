@@ -54,6 +54,7 @@ pub use channel::Channel;
 /// A stack: the primary branch and the layers beside it, each what its
 /// name says.
 pub mod stack;
+pub use stack::chain::MAX_STEPS;
 pub use stack::effect::{
     Command, Effect, EffectReport, Failure, Provider, answered_attr, failed_attr, invoked_attr,
     progress_attr, provided_attr, unhandled_attr,

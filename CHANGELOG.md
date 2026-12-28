@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### A chain of effects that only Dialog answers ends
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
+
+A rule may answer the answer to a command with another command. One that
+answered `dialog.node.fetched/node` with another `dialog.node.fetch/node` never
+ended: a host whose loop is `while effect.remaining()` went on for ever and sent
+a request at every step, for a rule a peer wrote. So did a rule that invokes a
+command nobody claims for each `dialog.command/unhandled`, with no request, and
+one that commits at each step and asks for the root that makes.
+
+What this changes for you:
+
+- Within one chain, a fetch of a node the chain has fetched before, found or
+  not, is not performed, and neither is a probe of one it has probed and not
+  fetched since. The command fails with the reason: it gets a
+  `dialog.command/failed` row, and `EffectReport::failed` names it. Where a
+  command of an earlier step was told that already, only the report names it.
+- Commands that ask for one node in the same step are all answered, as before,
+  and a command invoked anew begins a chain that remembers nothing.
+- A chain in which no provider of the host's claims a command is `MAX_STEPS`
+  steps at most, 1,024. The commands left are in `EffectReport::failed`, and
+  nothing is written for them.
+- A host's own providers are not bounded: give a loop over `remaining` that
+  runs any a bound of its own, as the examples do now.
+
+Why: no rule a peer can write may loop.
+
 ### Breaking: a claim never names its relation in full, with a star or without
 
 [#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

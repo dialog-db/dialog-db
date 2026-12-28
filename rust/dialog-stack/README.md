@@ -414,8 +414,20 @@ answered, which failed and why, which no provider claimed, and whether
 the answer dispatch landed commands of its own
 ([`EffectReport::remaining`]). An answer placed `.at(channel_layer())` is
 such a command, and the next effect runs it. The embedder drives that
-chain and decides when to stop. A provider that fails answers with the
-[`Failure`] and does not stop the others. A command no provider claims
+chain and decides when to stop.
+
+A rule decides whether a chain goes on, and a peer may have written it, so
+one that answers an answer with the same command would have a host's loop
+over `remaining` run for ever. Dialog ends such a chain where only Dialog
+answers it: a node is fetched once in a chain, and probed again only when it
+was fetched since, and a chain none of the host's providers takes part in is
+[`MAX_STEPS`] steps at most. What is not performed for that is in
+[`EffectReport::failed`] with the reason. **A host's own providers are not
+bounded.** A host that registers any wants a bound of its own in that loop,
+such as a count of steps.
+
+A provider that fails answers with the [`Failure`] and does not stop the
+others. A command no provider claims
 is answered `unhandled`, which is not an error.
 
 ```rust,no_run
@@ -467,8 +479,12 @@ let mut effect = report.effect().perform(&env).await?;
 for (command, reason) in effect.failed() {
     eprintln!("{command} failed: {reason}");
 }
-while effect.remaining() {
+// Rules can invoke this provider again for each answer: how often it is
+// performed in one chain is the host's to say.
+let mut steps = 0;
+while effect.remaining() && steps < 100 {
     effect = effect.effect().perform(&env).await?;
+    steps += 1;
 }
 
 // A command no provider claims is answered `unhandled`.

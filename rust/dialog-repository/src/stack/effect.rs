@@ -61,6 +61,7 @@ use dialog_query::attribute::The;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{ConceptDescriptor, EvaluationError};
 
+use super::chain::{Ask, Chain, MAX_STEPS, Standing};
 use super::invoke::{Invocation, InvocationReport};
 use crate::placement::{channel_layer, session_layer};
 use crate::{CommitError, Revision, Stack, StackEnv};
@@ -221,8 +222,12 @@ type Handler = Arc<dyn Fn(Command) -> Answering>;
 ///     .perform(&env)
 ///     .await?;
 /// let mut effect = report.effect().perform(&env).await?;
-/// while effect.remaining() {
+/// // A rule may answer each answer with another command. How many of them
+/// // this provider is to perform is the host's to say.
+/// let mut steps = 0;
+/// while effect.remaining() && steps < 100 {
 ///     effect = effect.effect().perform(&env).await?;
+///     steps += 1;
 /// }
 /// # Ok(())
 /// # }
@@ -231,6 +236,8 @@ type Handler = Arc<dyn Fn(Command) -> Answering>;
 pub struct Provider {
     concepts: Vec<Shape>,
     handler: Handler,
+    /// What a command asks for, where the provider is Dialog's own.
+    asks: Option<fn(&[Fact]) -> Option<Ask>>,
 }
 
 /// What a command's rows must hold to satisfy one concept: a row for
@@ -301,6 +308,17 @@ impl Provider {
         Self {
             concepts: vec![Shape::of(concept)],
             handler: Arc::new(move |command| -> Answering { Box::pin(handler(command)) }),
+            asks: None,
+        }
+    }
+
+    /// This provider as one of Dialog's own, which answers what `asks` reads
+    /// of a command: a chain does not have it answer the same again (see
+    /// [`chain`](super::chain)).
+    pub(crate) fn asked(self, asks: fn(&[Fact]) -> Option<Ask>) -> Self {
+        Self {
+            asks: Some(asks),
+            ..self
         }
     }
 
@@ -515,14 +533,15 @@ pub struct Effect {
     revision: Revision,
     commands: Vec<(Entity, Vec<Fact>)>,
     tick: Arc<[Fact]>,
+    chain: Chain,
 }
 
 impl Effect {
     /// The effect of `landed`, the rows a dispatch that left the primary
     /// at `revision` landed on [`channel:`](crate::CHANNEL): the rows of
     /// the `channel:` entity itself are the tick's, every other entity's
-    /// rows a command's.
-    pub(crate) fn new(stack: Stack, revision: Revision, landed: Vec<Fact>) -> Self {
+    /// rows a command's. `chain` is what the steps before it asked.
+    pub(crate) fn new(stack: Stack, revision: Revision, landed: Vec<Fact>, chain: Chain) -> Self {
         let mut grouped: Vec<(Entity, Vec<Fact>)> = Vec::new();
         let mut tick = Vec::new();
         for fact in landed {
@@ -540,6 +559,7 @@ impl Effect {
             revision,
             commands: grouped,
             tick: tick.into(),
+            chain,
         }
     }
 
@@ -577,6 +597,23 @@ impl Effect {
     /// of the effect. Returns the [`EffectReport`]. An effect with no
     /// commands runs no dispatch, reports nothing remaining, and
     /// settles all the same.
+    ///
+    /// A chain of effects ends as far as Dialog answers it, whatever its
+    /// rules say:
+    ///
+    /// - A node command ([`holdings`](crate::holdings)) that an earlier step
+    ///   of the chain was answered for, and that could only be answered the
+    ///   same, is not performed again. It fails with the reason, as a
+    ///   provider's failure does. Where an earlier step told a command that
+    ///   already, the report alone names it.
+    /// - A chain none of whose last [`MAX_STEPS`] steps had a command a
+    ///   provider of the host's claims goes no further: the commands left are
+    ///   reported as failed, no provider runs, and nothing is written.
+    ///
+    /// The host's own providers are not bounded. A rule can answer theirs
+    /// with the same command for as long as the host goes on, so a host that
+    /// has any wants a bound of its own beside
+    /// [`remaining`](EffectReport::remaining).
     pub async fn perform<Env>(self, env: &Env) -> Result<EffectReport, CommitError>
     where
         Env: StackEnv + Clone + ConditionalSend,
@@ -586,13 +623,21 @@ impl Effect {
             revision,
             commands,
             tick,
+            chain,
         } = self;
-        if commands.is_empty() {
+        if commands.is_empty() || chain.is_spent() {
             let unsettled = Box::pin(stack.settle(env)).await.err();
+            let spent = format!(
+                "not performed: its chain of effects ran {MAX_STEPS} steps that no provider of \
+                 the host's took part in"
+            );
             return Ok(EffectReport {
-                invocation: InvocationReport::unmoved(stack, revision),
+                invocation: InvocationReport::unmoved(stack, revision).in_chain(chain),
                 answered: Vec::new(),
-                failed: Vec::new(),
+                failed: commands
+                    .into_iter()
+                    .map(|(entity, _)| (entity, spent.clone()))
+                    .collect(),
                 unhandled: Vec::new(),
                 unsettled,
             });
@@ -603,6 +648,9 @@ impl Effect {
         let mut answered = Vec::new();
         let mut failed = Vec::new();
         let mut unhandled = Vec::new();
+        let mut performed = Vec::new();
+        let mut told = Vec::new();
+        let mut hosted = false;
         for (entity, rows) in commands {
             let mut claimed = false;
             for provider in &providers {
@@ -610,6 +658,26 @@ impl Effect {
                     continue;
                 };
                 claimed = true;
+                hosted |= provider.asks.is_none();
+                if let Some(ask) = provider.asks.and_then(|asks| asks(&rows)) {
+                    let standing = chain.standing(&ask);
+                    if standing == Standing::Open {
+                        performed.push(ask);
+                    } else {
+                        let reason = ask.known();
+                        if standing == Standing::Known {
+                            lifecycle.record(
+                                failed_attr(),
+                                entity.clone(),
+                                Value::String(reason.clone()),
+                                Cardinality::Many,
+                            );
+                            told.push(ask);
+                        }
+                        failed.push((entity.clone(), reason));
+                        continue;
+                    }
+                }
                 let command = Command {
                     entity: entity.clone(),
                     rows: rows.clone(),
@@ -654,7 +722,7 @@ impl Effect {
         // effects is delivered to without settling itself.
         let unsettled = Box::pin(stack.settle(env)).await.err();
         Ok(EffectReport {
-            invocation,
+            invocation: invocation.in_chain(chain.after(performed, told, hosted)),
             answered,
             failed,
             unhandled,
@@ -702,7 +770,8 @@ impl EffectReport {
     }
 
     /// The commands a provider failed, each with its reason: one entry
-    /// per provider that failed.
+    /// per provider that failed. So are the ones the chain did not perform
+    /// ([`Effect::perform`]).
     pub fn failed(&self) -> &[(Entity, String)] {
         &self.failed
     }

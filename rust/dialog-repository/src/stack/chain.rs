@@ -1,0 +1,117 @@
+//! What one chain of effects has asked and been told.
+//!
+//! An [`Effect`](crate::Effect)'s answer dispatch may land commands of its
+//! own, whose effect is the next step of the chain. A rule decides which, and
+//! a rule may be one a peer wrote, so a chain has to end whatever its rules
+//! say. A [`Chain`] goes from each step to the next and sees to it, for the
+//! commands Dialog answers itself:
+//!
+//! - A node command is not performed again where it could only give the answer
+//!   it gave: a fetch of a node the chain has asked for, or a probe of one it
+//!   has probed and not fetched since. A tree of any depth is walked, since
+//!   each step of a walk asks for another node.
+//! - A chain in which no provider of the host's takes part is
+//!   [`MAX_STEPS`] steps at most.
+//!
+//! A command the host invokes begins a chain of its own, which remembers
+//! nothing of the ones before it.
+
+use std::collections::BTreeSet;
+
+use dialog_corpus::Entity;
+
+/// The most steps a chain runs in which no provider but Dialog's own claims a
+/// command. What a memory of nodes does not end stops here: a command nobody
+/// claims, invoked again for each `dialog.command/unhandled`, or the root of a
+/// branch the chain itself commits to, which is another at each step.
+///
+/// It is far past any walk down a tree. A chain that goes over the nodes of a
+/// tree one after another, a step for each, is what it cuts short.
+pub const MAX_STEPS: u32 = 1024;
+
+/// What a command Dialog answers asks for: a node, to be told whether it is
+/// held or to have it brought here.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Ask {
+    pub(crate) node: Entity,
+    pub(crate) fetching: bool,
+}
+
+impl Ask {
+    /// Why it is not performed where its answer is known.
+    pub(crate) fn known(&self) -> String {
+        let (node, asked) = match self.fetching {
+            true => (&self.node, "fetched"),
+            false => (&self.node, "probed"),
+        };
+        format!("not performed again: this chain of effects has {asked} {node} already")
+    }
+}
+
+/// How a chain takes a command Dialog answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Its answer may be another than any the chain was given.
+    Open,
+    /// Its answer is known. It is not performed, and its command is told so.
+    Known,
+    /// Its answer is known, and a command that asked for it was told so in an
+    /// earlier step. This one is told nothing a rule reads, since a rule that
+    /// asks again for what it is told would never end.
+    Told,
+}
+
+/// The memory of one chain, handed from each step to the next.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Chain {
+    /// The asks whose answer is known.
+    known: BTreeSet<Ask>,
+    /// The known asks a command was told of.
+    told: BTreeSet<Ask>,
+    /// The steps run since a provider of the host's claimed a command.
+    steps: u32,
+}
+
+impl Chain {
+    /// How `ask` stands by the steps before this one.
+    pub(crate) fn standing(&self, ask: &Ask) -> Standing {
+        match (self.known.contains(ask), self.told.contains(ask)) {
+            (false, _) => Standing::Open,
+            (true, false) => Standing::Known,
+            (true, true) => Standing::Told,
+        }
+    }
+
+    /// Whether another step may run.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.steps >= MAX_STEPS
+    }
+
+    /// The chain after a step that performed `performed`, told `told` that
+    /// their answer is known, and in which a provider of the host's claimed a
+    /// command if `hosted`.
+    pub(crate) fn after(mut self, performed: Vec<Ask>, told: Vec<Ask>, hosted: bool) -> Self {
+        self.told.extend(told);
+        let fetched: Vec<Ask> = performed
+            .iter()
+            .filter(|ask| ask.fetching)
+            .cloned()
+            .collect();
+        self.known.extend(performed);
+        // A probe of a node fetched since may say another thing, also where
+        // both were asked in one step.
+        for fetch in fetched {
+            let probe = Ask {
+                fetching: false,
+                ..fetch
+            };
+            self.known.remove(&probe);
+            self.told.remove(&probe);
+        }
+        self.steps = match hosted {
+            true => 0,
+            false => self.steps + 1,
+        };
+        self
+    }
+}
