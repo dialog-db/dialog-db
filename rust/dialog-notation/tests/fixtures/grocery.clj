@@ -11,7 +11,7 @@
 (claim :grocery/done :the demo.grocery/done :as boolean)
 
 ; Labels. An item can have several.
-(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/tag :the demo.grocery/tag :as text)
 
 ; Toggling an item. A command: sent, its entity is derived from what
 ; it says, and it wakes rules and is not kept.

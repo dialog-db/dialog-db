@@ -106,8 +106,8 @@ use dialog_capability::{Command, Did, Provider, Resume, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::history::{
-    CausalityCache, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord, TreeHistory,
-    Version, novelty,
+    CausalityCache, Context, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord,
+    TreeHistory, Version, novelty,
 };
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
@@ -2082,14 +2082,68 @@ async fn rivals(
     Ok(Some(merges))
 }
 
+/// Whether `context` has seen every revision `other` has.
+fn covers(context: &Context, other: &Context) -> bool {
+    other.iter().all(|(origin, watermark)| {
+        context.observes(&Version {
+            origin: *origin,
+            edition: watermark.edition,
+        })
+    })
+}
+
+/// Integrate `theirs` into `ours`, two trees whose heads have seen something
+/// of one another, reading what the two do not share.
+///
+/// Comparing the trees rests on our head having seen every revision our
+/// tree holds, and a peer may sign a head that leaves one out. What both
+/// trees hold is then no change, and the merged head would not have seen a
+/// revision it descends from: a fact of it retracted there would come back
+/// with every merge of a side that still holds it. Two things tell, neither
+/// of which happens between honest heads: the merged head has not seen all
+/// that theirs has, or it takes in a claim of a revision it has not seen,
+/// where both heads left that out. The sides are then integrated again from
+/// every record their tree holds, once, as on a first contact. The merged
+/// head has seen the revision from there on, unless their tree holds the
+/// claim and no record of it: nothing here finds that.
+pub(crate) async fn integrate_difference(
+    subject: &Subject,
+    (ours, ours_context): (Index, &Arc<Context>),
+    (theirs, theirs_context): (&Index, &Context),
+    archive: ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Integrated, CommitError> {
+    let from = |base, local| {
+        integrate::<CommitError>(
+            (base, theirs, local),
+            ours_context.clone(),
+            false,
+            None,
+            archive.clone(),
+            store,
+        )
+    };
+    let integrated = from(None, ours.clone()).await?;
+    if !integrated.unseen && covers(&integrated.context, theirs_context) {
+        return Ok(integrated);
+    }
+    drop(integrated);
+    let empty = Index::empty_in(subject.clone());
+    from(Some(&empty), ours).await
+}
+
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
 /// branch pull merges an upstream head into its own: the side that has
 /// seen the other stands; otherwise every claim and record `theirs`
-/// holds is integrated onto `ours`'s tree, screened by what `ours` has
-/// seen, from the empty tree, since a layer keeps no sync base
-/// ([`integrate`]), and a merge revision is minted on `line` naming both
-/// as parents ([`record_merge`]). A merge that leaves either tree as it
-/// was takes that side instead, so mutual merges quiesce.
+/// holds that `ours`'s tree does not is integrated onto that tree, screened
+/// by what `ours` has seen ([`integrate`]), and a merge revision is minted
+/// on `line` naming both as parents ([`record_merge`]). A merge that leaves
+/// either tree as it was takes that side instead, so mutual merges quiesce.
+/// Of `ours` nothing is fetched to compare the two: a block of it this
+/// replica does not hold is passed over, and what `theirs` holds there is
+/// read whole. Where the head of either side does not publish its context
+/// ([`Known::sound`]), all that `theirs` holds is read, once: the merge minted
+/// publishes one again.
 async fn merge_two<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     lineage: &Entity,
@@ -2109,7 +2163,6 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let rewrites = &durables.caches.rewrites;
     let at =
         |revision: &Revision| Index::at(subject.clone(), NodeHash::from(*revision.tree.hash()));
-    let base = Index::empty_in(subject.clone());
     let mut local = at(&ours);
     if !ours_context.sound {
         let context = &ours_context.context;
@@ -2118,19 +2171,34 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let upstream = aligned_in(rewrites, at(&theirs), store, env).await?;
     let local = aligned_in(rewrites, local, store, env).await?;
     let strangers = unacquainted(&ours_context.context, &theirs_context.context);
+    // A context worked out from the records may leave out what the tree
+    // holds, and comparing the trees rests on its leaving nothing out.
+    let both_sound = ours_context.sound && theirs_context.sound;
     let Integrated {
         mut merged,
         mut delta,
         context,
-    } = integrate::<CommitError>(
-        (&base, &upstream, local),
-        ours_context.context.clone(),
-        strangers,
-        None,
-        durables.archive(),
-        store,
-    )
-    .await?;
+        unseen: _,
+    } = if strangers || !both_sound {
+        integrate::<CommitError>(
+            (Some(&Index::empty_in(subject.clone())), &upstream, local),
+            ours_context.context.clone(),
+            strangers,
+            None,
+            durables.archive(),
+            store,
+        )
+        .await?
+    } else {
+        integrate_difference(
+            &subject,
+            (local, &ours_context.context),
+            (&upstream, &theirs_context.context),
+            durables.archive(),
+            store,
+        )
+        .await?
+    };
     let tree = TreeReference::from(*merged.root().as_bytes());
     if tree == theirs.tree {
         return Ok((theirs, theirs_context));

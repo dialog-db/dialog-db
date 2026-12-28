@@ -24,7 +24,7 @@ const CLAIMS: &str = "
 (claim :m/text :the eg.m/text :as text)
 (claim :m/in :the eg.m/in :as entity)
 (claim :p/log :the eg.p/log :as entity)
-(claim :p/logs* :the eg.p/logs :as entity)
+(claim :p/logs :the eg.p/logs :as entity)
 (claim :p/from :the eg.p/from :as text)
 (claim :p/to :the eg.p/to :as text)
 (claim :p/at :the eg.p/at :as natural)
@@ -111,7 +111,7 @@ async fn read(
         let body: Vec<&str> = order.iter().map(|at| premises[*at]).collect();
         let body = body.join(" ");
         book.submit(&format!(
-            "(claim :q/{name}-{at}* :the demo.q/{name}-{at} :as {{:k text}})
+            "(claim :q/{name}-{at} :the demo.q/{name}-{at} :as {{:k text}})
                               (assert (?m :q/{name}-{at}* {{:k ?k}}) {body})"
         ))
         .await?;
@@ -248,7 +248,7 @@ async fn it_reads_a_window_alone_whose_bounds_are_facts_or_computed() -> Result<
 async fn it_reads_no_list_once_for_each_pair() -> Result<()> {
     let mut book = lists().await?;
     book.submit(
-        "(claim :u/reads* :the eg.u/reads :as entity) (claim :m/key :the eg.m/key :as text)",
+        "(claim :u/reads :the eg.u/reads :as entity) (claim :m/key :the eg.m/key :as text)",
     )
     .await?;
     let users: String = (0..20)

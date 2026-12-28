@@ -7,7 +7,7 @@ use dialog_effects::memory::MemoryError;
 use dialog_search_tree::DialogSearchTreeError;
 use thiserror::Error;
 
-use crate::ValueDataType;
+use crate::{InputError, ValueDataType};
 
 /// The common error type used by this crate
 #[derive(Error, Debug, PartialEq)]
@@ -115,6 +115,11 @@ pub enum DialogCorpusError {
     /// An attempt to export the database failed
     #[error("Could not export data: {0}")]
     Export(String),
+
+    /// What an importer reads cannot be trusted as a whole, so none of it is
+    /// taken
+    #[error("Could not import data: {0}")]
+    Input(#[from] InputError),
 
     /// Attempted to query with an unconstrained [`Selector`]
     #[error("A fact selector must specify at least one field")]

@@ -31,6 +31,7 @@ use anyhow::{Result, anyhow};
 use base58::ToBase58 as _;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{Edition, History as _, Origin, TreeHistory, Watermark, region_in};
+use dialog_corpus::tree::CorpusExt as _;
 use dialog_corpus::{
     ArchiveDelta, Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value,
     context_entry,
@@ -1871,8 +1872,14 @@ async fn it_merges_a_contested_layer_in_a_sync_that_pulls_nothing_on_the_filesys
 }
 
 /// Put an entry no head writes in the context `replica`'s layer keeps, and
-/// point its primary there, as a peer can.
-async fn malform_layer<S: PeerSpace>(replica: &Replica, operator: &Peer<S, Session>) -> Result<()> {
+/// point its primary there, as a peer can. With `hidden` the entry is that
+/// writer's, and the records between the layer's revision and the writer's own
+/// are gone, so nothing in the tree says that the layer has seen the writer.
+async fn malform_layer<S: PeerSpace>(
+    replica: &Replica,
+    operator: &Peer<S, Session>,
+    hidden: Option<Origin>,
+) -> Result<()> {
     let stood = replica.stack.pointed(&notes()).expect("the layer stands");
     let store = crate::erased(operator);
     let subject = replica.stack.primary().subject();
@@ -1881,8 +1888,26 @@ async fn malform_layer<S: PeerSpace>(replica: &Replica, operator: &Peer<S, Sessi
         edition: Edition::new(3),
         count: 9,
     };
-    let (key, entry) = context_entry(&Origin::from([0xEE; 32]), &watermark);
-    let edited = tree.edit().insert(key, entry, &store).await?;
+    let origin = hidden.unwrap_or(Origin::from([0xEE; 32]));
+    let (key, entry) = context_entry(&origin, &watermark);
+    let mut edited = tree.edit().insert(key, entry, &store).await?;
+    if let Some(hidden) = hidden {
+        let manifest = tree.format_manifest(&store, &ArchiveDelta::zero()).await?;
+        let history = TreeHistory::new(tree.clone(), store.clone());
+        let own = history.revision_record(&stood.version()).await?;
+        let mut next = own.expect("the revision has its record").parents;
+        while let Some(version) = next.pop() {
+            let record = match version.origin == hidden {
+                true => None,
+                false => history.revision_record(&version).await?,
+            };
+            let Some(record) = record else { continue };
+            for (key, _) in record.entries(&manifest)?.entries {
+                edited = edited.delete(&key, &store).await?;
+            }
+            next.extend(record.parents);
+        }
+    }
     let mut delta = ArchiveDelta::zero();
     let edited = edited.persist(delta.nodes())?;
     crate::persist(&subject, &mut delta, operator).await?;
@@ -1925,7 +1950,7 @@ async fn malformed_layer_merged<S: PeerSpace>(
     a.retract(operator, "gone").await?;
     a.write(operator, "a1").await?;
     b.write(operator, "b1").await?;
-    malform_layer(b, operator).await?;
+    malform_layer(b, operator, None).await?;
     a.deliver(operator).await?;
     b.deliver(operator).await?;
     for replica in [a, b, a] {
@@ -1971,6 +1996,101 @@ async fn it_merges_a_layer_whose_context_no_head_writes_on_the_filesystem() -> R
         let root = tempfile::tempdir()?;
         let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
         malformed_layer_merged(&seed, &operator, &profile).await?;
+    }
+    Ok(())
+}
+
+/// Both sides of a merge may hold what a writer wrote, with neither context
+/// nor records that say so. Comparing the two trees finds nothing of that
+/// writer. Read whole, the records of the other side do: the merge has seen
+/// the writer, and what was retracted of it stays so when the writer goes on
+/// (#1864).
+async fn hidden_writer_merged<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<()> {
+    let repository = repository(seed, operator, profile).await?;
+    let mut replicas = replicas(operator, &repository, 3).await?;
+    let c = &replicas[2];
+    let case = format!("seed {}", seed.value());
+    c.write(operator, "gone").await?;
+    let writer = c.stack.pointed(&notes()).expect("the layer stands");
+    // Seen by both, so that the two are no strangers to one another.
+    replicas[0].write(operator, "a0").await?;
+    quiesce(&replicas, operator).await?;
+    for replica in &replicas[..2] {
+        replica.retract(operator, "gone").await?;
+        replica
+            .write(operator, &format!("{}1", replica.name))
+            .await?;
+        malform_layer(replica, operator, Some(writer.origin())).await?;
+    }
+    c.write(operator, "c1").await?;
+    // Opened again, neither remembers what its layer has seen.
+    for replica in &mut replicas[..2] {
+        let branch = repository.branch(replica.name.as_str()).open();
+        let branch = branch.perform(operator).await?;
+        replica.stack = branch.stack().perform(operator).await?;
+        replica.deliver(operator).await?;
+    }
+    let [a, b, c] = &replicas[..] else {
+        unreachable!()
+    };
+    for replica in [a, b, a] {
+        replica.sync(operator).await?;
+        replica.deliver(operator).await?;
+    }
+    c.deliver(operator).await?;
+    a.stack
+        .primary()
+        .pull_from(&c.mail)
+        .perform(operator)
+        .await?;
+    a.sync(operator).await?;
+    let held = a.read(operator).await?;
+    assert_eq!(
+        held,
+        vec!["a0", "a1", "b1", "c1"],
+        "{case}, after the writer"
+    );
+    quiesce(&replicas, operator).await?;
+    for replica in &replicas {
+        let held = replica.read(operator).await?;
+        assert_eq!(
+            held,
+            vec!["a0", "a1", "b1", "c1"],
+            "{case}, {}",
+            replica.name
+        );
+        assert!(reports(&replica.stack).is_empty(), "{case}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_merges_layers_that_both_hide_a_writer() -> Result<()> {
+    for value in 0..8 {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        hidden_writer_merged(&seed, &operator, &profile).await?;
+    }
+    Ok(())
+}
+
+/// [`it_merges_layers_that_both_hide_a_writer`] on the filesystem provider.
+/// Native only: the filesystem provider is the native one; in the browser the
+/// volatile run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_merges_layers_that_both_hide_a_writer_on_the_filesystem() -> Result<()> {
+    for value in 0..8 {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        hidden_writer_merged(&seed, &operator, &profile).await?;
     }
     Ok(())
 }
