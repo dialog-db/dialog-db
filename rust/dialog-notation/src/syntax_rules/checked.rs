@@ -23,7 +23,9 @@ use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::{APPROVED, Claim, Relations, claimed};
 use crate::syntax::{Said, WHILE};
+use crate::view::policy::UI;
 use crate::view::shape::ShapeError;
+use crate::view::synced;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
     parse_document,
@@ -251,7 +253,8 @@ pub async fn check<'a, E: Reader>(
     text: &str,
     env: &E,
 ) -> Result<Checked, Error> {
-    check_whole(analyzer, stored.into(), parse_document(text), env).await
+    let (stored, parsed) = (stored.into(), parse_document(text));
+    check_drawn(analyzer, stored, parsed, env, By::Whole).await
 }
 
 /// [`check`] of `trees`, forms already built rather than read from text: a
@@ -271,7 +274,58 @@ pub async fn check_trees<'a, E: Reader>(
         written: Written::default(),
         diagnostics: Vec::new(),
     };
-    check_whole(analyzer, stored.into(), parsed, env).await
+    let stored = stored.into();
+    check_drawn(analyzer, stored, parsed, env, By::Whole).await
+}
+
+/// `parsed` checked whole or form by form, as `by` says.
+async fn check_as<E: Reader>(
+    analyzer: &Analyzer,
+    from_branch: StoredRules<'_>,
+    parsed: Parsed,
+    env: &E,
+    by: By,
+) -> Result<Checked, Error> {
+    match by {
+        By::Whole => check_whole(analyzer, from_branch, parsed, env).await,
+        By::Form => check_by_form(analyzer, from_branch, parsed, env).await,
+    }
+}
+
+/// What [`check_as`] makes of `parsed` by `analyzer`, and where it asks for a view
+/// another program stored on the branch, by that view too
+/// ([`crate::view::synced`]): a view is drawn by what its author wrote, which
+/// a program that did not read it finds on the branch. A form that asks for
+/// one that is not drawn is warned of, and is answered its value whole.
+async fn check_drawn<E: Reader>(
+    analyzer: &Analyzer,
+    from_branch: StoredRules<'_>,
+    parsed: Parsed,
+    env: &E,
+    by: By,
+) -> Result<Checked, Error> {
+    let asks = |tree: &Syntax| !matches!(tree.applies(), Some("claim" | "retract"));
+    let StoredRules::Of(branch) = from_branch else {
+        return check_as(analyzer, from_branch, parsed, env, by).await;
+    };
+    if analyzer.policies().of(UI).is_err() || !parsed.trees.iter().any(asks) {
+        return check_as(analyzer, from_branch, parsed, env, by).await;
+    }
+    let mut checked = check_as(analyzer, from_branch, parsed.clone(), env, by).await?;
+    let known = synced::known(analyzer, branch, &parsed.trees, &checked, env).await?;
+    let Some(known) = known else {
+        return Ok(checked);
+    };
+    let by_view = check_as(&known.analyzer, from_branch, parsed, env, by).await?;
+    // A view of a peer's refuses nothing the document said without it.
+    if by_view.refusals().count() <= checked.refusals().count() {
+        checked = by_view;
+    }
+    for mut said in known.said {
+        said.span = said.place(&checked.written);
+        checked.diagnostics.push(said);
+    }
+    Ok(checked)
 }
 
 async fn check_whole<E: Reader>(
@@ -343,7 +397,16 @@ pub async fn check_forms<'a, E: Reader>(
     text: &str,
     env: &E,
 ) -> Result<Checked, Error> {
-    let mut parsed = parse_document(text);
+    let (stored, parsed) = (stored.into(), parse_document(text));
+    check_drawn(analyzer, stored, parsed, env, By::Form).await
+}
+
+async fn check_by_form<E: Reader>(
+    analyzer: &Analyzer,
+    stored: StoredRules<'_>,
+    mut parsed: Parsed,
+    env: &E,
+) -> Result<Checked, Error> {
     // A rule refused is read as if it were not written, and so is one refused
     // because of it.
     let mut gone: BTreeSet<usize> = BTreeSet::new();
@@ -359,8 +422,7 @@ pub async fn check_forms<'a, E: Reader>(
             said.push(refusal);
         }
     };
-    let expanded =
-        Expansion::of(analyzer, &parsed.trees, &others, &own, stored.into(), env).await?;
+    let expanded = Expansion::of(analyzer, &parsed.trees, &others, &own, stored, env).await?;
     said.extend(expanded.said);
     if !written_any && expanded.by.0.lowered().is_empty() {
         let mut checked = check_forms_parsed(analyzer, &parsed, &BTreeSet::new());
@@ -711,7 +773,7 @@ impl Expansion {
 
 /// The relations known where the text `trees` is read: those `analyzer`
 /// has been given, and those the text claims.
-pub(super) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
+pub(crate) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
     let mut relations = analyzer.relations().clone();
     trees
         .iter()
@@ -1409,7 +1471,9 @@ fn as_one_rule(analyzer: &Analyzer, made: &[Syntax], parted: &[Either]) -> Vec<D
     let several = |said: &Diagnostic| {
         matches!(
             said.refusal,
-            Some(Error::Shape(ShapeError::Undetermined(_)))
+            Some(Error::Shape(
+                ShapeError::Undetermined(_) | ShapeError::UndeterminedEntry(_)
+            ))
         )
     };
     asked
