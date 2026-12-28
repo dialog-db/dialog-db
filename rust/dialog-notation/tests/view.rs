@@ -649,7 +649,7 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
 /// Tasks with a title, and tags of many values, and the claims a view reads them by.
 const TASKS: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)"#;
+    (claim :task/tag :the xyz.task/tag :as text)"#;
 
 /// The row takes all its tags, a chip each, in a repeat: none is no
 /// chip, and the row stays.
@@ -811,7 +811,7 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
 const BOARD: &str = r#"
     (claim :task/list :the xyz.task/list :as entity)
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)
+    (claim :task/tag :the xyz.task/tag :as text)
     (claim :shelf/name :the xyz.shelf/name :as text)"#;
 
 const BOARD_VIEWS: &str = r#"
@@ -1530,7 +1530,7 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
 /// To-dos with a title and authors of many values, and the claims a view reads them by.
 const AUTHORS: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)"#;
+    (claim :todo/author :the xyz.todo/author :as text)"#;
 
 /// Each view holding the author in its own markup, in a repeat.
 const AUTHORED: &str = r#"
@@ -1715,9 +1715,9 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
 /// values and the title's of one.
 const PEOPLE: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/by* :the xyz.todo/by :as entity)
+    (claim :todo/by :the xyz.todo/by :as entity)
     (claim :person/name :the xyz.person/name :as text)
-    (claim :todo/label* :the xyz.todo/label :as text)"#;
+    (claim :todo/label :the xyz.todo/label :as text)"#;
 
 const PEOPLE_VIEWS: &str = r#"
     ; The author is another entity, and the span shows its name.
@@ -1961,9 +1961,9 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
 async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
     let document = r#"
         (claim :s/title :the xyz.s/title :as text)
-        (claim :s/has* :the xyz.s/has :as entity)
-        (claim :s/to* :the xyz.s/to :as entity)
-        (claim :s/block* :the xyz.s/block :as entity)
+        (claim :s/has :the xyz.s/has :as entity)
+        (claim :s/to :the xyz.s/to :as entity)
+        (claim :s/block :the xyz.s/block :as entity)
         (claim :s/log :the xyz.s.log :as {text entity})
         (claim :s/view :the xyz.s/view :as {:html any})"#;
     let cases = [

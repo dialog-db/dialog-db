@@ -27,7 +27,7 @@
 ; The notebook's blocks, in document order: a positional relation, each
 ; block under its position, `xyz.example.notebook/<position>`. `pick: :all`
 ; per entry in the YAML (line 55), so the renderer iterates the entries.
-(claim :notebook/at* :the xyz.example.notebook :as {position entity})
+(claim :notebook/at :the xyz.example.notebook :as {position entity})
 
 ; Where a block sits, as the sequence and the document edge say.
 ;
@@ -52,7 +52,7 @@
 ; deduction folds by `count` alone, so the first entry is not a `min`.
 
 ; A block's position, derived or stored.
-(claim :block/at* :the xyz.example.notebook.block/at :as text)
+(claim :block/at :the xyz.example.notebook.block/at :as text)
 
 ; Where a block inserted in this commit sits: derived, never stored. Derived
 ; from the block's neighbours, which may be blocks inserted in the same
@@ -61,7 +61,7 @@
 ; in the commit, so outside one it is empty.
 
 ; The position an insert in this commit derives for its block.
-(claim :block/inserted-at* :the xyz.example.notebook.block/inserted-at :as text)
+(claim :block/inserted-at :the xyz.example.notebook.block/inserted-at :as text)
 
 ; An entry of a block that is not the block's first: some entry of the same
 ; block sorts before it. A sequence written before the placement rules can
@@ -72,7 +72,7 @@
 ; unstratified.
 
 ; A position a block holds besides its first.
-(claim :block/stray-at* :the xyz.example.notebook.block/stray-at :as text)
+(claim :block/stray-at :the xyz.example.notebook.block/stray-at :as text)
 
 ; Both entries are read through the block, never through the notebook: the
 ; second read names its notebook `?other` and the two are compared after,
@@ -120,7 +120,7 @@
 ; still a block.
 
 ; The following block, or `case:none` at the tail.
-(claim :block/next* :the xyz.example.notebook.block/next :as entity)
+(claim :block/next :the xyz.example.notebook.block/next :as entity)
 
 ; Not the space shell. This library once re-pointed `id:tonk/space` at a
 ; notebook model, so installing it replaced the space home. A library that
