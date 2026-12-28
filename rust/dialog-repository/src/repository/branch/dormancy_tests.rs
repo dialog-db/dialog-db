@@ -46,10 +46,10 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::declaration::{identifier_attr, revoked_attr};
 use dialog_query::attribute::{AttributeDescriptor, Declaration, DeclarationError, The};
-use dialog_query::concept::query::{ConceptConclusion, ConceptQuery};
+use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
-use dialog_query::{Any, InductiveRule, Parameters, Term, Type};
+use dialog_query::{Any, ConceptConclusion, InductiveRule, Parameters, Term, Type};
 use futures_util::TryStreamExt as _;
 use serde_json::json;
 
