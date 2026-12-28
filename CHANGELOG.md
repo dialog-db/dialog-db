@@ -4015,7 +4015,8 @@ What this changes for you:
   `Branch::download(Download::Operational)` has looked for it.
 - `Branch::push` leaves out what is on the list, where it failed for it.
 - Where two sessions of a peer have one branch open and one closes it, the other
-  still fetches what it holds by reference. It had no remote left to ask.
+  still fetches what it holds by reference. Before this change it had no remote
+  left to ask, with or without a value held nowhere.
 - `ArchiveError` and `DownloadError` have a new variant each, `Unheld` and
   `Publish`. `PullEnv` also asks for `Provider<Fork<RemoteSite, Get>>`.
 
