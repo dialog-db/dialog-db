@@ -64,6 +64,7 @@ use dialog_query::{
 use futures_util::future::{Either, join, select, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
+use super::later::Brought;
 use super::{Emits, SOURCE, emit_matches, evaluation, planning};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::{Composite, QueryEnv};
@@ -303,6 +304,9 @@ fn through(rule: &InductiveRule, field: Option<Kind>, is: &Term<Any>) -> Vec<Kin
 /// premise says one.
 type Row = (Entity, Value, Option<Value>);
 
+/// The rows each premise reading a trigger holds, in the order of its reads.
+pub(super) type Rows = Vec<HashSet<Row>>;
+
 impl Read {
     /// Whether the premise reads what is written into `layer`.
     fn reads(&self, layer: &Entity) -> bool {
@@ -455,6 +459,70 @@ impl Trigger {
             premises,
             reads,
         })
+    }
+
+    /// The rows of `stimulus` that `matched` reads the trigger by, each with
+    /// its place among them and the layer it was written into. A row stands
+    /// for a match that does not say which it read.
+    pub(super) fn read_by<'s>(
+        &'s self,
+        matched: &'s Match,
+        stimulus: &'s Stimulus,
+    ) -> impl Iterator<Item = (usize, &'s Entity, &'s Fact)> {
+        let value = |term: &Term<Any>| matched.lookup(term).ok()?.content().ok();
+        let reads = self.reads.iter();
+        let reads: Vec<_> = reads
+            .map(|read| (read, read.of(matched), value(&read.is), value(&read.layer)))
+            .collect();
+        let rows = stimulus.runs().flat_map(|(layer, start, rows)| {
+            let rows = rows.iter().enumerate();
+            rows.filter_map(move |(at, row)| Some((start + at, layer, row.asserted()?)))
+        });
+        rows.filter(move |(_, layer, fact)| {
+            fact.the == self.relation
+                && reads.iter().any(|(read, of, is, held)| {
+                    read.reads(layer)
+                        && of.as_ref().is_none_or(|of| *of == fact.of)
+                        && is.as_ref().is_none_or(|is| read.reads_as(&fact.is, is))
+                        && held.as_ref().is_none_or(
+                            |held| matches!(held, Value::Entity(held) if held == *layer),
+                        )
+                })
+        })
+    }
+
+    /// Whether a row of the trigger `matched` reads is among `rows`.
+    pub(super) fn is_among(&self, matched: &Match, rows: &Rows) -> bool {
+        let reads = self.reads.iter().zip(rows);
+        reads
+            .filter_map(|(read, rows)| Some((read.row(matched)?, rows)))
+            .any(|(row, rows)| rows.contains(&row))
+    }
+
+    /// The rows of the trigger that `view` holds at the entities `matches`
+    /// read it at.
+    async fn held_at(
+        &self,
+        rule: &InductiveRule,
+        matches: &[&Match],
+        view: &QueryEnv<'_>,
+    ) -> Result<Rows, Unread> {
+        let mut at: BTreeMap<usize, BTreeSet<Entity>> = BTreeMap::new();
+        for read in &self.reads {
+            let of = matches.iter().filter_map(|matched| read.of(matched));
+            at.entry(read.at).or_default().extend(of);
+        }
+        let few = at.values().all(|at| at.len() <= MOST);
+        let at = Moved(at);
+        self.held(rule, view, few.then_some(&at)).await
+    }
+
+    /// Since when the row of the trigger `matched` reads stands, or, where
+    /// it does not say, the newest fact it reads.
+    pub(super) fn stands(&self, matched: &Match) -> Option<Standing> {
+        let mut named = self.reads.iter().filter_map(|read| read.is.name());
+        let stands = named.find_map(|name| matched.standing_of(name));
+        stands.or_else(|| matched.standing())
     }
 
     /// Whether a round that asserted `asserted`, and in which `derived`
@@ -790,6 +858,26 @@ pub(super) async fn fire_triggered<'a>(
     .await?;
     if matches.is_empty() {
         return Ok(());
+    }
+    // Which of them the commit's own writes did not bring. What this reads the
+    // firing has just read, but for those writes.
+    if let Some(order) = emits.order
+        && let Brought::Of(arrived, rows) = &order.brought
+    {
+        let untold = matches.iter().filter(|matched| !order.is_told(matched));
+        let untold: Vec<_> = untold.collect();
+        if !untold.is_empty() {
+            let held = match trigger.held_at(rule, &untold, arrived).await {
+                Ok(held) => held,
+                // It is not known then, and the effect writes.
+                Err(Unread::Planning(_)) => Rows::new(),
+                Err(Unread::Evaluation(error)) => {
+                    evaluation(rule, "what its trigger held", error)?;
+                    Rows::new()
+                }
+            };
+            let _ = rows.set(held);
+        }
     }
     emit_matches(rule, transient_head, matches, view, emits).await
 }
