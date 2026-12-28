@@ -996,8 +996,8 @@ What this changes for you:
   they waited for 13. None of the documents measured waits longer.
 - A write by a name that is looked up takes one round trip less too. A document
   that only reads by such names waits and asks as before.
-- Over a stack of three layers a document makes up to six requests more, beside
-  the others.
+- Over a stack of three layers a document makes a few requests more, beside the
+  others.
 
 Why: on a cold replica each round trip is a wait for the network.
 
