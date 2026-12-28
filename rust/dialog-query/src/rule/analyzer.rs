@@ -33,7 +33,7 @@ use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
-use crate::formula::decimal::{bound, declaration};
+use crate::formula::decimal::{self, bound, declaration};
 use crate::pattern::Pattern;
 use crate::planner::categorize;
 use crate::premise::Negation;
@@ -834,12 +834,13 @@ pub(crate) fn analyze_head(
     // a tighter bound for an intermediate after its consumer was seen.
     // Only positive premises establish bounds for other premises.
     let mut scales = BTreeMap::new();
+    let declares = decimal::declares(&types);
     loop {
         let mut changed = false;
         let mut failure = None;
         for premise in &mut premises {
             if let Premise::Assert(Proposition::Formula(query)) = premise {
-                match query.check_decimal(&types, &head, &mut scales) {
+                match query.check_decimal(&types, declares, &head, &mut scales) {
                     Ok(tighter) => changed |= tighter,
                     Err(error) => failure = Some(error),
                 }
@@ -854,7 +855,7 @@ pub(crate) fn analyze_head(
     }
     for premise in &mut premises {
         if let Premise::Unless(Negation(Proposition::Formula(query))) = premise {
-            query.check_decimal(&types, &[], &mut scales.clone())?;
+            query.check_decimal(&types, declares, &[], &mut scales.clone())?;
         }
     }
     let mut entries = Vec::with_capacity(reduce.len());
