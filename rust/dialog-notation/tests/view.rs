@@ -1383,11 +1383,9 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
             },
         ),
         (
-            "(view/html (?l :list/x ?x) (?l :list/name ?name) (?x = [:h2 {:hidden false} ?name]))",
-            |error| {
-                matches!(error, Error::Refused(why)
-                    if why.contains("an attribute that is not there is left out"))
-            },
+            "(view/html (?l :list/x ?x) (?l :list/name ?name)
+               (?x = [:h2 {:title [\"is \" false]} ?name]))",
+            |error| matches!(error, Error::Refused(why) if why.contains("false")),
         ),
     ];
     for (text, refused) in cases {

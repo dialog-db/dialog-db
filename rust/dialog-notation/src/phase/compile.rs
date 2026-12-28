@@ -20,9 +20,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
+use dialog_corpus::{Entity, Value};
 use dialog_query::rule::canonical::Label;
+use dialog_query::rule::{DeductiveRule, InductiveRule};
 
 use crate::Error;
 use crate::compile::Written;
@@ -97,11 +98,36 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
     dialog_owned(definition)?;
     let label = label(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    for step in &steps {
+        match step {
+            Step::Deduce(rule) => {
+                let read = DeductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
+            Step::Induce(rule) => {
+                let read = InductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
+            _ => {}
+        }
+    }
     Ok(Compiled {
         steps,
         name,
         description,
     })
+}
+
+/// Refuse the rule `entity` where `read`, what the body a branch would store
+/// of it reads back as, is another rule or none ([`Error::Unkept`]): a commit
+/// refuses it, and a branch that holds it sets it aside.
+fn kept(entity: &Entity, read: Result<Entity, String>) -> Result<(), Error> {
+    let found = match read {
+        Ok(read) if read == *entity => return Ok(()),
+        Ok(read) => read.to_string(),
+        Err(reason) => format!("no rule ({reason})"),
+    };
+    Err(Error::Unkept(entity.to_string(), found))
 }
 
 /// Refuse a write, asserted or retracted by an `induce` or at the top
@@ -1194,6 +1220,37 @@ fn source_read(
 mod tests {
     use super::*;
     use crate::parse::parse;
+    use dialog_query::rule::DeductiveRuleDescriptor;
+
+    /// The check refuses a rule whose stored body is another rule's, or no
+    /// rule's, and takes one whose body is its own.
+    #[dialog_common::test]
+    fn it_refuses_a_rule_whose_body_is_not_its_own() -> Result<(), String> {
+        let rule = |read: &str| -> Result<DeductiveRule, String> {
+            let field = |the: &str| serde_json::json!({ "with": { "is": { "the": the } } });
+            let variable = |name: &str| serde_json::json!({ "?": { "name": name } });
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": field("xyz.s/e"),
+                "when": [{
+                    "assert": field(read),
+                    "where": { "this": variable("this"), "is": variable("is") }
+                }]
+            }))
+            .map_err(|error| error.to_string())?;
+            descriptor.compile().map_err(|error| error.to_string())
+        };
+        let (one, other) = (rule("xyz.s/a")?, rule("xyz.s/b")?);
+        let read = |body: &[u8]| DeductiveRule::decode(body).map(|rule| rule.this());
+        assert!(kept(&one.this(), read(&one.encode())).is_ok());
+        let refused = kept(&one.this(), read(&other.encode()));
+        assert!(
+            matches!(&refused, Err(Error::Unkept(_, read)) if *read == other.this().to_string()),
+            "{refused:?}"
+        );
+        let refused = kept(&one.this(), read(b"no body"));
+        assert!(matches!(refused, Err(Error::Unkept(..))), "{refused:?}");
+        Ok(())
+    }
 
     /// The notation and the engine derive one entity from one record: a
     /// send's invocation worked out here and the engine's `entity-from`
