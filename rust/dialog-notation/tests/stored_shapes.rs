@@ -20,8 +20,10 @@ const CLAIMS: &str = r#"
 (claim :item/list :the app.item/list :as entity)
 (claim :item/title :the app.item/title :as text)
 (claim :item/price :the app.item/price :as natural)
+(claim :item/log :the app.item.log :as {text entity})
 (claim :item/tag :the app.item/tag :as text)
 (claim :item/rank :the app.item/rank :as any)
+(claim :item/note :the app.item/note :as text)
 (claim :list/shape :the app.list/shape :as any)
 (claim :list/read :the app.list/read :as any)
 "#;
@@ -33,6 +35,7 @@ const FACTS: &str = r#"
 (assert (i:1 :item/list l:1 :item/title "Milk" :item/price 3))
 (assert (i:2 :item/list l:1 :item/title "Eggs" :item/price 4))
 (assert (i:3 :item/list l:2 :item/title "Nails" :item/price 3))
+(assert (i:1 :item/note "fat"))
 (assert (i:1 :item/tag* "cold"))
 (assert (i:1 :item/tag* "white"))
 (assert (i:2 :item/tag* "white"))
@@ -46,13 +49,15 @@ const FACTS: &str = r#"
 
 /// What is written after the first answers, one document at a time: a row
 /// changes, comes, goes and moves, and a list gains its first.
-const CHANGES: [&str; 6] = [
+const CHANGES: [&str; 8] = [
     r#"(assert (i:1 :item/title "Oat milk"))"#,
     r#"(assert (i:4 :item/list l:3 :item/title "Salt" :item/price 1))"#,
     r#"(assert (i:3 :item/tag* "sharp"))"#,
     r#"(retract (i:1 :item/tag* "white"))"#,
     r#"(assert (i:2 :item/list l:2))"#,
     r#"(assert (l:1 :list/name "Food"))"#,
+    r#"(assert (i:2 :item/note "free range"))"#,
+    r#"(retract (i:1 :item/note "fat"))"#,
 ];
 
 /// The premises every shape reads.
@@ -96,6 +101,32 @@ fn shapes() -> Vec<String> {
         ),
         "(assert (all:lists :list/shape {:many (count ?l)}) (?l :list/name _))".into(),
         "(assert (all:lists :list/shape {:names [... (distinct ?n)]}) (?l :list/name ?n))".into(),
+        // A count and rows of every item, beside rows of those with a note.
+        of(
+            "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct [?i ?o])]}",
+            &format!("{ITEMS} (?i :item/note (option ?o))"),
+        ),
+        // Items grouped by what they share, with what those of a group have
+        // inside: the item tells no group apart.
+        of(
+            "{:groups [... (distinct {:tag ?g :titles [... (distinct ?t)]})]}",
+            &format!("{ITEMS} (?i :item/tag* ?g)"),
+        ),
+        of(
+            "{:groups [... (distinct {:tag ?g :many (count ?i)})]}",
+            &format!("{ITEMS} (?i :item/tag* ?g)"),
+        ),
+        of(
+            "{:groups [... (distinct {:tag ?g :titles [... {?p {:item ?i :title ?t}}]})]}",
+            &format!("{ITEMS} (?i :item/tag* ?g) (?i :item/price ?p)"),
+        ),
+        of(
+            "{:groups [... (distinct {:tag ?g :items [... (distinct {:title ?t :notes [... \
+             (distinct ?o)]})]})]}",
+            &format!("{ITEMS} (?i :item/tag* ?g) (?i :item/note ?o)"),
+        ),
+        // Rows that share two values with what they stand under.
+        of("{:name ?n :items [... (distinct [?n ?t])]}", ITEMS),
     ]
 }
 
@@ -104,6 +135,20 @@ const FORMAT: &str = "how a shape becomes rules is a stored format: a view store
                       only while its form comes to these. Do not write the new rules here. Keep \
                       the old way beside the new one and give the new one a version \
                       (`src/view/stored.rs`)";
+
+/// `text` with each of its variables under another name, which stands in
+/// another order among the others.
+fn renamed(text: &str, name: impl Fn(char) -> String) -> String {
+    let mut parts = text.split('?');
+    let mut renamed = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let mut rest = part.chars();
+        renamed.push('?');
+        renamed.extend(rest.next().map(&name));
+        renamed.push_str(rest.as_str());
+    }
+    renamed
+}
 
 /// What each of [`shapes`] is stored as, the author's rule last. A form
 /// another program stored is drawn only where it still compiles to the very
@@ -164,6 +209,37 @@ const STORED: &[&[&str]] = &[
     &[
         "rule:A6MbraDXr2hQvyTy2L1Hsd8MxpBYpL32iDDJBgLf5Xgi",
         "rule:3qFCiZHvDrMwvKdRbdHUQWTpwVJyfyCnXQBXZR1ruRpZ",
+    ],
+    &[
+        "rule:3iBsecxCHfLmqAEgUdoAfVer9yS4zGXVAPYjCqkFDDqu",
+        "rule:EborWS4VopW96NDo1NJdmmwRck8Ycczri8ZaQDQGCkCo",
+        "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
+        "rule:DpGk388yZSkZi4pNwYyYqqoUD6iVLLzpbcs52pRe2rfc",
+    ],
+    &[
+        "rule:CuvDaCXCYQQnwrANcT92zC7SLD85xtq5NwUjLJX2zFbB",
+        "rule:EiCEkfYCMBZqhLHWC2JjsBP7K2HvfmBqTRnyswBmQzUr",
+        "rule:3e3V4geQpKmcGp3HkhG5PqxhDw8eQ1AXTdR9mCcyDEwp",
+    ],
+    &[
+        "rule:CcDVi88zUHSyRCtbnzVpD5io89rbbQstdh2sfdo7DGg7",
+        "rule:6ALSkiqKy1JrPSDfewKHUEadvb1Vf9CyPCYCm8vhpgDz",
+        "rule:2sWJ1C7NxADeztmpN5wsWM4h2PsmScqfttaffSkHPLeP",
+    ],
+    &[
+        "rule:CYAu7RUQC85V9Yu9eVWbLFhCqTAczfnXQiXkVCrusXUF",
+        "rule:Hm1hJqkGfw65JdYrKPteEMJKAidVKFEwtSzvGS2kNtmY",
+        "rule:GLg9kJ2zJ5neeTemFKmZGNru2HgRv8A17kf7iLGLgWr5",
+    ],
+    &[
+        "rule:9K3EzocJnTGWAoVuWd65RMmGq1nTa9KZsNiKHdzWRSsP",
+        "rule:4nMAxkCVCUJCzEWAbraZPQWCc6CBoxaRn67yetSj9ECJ",
+        "rule:2Zt2TLTTa9dktKAW1x74STYqGoxUY9PWrRHvUXTaciDu",
+        "rule:2WCedSUkRNP8DcS3JeYCkvJUjQ7kDZoGNmuKTP7VV3UU",
+    ],
+    &[
+        "rule:8rPHj5kxLdNMrWcnn3Ud7zsEUoievWiaLEEdrwSCkUxa",
+        "rule:GQezNnK4ktkJ2S1Dv2zNEsmiPvVEPb6kKbTJ8qQ9Kjwx",
     ],
 ];
 
@@ -361,6 +437,107 @@ async fn it_reads_a_stored_shape_in_a_rule_of_its_own() -> Result<()> {
             }
         }
         assert!(holds(&names(&shown), &then), "{rule}: {shown:?}");
+    }
+    Ok(())
+}
+
+/// A count, a set and rows say of a list what they say alone, whatever rows
+/// beside them show and whether an item has a value for it: only the rows
+/// that show a missing value are left out, and a record holds it absent.
+#[dialog_common::test]
+async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<()> {
+    let noted = format!("{ITEMS} (?i :item/note (option ?o))");
+    let every = "(select (l:1 :list/shape {:x ?x}))";
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, (field, expected)) in [
+        ("(count ?i)", "2"),
+        ("(distinct ?t)", "#{\"Eggs\" \"Milk\"}"),
+        ("[... {?t ?t}]", "[\"Eggs\" \"Milk\"]"),
+        ("[... {?t {:v ?o}}]", "[{} {:v \"fat\"}]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (nth, rows) in [
+            "[... (distinct [?o])]",
+            "[... (distinct [?i ?o])]",
+            "[... (distinct [?t ?o])]",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let branch = repo.branch(format!("noted{at}-{nth}")).open();
+            let branch = branch.perform(&env).await?;
+            let mut author = Program::open(&branch, &env).await?;
+            author.write(FACTS).await?;
+            author
+                .write(&format!(
+                    "(assert (?l :list/shape {{:rows {rows} :x {field}}}) {noted})"
+                ))
+                .await?;
+            // What is stored says it, to a program that never read the form.
+            let reader = Program::open(&branch, &env).await?;
+            let checked = reader.check(every).await?;
+            let mut said = Vec::new();
+            for form in answer(&branch, &checked, &env).await.forms {
+                said.extend(form.answered?.iter().map(ToString::to_string));
+            }
+            assert!(
+                matches!(&said[..], [row] if row.contains(&format!(":x {expected}"))),
+                "{field} beside {rows}: {said:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What the author calls a variable is no part of what a shape is stored as.
+#[dialog_common::test]
+fn it_stores_a_shape_alike_whatever_its_variables_are_called() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let told = dialog_notation::compiler::check(&analyzer, CLAIMS);
+    analyzer.applied(&told);
+    let rules = |text: &str| -> Result<Vec<_>> {
+        let checked = dialog_notation::compiler::check(&analyzer, text);
+        match checked.steps() {
+            [Step::Shaped(shaped)] => Ok(shaped.stored.iter().map(|rule| rule.this()).collect()),
+            _ => bail!("{text}: {:?}", checked.diagnostics()),
+        }
+    };
+    let turned = |by: u8| {
+        move |name: char| {
+            let at = (name as u8 - b'a' + by) % 26;
+            format!("{}x", char::from(b'a' + at))
+        }
+    };
+    let backwards = |name: char| format!("{}y", char::from(b'z' - (name as u8 - b'a')));
+    // Two items of one title, told apart by how many tags are read of each,
+    // or by which of them is counted.
+    let tagged = "(?l :list/name _) (?a :item/list ?l) (?b :item/list ?l) (?a :item/title ?t) \
+                  (?b :item/title ?t) (?b :item/tag* ?e)";
+    let alike = [
+        format!(
+            "(assert (?l :list/shape {{:titles [... (distinct ?t)]}}) {tagged} \
+             (?a :item/tag* ?c) (?a :item/tag* ?d))"
+        ),
+        format!(
+            "(assert (?l :list/shape {{:titles [... (distinct {{:title ?t :many (count ?a)}})]}}) \
+             {tagged} (?a :item/tag* ?c))"
+        ),
+        // Which of two entries comes first says which of two items does.
+        "(assert (?l :list/shape {:keys [... {?k {:key ?k}}]}) (?l :list/name _) \
+         (?p :item/list ?l) (?q :item/list ?l) (?p :item/log {?k ?a}) (?q :item/log {?k ?b}))"
+            .to_string(),
+    ];
+    for shape in shapes().into_iter().chain(alike) {
+        let stored = rules(&shape)?;
+        for by in [5, 11, 17] {
+            let other = renamed(&shape, turned(by));
+            assert_eq!(rules(&other)?, stored, "{shape}\n{other}");
+        }
+        let other = renamed(&shape, backwards);
+        assert_eq!(rules(&other)?, stored, "{shape}\n{other}");
     }
     Ok(())
 }

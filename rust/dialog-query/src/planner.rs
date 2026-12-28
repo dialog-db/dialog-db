@@ -10,13 +10,12 @@ mod segments;
 pub use conclusion::Conclusion;
 pub use conjunction::*;
 pub use disjunction::*;
-use feasibility::Needs;
-pub(crate) use feasibility::categorize;
+pub(crate) use feasibility::{Needs, categorize};
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
 use order::{Costs, Order, Taken};
-pub(crate) use plan::field_kind;
 pub use plan::*;
+pub(crate) use plan::{apply_types, field_kind};
 
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -370,9 +369,21 @@ impl Planner {
             Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
         };
+        let negated = self
+            .premises
+            .iter()
+            .any(|premise| matches!(premise, Premise::Unless(_)));
+        let tied = match negated {
+            true => plan::tied_numbers(&self.premises, &types),
+            false => Vec::new(),
+        };
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
-            match within_keys(plan::apply_types(premise, &types), &keys) {
+            let premise = match tied.is_empty() {
+                true => premise,
+                false => plan::unless_tied(premise, &tied),
+            };
+            match within_keys(apply_types(premise, &types), &keys) {
                 Premise::Assert(Proposition::Attribute(query))
                     if proved
                         .as_ref()
@@ -442,6 +453,9 @@ fn widened_layer(premise: &Premise) -> Option<&str> {
 /// it found a fact in, or to none, and the other premise then agrees with
 /// neither. The entity with no fact in the layer asked for is lost, where
 /// the read is there to keep it.
+///
+/// A second optional read says the layer no better, and a rule in which
+/// nothing else does is refused ([`unsettled`](crate::rule::unsettled)).
 fn awaited_layers(premises: &[Premise]) -> Vec<Option<&str>> {
     if premises.len() < 2 || premises.iter().all(|it| widened_layer(it).is_none()) {
         return Vec::new();
