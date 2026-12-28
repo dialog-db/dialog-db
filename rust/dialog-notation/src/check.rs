@@ -2287,6 +2287,7 @@ mod tests {
             Error::BlankInput(..) => "blank-input",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
+            Error::Unending(_) => "unending",
             Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
