@@ -178,11 +178,11 @@ pub(super) mod tests {
 
     /// Two of these with values of two types are refused only together.
     fn concludes(value: &str) -> Result<SyntaxRule> {
-        let claim = tree("(claim :app.loop/a* :the app.loop/a :as any)")?;
+        let claim = tree("(claim :app-loop/a :the app.loop/a :as any)")?;
         let rule = format!(
             "(deduce {{
-              :when   #{{(?f :syntax-form `(app/greet ?who ?what)) (?f :app.loop/a* ?x)}}
-              :assert #{{(?f :app.loop/a* {value})}}}})"
+              :when   #{{(?f :syntax-form `(app/greet ?who ?what)) (?f :app-loop/a* ?x)}}
+              :assert #{{(?f :app-loop/a* {value})}}}})"
         );
         Ok(stored(&tree(&rule)?, &[claim])?)
     }

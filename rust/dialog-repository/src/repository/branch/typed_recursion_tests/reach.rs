@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 
 use super::remote::Shared;
 use super::*;
-use crate::helpers::{Counting, levels};
+use crate::helpers::{Counting, Order as Answered, levels};
 
 /// `to` from `from`, integers.
 fn link(to: &str, from: &str) -> Result<DeductiveRule> {
@@ -33,13 +33,14 @@ struct Fetched {
 }
 
 impl Fetched {
-    /// What `env` counted since it was last reset.
-    fn of<P>(env: &Counting<P>) -> Self {
+    /// What `env` counted since it was last reset, and the round trips of
+    /// `rounds`.
+    fn of<P>(env: &Counting<P>, rounds: &[usize]) -> Self {
         let (blocks, bytes) = env.fetched_blocks();
         Fetched {
             blocks,
             bytes,
-            trips: env.round_trips(),
+            trips: rounds.len() as u64,
         }
     }
 }
@@ -93,7 +94,7 @@ async fn costs<S: PeerSpace>(
             .await?;
         let cache = branch.rule_cache();
         cache.uncompared.store(true, Ordering::Relaxed);
-        let env = Counting::new(operator.clone()).in_rounds().on_demand();
+        let env = Counting::new(operator.clone()).on_demand();
         let transaction = branch.transaction();
         let transaction = match act {
             0 => transaction.assert(the!("own/a").of("id:own".parse::<Entity>()?).is(1i64)),
@@ -102,12 +103,16 @@ async fn costs<S: PeerSpace>(
             3 => transaction.assert(copy(Order::Written, "own/a", None, "z/any", None)?),
             _ => {
                 let rows = branch.select(query("c/r5", None, None)?);
-                rows.perform(&env).try_vec().await?;
-                fetched.push(Fetched::of(&env));
+                let read = rows.perform(&env).try_vec();
+                let (read, rounds) = env.rounds(Answered::Together, read).await;
+                read?;
+                fetched.push(Fetched::of(&env, &rounds));
                 continue;
             }
         };
-        transaction.commit().publish().perform(&env).await?;
+        let commit = transaction.commit().publish().perform(&env);
+        let (committed, rounds) = env.rounds(Answered::Together, commit).await;
+        committed?;
         let kept = cache.kept_graph(branch.revision().as_ref());
         match act {
             0 => assert!(kept.is_none(), "a commit of facts asks about no rule"),
@@ -115,12 +120,14 @@ async fn costs<S: PeerSpace>(
             2 => assert_eq!(kept, Some(6), "the chain is read, and no other rule"),
             _ => assert_eq!(kept, Some(2), "a read of any relation reaches no rule"),
         }
-        fetched.push(Fetched::of(&env));
+        fetched.push(Fetched::of(&env, &rounds));
         if act == 2 {
             env.reset();
             let rows = branch.select(query("own/a", None, None)?);
-            rows.perform(&env).try_vec().await?;
-            then_read = Some(Fetched::of(&env));
+            let read = rows.perform(&env).try_vec();
+            let (read, rounds) = env.rounds(Answered::Together, read).await;
+            read?;
+            then_read = Some(Fetched::of(&env, &rounds));
         }
     }
     let [fact, apart, chained, any, read] = fetched[..] else {

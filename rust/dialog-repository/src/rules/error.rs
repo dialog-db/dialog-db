@@ -20,8 +20,8 @@ use std::sync::LazyLock;
 use dialog_corpus::MAX_DEPTH;
 use dialog_corpus::tree::{is_reserved, is_withheld_from_rules};
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Update as _,
-    Value,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector,
+    Statement as _, Update as _, Value,
 };
 use dialog_query::attribute::The;
 use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE, MAX_WEIGHT};
@@ -1502,24 +1502,11 @@ fn refuse_body(
     cache: &RuleCache,
     written: &Staged,
 ) -> Result<Hydrated, CommitError> {
-    // What a commit writes is stored: a body concluding a relation only
-    // the notation lays is no rule there.
-    let judged = match body {
-        Value::Bytes(bytes) => cache.stored(&rule, bytes),
-        other => {
-            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
-                format!(
-                    "{} of {rule}, which takes a rule's body as bytes, not {other:?}",
-                    source()
-                ),
-            )));
-        }
-    };
-    match judged {
-        Err(reason) => {
-            // A refusal naming a variable says it as the rule's author
-            // wrote it, read from the source map the commit writes beside
-            // the rule, where it writes one.
+    let hydrated = read_body(&rule, body, cache).map_err(|refused| match refused {
+        // A refusal naming a variable says it as the rule's author wrote it,
+        // read from the source map the commit writes beside the rule, where it
+        // writes one.
+        CommitError::InvalidRule { rule, reason } => {
             let map = match (reason.stored_variable(), body) {
                 (Some(name), Value::Bytes(bytes)) => written_in(written, &rule, bytes, name),
                 _ => None,
@@ -1528,23 +1515,89 @@ fn refuse_body(
                 Some(map) => reason.written(&map),
                 None => reason,
             };
-            Err(CommitError::InvalidRule { rule, reason })
+            CommitError::InvalidRule { rule, reason }
         }
-        Ok(hydrated) => {
-            if let Some(layer) = unknown_layer(&hydrated) {
-                return Err(CommitError::UnknownLayer { rule, layer });
-            }
-            // One an upgrade writes again was there before it.
-            if !written.restates()
-                && let Hydrated::Deductive(needing) = &hydrated
-                && let Some(relation) = need_unread(needing)
-            {
-                let reason = RuleError::NeedsUnread { relation };
-                return Err(CommitError::InvalidRule { rule, reason });
-            }
-            Ok(hydrated)
+        other => other,
+    })?;
+    // One an upgrade writes again was there before it.
+    if !written.restates() {
+        refuse_need_unread(&rule, &hydrated)?;
+    }
+    Ok(hydrated)
+}
+
+/// The rule `body` is under `rule`, or why a commit storing it there is
+/// refused: it is no rule this release reads, or it names what is no layer.
+fn read_body(rule: &Entity, body: &Value, cache: &RuleCache) -> Result<Hydrated, CommitError> {
+    // What a commit writes is stored: a body concluding a relation only
+    // the notation lays is no rule there.
+    let Value::Bytes(bytes) = body else {
+        return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+            format!(
+                "{} of {rule}, which takes a rule's body as bytes, not {body:?}",
+                source()
+            ),
+        )));
+    };
+    let hydrated = (cache.stored(rule, bytes)).map_err(|reason| CommitError::InvalidRule {
+        rule: rule.clone(),
+        reason,
+    })?;
+    match unknown_layer(&hydrated) {
+        Some(layer) => Err(CommitError::UnknownLayer {
+            rule: rule.clone(),
+            layer,
+        }),
+        None => Ok(hydrated),
+    }
+}
+
+/// Refuse a rule needing a relation derived that its body does not read by
+/// name ([`need_unread`]).
+fn refuse_need_unread(rule: &Entity, hydrated: &Hydrated) -> Result<(), CommitError> {
+    if let Hydrated::Deductive(needing) = hydrated
+        && let Some(relation) = need_unread(needing)
+    {
+        return Err(CommitError::InvalidRule {
+            rule: rule.clone(),
+            reason: RuleError::NeedsUnread { relation },
+        });
+    }
+    Ok(())
+}
+
+/// What installs the rule that `body` is under `rule`, read from a file: its
+/// facts as this release writes them, whatever stood beside the body there.
+///
+/// Refused is what a commit refuses of the rule alone, with the error it
+/// refuses with. What the rule does beside the others a branch holds is not
+/// looked at: a branch sets aside one that closes a cycle, as it does with a
+/// peer's.
+pub(crate) fn install(
+    rule: &Entity,
+    body: &Value,
+    cache: &RuleCache,
+) -> Result<Changes, CommitError> {
+    let mut changes = Changes::new();
+    if matches!(body, Value::Composite(_)) && names_definition(rule) {
+        let definition =
+            judge_definition(rule, body).map_err(|reason| CommitError::InvalidRule {
+                rule: rule.clone(),
+                reason,
+            })?;
+        definition.assert(&mut changes);
+        return Ok(changes);
+    }
+    let hydrated = read_body(rule, body, cache)?;
+    refuse_need_unread(rule, &hydrated)?;
+    match hydrated {
+        Hydrated::Deductive(deductive) => deductive.assert(&mut changes),
+        Hydrated::Inductive(inductive) => {
+            refuse_heads(rule.clone(), body, cache)?;
+            inductive.assert(&mut changes);
         }
     }
+    Ok(changes)
 }
 
 /// The first relation `rule` needs derived that its body does not read by
