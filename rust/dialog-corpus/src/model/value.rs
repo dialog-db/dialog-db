@@ -13,8 +13,7 @@ use std::{
 };
 
 use crate::Blake3Hash;
-use crate::{Cause, DialogCorpusError, Entity, Relation, TypeError, make_reference};
-use base58::{FromBase58, ToBase58};
+use crate::{Cause, DialogCorpusError, Entity, Relation, TypeError, base58btc, make_reference};
 use dialog_number::Number;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -537,14 +536,14 @@ impl Value {
     /// Serialize this [`Value`] to a UTF-8 string
     pub fn to_utf8(&self) -> String {
         match self {
-            Value::Bytes(bytes) => format!("bytes:{}", bytes.to_base58()),
+            Value::Bytes(bytes) => format!("bytes:{}", base58btc::encode(bytes)),
             Value::Entity(raw) => format!("entity:{}", raw),
             Value::Boolean(value) => format!("boolean:{}", value),
             Value::String(string) => format!("string:{}", string),
             Value::UnsignedInt(number) => format!("uint:{}", number),
             Value::SignedInt(number) => format!("sint:{}", number),
             Value::Float(number) => format!("float:{}", number),
-            Value::Record(record) => format!("record:{}", record.to_base58()),
+            Value::Record(record) => format!("record:{}", base58btc::encode(record)),
             Value::Symbol(attribute) => format!("attribute:{}", attribute),
         }
     }
@@ -630,13 +629,6 @@ impl FromStr for Value {
             )));
         };
 
-        fn to_dialog_error_debug<E>(error: E) -> DialogCorpusError
-        where
-            E: Debug,
-        {
-            DialogCorpusError::InvalidValue(format!("{:?}", error))
-        }
-
         fn to_dialog_error<E>(error: E) -> DialogCorpusError
         where
             E: Display,
@@ -645,7 +637,7 @@ impl FromStr for Value {
         }
 
         Ok(match variant {
-            "bytes" => Value::Bytes(value.from_base58().map_err(to_dialog_error_debug)?),
+            "bytes" => Value::Bytes(base58btc::decode(value)?),
             "entity" => Value::Entity(Entity::from_str(value)?),
             "boolean" => Value::Boolean(bool::from_str(value).map_err(to_dialog_error)?),
             "string" => Value::String(value.to_owned()),
@@ -658,7 +650,7 @@ impl FromStr for Value {
                 }
                 Value::Float(float)
             }
-            "record" => Value::Record(value.from_base58().map_err(to_dialog_error_debug)?),
+            "record" => Value::Record(base58btc::decode(value)?),
             "attribute" => Value::Symbol(Relation::from_str(value)?),
             _ => {
                 return Err(DialogCorpusError::InvalidValue(

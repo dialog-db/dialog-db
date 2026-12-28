@@ -173,6 +173,25 @@ mod tests {
         }
     }
 
+    /// Bytes and a record longer than a line of text come back whole.
+    #[dialog_common::test]
+    async fn it_roundtrips_values_of_a_thousand_bytes_and_of_a_megabyte() {
+        let bytes = |length: usize| (0..length).map(|at| (at * 7 % 251) as u8).collect();
+        let fact = |the: &str, is| Fact {
+            the: the.parse().unwrap(),
+            of: "item:1".parse().unwrap(),
+            is,
+            cause: None,
+        };
+        let facts = vec![
+            fact("test/bytes", Value::Bytes(bytes(1_000))),
+            fact("test/record", Value::Record(bytes(1_000))),
+            fact("test/photo", Value::Bytes(bytes(1 << 20))),
+        ];
+        let imported = import_facts(export_facts(&facts).await).await;
+        assert!(imported == facts, "a long value came back changed");
+    }
+
     #[dialog_common::test]
     async fn it_roundtrips_cause() {
         let base = Fact {

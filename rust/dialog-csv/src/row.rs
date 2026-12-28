@@ -1,5 +1,4 @@
-use base58::{FromBase58, ToBase58};
-use dialog_corpus::{Cause, Entity, Fact, Relation, Value};
+use dialog_corpus::{Cause, Entity, Fact, Relation, Value, base58btc};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -22,25 +21,21 @@ pub(crate) struct CsvRow {
 
 fn value_to_parts(value: &Value) -> (&'static str, String) {
     match value {
-        Value::Bytes(bytes) => ("bytes", bytes.to_base58()),
+        Value::Bytes(bytes) => ("bytes", base58btc::encode(bytes)),
         Value::Entity(entity) => ("entity", entity.to_string()),
         Value::Boolean(v) => ("boolean", v.to_string()),
         Value::String(s) => ("text", s.clone()),
         Value::UnsignedInt(n) => ("natural", n.to_string()),
         Value::SignedInt(n) => ("integer", n.to_string()),
         Value::Float(n) => ("float", n.to_string()),
-        Value::Record(record) => ("record", record.to_base58()),
+        Value::Record(record) => ("record", base58btc::encode(record)),
         Value::Symbol(attr) => ("attribute", attr.to_string()),
     }
 }
 
 fn parts_to_value(value_type: &str, is: &str) -> Result<Value, DialogCorpusError> {
-    fn parse_err<E: std::fmt::Debug>(e: E) -> DialogCorpusError {
-        DialogCorpusError::InvalidValue(format!("{:?}", e))
-    }
-
     match value_type {
-        "bytes" => Ok(Value::Bytes(is.from_base58().map_err(parse_err)?)),
+        "bytes" => Ok(Value::Bytes(base58btc::decode(is)?)),
         "entity" => Ok(Value::Entity(Entity::from_str(is)?)),
         "boolean" => {
             Ok(Value::Boolean(bool::from_str(is).map_err(|e| {
@@ -63,7 +58,7 @@ fn parts_to_value(value_type: &str, is: &str) -> Result<Value, DialogCorpusError
                 DialogCorpusError::InvalidValue(format!("{e}"))
             })?))
         }
-        "record" => Ok(Value::Record(is.from_base58().map_err(parse_err)?)),
+        "record" => Ok(Value::Record(base58btc::decode(is)?)),
         "attribute" => Ok(Value::Symbol(Relation::from_str(is)?)),
         _ => Err(DialogCorpusError::InvalidValue(format!(
             "unknown value type: {value_type}"
@@ -79,7 +74,7 @@ impl From<&Fact> for CsvRow {
             of: fact.of.to_string(),
             value_type: value_type.to_string(),
             is,
-            cause: fact.cause.as_ref().map(|c| c.to_base58()),
+            cause: fact.cause.as_ref().map(|c| base58btc::encode(c.as_ref())),
         }
     }
 }
@@ -95,7 +90,7 @@ impl TryFrom<CsvRow> for Fact {
             .cause
             .filter(|s| !s.is_empty())
             .map(|s| {
-                let bytes = s.from_base58().map_err(|e| {
+                let bytes = base58btc::decode(&s).map_err(|e| {
                     DialogCorpusError::InvalidReference(format!("invalid base58: {:?}", e))
                 })?;
                 let mut hash = [0u8; 32];
