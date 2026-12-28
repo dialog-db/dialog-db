@@ -128,6 +128,55 @@ What this changes for you:
 Why: a rule says what it concludes itself. No rule decides how a relation that
 others conclude too is read.
 
+### A view writes an attribute named as a type is
+
+[#2110](https://github.com/dialog-db/dialog-db/pull/2110), for
+[#2100](https://github.com/dialog-db/dialog-db/issues/2100) and
+[#2103](https://github.com/dialog-db/dialog-db/issues/2103).
+
+`[:tonk-display {:entity ?this}]` was refused with "an attribute's name is a
+keyword". `:entity`, `:text`, `:any` and every other name a type has is an
+attribute's name now, on any element.
+
+What this changes for you:
+
+- A view of an element whose attribute is named as a type is, `entity`, `text`,
+  `symbol`, is accepted and drawn. No `data-…` in its place is needed.
+- A view that reads another's whole record, `(?t :todo/card ?card)`, and places
+  `?card` in its markup is still refused. The message names the premise and
+  `?card` and says to read `{:html ?card}`, where it printed the other view's
+  whole template with the compiler's variables in it.
+- A handler that sends such a `?card`, `:onclick (:todo/pick! {:card ?card})`, is
+  still refused too, and its message names the same premise and the member to
+  read, `{:title ?card}`, where it printed the other view's template.
+- Every refusal of a premise that reads a view quotes it as it is written,
+  `(?t :todo/card ?card)`, and not as Dialog-DB reads it. In Rust,
+  `ShapeError::WholeSent` is new.
+
+Why: the names of types are read as keywords, since a bare `text` is the key
+type of a keyed collection, and an element's map took none of them.
+
+### A rule may conclude every entry of a collection of one value a key
+
+[#2077](https://github.com/dialog-db/dialog-db/pull/2077), for [#1959](https://github.com/dialog-db/dialog-db/issues/1959).
+
+A rule that concludes a relation of one value is refused where its premises
+can give one subject several. Of an entry of a keyed collection the check asked
+for one value a subject, and not one a key, so it refused a rule that copies
+every entry of one.
+
+What this changes for you:
+
+- `(assert (?p :k/s {?k ?t}) (?p :k/up ?u) (?u :k/s {?k ?t}))` is taken, as the
+  same rule at the key `"a"` was.
+- So is a rule of a relation of one value that reads an entry at a key its
+  subject determines: `(assert (?p :o/one ?t) (?p :k/which ?k) (?p :k/s {?k ?t}))`.
+- An entry whose subject and key do not determine its value is refused as
+  before. The error is `ShapeError::UndeterminedEntry`, and names what an entry
+  takes instead.
+
+Why: a collection with no `*` holds one value for each key.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).

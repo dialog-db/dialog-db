@@ -335,7 +335,7 @@ fn node(
                 if matches!(key, Syntax::Reference(name) if name == "xmlns") {
                     continue;
                 }
-                let Syntax::Reference(name) = key else {
+                let Some(name) = attribute_name(key) else {
                     return Err(refused(format!(
                         "{key} as an attribute of [:{} …]: an attribute's name is a keyword",
                         element.tag
@@ -349,7 +349,7 @@ fn node(
                         if let Some(policy) = policy {
                             policy.attribute(&element.tag, name, &attribute)?;
                         }
-                        element.attributes.push((name.clone(), attribute));
+                        element.attributes.push((name.to_string(), attribute));
                     }
                 }
             }
@@ -381,6 +381,19 @@ fn node(
             )));
         }
     })
+}
+
+/// The name of the attribute a key of an element's map writes: `:title`,
+/// read as the name `title`, or one named as a type is, `:entity` or
+/// `:text`, read as the keyword, as a record's member of that name is
+/// ([`crate::phase::member`]). Any other keyword or value names none.
+fn attribute_name(key: &Syntax) -> Option<&str> {
+    match key {
+        Syntax::Reference(name) => Some(name),
+        other => other
+            .as_label()
+            .filter(|name| crate::phase::is_type_word(name)),
+    }
 }
 
 /// An attribute's value.
