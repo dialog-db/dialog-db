@@ -205,6 +205,14 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::with_of`].
+    pub(crate) fn with_of(self, of: Term<Entity>) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_of(of)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_of(of)),
+        }
+    }
+
     /// Get the 'cause' term.
     pub fn cause(&self) -> &Term<Vec<u8>> {
         match self {
