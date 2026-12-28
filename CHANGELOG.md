@@ -2165,44 +2165,6 @@ Why: it is what a set pattern is made of, said as a premise for a rule that
 wants one part and what is left, and for a collection a rule has bound some
 other way than by a pattern.
 
-### A record whose only member is `:of` is stored as that record
-
-[#1916](https://github.com/dialog-db/dialog-db/pull/1916), for [#1865](https://github.com/dialog-db/dialog-db/issues/1865).
-
-`(assert (:app/sum {:of 3}))` stored `3`. A record of any other member, and
-the same record written with a subject, was kept. What a fact, a command, a
-rule's conclusion or a rule about syntax says is now what is written.
-
-What this changes for you:
-
-- Under `(claim (:app/sum {:of integer}) …)`, `(:app/sum {:of 3})` stores
-  `{:of 3}`, and `(:app/sum 3)` is refused. The claim was taken as one of an
-  `integer`, so the record was refused where a subject was written.
-- Under a claim of `integer`, `(:app/sum {:of 3})` is refused. It was taken
-  as `3`.
-- In a rule about syntax, the pattern `(?w {:of ?v})`, and `(_ {:of ?v})`,
-  takes a relation's record, and no longer its bare value, `(:app/sum 3)`:
-  write `(?w ?v)` for it.
-
-Why: a value that is changed on its way in is found wrong only when it is
-read.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten. A value stored as `3` where `{:of 3}` was
-  written stays `3`.
-- A claim whose record has the one member `:of` was stored as a claim of that
-  member's type. Submitting it again adds the claim as written beside the old
-  one, and from then on `(select (?e :app/sum ?v))` is refused as fitting both:
-  say the type, `(integer ?v)`, or the record, `{:of ?v}`.
-- The entity of a fact with no subject is derived from its value, so the
-  record's is another than the bare value's.
-- A rule about syntax written with `(:app/sum {:of ?v})` or `(?w {:of ?v})`,
-  and a quoted form that holds either, is another value now, under another
-  name. One stored before is kept as `(:app/sum ?v)` or `(?w ?v)`, which
-  takes no record of a relation, so a form that writes one is refused:
-  submit the rule again and retract the old one.
-
 ### Breaking: the greatest or the least of a listing's cases is refused
 
 [#2153](https://github.com/dialog-db/dialog-db/pull/2153), for [#1195](https://github.com/dialog-db/dialog-db/issues/1195).
@@ -2247,6 +2209,44 @@ leaves its meaning open.
   runs as it did, by their names, and an older release reads it. Its text is
   refused when it is submitted again: write it with numbers, and retract the
   stored one. Nothing reports such a rule yet, one a peer wrote included.
+
+### A record whose only member is `:of` is stored as that record
+
+[#1916](https://github.com/dialog-db/dialog-db/pull/1916), for [#1865](https://github.com/dialog-db/dialog-db/issues/1865).
+
+`(assert (:app/sum {:of 3}))` stored `3`. A record of any other member, and
+the same record written with a subject, was kept. What a fact, a command, a
+rule's conclusion or a rule about syntax says is now what is written.
+
+What this changes for you:
+
+- Under `(claim (:app/sum {:of integer}) …)`, `(:app/sum {:of 3})` stores
+  `{:of 3}`, and `(:app/sum 3)` is refused. The claim was taken as one of an
+  `integer`, so the record was refused where a subject was written.
+- Under a claim of `integer`, `(:app/sum {:of 3})` is refused. It was taken
+  as `3`.
+- In a rule about syntax, the pattern `(?w {:of ?v})`, and `(_ {:of ?v})`,
+  takes a relation's record, and no longer its bare value, `(:app/sum 3)`:
+  write `(?w ?v)` for it.
+
+Why: a value that is changed on its way in is found wrong only when it is
+read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A value stored as `3` where `{:of 3}` was
+  written stays `3`.
+- A claim whose record has the one member `:of` was stored as a claim of that
+  member's type. Submitting it again adds the claim as written beside the old
+  one, and from then on `(select (?e :app/sum ?v))` is refused as fitting both:
+  say the type, `(integer ?v)`, or the record, `{:of ?v}`.
+- The entity of a fact with no subject is derived from its value, so the
+  record's is another than the bare value's.
+- A rule about syntax written with `(:app/sum {:of ?v})` or `(?w {:of ?v})`,
+  and a quoted form that holds either, is another value now, under another
+  name. One stored before is kept as `(:app/sum ?v)` or `(?w ?v)`, which
+  takes no record of a relation, so a form that writes one is refused:
+  submit the rule again and retract the old one.
 
 ### A list pattern says what each item of a list is
 
