@@ -380,6 +380,7 @@ mod premise_folds;
 mod premise_layers;
 #[path = "premised.rs"]
 mod premised;
+mod primitive_writes;
 #[path = "query.rs"]
 mod query;
 #[path = "query_word.rs"]
@@ -434,6 +435,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_orders.rs"]
+mod select_orders;
 #[path = "select_trips.rs"]
 mod select_trips;
 #[path = "send.rs"]
