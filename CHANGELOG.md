@@ -1268,6 +1268,24 @@ What this changes for you:
 
 Why: on a cold replica each round trip is a wait for the network.
 
+### An attribute named `of` can be claimed
+
+[#2127](https://github.com/dialog-db/dialog-db/pull/2127), for [#2094](https://github.com/dialog-db/dialog-db/issues/2094).
+
+`(claim :a/of :the xyz.a/of :as text)` was refused with "says `:of` twice", and
+so was a fact of the attribute in the primitive form. It is claimed, written and
+read as an attribute of any other name.
+
+What this changes for you:
+
+- Facts stored under such an attribute, as 0.5 or another program writes them,
+  can be read and written in the notation.
+- No rule's identity changes: a stored rule keeps the attribute and the entity
+  apart, whatever the attribute is called.
+
+Why: the name was taken for the `:of` that says what a fact is about, and the
+data that has it could not be said.
+
 ### Breaking: a number is written through its claim's type
 
 [#1738](https://github.com/dialog-db/dialog-db/pull/1738), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
