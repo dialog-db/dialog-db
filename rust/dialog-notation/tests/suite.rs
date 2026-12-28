@@ -108,6 +108,8 @@ mod display;
 mod display_macro;
 #[path = "effect.rs"]
 mod effect;
+#[path = "effect_after_pull.rs"]
+mod effect_after_pull;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
 #[path = "elected_shapes.rs"]
