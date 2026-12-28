@@ -1096,12 +1096,6 @@ a read.
 
 #### Compatibility and migration
 
-- Rows left out for a value past a limit
-  ([#1994](https://github.com/dialog-db/dialog-db/pull/1994)): nothing stored
-  is rewritten, and every rule keeps its identity. A stored rule that writes a
-  value past a limit whatever its variables are bound to answered nothing. It
-  no longer compiles, so it is quarantined and reported under
-  `dialog.rule/invalid`.
 - Nothing stored is rewritten, and no rule changes its identity.
 - A stored rule with such a premise is set aside and reported under
   `dialog.rule/invalid`. Every other rule and fact of what it concludes answers
@@ -3956,6 +3950,14 @@ What this changes for you:
 
 Why: a row that is missing without a word cannot be told from one that was never
 derived, and which peer's fact did it could not be found out.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and every rule keeps its identity.
+- A stored rule that writes a value past a limit whatever its variables are
+  bound to answered nothing. It no longer compiles, so it is quarantined and
+  reported under `dialog.rule/invalid`.
+- A replica on an older release reads what this one writes as before.
 
 ### A number looked up by its value answers in the layer that holds it
 
