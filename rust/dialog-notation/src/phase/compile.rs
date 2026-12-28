@@ -18,7 +18,7 @@
 //!   (`dialog_query::formula::entity::record`), and the write is made once, as any
 //!   write of data is: a rule of no fact premise would never be woken.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{Entity, Value};
@@ -304,11 +304,15 @@ fn shaped(
     let value = crate::view::shape::apart(&value, &mut forms)?;
     let mut keys = Keys::default();
     let mut premises = Vec::new();
+    let mut read = BTreeSet::new();
     for premise in &definition.when {
         premises.push(match premise {
             Premise::Fact(fact) => {
                 let mut fact = keys.apart(fact);
-                if matches!(&fact.the, The::Attribute(read) if shapes.contains_key(read)) {
+                if let The::Attribute(shape) = &fact.the
+                    && shapes.contains_key(shape)
+                {
+                    read.insert(shape.clone());
                     fact.is = crate::view::shape::apart(&fact.is, &mut forms)?;
                 }
                 engine_read(&fact)?
@@ -336,13 +340,28 @@ fn shaped(
             },
         ));
     }
-    let Some((value, premises)) = crate::view::shape::called(&value, premises, shapes)? else {
+    // Each premise as written, a read of another shape a read: what the
+    // rule is stored as reads that relation as any rule does.
+    let (whole, reads) = (value, premises.clone());
+    let Some((value, premises)) = crate::view::shape::called(&whole, premises, shapes)? else {
         return Ok(None);
     };
     crate::view::shape::recursive(relation, &premises)?;
-    let (value, premises) = crate::view::shape::elided(&value, premises);
-    let shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
+    let calls = premises != reads || value != whole;
+    let (value, premises, required) = crate::view::shape::elided(&value, premises);
+    let mut shaped =
+        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &required)?;
     shaped.lowerable()?;
+    shaped.stored = match calls {
+        false => crate::view::stored::rules(&shaped, fact)?,
+        true => {
+            let (value, reads, required) = crate::view::shape::elided(&whole, reads);
+            let whole =
+                crate::view::shape::Shaped::new(relation, &fact.of, &value, reads, &required)?;
+            crate::view::stored::rules(&whole, fact)?
+        }
+    };
+    shaped.reads = read;
     Ok(Some(shaped))
 }
 

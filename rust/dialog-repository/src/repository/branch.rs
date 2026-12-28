@@ -218,6 +218,8 @@ mod long_recursion_tests;
 #[cfg(test)]
 mod long_rule_tests;
 #[cfg(test)]
+mod lookup_by_value_tests;
+#[cfg(test)]
 mod many_negated_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
@@ -239,6 +241,8 @@ mod optional_layer_tests;
 mod other_attribute_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
+#[cfg(test)]
+mod own_field_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
