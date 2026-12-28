@@ -19,15 +19,15 @@ use dialog_peer::{Peer, Session};
 use dialog_repository::{Branch, Download, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
-const CLAIMS: &str = "(claim :t/start :the xyz.t/start :as natural)
-    (claim :t/count :the xyz.t/count :as natural)
-    (claim :t/other :the xyz.t/other :as natural)
-    (claim :t/note :the xyz.t/note :as natural)
-    (claim :t/twice :the xyz.t/twice :as natural)
-    (claim :t/place :the xyz.t/place :as entity)
-    (claim :t/edge :the xyz.t/edge :as entity)
-    (claim :t/path :the xyz.t/path :as entity)
-    (assert (?a :t/twice* ?m) (?a :t/note ?n) ({:of ?n :with ?n} math-sum ?m))";
+const CLAIMS: &str = "(concept :t/start :the xyz.t/start :as natural)
+    (concept :t/count :the xyz.t/count :as natural)
+    (concept :t/other :the xyz.t/other :as natural)
+    (concept :t/note :the xyz.t/note :as natural)
+    (concept :t/twice :the xyz.t/twice :as natural)
+    (concept :t/place :the xyz.t/place :as entity)
+    (concept :t/edge :the xyz.t/edge :as entity)
+    (concept :t/path :the xyz.t/path :as entity)
+    (rule (deduce (?a :t/twice* ?m)) (?a :t/note ?n) ({:of ?n :with ?n} math-sum ?m))";
 
 struct Replica {
     env: Peer<VolatileSpace, Session>,
@@ -123,40 +123,40 @@ fn reasons(left: &[LeftOut]) -> Vec<String> {
 const ENDLESS: [(&str, &str); 6] = [
     // In the layer it reads.
     (
-        "(assert (?a :t/count* ?n :in ?l) (?a :t/start* ?n :in ?l))
-         (assert (?a :t/count* ?n :in ?l) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
+        "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
+         (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
         "(assert (t:2 :t/start* 0))",
     ),
     // The layer read bound, and the head in one.
     (
-        "(assert (?a :t/count* ?n) (?a :t/start* ?n))
-         (assert (?a :t/count* ?n) (?a :t/count* ?m :in ?l) (?a :t/place* ?l) ({:of ?m :with 3} math-sum ?n))",
+        "(rule (deduce (?a :t/count* ?n)) (?a :t/start* ?n))
+         (rule (deduce (?a :t/count* ?n)) (?a :t/count* ?m :in ?l) (?a :t/place* ?l) ({:of ?m :with 3} math-sum ?n))",
         "(assert (t:2 :t/start* 0)) (assert (t:2 :t/place* :memory))",
     ),
     // A layer a fact names, concluded in.
     (
-        "(assert (?a :t/count* ?n :in ?l) (?a :t/start* ?n) (?a :t/place* ?l))
-         (assert (?a :t/count* ?n :in ?l) (?a :t/place* ?l) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
+        "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n) (?a :t/place* ?l))
+         (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/place* ?l) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
         "(assert (t:2 :t/start* 0)) (assert (t:2 :t/place* :memory))",
     ),
     // Two rules through each other, each in the layer the other reads.
     (
-        "(assert (?a :t/count* ?n) (?a :t/start* ?n))
-         (assert (?a :t/count* ?n :in :session) (?a :t/count* ?m :in :memory) ({:of ?m :with 3} math-sum ?n))
-         (assert (?a :t/count* ?n :in :memory) (?a :t/count* ?m :in :session) ({:of ?m :with 3} math-sum ?n))",
+        "(rule (deduce (?a :t/count* ?n)) (?a :t/start* ?n))
+         (rule (deduce (?a :t/count* ?n :in :session)) (?a :t/count* ?m :in :memory) ({:of ?m :with 3} math-sum ?n))
+         (rule (deduce (?a :t/count* ?n :in :memory)) (?a :t/count* ?m :in :session) ({:of ?m :with 3} math-sum ?n))",
         "(assert (t:2 :t/start* 0))",
     ),
     // The same through two relations, with a layer bound.
     (
-        "(assert (?a :t/count* ?n :in ?l) (?a :t/start* ?n :in ?l))
-         (assert (?a :t/other* ?n :in :session) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))
-         (assert (?a :t/count* ?n :in :memory) (?a :t/other* ?n :in ?l))",
+        "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
+         (rule (deduce (?a :t/other* ?n :in :session)) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))
+         (rule (deduce (?a :t/count* ?n :in :memory)) (?a :t/other* ?n :in ?l))",
         "(assert (t:2 :t/start* 0))",
     ),
     // About many things.
     (
-        "(assert (?a :t/count* ?n :in ?l) (?a :t/start* ?n :in ?l))
-         (assert (?b :t/count* ?n :in ?l) (?a :t/edge* ?b) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
+        "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
+         (rule (deduce (?b :t/count* ?n :in ?l)) (?a :t/edge* ?b) (?a :t/count* ?m :in ?l) ({:of ?m :with 3} math-sum ?n))",
         "(assert (t:2 :t/start* 0)) (assert (t:2 :t/edge* t:3)) (assert (t:3 :t/edge* t:2))",
     ),
 ];
@@ -225,18 +225,18 @@ async fn it_ends_a_recursion_a_peer_wrote() -> Result<()> {
 /// however many rounds it takes and whether it makes values or follows facts.
 #[dialog_common::test]
 async fn it_answers_whole_a_recursion_through_layers_that_ends() -> Result<()> {
-    let path = "(assert (?a :t/path* ?z :in ?l) (?a :t/edge* ?z :in ?l))
-        (assert (?a :t/path* ?z :in ?l) (?a :t/path* ?b :in ?l) (?b :t/edge* ?z :in ?l))";
-    let across = "(assert (?a :t/path* ?z :in ?l) (?a :t/edge* ?z :in ?l))
-        (assert (?a :t/path* ?z :in ?l) (?a :t/path* ?b :in _) (?b :t/edge* ?z :in ?l))";
-    let placed = "(assert (?a :t/path* ?z :in ?l) (?a :t/edge* ?z) (?a :t/place* ?l))
-        (assert (?a :t/path* ?z :in :session) (?a :t/path* ?b :in ?l) (?b :t/edge* ?z :in _))";
+    let path = "(rule (deduce (?a :t/path* ?z :in ?l)) (?a :t/edge* ?z :in ?l))
+        (rule (deduce (?a :t/path* ?z :in ?l)) (?a :t/path* ?b :in ?l) (?b :t/edge* ?z :in ?l))";
+    let across = "(rule (deduce (?a :t/path* ?z :in ?l)) (?a :t/edge* ?z :in ?l))
+        (rule (deduce (?a :t/path* ?z :in ?l)) (?a :t/path* ?b :in _) (?b :t/edge* ?z :in ?l))";
+    let placed = "(rule (deduce (?a :t/path* ?z :in ?l)) (?a :t/edge* ?z) (?a :t/place* ?l))
+        (rule (deduce (?a :t/path* ?z :in :session)) (?a :t/path* ?b :in ?l) (?b :t/edge* ?z :in _))";
     let edges =
         "(assert (t:0 :t/edge* t:1)) (assert (t:1 :t/edge* t:2)) (assert (t:2 :t/edge* t:0))
         (assert (t:1 :t/edge* t:3 :in :session)) (assert (t:3 :t/edge* t:4 :in :session))
         (assert (t:0 :t/place* :session))";
-    let bounded = "(assert (?a :t/count* ?n :in ?l) (?a :t/start* ?n :in ?l))
-        (assert (?a :t/count* ?n :in ?l) (?a :t/count* ?m :in ?l) (?m < 300) ({:of ?m :with 1} math-sum ?n))";
+    let bounded = "(rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/start* ?n :in ?l))
+        (rule (deduce (?a :t/count* ?n :in ?l)) (?a :t/count* ?m :in ?l) (?m < 300) ({:of ?m :with 1} math-sum ?n))";
     let starts = "(assert (t:0 :t/start* 0)) (assert (t:0 :t/start* 200 :in :session))";
     for (rules, facts, select, count) in [
         // Round the ring of three in memory, and one way in the session.

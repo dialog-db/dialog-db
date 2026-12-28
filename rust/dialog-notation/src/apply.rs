@@ -852,7 +852,7 @@ fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
 fn stored_claims() -> dialog_query::attribute::query::all::AttributeQueryAll {
     use dialog_query::Term;
     dialog_query::attribute::query::all::AttributeQueryAll::new(
-        Term::from(dialog_query::the!("dialog.claim/value")),
+        Term::from(dialog_query::the!("dialog.concept/value")),
         Term::var("of"),
         Term::var("is"),
         Term::var("cause"),
