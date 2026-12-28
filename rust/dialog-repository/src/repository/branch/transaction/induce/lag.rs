@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{Edition, Version};
-use dialog_corpus::tree::fetch_spilled;
+use dialog_corpus::tree::{fetch_spilled, is_rule_storage};
 use dialog_corpus::{
     Cardinality, Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey,
     Fact, Instruction, Key, KeyViewConstruct, Relation, State, Value,
@@ -45,7 +45,7 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
-    Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
+    Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand, Withdrew,
 };
 use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::branch::upgrade::moved_to;
@@ -373,6 +373,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         layers: owed,
         behind,
         moved,
+        withdrew,
     } = owes;
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
@@ -396,6 +397,8 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         };
         let primary = Box::pin(primary).await?;
         let dated = installs(from_ref(&primary));
+        let mut withdrew = withdrew;
+        returned(&mut withdrew, &memory_layer(), &primary.rows);
         let owing = Box::pin(left_owed(
             owed,
             primary.repointed,
@@ -418,6 +421,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
                         )
                     })
                     .collect(),
+                withdrew,
                 ..Outstanding::default()
             },
             ..Arrivals::default()
@@ -444,6 +448,10 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         owed: &now.owed,
     };
     let entered = layers(view, reads, changes, since, &archive, env);
+    let reads = Reads {
+        withdrew: &withdrew,
+        ..reads
+    };
     // What the rules of the primary that waited run over is read beside what
     // the others do, so catching up puts none of its reads behind theirs.
     let waiting = async {
@@ -482,10 +490,14 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         settled: BTreeSet::new(),
         owing: Outstanding {
             layers: entered.owing,
+            withdrew: withdrew.clone(),
             ..Outstanding::default()
         },
         stand: None,
     };
+    for (layer, rows) in &arrivals.rows {
+        returned(&mut arrivals.owing.withdrew, layer, rows);
+    }
     let own = memory_layer();
     for late in moved {
         let stand = Stand {
@@ -1083,6 +1095,7 @@ async fn turn<Env: RuleEnv>(
             let last = changes.cell(named, &fact.the, &fact.of).last();
             !matches!(last, Some(Change::Retract(is)) if *is == fact.is)
         });
+        take_own(rows, layer, reads.withdrew);
     }
     let mut beside: Vec<(Entity, Vec<Source>)> = Vec::new();
     for (layer, source) in entered.beside {
@@ -1107,6 +1120,79 @@ async fn turn<Env: RuleEnv>(
         owing: entered.owing,
         beside,
     })
+}
+
+/// Take out of `rows`, what entered or left `layer` while a rule waited, that
+/// rules left it which this replica retracted (`withdrew`).
+///
+/// That woke nothing as it was done, so it wakes nothing late. One that came
+/// back and is there is installed, and one that came back and is gone was
+/// retracted by a peer.
+fn take_own(rows: &mut Vec<Instruction>, layer: &Entity, withdrew: &[Withdrew]) {
+    let own = withdrew.iter().filter(|it| it.layer == *layer);
+    let own: Vec<_> = own.collect();
+    if own.is_empty() {
+        return;
+    }
+    let source = source_attr();
+    let stored = rows.iter().filter_map(Instruction::asserted);
+    let stored = stored.filter(|fact| fact.the == source);
+    let stored: BTreeSet<Entity> = stored.map(|fact| fact.of.clone()).collect();
+    rows.retain(|row| {
+        let Instruction::Retract(fact) = row else {
+            return true;
+        };
+        let taken = |it: &&Withdrew| it.rule == fact.of && (!it.back || stored.contains(&it.rule));
+        !(is_rule_storage(&fact.the.to_string()) && own.iter().any(taken))
+    });
+}
+
+/// Note in `withdrew` the rules `rows` installed in `layer`.
+fn returned(withdrew: &mut [Withdrew], layer: &Entity, rows: &[Instruction]) {
+    if withdrew.is_empty() {
+        return;
+    }
+    let source = source_attr();
+    for fact in rows.iter().filter_map(Instruction::asserted) {
+        if fact.the == source {
+            Withdrew::returned(withdrew, layer, &fact.of);
+        }
+    }
+}
+
+/// Note in `owing` the rules a commit takes back and installs, those of
+/// `writes` into each layer, where rules wait that are to run over what came
+/// meanwhile.
+///
+/// One the layer did not hold was gone before, and who retracted it stays as
+/// it was: `held` says at which tree each layer stands.
+pub(in super::super) async fn withdrew(
+    owing: &mut Outstanding,
+    writes: &[(Entity, Entity, bool)],
+    held: impl Fn(&Entity) -> Option<TreeReference>,
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) {
+    let source = source_attr();
+    let stood = join_all(writes.iter().map(async |(layer, rule, installs)| {
+        if *installs {
+            return false;
+        }
+        let Some(tree) = held(layer) else {
+            return false;
+        };
+        // Where that does not read, the retraction is taken for this
+        // replica's: the commit reads the same to write it.
+        let read = on_entity(archive, &tree, &source, rule, store).await;
+        read.map_or(true, |bodies| !bodies.is_empty())
+    }));
+    for ((layer, rule, installs), stood) in writes.iter().zip(stood.await) {
+        match (installs, stood) {
+            (true, _) => Withdrew::returned(&mut owing.withdrew, layer, rule),
+            (false, true) => Withdrew::note(&mut owing.withdrew, layer.clone(), rule.clone()),
+            (false, false) => {}
+        }
+    }
 }
 
 /// Give the rules an upgrade moved a turn of their own, over what came since

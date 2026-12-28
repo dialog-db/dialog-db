@@ -169,6 +169,7 @@ mod behind;
 mod once;
 mod saved;
 mod waits;
+mod withdrew;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
