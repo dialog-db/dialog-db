@@ -546,7 +546,7 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
             let (mut text, mut fields, mut body) = (String::new(), String::new(), String::new());
             let mut types = String::new();
             for at in 0..members {
-                text += &format!("(concept :n/m{at}{star} :the app.n/m{at} :as natural)\n");
+                text += &format!("(concept :n/m{at} :the app.n/m{at} :as natural)\n");
                 fields += &format!(" :f{at} ?x{at}");
                 types += &match optional && at > 0 {
                     true => format!(" :f{at} (option natural)"),
@@ -559,7 +559,7 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
             }
             text += &format!(
                 "(concept :k/card :the app.k/card :as {{{types}}})\n\
-                 (concept (?t :k/card* {{{fields}}}){body})\n(concept :n/seen :the app.n/seen :as natural)\n\
+                 (rule (deduce (?t :k/card* {{{fields}}})){body})\n(concept :n/seen :the app.n/seen :as natural)\n\
                  (rule (?t :k/card* {{:f0 ?x}}) @name :app/seen (assert (?t :n/seen* ?x)))"
             );
             let select = "(select (?t :k/card* {:f0 ?x}))";
