@@ -217,7 +217,7 @@ impl AnalyzedRule {
                 _ => continue,
             };
             found.push(EmptyFallback {
-                of: self.premises().iter().find_map(|read| reads(read, source)),
+                of: self.premises().find_map(|read| reads(read, source)),
                 own,
             });
         }

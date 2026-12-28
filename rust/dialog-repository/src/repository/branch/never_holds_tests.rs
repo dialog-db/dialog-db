@@ -79,7 +79,8 @@ async fn texts<S: PeerSpace>(
     session: &Peer<S, Session>,
     attribute: &str,
 ) -> Result<Vec<(Entity, String)>> {
-    let read = branch.query().select(texts_of(attribute)?);
+    let query = branch.query();
+    let read = query.select(texts_of(attribute)?);
     Ok(said(&read.perform(session).try_vec().await?))
 }
 
