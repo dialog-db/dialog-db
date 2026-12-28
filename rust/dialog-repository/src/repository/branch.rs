@@ -160,6 +160,8 @@ mod cold_retract_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
+mod crossed_premise_tests;
+#[cfg(test)]
 mod cycle_growth_tests;
 #[cfg(test)]
 mod cycle_pick_tests;
