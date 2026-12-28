@@ -8,7 +8,7 @@ use rkyv::{
     util::AlignedVec,
     validation::{Validator, archive::ArchiveValidator, shared::SharedValidator},
 };
-use std::ops::Bound;
+use std::{borrow::Cow, ops::Bound};
 
 use crate::{
     BufferView, Delta, DialogSearchTreeError, Distribution, Entry, Hashed, IndexView, Key,
@@ -78,39 +78,44 @@ pub struct TransientIndex<Key, Value> {
 enum LinkNovelty<Value> {
     /// The stored encoding, exactly as persisted, untouched since open.
     Sealed(NoveltyBuffer<Value>),
-    /// Decoded ops as two sorted runs. `run` holds the settled majority;
+    /// Decoded ops as sorted runs. `run` holds the settled majority;
     /// `tail` holds recent arrivals, capped at [`NOVELTY_TAIL_LIMIT`] and
-    /// merged into `run` when full (and by any consumer that needs one flat
-    /// sorted list). Both runs are sorted by key with the newest op for a
-    /// key last, and every `tail` op is newer than every `run` op FOR THE
-    /// SAME KEY (arrivals only ever land in the tail), so the stable merge
-    /// that keeps `run` entries first on ties reproduces exactly the order
-    /// a single always-sorted buffer would hold.
+    /// settled when full: into `run` while that is small, and into the runs
+    /// of `recent` once it is large (see [`settle`]). Any consumer that
+    /// needs one flat sorted list merges them all. Every run is sorted by
+    /// key with the newest op for a key last, and every `tail` op is newer
+    /// than every settled op FOR THE SAME KEY (arrivals only ever land in
+    /// the tail), so the stable merge that keeps older entries first on
+    /// ties reproduces exactly the order a single always-sorted buffer
+    /// would hold.
     ///
     /// Nothing reads an older op for a key once a newer one is buffered
     /// at the same link, so the merge keeps only the newest op for each
     /// key (see [`merge_runs`], and [`collapse_run`] for a run decoded from
-    /// a stored frame): after any merge (a full tail, a persist, a lift, a
-    /// take) the run holds one op per key. Between merges a key
-    /// written again holds its older op in the run and its newer ops in
-    /// the tail; every reader takes the newest, and the op and weight
-    /// totals over-count by at most the tail until the next merge corrects
-    /// them. The arrival itself probes nothing: a per-op search for the
-    /// key's earlier op cost a bulk commit, whose run grows to the whole
-    /// batch before any flush, more than the collapse saved it.
+    /// a stored frame): after a persist, a lift or a take the run holds one
+    /// op per key. Between them a key written again holds its older op in
+    /// one run and its newer ops in a later one or the tail; every reader
+    /// takes the newest. The op and weight totals over-count by at most the
+    /// tail: whenever it settles they are corrected, whether the older op
+    /// is dropped then or only counted as hidden. The arrival itself probes
+    /// nothing: a per-op search for the key's earlier op cost a bulk commit,
+    /// whose run grows to the whole batch before any flush, more than the
+    /// collapse saved it.
     ///
     /// The split exists because enqueue inserts ops ONE AT A TIME (the
     /// per-op cascade timing is deliberate — batching moved where flushes
     /// fire and measured slower): insertion into one flat sorted vec walked
     /// and shifted the whole accumulated buffer per op, O(n^2) per bulk
     /// batch and the dominant cost of a bulk commit. Inserting into the
-    /// bounded tail is O(tail); point and range readers binary-search both
-    /// runs.
+    /// bounded tail is O(tail); point and range readers binary-search each
+    /// run.
     Open {
-        /// The settled ops, sorted by key, oldest ops first within a key.
+        /// The oldest settled ops, sorted by key, one op per key.
         run: Vec<NoveltyEntry<Value>>,
+        /// Settled ops newer than those of `run`, not merged with it yet.
+        recent: Recent<Value>,
         /// Recent arrivals, sorted by key, chronological within a key,
-        /// every one newer than any `run` op for its key.
+        /// every one newer than any settled op for its key.
         tail: Vec<NoveltyEntry<Value>>,
     },
     /// Decoded ops WITH their current encoding alongside, the state a
@@ -127,11 +132,38 @@ enum LinkNovelty<Value> {
     },
 }
 
-/// The size the tail run of an open link may grow to before it is merged
-/// into the main run. Bounds the linear share of every per-op insert and of
-/// every reader's tail probe; the merge amortizes to O(total / limit) full
-/// passes over the buffer.
+/// The size the tail run of an open link may grow to before it settles.
+/// Bounds the linear share of every per-op insert and of every reader's
+/// tail probe.
 const NOVELTY_TAIL_LIMIT: usize = 128;
+
+/// How many times the size of what settles a run may be and still be merged
+/// with it. A larger run stays apart until as much has settled beside it, so
+/// each op is moved a bounded number of times for each run there is, and
+/// there are about as many as the logarithm of the ops to this base. One run
+/// of any size, merged at every full tail, moved each op of a commit of n
+/// ops n / [`NOVELTY_TAIL_LIMIT`] times.
+const NOVELTY_RUN_RATIO: usize = 16;
+
+/// The settled ops of an open link that are not merged into its main run.
+#[derive(Debug)]
+struct Recent<Value> {
+    /// The runs, oldest first, each sorted by key with one op per key.
+    runs: Vec<Vec<NoveltyEntry<Value>>>,
+    /// The ops of the main run and of `runs` that a later run holds a newer
+    /// op for. They are out of every total already, and are dropped when
+    /// the two runs merge.
+    hidden: Shed,
+}
+
+impl<Value> Default for Recent<Value> {
+    fn default() -> Self {
+        Self {
+            runs: Vec::new(),
+            hidden: Shed::default(),
+        }
+    }
+}
 
 /// What a merge collapsed: the ops a newer op for the same key superseded,
 /// by count and raw weight (see [`novelty_entry_weight`]). The totals that
@@ -152,6 +184,13 @@ impl Shed {
     {
         self.ops += 1;
         self.weight += novelty_entry_weight(entry);
+    }
+
+    /// Records all of `dropped` but what was `hidden`, and so recorded when
+    /// it was superseded.
+    fn drop_all_but(&mut self, dropped: Shed, hidden: Shed) {
+        self.ops += dropped.ops - hidden.ops;
+        self.weight += dropped.weight - hidden.weight;
     }
 }
 
@@ -208,6 +247,91 @@ where
         }
     }
     merged
+}
+
+/// Settles a full `tail`: every op an arrival supersedes is counted into
+/// `shed`, as a merge of the tail with all that is settled would count it,
+/// but only runs no more than [`NOVELTY_RUN_RATIO`] times the size of what
+/// is merged into them are merged. An op superseded in a run that stays as
+/// it is becomes hidden.
+///
+/// While the main run is small and the only one, this is that one merge.
+fn settle<Value>(
+    run: &mut Vec<NoveltyEntry<Value>>,
+    recent: &mut Recent<Value>,
+    tail: &mut Vec<NoveltyEntry<Value>>,
+    shed: &mut Shed,
+) where
+    Value: self::Value,
+{
+    let near = |older: &[NoveltyEntry<Value>], newer: &[NoveltyEntry<Value>]| {
+        older.len() <= newer.len() * NOVELTY_RUN_RATIO
+    };
+    if recent.runs.is_empty() && near(run, tail) {
+        *run = merge_runs(std::mem::take(run), std::mem::take(tail), shed);
+        return;
+    }
+    let mut newer = merge_runs(Vec::new(), std::mem::take(tail), shed);
+    for entry in &newer {
+        if let Some(older) = newest_in_runs(run, &recent.runs, &entry.key) {
+            shed.drop(older);
+            recent.hidden.drop(older);
+        }
+    }
+    let mut dropped = Shed::default();
+    while recent.runs.last().is_some_and(|older| near(older, &newer)) {
+        let older = recent.runs.pop().expect("a last run");
+        newer = merge_runs(older, newer, &mut dropped);
+    }
+    if recent.runs.is_empty() && near(run, &newer) {
+        *run = merge_runs(std::mem::take(run), newer, &mut dropped);
+    } else {
+        recent.runs.push(newer);
+    }
+    recent.hidden.ops -= dropped.ops;
+    recent.hidden.weight -= dropped.weight;
+}
+
+/// Merges every run and the tail into `run`, which then holds one op per
+/// key, counting into `shed` what was not hidden already.
+fn flatten<Value>(
+    run: &mut Vec<NoveltyEntry<Value>>,
+    recent: &mut Recent<Value>,
+    tail: &mut Vec<NoveltyEntry<Value>>,
+    shed: &mut Shed,
+) where
+    Value: self::Value,
+{
+    let Recent { runs, hidden } = std::mem::take(recent);
+    let mut dropped = Shed::default();
+    let mut newer = std::mem::take(tail);
+    for older in runs.into_iter().rev() {
+        newer = merge_runs(older, newer, &mut dropped);
+    }
+    *run = merge_runs(std::mem::take(run), newer, &mut dropped);
+    shed.drop_all_but(dropped, hidden);
+}
+
+/// The last entry `entries`, sorted by key, hold for `key`.
+fn last_for_key<'a, Value>(
+    entries: &'a [NoveltyEntry<Value>],
+    key: &[u8],
+) -> Option<&'a NoveltyEntry<Value>> {
+    let past = entries.partition_point(|entry| entry.key.as_slice() <= key);
+    (past > 0 && entries[past - 1].key.as_slice() == key).then(|| &entries[past - 1])
+}
+
+/// The newest settled entry for `key`: of the latest of `runs` that holds
+/// one, or of `run`, which is older than all of them.
+fn newest_in_runs<'a, Value>(
+    run: &'a [NoveltyEntry<Value>],
+    runs: &'a [Vec<NoveltyEntry<Value>>],
+    key: &[u8],
+) -> Option<&'a NoveltyEntry<Value>> {
+    runs.iter()
+        .rev()
+        .find_map(|later| last_for_key(later, key))
+        .or_else(|| last_for_key(run, key))
 }
 
 /// Collapses a sorted run decoded from a stored frame to one op per key,
@@ -298,21 +422,20 @@ fn winners_in_runs<Value>(
     }
 }
 
-/// The winning buffered op for `key` across an open link's two runs: the
+/// The winning buffered op for `key` across an open link's runs: the
 /// newest op for the key, which lives at the end of the key's contiguous
 /// span in the tail when the tail holds the key at all (tail ops are newer
-/// than run ops for the same key), and at the end of its span in the run
+/// than settled ops for the same key), and in the latest run that holds it
 /// otherwise.
 fn resolve_runs<'a, Value>(
     run: &'a [NoveltyEntry<Value>],
+    recent: &'a Recent<Value>,
     tail: &'a [NoveltyEntry<Value>],
     key: &[u8],
 ) -> Option<&'a NoveltyOp<Value>> {
-    let last_for_key = |entries: &'a [NoveltyEntry<Value>]| {
-        let past = entries.partition_point(|entry| entry.key.as_slice() <= key);
-        (past > 0 && entries[past - 1].key.as_slice() == key).then(|| &entries[past - 1].op)
-    };
-    last_for_key(tail).or_else(|| last_for_key(run))
+    last_for_key(tail, key)
+        .or_else(|| newest_in_runs(run, &recent.runs, key))
+        .map(|entry| &entry.op)
 }
 
 impl<Value> LinkNovelty<Value>
@@ -323,29 +446,55 @@ where
     fn len(&self) -> usize {
         match self {
             LinkNovelty::Sealed(buffer) => buffer.count as usize,
-            LinkNovelty::Open { run, tail } => run.len() + tail.len(),
+            LinkNovelty::Open { run, recent, tail } => {
+                let settled = recent.runs.iter().map(Vec::len).sum::<usize>();
+                run.len() + settled + tail.len() - recent.hidden.ops
+            }
             LinkNovelty::Cached { entries, .. } => entries.len(),
         }
     }
 
+    /// The raw weight of the ops buffered at this link (no per-op
+    /// overhead). A sealed link streams its encoded columns.
+    fn weight<K>(&self) -> Result<usize, DialogSearchTreeError>
+    where
+        K: self::Key,
+    {
+        let of = |entries: &[NoveltyEntry<Value>]| -> usize {
+            entries.iter().map(novelty_entry_weight).sum()
+        };
+        Ok(match self {
+            LinkNovelty::Sealed(buffer) => buffer.weight::<K>()?,
+            LinkNovelty::Open { run, recent, tail } => {
+                let settled = recent.runs.iter().map(|run| of(run)).sum::<usize>();
+                of(run) + settled + of(tail) - recent.hidden.weight
+            }
+            LinkNovelty::Cached { entries, .. } => of(entries),
+        })
+    }
+
     /// An empty open link.
     fn empty() -> Self {
+        LinkNovelty::open(Vec::new(), Vec::new())
+    }
+
+    /// An open link of the ops of `run`, sorted with one op per key, and the
+    /// newer ones of `tail`.
+    fn open(run: Vec<NoveltyEntry<Value>>, tail: Vec<NoveltyEntry<Value>>) -> Self {
         LinkNovelty::Open {
-            run: Vec::new(),
-            tail: Vec::new(),
+            run,
+            recent: Recent::default(),
+            tail,
         }
     }
 
-    /// Merges an open link's tail into its run, so `run` is the one flat
-    /// sorted op list with one op per key and `tail` is empty, counting
+    /// Merges an open link's runs and its tail, so `run` is the one flat
+    /// sorted op list with one op per key and the others are empty, counting
     /// what the merge collapsed into `shed`. A no-op for every other state
     /// (sealed and cached entries are already flat and sorted).
     fn consolidate(&mut self, shed: &mut Shed) {
-        if let LinkNovelty::Open { run, tail } = self
-            && !tail.is_empty()
-        {
-            let merged = merge_runs(std::mem::take(run), std::mem::take(tail), shed);
-            *run = merged;
+        if let LinkNovelty::Open { run, recent, tail } = self {
+            flatten(run, recent, tail, shed);
         }
     }
 
@@ -365,16 +514,10 @@ where
             LinkNovelty::Sealed(buffer) => {
                 let mut run = buffer.entries::<K>()?;
                 collapse_run(&mut run, shed);
-                *self = LinkNovelty::Open {
-                    run,
-                    tail: Vec::new(),
-                };
+                *self = LinkNovelty::open(run, Vec::new());
             }
             LinkNovelty::Cached { entries, .. } => {
-                *self = LinkNovelty::Open {
-                    run: std::mem::take(entries),
-                    tail: Vec::new(),
-                };
+                *self = LinkNovelty::open(std::mem::take(entries), Vec::new());
             }
             LinkNovelty::Open { .. } => self.consolidate(shed),
         }
@@ -385,13 +528,12 @@ where
     }
 
     /// Inserts one arriving op, preserving every reader's invariants
-    /// without touching the settled run: the op binary-inserts into the
+    /// without touching the settled runs: the op binary-inserts into the
     /// bounded sorted tail (after any equal keys, so chronological order
-    /// within a key holds), and a full tail merges into the run first,
-    /// collapsing each key to its newest op and counting the rest into
-    /// `shed`. This is the enqueue path's insertion — O(tail limit) per op
-    /// instead of a re-sort of the whole accumulated buffer, and no search
-    /// of the run for the key's earlier op: the merge finds it for free.
+    /// within a key holds), and a full tail settles first, counting what a
+    /// newer op superseded into `shed` (see [`settle`]). This is the
+    /// enqueue path's insertion: O(tail limit) per op instead of a re-sort
+    /// of the whole accumulated buffer.
     fn insert<K>(
         &mut self,
         entry: NoveltyEntry<Value>,
@@ -404,21 +546,14 @@ where
             LinkNovelty::Sealed(buffer) => {
                 let mut run = buffer.entries::<K>()?;
                 collapse_run(&mut run, shed);
-                *self = LinkNovelty::Open {
-                    run,
-                    tail: vec![entry],
-                };
+                *self = LinkNovelty::open(run, vec![entry]);
             }
             LinkNovelty::Cached { entries, .. } => {
-                *self = LinkNovelty::Open {
-                    run: std::mem::take(entries),
-                    tail: vec![entry],
-                };
+                *self = LinkNovelty::open(std::mem::take(entries), vec![entry]);
             }
-            LinkNovelty::Open { run, tail } => {
+            LinkNovelty::Open { run, recent, tail } => {
                 if tail.len() >= NOVELTY_TAIL_LIMIT {
-                    let merged = merge_runs(std::mem::take(run), std::mem::take(tail), shed);
-                    *run = merged;
+                    settle(run, recent, tail, shed);
                 }
                 let at = tail.partition_point(|held| held.key <= entry.key);
                 tail.insert(at, entry);
@@ -442,7 +577,14 @@ where
                 collapse_run(&mut run, shed);
                 Ok(run)
             }
-            LinkNovelty::Open { run, tail } => Ok(merge_runs(run, tail, shed)),
+            LinkNovelty::Open {
+                mut run,
+                mut recent,
+                mut tail,
+            } => {
+                flatten(&mut run, &mut recent, &mut tail, shed);
+                Ok(run)
+            }
             LinkNovelty::Cached { entries, .. } => Ok(entries),
         }
     }
@@ -455,7 +597,9 @@ where
     {
         match self {
             LinkNovelty::Sealed(buffer) => Ok(buffer.resolve::<K>(key)?.is_some()),
-            LinkNovelty::Open { run, tail } => Ok(resolve_runs(run, tail, key).is_some()),
+            LinkNovelty::Open { run, recent, tail } => {
+                Ok(resolve_runs(run, recent, tail, key).is_some())
+            }
             LinkNovelty::Cached { entries, .. } => Ok(resolve_pending(entries, key).is_some()),
         }
     }
@@ -639,7 +783,9 @@ where
         match self.links.get(at) {
             None => Ok(None),
             Some(LinkNovelty::Sealed(buffer)) => buffer.resolve::<K>(key),
-            Some(LinkNovelty::Open { run, tail }) => Ok(resolve_runs(run, tail, key).cloned()),
+            Some(LinkNovelty::Open { run, recent, tail }) => {
+                Ok(resolve_runs(run, recent, tail, key).cloned())
+            }
             Some(LinkNovelty::Cached { entries, .. }) => Ok(resolve_pending(entries, key).cloned()),
         }
     }
@@ -666,17 +812,7 @@ where
         }
         let mut weight = 0usize;
         for link in &self.links {
-            weight += match link {
-                LinkNovelty::Sealed(buffer) => buffer.weight::<K>()?,
-                LinkNovelty::Open { run, tail } => run
-                    .iter()
-                    .chain(tail.iter())
-                    .map(novelty_entry_weight)
-                    .sum(),
-                LinkNovelty::Cached { entries, .. } => {
-                    entries.iter().map(novelty_entry_weight).sum()
-                }
-            };
+            weight += link.weight::<K>()?;
         }
         self.weight = Some(weight);
         Ok(weight)
@@ -699,17 +835,7 @@ where
             if ops == 0 {
                 continue;
             }
-            let weight = match link {
-                LinkNovelty::Sealed(buffer) => buffer.weight::<K>()?,
-                LinkNovelty::Open { run, tail } => run
-                    .iter()
-                    .chain(tail.iter())
-                    .map(novelty_entry_weight)
-                    .sum(),
-                LinkNovelty::Cached { entries, .. } => {
-                    entries.iter().map(novelty_entry_weight).sum()
-                }
-            };
+            let weight = link.weight::<K>()?;
             measures.push((at, weight + ops * manifest.entry_overhead(), ops));
         }
         Ok(measures)
@@ -784,7 +910,9 @@ where
         };
         let present = match link {
             LinkNovelty::Sealed(buffer) => buffer.resolve::<K>(key)?.is_some(),
-            LinkNovelty::Open { run, tail } => resolve_runs(run, tail, key).is_some(),
+            LinkNovelty::Open { run, recent, tail } => {
+                resolve_runs(run, recent, tail, key).is_some()
+            }
             LinkNovelty::Cached { entries, .. } => resolve_pending(entries, key).is_some(),
         };
         if !present {
@@ -947,8 +1075,14 @@ where
     {
         for link in &self.links {
             match link {
-                LinkNovelty::Open { run, tail } => {
-                    winners_in_runs(run, tail, start, end, out);
+                LinkNovelty::Open { run, recent, tail } => {
+                    let mut newer = Cow::Borrowed(tail.as_slice());
+                    for older in recent.runs.iter().rev() {
+                        let mut both = Vec::new();
+                        winners_in_runs(older, &newer, start, end, &mut both);
+                        newer = Cow::Owned(both);
+                    }
+                    winners_in_runs(run, &newer, start, end, out);
                 }
                 LinkNovelty::Cached { entries, .. } => {
                     winners_in_runs(entries, &[], start, end, out);
@@ -1038,14 +1172,18 @@ where
                 ));
             }
             let buffer = match link {
-                LinkNovelty::Open { run, tail } => {
+                LinkNovelty::Open {
+                    mut run,
+                    mut recent,
+                    mut tail,
+                } => {
                     // The set is consumed, so what the merge collapses needs
                     // no accounting.
-                    let entries = merge_runs(run, tail, &mut Shed::default());
-                    if entries.is_empty() {
+                    flatten(&mut run, &mut recent, &mut tail, &mut Shed::default());
+                    if run.is_empty() {
                         continue;
                     }
-                    NoveltyBuffer::from_entries::<K>(at as u32, entries)?
+                    NoveltyBuffer::from_entries::<K>(at as u32, run)?
                 }
                 LinkNovelty::Cached {
                     buffer: mut sealed, ..
@@ -1114,15 +1252,11 @@ where
                 ));
             }
             let buffer = match link {
-                LinkNovelty::Open { run, tail } => {
+                LinkNovelty::Open { run, recent, tail } => {
                     // Encoding needs the one flat sorted list with one op
-                    // per key; fold the tail in first (once per persist,
+                    // per key; fold the rest in first (once per persist,
                     // not per op).
-                    if !tail.is_empty() {
-                        let merged =
-                            merge_runs(std::mem::take(run), std::mem::take(tail), &mut shed);
-                        *run = merged;
-                    }
+                    flatten(run, recent, tail, &mut shed);
                     if run.is_empty() {
                         continue;
                     }
@@ -2727,7 +2861,10 @@ mod novelty_model_tests {
 
     use std::collections::BTreeMap;
 
-    use super::{LinkNovelty, NOVELTY_TAIL_LIMIT, Novelty, Shed, novelty_entry_weight};
+    use super::{
+        LinkNovelty, NOVELTY_RUN_RATIO, NOVELTY_TAIL_LIMIT, Novelty, Shed, merge_runs,
+        novelty_entry_weight,
+    };
     use crate::{Manifest, NoveltyBuffer, NoveltyEntry, NoveltyOp};
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -2996,6 +3133,111 @@ mod novelty_model_tests {
         }
     }
 
+    /// A buffer whose runs stay apart says and holds, after every op, what
+    /// one that merges its whole run at each full tail does: the totals a
+    /// flush goes by, the op each key resolves to, and the list a persist
+    /// encodes. So a commit flushes when it did and stores the same blocks.
+    /// Each run stands beside less than a [`NOVELTY_RUN_RATIO`]th of its
+    /// size, which bounds how often an op is moved.
+    #[dialog_common::test]
+    async fn it_counts_and_drains_as_one_run_does() {
+        let manifest = Manifest::default();
+        // Few keys, written again often; many, written again now and then.
+        for (seed, pool) in [(1u64, 3_000u32), (2, 9_000), (3, 200_000)] {
+            let mut rng = 0x9E3779B97F4A7C15u64 ^ seed;
+            let mut novelty: Novelty<Val> = Novelty::new();
+            let (mut run, mut tail) = (Vec::new(), Vec::new());
+            let (mut total, mut weight, mut most) = (0usize, 0usize, 0usize);
+            for at in 0..20_000usize {
+                let key = (xorshift(&mut rng) % pool).to_be_bytes();
+                let op = match xorshift(&mut rng) % 5 {
+                    0 => NoveltyOp::Retract,
+                    long => NoveltyOp::Assert(vec![at as u8; long as usize]),
+                };
+                if tail.len() == NOVELTY_TAIL_LIMIT {
+                    let mut shed = Shed::default();
+                    run = merge_runs(run, std::mem::take(&mut tail), &mut shed);
+                    total -= shed.ops;
+                    weight -= shed.weight;
+                }
+                let arrival = entry(&key, op);
+                total += 1;
+                weight += novelty_entry_weight(&arrival);
+                let place =
+                    tail.partition_point(|held: &NoveltyEntry<Val>| held.key <= arrival.key);
+                tail.insert(place, arrival.clone());
+                novelty.route::<[u8; 4]>(&[], vec![arrival]).expect("route");
+
+                let expected = weight + total * manifest.entry_overhead();
+                assert_eq!(novelty.len(), total, "pool {pool}, op {at}: ops");
+                assert_eq!(novelty.peak(), total, "pool {pool}, op {at}: peak");
+                assert_eq!(
+                    novelty.weight::<[u8; 4]>(&manifest).expect("weight"),
+                    expected,
+                    "pool {pool}, op {at}: weight"
+                );
+                let LinkNovelty::Open {
+                    run: first, recent, ..
+                } = &novelty.links[0]
+                else {
+                    panic!("routing leaves the link open");
+                };
+                most = most.max(recent.runs.len());
+                let sizes: Vec<usize> = std::iter::once(first.len())
+                    .chain(recent.runs.iter().map(Vec::len))
+                    .collect();
+                assert!(
+                    sizes
+                        .windows(2)
+                        .all(|pair| pair[0] > pair[1] * NOVELTY_RUN_RATIO),
+                    "pool {pool}, op {at}: {sizes:?}"
+                );
+                if at.is_multiple_of(997) {
+                    assert_eq!(
+                        novelty
+                            .link_measures::<[u8; 4]>(&manifest)
+                            .expect("measures"),
+                        vec![(0, expected, total)],
+                        "pool {pool}, op {at}: measures"
+                    );
+                    let flat = merge_runs(run.clone(), tail.clone(), &mut Shed::default());
+                    let (from, to) = (flat.len() / 3, flat.len() / 2);
+                    let mut found = Vec::new();
+                    novelty
+                        .collect_winners_in_range::<[u8; 4]>(
+                            std::ops::Bound::Included(flat[from].key.as_slice()),
+                            std::ops::Bound::Excluded(flat[to].key.as_slice()),
+                            &mut found,
+                        )
+                        .expect("winners");
+                    assert_eq!(found, flat[from..to], "pool {pool}, op {at}: range");
+                    for held in flat.iter().step_by(37) {
+                        assert_eq!(
+                            novelty.resolve::<[u8; 4]>(0, &held.key).expect("resolve"),
+                            Some(held.op.clone()),
+                            "pool {pool}, op {at}: resolve"
+                        );
+                    }
+                }
+            }
+            assert!(most > 0, "pool {pool}: no run ever stood apart");
+            let mut shed = Shed::default();
+            let flat = merge_runs(run, tail, &mut shed);
+            novelty.lift_all::<[u8; 4]>().expect("lift_all");
+            assert_eq!(novelty.len(), total - shed.ops, "pool {pool}: ops merged");
+            assert_eq!(
+                novelty.weight::<[u8; 4]>(&manifest).expect("weight"),
+                weight - shed.weight + novelty.len() * manifest.entry_overhead(),
+                "pool {pool}: weight merged"
+            );
+            assert_eq!(
+                novelty.take_all::<[u8; 4]>().expect("take_all"),
+                flat,
+                "pool {pool}: drained"
+            );
+        }
+    }
+
     /// `remove_key` drops the key's op from whichever run holds it and keeps
     /// the accounting exact, without disturbing other keys.
     #[dialog_common::test]
@@ -3018,7 +3260,7 @@ mod novelty_model_tests {
                 .expect("route");
         }
         match &novelty.links[0] {
-            LinkNovelty::Open { run, tail } => {
+            LinkNovelty::Open { run, tail, .. } => {
                 assert!(run.iter().any(|entry| entry.key == settled));
                 assert!(tail.iter().any(|entry| entry.key == late));
             }
@@ -3130,10 +3372,7 @@ mod novelty_model_tests {
             entries: stored.clone(),
             buffer,
         };
-        let open = LinkNovelty::Open {
-            run: stored.clone(),
-            tail: Vec::new(),
-        };
+        let open = LinkNovelty::open(stored.clone(), Vec::new());
         for link in [sealed, cached, open] {
             let state = format!("{link:?}");
             let mut novelty: Novelty<Val> = Novelty {
