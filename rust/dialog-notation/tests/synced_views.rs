@@ -18,7 +18,7 @@ use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::view::followed::{Followed, Shown};
-use dialog_notation::view::mount::Mount;
+use dialog_notation::view::mount::{Mount, MountError};
 use dialog_notation::view::policy::{Policies, Policy};
 use dialog_notation::view::shape::Subscription;
 use dialog_notation::{
@@ -29,7 +29,7 @@ use dialog_peer::{Peer, Session};
 use dialog_query::rule::statement::source_attr;
 use dialog_query::stream::TryStreamExt as _;
 use dialog_remote_fs::{FsAddress, simulation};
-use dialog_repository::helpers::arrive;
+use dialog_repository::helpers::{arrive, fail_recursion};
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
 };
@@ -1821,5 +1821,88 @@ async fn it_keeps_a_view_the_embedder_never_stores() -> Result<()> {
     let mut page = Page::open(&embedder, SHOWN).await?;
     page.poll(&env).await?;
     assert_eq!(page.html(), "<h1>Shopping</h1>");
+    Ok(())
+}
+
+/// Two lists side by side, the second of what a recursion answers, which the
+/// test makes fail as blocks out of reach would. The poll that fails for the
+/// second keeps what the first said, and the next poll that does not fail
+/// tells it. A receiver that joined between the two by a snapshot holds that
+/// change already: its mount refuses the frame and takes a snapshot again.
+#[dialog_common::test]
+async fn it_tells_later_what_one_list_said_while_another_failed() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("halves").open().perform(&env).await?;
+    let mut program = Program::open(&branch, &env).await?;
+    program
+        .write("(concept :list/step :the app.list/step :as integer)")
+        .await?;
+    program.write(FACTS).await?;
+    program.write("(assert (l:1 :list/step* 1))").await?;
+    let climb = r#"(rule (deduce (?l :list/step* ?m)) (?l :list/step* ?n) (?n < 3)
+  ({:of ?n :with 1} math-sum ?m))"#;
+    let climbing = program.write(climb).await?;
+    let climbing = climbing.steps().iter().find_map(|step| match step {
+        Step::Deduce(rule) => Some(rule.this()),
+        _ => None,
+    });
+    let climbing = climbing.context("the rule that climbs")?;
+    let halves = r#"(view/html (?l :list/view [:div [:h2 ... (distinct [:b ?t])] [:ul ... (distinct [:li ?n])]])
+  (?l :list/name _) (?l :list/name ?t) (?l :list/step* ?n))"#;
+    program.write(halves).await?;
+
+    let mut page = Page::open(&program, SHOWN).await?;
+    assert_eq!(page.poll(&env).await?, Did::Drawn);
+    let mut watched = Live::from(&branch).watch(&program.subscribed(SHOWN).await?)?;
+    let mut there = Mount::new(watched.chains().to_vec())?;
+    there.apply(watched.poll(&env).await?)?;
+
+    fail_recursion(&branch, "app.list/step");
+    program
+        .write(r#"(assert (l:1 :list/name "Later")) (assert (l:1 :list/step* 0))"#)
+        .await?;
+    assert!(page.poll(&env).await.is_err());
+    assert!(watched.poll(&env).await.is_err());
+    let mut late = Mount::new(watched.chains().to_vec())?;
+    late.apply(watched.snapshot()?)?;
+
+    program.write(&format!("(uninstall {climbing})")).await?;
+    page.poll(&env).await?;
+    assert_eq!(page.html(), afresh(&branch, &env).await?.0);
+    assert!(page.html().contains("Later"), "{}", page.html());
+
+    let frame = watched.poll(&env).await?;
+    assert!(!there.apply(frame.clone())?.is_empty());
+    let refused = late.apply(frame);
+    assert!(
+        matches!(refused, Err(MountError::Generation { .. })),
+        "{refused:?}"
+    );
+    late.apply(watched.snapshot()?)?;
+    Ok(())
+}
+
+/// A warning goes with what it warned of: of two views one is uninstalled
+/// between the check and the first poll, which finds the one that is drawn
+/// alone.
+#[dialog_common::test]
+async fn it_stops_warning_of_a_view_that_went_before_the_first_poll() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("warned").open().perform(&env).await?;
+    let mut program = Program::open(&branch, &env).await?;
+    program.write(FACTS).await?;
+    let first = stored(&program.write(HEADED).await?, "app.list/view")?;
+    let second = HEADED.replace(":h2", ":h3");
+    // A program of its own, so the first view stays beside this one.
+    let mut other = Program::open(&branch, &env).await?;
+    other.write(&second).await?;
+    let mut page = Page::open(&Program::open(&branch, &env).await?, SHOWN).await?;
+    assert_eq!(page.said().len(), 1, "{:?}", page.said());
+    program.write(&format!("(uninstall {first})")).await?;
+    page.poll(&env).await?;
+    assert_eq!(page.said(), Vec::<&str>::new());
+    assert_eq!(page.html(), afresh(&branch, &env).await?.0);
     Ok(())
 }

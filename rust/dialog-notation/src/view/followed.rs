@@ -180,13 +180,15 @@ impl Kept {
 impl Watched {
     /// Whether the rules were written to since the last read, `drawn` being
     /// the rule that is on the page. The first read is a change where it finds
-    /// any rule but that one.
+    /// any rule but that one, and where the check had something to say
+    /// (`warned`): what it warned of may be gone since.
     ///
     /// A delta may say nothing: a rule stored again is the last of several
     /// without being new, and may have its form for the first time.
     async fn poll<E: Reader>(
         &mut self,
         drawn: Option<&Entity>,
+        warned: bool,
         env: &E,
     ) -> Result<bool, LiveError> {
         let Some(feed) = &mut self.feed else {
@@ -197,7 +199,7 @@ impl Watched {
         };
         let first = !std::mem::replace(&mut self.read, true);
         let rules: BTreeSet<Entity> = delta.asserted.into_iter().map(|rule| rule.of).collect();
-        Ok(!first || !rules.iter().eq(drawn))
+        Ok(!first || warned || !rules.iter().eq(drawn))
     }
 }
 
@@ -241,9 +243,10 @@ impl Followed {
     /// changed since.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Shown, LiveError> {
         let views = &self.views;
+        let warned = !self.said.is_empty();
         let watching = self.watched.iter_mut().map(|(relation, watched)| {
             let drawn = views.get(relation).and_then(Option::as_ref);
-            watched.poll(drawn, env)
+            watched.poll(drawn, warned, env)
         });
         // Side by side: a page waits for its rows alone.
         let (moved, polled) = join(
