@@ -1633,7 +1633,7 @@ mod tests {
                 let entry = ReduceEntry::new("n", apply, Term::var("x"));
                 let rows = order.map(|at| rows[at].clone()).to_vec();
                 let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
-                    .fold(selection(rows))
+                    .fold(selection(rows), &mut LimitsMet::new())
                     .await
                     .unwrap();
                 assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
@@ -1676,7 +1676,7 @@ mod tests {
                 entry.by = Some(Term::var("rank"));
                 let rows = order.map(|at| rows[at].clone()).to_vec();
                 let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
-                    .fold(selection(rows))
+                    .fold(selection(rows), &mut LimitsMet::new())
                     .await
                     .unwrap();
                 assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
