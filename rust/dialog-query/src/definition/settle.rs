@@ -79,9 +79,12 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     Ok(definition)
 }
 
+/// What is asked of the cells of a formula, by their names.
+type Asked = Vec<(Value, Shape)>;
+
 /// What `premise` asks of the cells of a formula that gives several, and all it
 /// gives.
-fn given(premise: &mut Premise) -> Option<(&mut Vec<(Value, Shape)>, Vec<String>)> {
+fn given(premise: &mut Premise) -> Option<(&mut Asked, Vec<String>)> {
     let Premise::Formula(formula) = premise else {
         return None;
     };
