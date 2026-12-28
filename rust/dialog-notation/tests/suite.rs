@@ -508,6 +508,8 @@ mod typed_listings;
 mod uninstall;
 #[path = "unless_any_key.rs"]
 mod unless_any_key;
+#[path = "unless_beyond_floats.rs"]
+mod unless_beyond_floats;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
