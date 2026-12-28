@@ -364,9 +364,11 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),
         Syntax::Reference(name) => Term::Symbol(name.clone()),
         application if application.is_formula() => Term::Formula(Box::new(formula(application)?)),
-        Syntax::Map(_) | Syntax::Tuple(_) | Syntax::Constant(Value::Composite(_)) => {
-            Term::Struct(node.clone())
-        }
+        // Bytes are what a compiled view tells a missing value by, inside a
+        // `coalesce`: a document has no way to write them.
+        Syntax::Map(_)
+        | Syntax::Tuple(_)
+        | Syntax::Constant(Value::Composite(_) | Value::Bytes(_)) => Term::Struct(node.clone()),
         // `'(todo ?t)`: the form as data, a value with no variable of the
         // rule's in it.
         // `` `(todo ?t) ``: the same, with the values of its variables in it.
@@ -432,6 +434,35 @@ fn fitted<'a>(node: &Syntax, items: &'a [Syntax]) -> (&'a [Syntax], Option<&'a S
             (said, Some(fits))
         }
         _ => (items, None),
+    }
+}
+
+/// The pick in `node` that says what its value has to be ([`FITS`]), as an
+/// author does not write one.
+pub(crate) fn said_to_fit(node: &Syntax) -> Option<&Syntax> {
+    match node {
+        Syntax::Application(operator, operand) => {
+            let said = matches!(node.applies(), Some("max" | "min"))
+                && (operand.terms.contains_key(FITS)
+                    || operand
+                        .items
+                        .iter()
+                        .any(|item| item.as_label() == Some(FITS)));
+            if said {
+                return Some(node);
+            }
+            said_to_fit(operator)
+                .or_else(|| operand.items.iter().find_map(said_to_fit))
+                .or_else(|| operand.terms.values().find_map(said_to_fit))
+        }
+        Syntax::Tuple(items) => items.iter().find_map(said_to_fit),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, held)| said_to_fit(held)),
+        Syntax::Said(of, said) => said_to_fit(of).or_else(|| {
+            said.iter()
+                .flat_map(|said| &said.values)
+                .find_map(said_to_fit)
+        }),
+        _ => None,
     }
 }
 

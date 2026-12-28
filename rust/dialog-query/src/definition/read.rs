@@ -122,7 +122,14 @@ impl Definition {
                     when: members(&when)?,
                     assert: written("assert", assert)?,
                     retract: written("retract", retract)?,
-                    on: on.as_ref().map(attribute).transpose()?,
+                    on: match on {
+                        None => Vec::new(),
+                        Some(Value::Composite(held)) if held.is_set() => held
+                            .items()
+                            .map(|on| attribute(&on))
+                            .collect::<Result<_, _>>()?,
+                        Some(on) => vec![attribute(&on)?],
+                    },
                 }))
             }
             _ => expected(Part::Definition, value),

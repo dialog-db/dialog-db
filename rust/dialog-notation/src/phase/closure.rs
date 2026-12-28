@@ -989,7 +989,7 @@ fn of_a_row(row: &Syntax, found: &mut Vec<String>) {
     }
 }
 
-/// Into `found`, the variables of each row `head` repeats, `... #{[:li ?v]}`,
+/// Into `found`, the variables of each row `head` repeats, `... (distinct [:li ?v])`,
 /// and the key of each it repeats in the order of one.
 fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
     match head {

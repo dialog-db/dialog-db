@@ -77,7 +77,7 @@ Bob taps again:
 (item:3 :grocery/item {:done true :name "Bread" :shop "Bakery"})
 ```
 
-Follow what happened. The command arrived. The effect's trigger matched it, with `?item` as `item:3`. The condition read the bread's line, which the rule of the last chapter derives, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The effect wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
+Follow what happened. The command arrived. The effect's trigger matched it, with `?item` as `item:3`. The condition read the bread's line, which the rule of the [data model](./model.md#a-rule) derives, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The effect wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
 
 The write is an ordinary stored fact, so everything derived from it follows. The line says `:done true`, the bread is no longer left, and the bakery's count went from two to one.
 
@@ -109,25 +109,19 @@ A rule describes. An effect changes. Neither is a procedure that some code has t
 
 An effect may read two commands. It runs in the turn that holds both. A command is gone after its turn, so one tap now and the other a moment later run nothing.
 
-An effect may also read a stored relation and no command. It runs whenever that relation is written, whoever wrote it. That suits what should be noted down whenever something is stored.
-
-Where it takes several facts together, a rule says what they come to, and the effect waits for that one fact. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
+An effect may also read stored relations and no command. It runs when all its conditions are met, whichever fact came last and whoever wrote it. That suits what should be noted down whenever something is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
 
 ```clj
-(claim :grocery/bought :the demo.grocery/bought :as {:shop entity})
 (claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
 
-(assert (?item :grocery/bought {:shop ?shop})
-  (?item :grocery/done true)
-  (?item :grocery/shop ?shop))
-
-(effect (?item :grocery/bought {:shop ?shop})
+(effect (?item :grocery/done true)
+  (?item :grocery/shop ?shop)
   (assert (?item :grocery/last-shop ?shop)))
 ```
 
-It makes no difference which came first, the tick or the shop. An effect that reads both relations itself, and no command, is refused where it is written: nothing in it says which of the two it waits for.
+It makes no difference which came first, the tick or the shop.
 
-Such an effect must not write what it reads. "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its own write makes it run again:
+An effect usually writes something that ends its own conditions, or reads a command, which is gone after its turn. So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions are met again after each flip:
 
 ```clj
 (effect (?item :grocery/done ?done)
@@ -231,7 +225,7 @@ All the writes of one turn land in one commit (see [Commits and History](./histo
 
 ## What Bob has
 
-Four claims and four effects, beside the data model:
+Four commands, each a claim and an effect, beside the data model:
 
 ```clj
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
