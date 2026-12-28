@@ -36,10 +36,10 @@ const READERS: [(&str, &str, &str, Option<&str>); 6] = [
 ];
 
 const CLAIMS: &str = r#"
-    (claim :c/k :the xyz.c/k :as keyword)
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/label :the xyz.c/label :as text)
-    (claim :c/go :the xyz.c/go :as text)
+    (concept :c/k :the xyz.c/k :as keyword)
+    (concept :c/any :the xyz.c/any :as any)
+    (concept :c/label :the xyz.c/label :as text)
+    (concept :c/go :the xyz.c/go :as text)
     (assert (c:9 :c/label* "done"))"#;
 
 /// `value` as `:k/p` holds it: plain, or the member `:m` of a record.
@@ -81,12 +81,12 @@ async fn write<E: Writer>(
         true => [":done", "\"done\""],
         false => ["\"done\"", ":done"],
     };
-    let claim = format!("(claim :k/p :the app.k/p :as {})", held(member, "any"));
+    let claim = format!("(concept :k/p :the app.k/p :as {})", held(member, "any"));
     if derived {
         here.submit(&claim).await?;
         for from in [":c/k", ":c/any"] {
             let head = held(member, "?v");
-            here.submit(&format!("(assert (?x :k/p {head}) (?x {from} ?v))"))
+            here.submit(&format!("(rule (deduce (?x :k/p {head})) (?x {from} ?v))"))
                 .await?;
         }
         for value in values {
@@ -139,8 +139,8 @@ async fn unlike_the_table<E: Writer>(
         };
         notebook
             .submit(&format!(
-                "(claim :out/{name} :the xyz.out/{name} :as any)
-                 (claim :eff/{name} :the xyz.eff/{name} :as any)"
+                "(concept :out/{name} :the xyz.out/{name} :as any)
+                 (concept :eff/{name} :the xyz.eff/{name} :as any)"
             ))
             .await?;
         let asked = said(notebook, &format!("(select {read})")).await;
@@ -149,7 +149,7 @@ async fn unlike_the_table<E: Writer>(
         let expected = row(":k/p", &held(member, wanted));
         let mut cells = vec![("select", asked.trim().to_string(), expected)];
 
-        let rule = format!("(assert (?x :out/{name}* ?v) {read})");
+        let rule = format!("(rule (deduce (?x :out/{name}* ?v)) {read})");
         let refused = said(notebook, &rule).await;
         let answered = said(notebook, &format!("(select (?x :out/{name}* ?v))")).await;
         cells.push((
@@ -159,7 +159,7 @@ async fn unlike_the_table<E: Writer>(
         ));
 
         let effect = format!(
-            "(effect (_ :c/go! \"{name}\") {read} @name :app.elect/{name}
+            "(rule (_ :c/go! \"{name}\") {read} @name :app.elect/{name}
                (assert (?x :eff/{name}* ?v)))"
         );
         let refused = said(notebook, &effect).await;
@@ -296,19 +296,19 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                 let any = held(member, "any");
                 notebook
                     .submit(&format!(
-                        "(claim :c/it :the xyz.c/it :as any)
+                        "(concept :c/it :the xyz.c/it :as any)
                          (assert (c:1 :c/it* 1))
-                         (claim :k/q :the app.k/q :as {any})
-                         (claim :k/s :the app.k/s :as {any})
-                         (claim :k/m :the app.k/m :as {any})
-                         (assert (?x :k/q {value}) (?x :k/p {value}))
-                         (assert (?x :k/s ?r) (?x :k/p ?r))
-                         (assert (?x :k/m* {value}) (?x :k/p {value}))
-                         (claim :k/up :the xyz.k/up :as entity)
-                         (claim :k/r :the xyz.k/r :as any)
+                         (concept :k/q :the app.k/q :as {any})
+                         (concept :k/s :the app.k/s :as {any})
+                         (concept :k/m :the app.k/m :as {any})
+                         (rule (deduce (?x :k/q {value})) (?x :k/p {value}))
+                         (rule (deduce (?x :k/s ?r)) (?x :k/p ?r))
+                         (rule (deduce (?x :k/m* {value})) (?x :k/p {value}))
+                         (concept :k/up :the xyz.k/up :as entity)
+                         (concept :k/r :the xyz.k/r :as any)
                          (assert (c:1 :k/up c:1))
-                         (assert (?x :k/r ?r) (?x :k/p ?r))
-                         (assert (?x :k/r ?r) (?x :k/up ?y) (?y :k/r ?r))"
+                         (rule (deduce (?x :k/r ?r)) (?x :k/p ?r))
+                         (rule (deduce (?x :k/r ?r)) (?x :k/up ?y) (?y :k/r ?r))"
                     ))
                     .await?;
                 let mut said_of = Vec::new();
@@ -332,8 +332,8 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                         let head = if read.contains("?v") { "?v" } else { "1" };
                         notebook
                             .submit(&format!(
-                                "(claim {out} :the xyz.o/{}{at} :as any)
-                                 (assert (?x {out} {head}) {read})",
+                                "(concept {out} :the xyz.o/{}{at} :as any)
+                                 (rule (deduce (?x {out} {head})) {read})",
                                 &relation[3..4]
                             ))
                             .await?;
@@ -419,11 +419,11 @@ async fn it_reads_every_kind_of_member_by_its_type() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-                 (claim :o/v :the xyz.o/v :as any)
-                 (claim :k/p :the app.k/p :as any)
-                 (assert (?x :k/p ?v) (?x :c/a ?v))
-                 (assert (?x :k/p ?v) (?x :c/b ?v))",
+                "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
+                 (concept :o/v :the xyz.o/v :as any)
+                 (concept :k/p :the app.k/p :as any)
+                 (rule (deduce (?x :k/p ?v)) (?x :c/a ?v))
+                 (rule (deduce (?x :k/p ?v)) (?x :c/b ?v))",
             )
             .await?;
         notebook
@@ -434,7 +434,7 @@ async fn it_reads_every_kind_of_member_by_its_type() -> Result<()> {
             .await?;
         let whole = said(&mut notebook, "(select (?x :k/p ?r))").await;
         assert_eq!(whole, format!("(c:1 :k/p {winner})"), "case {at}");
-        let rule = format!("(assert (?x :o/v* ?v) (?x :k/p {read}))");
+        let rule = format!("(rule (deduce (?x :o/v* ?v)) (?x :k/p {read}))");
         let refused = said(&mut notebook, &rule).await;
         let answered = refused + &said(&mut notebook, "(select (?x :o/v* ?v))").await;
         let expected = match wanted {
@@ -456,10 +456,11 @@ async fn it_reads_every_kind_of_member_by_its_type() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_standing_read_of_a_member_by_its_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let definitions = "(claim :c/k :the xyz.c/k :as keyword) (claim :c/any :the xyz.c/any :as any)
-        (claim :k/p :the app.k/p :as {:m any})
-        (assert (?x :k/p {:m ?v}) (?x :c/k ?v))
-        (assert (?x :k/p {:m ?v}) (?x :c/any ?v))";
+    let definitions =
+        "(concept :c/k :the xyz.c/k :as keyword) (concept :c/any :the xyz.c/any :as any)
+        (concept :k/p :the app.k/p :as {:m any})
+        (rule (deduce (?x :k/p {:m ?v})) (?x :c/k ?v))
+        (rule (deduce (?x :k/p {:m ?v})) (?x :c/any ?v))";
     notebook.submit(definitions).await?;
     let mut analyzer = Analyzer::new()?;
     let checked = check(&analyzer, definitions);
@@ -501,9 +502,9 @@ async fn it_keeps_a_standing_read_of_a_member_by_its_type() -> Result<()> {
 #[dialog_common::test]
 async fn it_elects_alike_whatever_order_the_definitions_come_in() -> Result<()> {
     const FORMS: [&str; 3] = [
-        "(assert (?x :k/p {:m ?v}) (?x :c/k ?v))",
-        "(assert (?x :k/p {:m ?v}) (?x :c/any ?v))",
-        "(assert (?x :o/v* ?v) (?x :k/p {:m (text ?v)}))",
+        "(rule (deduce (?x :k/p {:m ?v})) (?x :c/k ?v))",
+        "(rule (deduce (?x :k/p {:m ?v})) (?x :c/any ?v))",
+        "(rule (deduce (?x :o/v* ?v)) (?x :k/p {:m (text ?v)}))",
     ];
     for order in [
         [0, 1, 2],
@@ -516,7 +517,7 @@ async fn it_elects_alike_whatever_order_the_definitions_come_in() -> Result<()> 
         for pulled in [false, true] {
             let (mut here, mut there) = Notebook::open_two().await?;
             let claims = format!(
-                "{CLAIMS} (claim :o/v :the xyz.o/v :as any) (claim :k/p :the app.k/p :as {{:m any}})"
+                "{CLAIMS} (concept :o/v :the xyz.o/v :as any) (concept :k/p :the app.k/p :as {{:m any}})"
             );
             here.submit(&claims).await?;
             there.submit(&claims).await?;
@@ -552,8 +553,8 @@ async fn it_elects_alike_whatever_order_the_definitions_come_in() -> Result<()> 
 #[dialog_common::test]
 async fn it_elects_a_record_without_a_member_that_may_be_absent() -> Result<()> {
     const READ: &str = "{:n ?v :m (option (text ?w))}";
-    const CLAIMS: &str = "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-        (claim :k/p :the app.k/p :as any) (claim :o/v :the xyz.o/v :as any)";
+    const CLAIMS: &str = "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
+        (concept :k/p :the app.k/p :as any) (concept :o/v :the xyz.o/v :as any)";
     let mut wrong = Vec::new();
     for derived in [true, false] {
         for (loser, winner, wanted, number) in [
@@ -564,8 +565,10 @@ async fn it_elects_a_record_without_a_member_that_may_be_absent() -> Result<()> 
             let (mut here, mut there) = Notebook::open_two().await?;
             here.submit(CLAIMS).await?;
             if derived {
-                here.submit("(assert (?x :k/p ?v) (?x :c/a ?v))").await?;
-                here.submit("(assert (?x :k/p ?v) (?x :c/b ?v))").await?;
+                here.submit("(rule (deduce (?x :k/p ?v)) (?x :c/a ?v))")
+                    .await?;
+                here.submit("(rule (deduce (?x :k/p ?v)) (?x :c/b ?v))")
+                    .await?;
                 here.submit(&format!("(assert (c:1 :c/a {loser}))")).await?;
                 here.submit(&format!("(assert (c:1 :c/b {winner}))"))
                     .await?;
@@ -579,7 +582,7 @@ async fn it_elects_a_record_without_a_member_that_may_be_absent() -> Result<()> 
                     .await?;
                 pull!(here, there);
             }
-            here.submit(&format!("(assert (?x :o/v* ?v) (?x :k/p {READ}))"))
+            here.submit(&format!("(rule (deduce (?x :o/v* ?v)) (?x :k/p {READ}))"))
                 .await?;
             let whole = said(&mut here, "(select (?x :k/p ?r))").await;
             assert_eq!(whole, format!("(c:1 :k/p {winner})"), "derived {derived}");

@@ -23,20 +23,20 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// `:c/raw` reads by any type what `:c/t` reads as text.
 const CLAIMS: &str = "
-(claim :c/t :the xyz.c/t :as text)
-(claim :c/raw :the xyz.c/t :as any)
-(claim :c/n :the xyz.c/n :as natural)
-(claim :c/any :the xyz.c/any :as any)
-(claim :c/r :the xyz.c/r :as {:x text})
-(claim :c/e :the xyz.c/e :as [:lo :hi])
-(claim :c/k :the xyz.c.k :as {text natural})
-(claim :c/two :the xyz.c/two :as text)
-(claim :c/deux :the xyz.c/two :as natural)
-(claim :c/go :the xyz.c/go :as {:n natural})";
+(concept :c/t :the xyz.c/t :as text)
+(concept :c/raw :the xyz.c/t :as any)
+(concept :c/n :the xyz.c/n :as natural)
+(concept :c/any :the xyz.c/any :as any)
+(concept :c/r :the xyz.c/r :as {:x text})
+(concept :c/e :the xyz.c/e :as [:lo :hi])
+(concept :c/k :the xyz.c.k :as {text natural})
+(concept :c/two :the xyz.c/two :as text)
+(concept :c/deux :the xyz.c/two :as natural)
+(concept :c/go :the xyz.c/go :as {:n natural})";
 
 /// The claims but `:c/raw`, by which `:xyz.c/t` takes a text alone.
 fn held() -> String {
-    CLAIMS.replace("(claim :c/raw :the xyz.c/t :as any)\n", "")
+    CLAIMS.replace("(concept :c/raw :the xyz.c/t :as any)\n", "")
 }
 
 fn wrote(the: &str, is: &str) -> String {
@@ -192,7 +192,7 @@ fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
             "any",
         ] {
             let claims = format!(
-                "(claim :c/go :the xyz.c/go :as natural)(claim :c/v :the xyz.c/v :as {kind})"
+                "(concept :c/go :the xyz.c/go :as natural)(concept :c/v :the xyz.c/v :as {kind})"
             );
             let stored = |layer: &str, of: &str| {
                 format!("({layer} claim-one {{:the :xyz.c/v :of {of} :is {value}}})")
@@ -212,8 +212,8 @@ fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
                     rule("induce", "(?e :c/go _)", &stored(":memory", "?e")),
                 ),
                 (
-                    format!("(effect (?e :c/go _) (assert {}))", own("?e")),
-                    format!("(effect (?e :c/go _) (assert {}))", stored(":memory", "?e")),
+                    format!("(rule (?e :c/go _) (assert {}))", own("?e")),
+                    format!("(rule (?e :c/go _) (assert {}))", stored(":memory", "?e")),
                 ),
             ] {
                 for text in [named, primitive] {
@@ -406,7 +406,7 @@ fn it_takes_the_primitive_form_of_a_rule_it_takes() -> Result<()> {
 #[dialog_common::test]
 async fn it_asks_the_claims_of_an_entry_and_of_its_collection() -> Result<()> {
     let held =
-        r#"(claim :k/a :the xyz.c.k/a :as text)(claim :c/k :the xyz.c.k :as {text natural})"#;
+        r#"(concept :k/a :the xyz.c.k/a :as text)(concept :c/k :the xyz.c.k :as {text natural})"#;
     for the in [":xyz.c.k/a", r#"{:domain :xyz.c.k :name "a"}"#] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(held).await?;
@@ -453,7 +453,7 @@ fn it_judges_a_write_beside_a_named_read_as_in_the_own_name() -> Result<()> {
     for read in types {
         for write in types {
             let claims = format!(
-                "(claim :c/a :the xyz.c/a :as {read})(claim :c/b :the xyz.c/b :as {write})"
+                "(concept :c/a :the xyz.c/a :as {read})(concept :c/b :the xyz.c/b :as {write})"
             );
             for (kind, layer) in [("induce", ":memory"), ("deduce", "_")] {
                 let head = format!("({layer} claim-one {{:the :xyz.c/b :of ?e :is ?x}})");
@@ -500,7 +500,7 @@ fn it_refuses_a_primitive_read_of_any_into_every_type() -> Result<()> {
             );
             let claims = |read: &str| {
                 format!(
-                    "(claim :c/a :the xyz.c/a :as {read})(claim :c/b :the xyz.c/b :as {target})"
+                    "(concept :c/a :the xyz.c/a :as {read})(concept :c/b :the xyz.c/b :as {target})"
                 )
             };
             let found = refusals(&claims("any"), &text)?;
