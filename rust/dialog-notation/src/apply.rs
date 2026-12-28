@@ -862,9 +862,9 @@ struct Taken {
 /// under it, as stored, and what was said of it.
 ///
 /// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`; what each fires on is told by its body, decoded, never
-/// by the index, which a peer may have written beside a rule whose body
-/// says otherwise. What it is called is told by the `dialog.meta/name`
+/// under `trigger`, which holds one that needs two commands under each;
+/// what each fires on is told by its body, decoded, never by the index,
+/// which a peer may have written beside a rule whose body says otherwise. What it is called is told by the `dialog.meta/name`
 /// facts beside it, whoever wrote them, any one of several; and by the
 /// `dialog.rule/name` an effect was stored with while its name was part of
 /// its body, until an upgrade moves it. A body that does not decode here is a rule
@@ -919,15 +919,13 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             })
             .collect();
         let own = bodies.iter().find(|body| body.stored_as(&rule));
-        let label = own.or(bodies.first()).map(|body| body.label().clone());
-        let Some(label) = label else {
+        let Some(body) = own.or(bodies.first()) else {
             taken.strayed.push((rule, Stray::Undecodable));
             continue;
         };
-        if label.trigger.as_deref() != Some(trigger) {
-            taken
-                .strayed
-                .push((rule, Stray::Trigger(label.trigger.clone())));
+        if !body.triggers().any(|fires| fires == trigger) {
+            let fires = body.label().trigger.clone();
+            taken.strayed.push((rule, Stray::Trigger(fires)));
             continue;
         }
         // What a peer wrote as a name that is none keeps no effect: no
