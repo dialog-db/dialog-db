@@ -4336,9 +4336,9 @@ mod tests {
     /// of the rule that has none, of that rule alone.
     #[dialog_common::test]
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
-        let text = "(assert (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/y 1))) @name :app/other
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))) @name :app/other
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4373,17 +4373,17 @@ mod tests {
     /// `unless`, or a rule that gathers.
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
-        let text = "(claim :app/part* :the demo.app/part :as any)
-             (assert (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(concept :app/part :the demo.app/part :as any)
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/y 1)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))))
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-form `(app/one 7))))
-             (assert (?f :app/part* ?t) (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/z ?n)))
+             (rule (deduce (?f :app/part* ?t)) (?f :syntax-form `(app/one ?t)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n))))
                (?f :syntax-form `(app/one ?t))
                (?f :app/part* (count ?n)))
-             (assert (?f :syntax-warning* \"it is expanded\")
+             (rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4455,11 +4455,11 @@ mod tests {
             }
             operand.items.iter().for_each(|part| unplaced(part, found));
         }
-        let text = "(assert (?f :syntax-warning* \"it is expanded\")
+        let text = "(rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* ?made)
                (?f :syntax-origin* {:concluded ?made :rule ?rule})
-               (unless (?f :syntax-claim* _)))
-             (assert (?f :syntax-error* \"it is expanded twice\")
+               (unless (?f :syntax-concept* _)))
+             (rule (deduce (?f :syntax-error* \"it is expanded twice\"))
                (?f :syntax-expansion* (count ?n))
                (?n > 1))";
         let mut found = Vec::new();

@@ -42,22 +42,24 @@ pulls!(dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialo
 #[cfg(not(target_arch = "wasm32"))]
 pulls!(dialog_peer::Peer<dialog_storage::provider::storage::NativeSpace, dialog_peer::Session>);
 
-const BASE: &str = "(claim (:c/n* integer) :xyz.c/n) (claim (:c/up entity) :xyz.c/up)
-(claim (:k/r* any) :app.k/r) (claim (:out/in* any) :app.out/in)
+const BASE: &str =
+    "(concept :c/n :the xyz.c/n :as integer) (concept :c/up :the xyz.c/up :as entity)
+(concept :k/r :the app.k/r :as any) (concept :out/in :the app.out/in :as any)
 (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))
-(concept (?x :k/r* ?v) (?x :c/n* ?v))";
+(rule (deduce (?x :k/r* ?v)) (?x :c/n* ?v))";
 /// Closes the cycle: `:k/r*` of an entity is its parent's as well.
-const CLOSER: &str = "(concept (?x :k/r* ?v) (?x :c/up ?y) (?y :k/r* ?v))";
+const CLOSER: &str = "(rule (deduce (?x :k/r* ?v)) (?x :c/up ?y) (?y :k/r* ?v))";
 /// Asks for what was deduced, from outside the cycle.
-const READER: &str = "(deduce (?x :out/in* ?v)
+const READER: &str = "(rule (deduce (?x :out/in* ?v))
   (_ claim-many {:the :app.k/r :of ?x :is ?v :deduced true}))";
 /// Names the layer: the relation is read as a bare read reads it.
-const CONSTANT: &str = "(deduce (?x :out/in* ?v) (?x :k/r* ?v :in :memory))";
+const CONSTANT: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* ?v :in :memory))";
 /// Picks one value of the relation, from outside its cycle.
-const PICK: &str = "(deduce (?x :out/in* ?v) (?x :k/r* (max ?v)))";
+const PICK: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* (max ?v)))";
 const RELATION: &str = "(select (?x :k/r* ?v))";
 const OUT: &str = "(select (?x :out/in* ?v))";
-const ERRORS: &str = "(claim (:rule/error* text) :dialog.rule/error) (select (?r :rule/error* ?v))";
+const ERRORS: &str =
+    "(concept :rule/error :the dialog.rule/error :as text) (select (?r :rule/error* ?v))";
 const BOTH: [&str; 2] = ["(p:1 :k/r* 5)", "(p:2 :k/r* 5)"];
 
 /// A rule outside the cycle that asks is saved, whichever comes last, and the
@@ -93,10 +95,11 @@ async fn it_accepts_a_named_layer_of_a_cycle_and_a_pick() -> Result<()> {
     Ok(())
 }
 
-const LINKS: &str = "(claim (:d/link* entity) :app.d/link) (claim (:o/reach* entity) :app.o/reach)
-(claim (:o/via* entity) :app.o/via)
+const LINKS: &str =
+    "(concept :d/link :the app.d/link :as entity) (concept :o/reach :the app.o/reach :as entity)
+(concept :o/via :the app.o/via :as entity)
 (assert (n:1 :d/link* n:2)) (assert (n:2 :d/link* n:3))
-(deduce (?x :o/reach* ?v) (?x :d/link* ?v))";
+(rule (deduce (?x :o/reach* ?v)) (?x :d/link* ?v))";
 const REACH: &str = "(select (?x :o/reach* ?v))";
 /// What the rule of `LINKS` gives alone, and with a recursive one.
 const HOPS: [&str; 2] = ["(n:1 :o/reach* n:2)", "(n:2 :o/reach* n:3)"];
@@ -124,7 +127,7 @@ async fn it_refuses_a_member_asking_its_own_cycle_what_no_row_keeps() -> Result<
         let mut notebook = Notebook::open().await?;
         notebook.submit(LINKS).await?;
         match notebook
-            .submitted(&format!("(deduce (?x :o/reach* ?v) {body})"))
+            .submitted(&format!("(rule (deduce (?x :o/reach* ?v)) {body})"))
             .await
         {
             Ok(_) => wrong.push(format!("{body} is accepted")),
@@ -153,7 +156,7 @@ async fn it_refuses_a_member_asking_its_own_cycle_what_no_row_keeps() -> Result<
 #[dialog_common::test]
 async fn it_refuses_the_rule_closing_a_cycle_a_stored_member_asks() -> Result<()> {
     for body in asking("via") {
-        let asks = format!("(deduce (?x :o/reach* ?v) {body})");
+        let asks = format!("(rule (deduce (?x :o/reach* ?v)) {body})");
         let both = format!("{asks} {VIA}");
         for (first, last) in [(asks.as_str(), VIA), ("", both.as_str())] {
             let mut notebook = Notebook::open().await?;
@@ -194,7 +197,7 @@ async fn it_accepts_a_member_of_a_cycle_that_asks_for_nothing() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
-                "{LINKS} (deduce (?x :o/reach* ?v) (?x :d/link* ?y) {member})"
+                "{LINKS} (rule (deduce (?x :o/reach* ?v)) (?x :d/link* ?y) {member})"
             ))
             .await?;
         assert_eq!(notebook.submit(REACH).await?.0, rows, "{member}");
@@ -213,7 +216,7 @@ async fn it_never_fails_a_read_for_whether_a_fact_was_deduced() -> Result<()> {
         .await?;
     let saved = notebook
         .submitted(
-            "(deduce (?x :o/reach* ?d) (?x :d/link* ?y)
+            "(rule (deduce (?x :o/reach* ?d)) (?x :d/link* ?y)
                (_ claim-many {:the :app.o/reach :of ?y :is ?v :deduced ?d}))",
         )
         .await;
@@ -232,7 +235,7 @@ async fn it_never_fails_a_read_for_whether_a_fact_was_deduced() -> Result<()> {
     Ok(())
 }
 
-const VIA: &str = "(deduce (?x :o/via* ?v) (?x :o/reach* ?v))";
+const VIA: &str = "(rule (deduce (?x :o/via* ?v)) (?x :o/reach* ?v))";
 
 /// What is wrong once `here`, which saved `ours`, pulls `there`, which saved
 /// `theirs`: the rule whose member asks is set aside and reported, and the
@@ -264,7 +267,7 @@ async fn wrong_after_a_pull<E: Writer + Pulls>(
 async fn it_sets_a_member_asking_its_cycle_aside_after_a_pull() -> Result<()> {
     let mut wrong = Vec::new();
     for body in asking("via") {
-        let asks = format!("(deduce (?x :o/reach* ?v) {body})");
+        let asks = format!("(rule (deduce (?x :o/reach* ?v)) {body})");
         for (ours, theirs) in [(VIA, asks.as_str()), (asks.as_str(), VIA)] {
             let (here, there) = Notebook::open_two().await?;
             wrong.extend(wrong_after_a_pull(here, there, ours, theirs).await?);
@@ -281,7 +284,7 @@ async fn it_sets_a_member_asking_its_cycle_aside_after_a_pull() -> Result<()> {
 async fn it_sets_a_member_asking_its_cycle_aside_on_the_filesystem() -> Result<()> {
     let mut wrong = Vec::new();
     for body in asking("via") {
-        let asks = format!("(deduce (?x :o/reach* ?v) {body})");
+        let asks = format!("(rule (deduce (?x :o/reach* ?v)) {body})");
         for (ours, theirs) in [(VIA, asks.as_str()), (asks.as_str(), VIA)] {
             let root = tempfile::tempdir()?;
             let (session, opened) =
