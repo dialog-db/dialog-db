@@ -5,7 +5,7 @@
 //! forms by templates after one:
 //!
 //! ```clj
-//! (assert (?f :app.do/assert* ?fact)
+//! (assert (?f :app-do/assert* ?fact)
 //!   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
 //!   (?effects collection-member ?effect)
 //!   (?effect = `(assert ?fact)))
@@ -1472,13 +1472,13 @@ impl Pattern {
     /// The relation each way a form fits is kept under, where each is
     /// an entity of its own.
     pub fn way(&self) -> String {
-        format!("syntax-match.{}/way*", self.id)
+        format!("syntax-match/{}-way*", self.id)
     }
 
     /// The relation what the kept variable number `at` took is kept
     /// under.
     pub fn part(&self, at: usize) -> String {
-        format!("syntax-match.{}/v{at}*", self.id)
+        format!("syntax-match/{}-v{at}*", self.id)
     }
 
     /// The attribute the facts of the relation `relation` of this are
@@ -1493,7 +1493,8 @@ impl Pattern {
     pub fn claims(&self) -> Vec<String> {
         let claim = |relation: String, kind: &str| {
             format!(
-                "(claim (:{relation} {kind}) :{})",
+                "(claim :{} :the {} :as {kind})",
+                relation.trim_end_matches('*'),
                 Pattern::attribute(&relation)
             )
         };
@@ -3028,7 +3029,7 @@ mod tests {
            (?f :syntax-form `(app/no ?x)))"#,
         r#"(assert (?f :syntax-warning* "app/old is old")
            (?f :syntax-form `(app/old ?x)))"#,
-        "(assert (?f :app.do/assert* ?fact)
+        "(assert (?f :app-do/assert* ?fact)
            (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
            (?effects collection-member ?effect)
            (?effect = `(assert ?fact)))",
