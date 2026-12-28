@@ -142,6 +142,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "fold_beside_an_entry.rs"]
+mod fold_beside_an_entry;
 #[path = "folds_over_the_head.rs"]
 mod folds_over_the_head;
 #[path = "form_values.rs"]
@@ -512,6 +514,8 @@ mod unless_number_types;
 mod unless_parts;
 #[path = "unless_trips.rs"]
 mod unless_trips;
+#[path = "unranked_listing.rs"]
+mod unranked_listing;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]
