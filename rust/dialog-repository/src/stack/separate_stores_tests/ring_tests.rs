@@ -543,12 +543,13 @@ async fn turns_offline<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         let branch = a.repository.branch("main").open().perform(env).await?;
         Ok(branch.stack().perform(env).await?)
     };
-    // What a write that turns nothing reads, and what a read of a body does.
+    // What the write that turns the ring reads, and what a read of a body does
+    // beside it: were the two the same, no block would be left to lose.
     let recording = Failing::new(a.operator.clone());
     let _ = open(&recording)
         .await?
         .transaction()
-        .assert(value("x"))
+        .assert(value("w"))
         .commit()
         .perform(&recording)
         .await?;
