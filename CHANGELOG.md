@@ -6197,7 +6197,7 @@ wrote refuse a local read that has an answer.
 
 ### An element that shows a missing value is left out however the value is read
 
-For [#2118](https://github.com/dialog-db/dialog-db/issues/2118).
+[#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118).
 
 An element that shows a missing value is not drawn. Two kinds of view drew it
 empty: one that shows a second optional member of a record, and one where
