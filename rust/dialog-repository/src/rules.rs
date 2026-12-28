@@ -85,7 +85,6 @@ use dialog_corpus::tree::selector_range;
 use dialog_corpus::{Entity, Fact, Key, Relation, Selector, Statement, Update, Value};
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
-use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
 use dialog_query::selection::Standing;
