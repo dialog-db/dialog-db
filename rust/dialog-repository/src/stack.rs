@@ -1031,6 +1031,11 @@ mod one_head_tests;
 #[cfg(test)]
 mod sync_race_tests;
 
+// Native only: a browser gives no thread a stack of a chosen size. The
+// comment of `depth_tests` names what covers the web.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod depth_tests;
+
 #[cfg(test)]
 mod whole_landing_tests;
 

@@ -35,7 +35,7 @@ fn notes() -> Entity {
     "memory:notes".parse().expect("an entity")
 }
 
-fn note(text: &str) -> impl Statement + use<> {
+pub(crate) fn note(text: &str) -> impl Statement + use<> {
     dialog_query::the!("doc/note")
         .of("doc:1".parse::<Entity>().expect("an entity"))
         .is(text.to_string())
@@ -72,7 +72,7 @@ fn all() -> [&'static str; 3] {
 
 /// A stack whose replica and a peer each wrote a note into the layer, the
 /// peer's at the upstream and not pulled yet; and the peer's stack.
-async fn written_by_two<S: PeerSpace>(
+pub(crate) async fn written_by_two<S: PeerSpace>(
     env: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<(Stack, Stack)> {
