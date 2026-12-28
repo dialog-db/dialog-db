@@ -109,7 +109,7 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
                 "(assert (?p :o/a{name} true) {go} {read} {tie})\n\
                  (assert (?p :o/b{name} true) {tie} {read} {go})\n\
                  (assert (?p :k/c{name} {{:x ?p}}) {read} {tie})\n\
-                 (effect {go} @name :app/e{name} {read} {tie} (assert (?p :o/e{name} true)))\n\
+                 (effect (?p :x/go! true) @name :app/e{name} {read} {tie} (assert (?p :o/e{name} true)))\n\
                  (effect {read} @name :app/h{name} {tie} (assert (?p :o/h{name} true)))\n"
             );
             questions.extend([
@@ -150,6 +150,7 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
             format!("(assert (p:{at} :x/all{many} {number}))"),
             format!("(assert (p:{at} :x/record {{:n {number}}}))"),
             format!("(assert (p:{at} :x/go true))"),
+            format!("(assert (p:{at} :x/go! true))"),
         ] {
             let (_, said) = notebook.submit(&write).await?;
             assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
@@ -300,7 +301,7 @@ async fn it_finds_an_integer_above_the_greatest_i64() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()> {
     const CLAIMS: &str = "(claim :x/int :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)
-        (claim :o/a :the nb.o/a :as boolean) (claim :k/c :the nb.k/c :as {:x number})";
+        (claim :o/a :the nb.o/a :as boolean) (claim :k/c :the nb.k/c :as {:x any})";
     let body = "(?p :x/all ?v) (unless (?p :x/int ?v)) (?v = 4.3)";
     for form in [
         format!("(select {body})"),
