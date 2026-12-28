@@ -629,14 +629,8 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 /// element that shows two of them is left out where either has no value, in
 /// whatever order the premises stand and the members of a record are named.
 ///
-/// What it gives last are the variables of the reads it made required. Such
-/// a read says which elements are drawn, and nothing of what stands beside
-/// them: a count there counts the thing without the value too
-/// ([`Shaped::new`]).
-pub(crate) fn elided(
-    value: &Syntax,
-    mut premises: Vec<Syntax>,
-) -> (Syntax, Vec<Syntax>, BTreeSet<String>) {
+/// What it did is given last ([`Elided`]).
+pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>, Elided) {
     let mut value = value.clone();
     let mut required = BTreeSet::new();
     let written = premises.clone();
@@ -679,7 +673,57 @@ pub(crate) fn elided(
             required.insert(variable.clone());
         }
     }
-    (laid(&value), premises, required)
+    let mut elements = BTreeSet::new();
+    repeated_elements(&value, &mut 1, &mut elements);
+    let elided = Elided { required, elements };
+    (laid(&value), premises, elided)
+}
+
+/// What [`elided`] made of a value and its premises.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Elided {
+    /// The variables of the reads it made required. Such a read says which
+    /// elements are drawn, and nothing of what stands beside them: a count
+    /// there counts the thing without the value too.
+    required: BTreeSet<String>,
+    /// The parts that are an element it repeats, by their place among the
+    /// repeats of the value, the root before them. An element is of the row
+    /// it stands in, and what it shows tells those rows apart as it does
+    /// where no value can be missing ([`of_elements`]).
+    elements: BTreeSet<usize>,
+}
+
+/// Into `found`, the place of each element of `tree` that [`lifted`] repeats
+/// among all its repeats, `next` the place of the next, in the order the parts
+/// are read in ([`Reading::shape`]).
+fn repeated_elements(tree: &Syntax, next: &mut usize, found: &mut BTreeSet<usize>) {
+    if is_repeat(tree) || is_lifted(tree) {
+        if is_lifted(tree) {
+            found.insert(*next);
+        }
+        *next += 1;
+        // The row alone is read as a shape, and not the key it stands by.
+        if let Syntax::Application(_, operand) = tree
+            && let Some(row) = operand.items.first()
+        {
+            repeated_elements(row, next, found);
+        }
+        return;
+    }
+    match tree {
+        Syntax::Tuple(items) => items
+            .iter()
+            .for_each(|item| repeated_elements(item, next, found)),
+        Syntax::Map(entries) => entries
+            .iter()
+            .for_each(|(_, entry)| repeated_elements(entry, next, found)),
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .for_each(|item| repeated_elements(item, next, found)),
+        _ => {}
+    }
 }
 
 /// A field a premise reads optional, `(r {:of ?x :field (:optional (:one
@@ -1441,7 +1485,7 @@ impl Shaped {
         subject: &Syntax,
         value: &Syntax,
         premises: Vec<Syntax>,
-        required: &BTreeSet<String>,
+        elided: &Elided,
     ) -> Result<Self, ShapeError> {
         let entity = match subject {
             Syntax::Variable(name) => name.clone(),
@@ -1481,7 +1525,7 @@ impl Shaped {
         for part in &mut parts {
             shown(&part.row.clone(), &mut part.holes);
         }
-        assign(&mut parts, &reading.written, subject, &premises, required)?;
+        assign(&mut parts, &reading.written, subject, &premises, elided)?;
         let mut layers = Vec::new();
         for index in 0..parts.len() {
             let mut line = vec![index];
@@ -2973,6 +3017,40 @@ fn introduced(parts: &[Part], written: &[Syntax], premises: &[Syntax]) -> Vec<Ve
         .collect()
 }
 
+/// Into `introduced`, what the elements of each row that may be left out show,
+/// `?i` of `[:li ?t [:em ?n ?i]]` where `?n` may be missing: two rows that
+/// differ in it are two, as they are where `?n` is always there. Not the value
+/// that may be missing, nor what is known by it alone. A page is one of its
+/// subject whatever it shows.
+fn of_elements(
+    parts: &[Part],
+    premises: &[Syntax],
+    elided: &Elided,
+    introduced: &mut [Vec<String>],
+) {
+    let known: BTreeSet<String> = premises
+        .iter()
+        .map(names)
+        .filter(|names| !names.iter().any(|name| elided.required.contains(name)))
+        .flatten()
+        .collect();
+    // An element inside one is of the row that holds the outermost.
+    for at in &elided.elements {
+        let mut row = parts[*at].parent;
+        while let Some(above) = row.filter(|above| elided.elements.contains(above)) {
+            row = parts[above].parent;
+        }
+        let Some(row) = row.filter(|row| *row > 0) else {
+            continue;
+        };
+        for name in &parts[*at].holes {
+            if known.contains(name) && !introduced[row].contains(name) {
+                introduced[row].push(name.clone());
+            }
+        }
+    }
+}
+
 /// Give out `premises` among `parts`, and tell each part's rows apart and
 /// order them (`design/views/differential-subscriptions.md`, §2 and §3.1).
 ///
@@ -2995,13 +3073,15 @@ fn assign(
     written: &[Syntax],
     subject: &Syntax,
     premises: &[Syntax],
-    required: &BTreeSet<String>,
+    elided: &Elided,
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     let subject_names = names(subject);
     // The variables each part shows, outermost first.
     let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
-    let introduced = introduced(parts, written, premises);
+    let required = &elided.required;
+    let mut introduced = introduced(parts, written, premises);
+    of_elements(parts, premises, elided, &mut introduced);
     let mut by_depth: Vec<usize> = (0..parts.len()).collect();
     by_depth.sort_by_key(|at| {
         (0..parts.len())
@@ -3717,7 +3797,7 @@ mod tests {
             &Syntax::Variable("b".into()),
             &spread::collapsed(&one(value))?,
             premises.iter().map(|premise| one(premise)).collect(),
-            &BTreeSet::new(),
+            &Elided::default(),
         )
     }
 

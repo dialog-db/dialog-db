@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### Two items of a list are two rows, whatever an element that may be left out shows
+
+For [#2228](https://github.com/dialog-db/dialog-db/issues/2228).
+
+```clj
+(view/html (?l :shop/page [:ul ... (distinct [:li ?t [:em ?n ?i]])])
+  (?l :shop/item* ?i)
+  (?i :item/text ?t)
+  (?i :item/note (option ?n)))
+```
+
+Two items that both say "Milk", each with a note, were one `<li>` with two `<em>`.
+They are two, each with its own.
+
+What this changes for you:
+
+- **Results differ**: what an element shows tells the rows of its list apart also
+  where the element may be left out, as it does where the value is always there.
+  An element that is written once stands at most once in a row.
+
+Why: whether a note may be missing says nothing of how many items there are.
+
+#### Compatibility and migration
+
+- A view of this kind becomes other rules than before. No release has stored one.
+
 ### Breaking: a count where a row stands is refused
 
 For [#2097](https://github.com/dialog-db/dialog-db/issues/2097).

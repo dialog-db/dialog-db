@@ -348,16 +348,16 @@ fn shaped(
     };
     crate::view::shape::recursive(relation, &premises)?;
     let calls = premises != reads || value != whole;
-    let (value, premises, required) = crate::view::shape::elided(&value, premises);
+    let (value, premises, elided) = crate::view::shape::elided(&value, premises);
     let mut shaped =
-        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &required)?;
+        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &elided)?;
     shaped.lowerable()?;
     shaped.stored = match calls {
         false => crate::view::stored::rules(&shaped, fact)?,
         true => {
-            let (value, reads, required) = crate::view::shape::elided(&whole, reads);
+            let (value, reads, elided) = crate::view::shape::elided(&whole, reads);
             let whole =
-                crate::view::shape::Shaped::new(relation, &fact.of, &value, reads, &required)?;
+                crate::view::shape::Shaped::new(relation, &fact.of, &value, reads, &elided)?;
             crate::view::stored::rules(&whole, fact)?
         }
     };
