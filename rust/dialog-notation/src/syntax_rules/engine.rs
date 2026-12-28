@@ -947,7 +947,12 @@ impl Rules {
         let mut read = Vec::new();
         // The place of each rule among `forms`.
         let mut places = Vec::new();
-        for (place, tree) in forms.iter().enumerate() {
+        let each = |(place, tree)| {
+            let rules = crate::rule::each(tree).into_iter();
+            rules.map(move |rule| (place, rule))
+        };
+        for (place, tree) in forms.iter().enumerate().flat_map(each) {
+            let tree = &*tree;
             // The driver's own relations are the driver's to write and
             // to read: what it reads of them it trusts, the rule a copy
             // says among it.
@@ -955,14 +960,14 @@ impl Rules {
                 return Err(Error::Reserved(name));
             }
             match tree.applies() {
-                Some("claim") => claims.push(tree.to_string()),
+                Some("concept") => claims.push(tree.to_string()),
                 _ if lower::written_as_rule(tree) => {
                     read.push(lower::read(tree, &prelude)?);
                     places.push(place);
                 }
                 _ => {
                     return Err(Error::Refused(format!(
-                        "{tree} is neither a rule about syntax nor a claim of a relation one \
+                        "{tree} is neither a rule about syntax nor a concept of a relation one \
                          reads"
                     )));
                 }
@@ -1048,7 +1053,7 @@ impl Rules {
         // refusal of it calls it: the claims of the notation's relations,
         // the claims of what is kept of the forms that fit each pattern,
         // the claims the text writes, then the lowered rules.
-        const CLAIM: &str = "a claim of the rules about syntax";
+        const CLAIM: &str = "a concept of the rules about syntax";
         // The relation the rows of the origin are read by and the one
         // the later copies conclude are claimed only where a rule reads
         // the origin: a text with no such rule pays for neither.
@@ -2678,7 +2683,7 @@ impl Rules {
             Outcome::Refused(error) => return Err(error),
             Outcome::Made { results, .. } if !results.is_empty() => {
                 return Err(Error::Refused(format!(
-                    "{node} is written inside {written}, and its rules conclude {}: a claim, \
+                    "{node} is written inside {written}, and its rules conclude {}: a concept, \
                      an induction or a deduction is what a form written on its own stands \
                      for. A form inside another is given the one form compiled in its place, \
                      by `:syntax-expansion*`",
@@ -4321,9 +4326,9 @@ mod tests {
     /// of the rule that has none, of that rule alone.
     #[dialog_common::test]
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
-        let text = "(assert (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/y 1))) @name :app/other
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))) @name :app/other
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4358,17 +4363,17 @@ mod tests {
     /// `unless`, or a rule that gathers.
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
-        let text = "(claim :app/part* :the demo.app/part :as any)
-             (assert (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(concept :app/part :the demo.app/part :as any)
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/y 1)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))))
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-form `(app/one 7))))
-             (assert (?f :app/part* ?t) (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/z ?n)))
+             (rule (deduce (?f :app/part* ?t)) (?f :syntax-form `(app/one ?t)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n))))
                (?f :syntax-form `(app/one ?t))
                (?f :app/part* (count ?n)))
-             (assert (?f :syntax-warning* \"it is expanded\")
+             (rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4440,11 +4445,11 @@ mod tests {
             }
             operand.items.iter().for_each(|part| unplaced(part, found));
         }
-        let text = "(assert (?f :syntax-warning* \"it is expanded\")
+        let text = "(rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* ?made)
                (?f :syntax-origin* {:concluded ?made :rule ?rule})
-               (unless (?f :syntax-claim* _)))
-             (assert (?f :syntax-error* \"it is expanded twice\")
+               (unless (?f :syntax-concept* _)))
+             (rule (deduce (?f :syntax-error* \"it is expanded twice\"))
                (?f :syntax-expansion* (count ?n))
                (?n > 1))";
         let mut found = Vec::new();

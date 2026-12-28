@@ -29,14 +29,14 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
-    (claim :u/name :the xyz.u/name :as text)
-    (claim :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
-    (claim :t/num :the xyz.t/num :as integer)
-    (claim :t/opt :the xyz.t/opt :as text)
-    (claim :t/tag :the xyz.t/tag :as text)
-    (claim :t/at :the xyz.t.at :as {text entity})
-    (claim :t/score :the xyz.t/score :as integer)"#;
+const CLAIMS: &str = r#"(concept :t/name :the xyz.t/name :as text)
+    (concept :u/name :the xyz.u/name :as text)
+    (concept :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
+    (concept :t/num :the xyz.t/num :as integer)
+    (concept :t/opt :the xyz.t/opt :as text)
+    (concept :t/tag :the xyz.t/tag :as text)
+    (concept :t/at :the xyz.t.at :as {text entity})
+    (concept :t/score :the xyz.t/score :as integer)"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,
@@ -164,7 +164,7 @@ async fn an_author_cannot_conclude_a_report_relation() -> Result<()> {
     let mut notebook = holding().await?;
     let before = notebook.branch.revision();
     for written in [
-        "(assert (?x :dialog.n.query.row/r0 ?a) (?x :t/name ?a))",
+        "(rule (deduce (?x :dialog.n.query.row/r0 ?a)) (?x :t/name ?a))",
         "(assert (x:1 :dialog.n.query.row/r0 \"Z\"))",
     ] {
         let result = notebook.submit(written).await;
@@ -241,9 +241,9 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
 async fn serving_changes_only_the_unread_warning() -> Result<()> {
     let text = format!(
         "{CLAIMS}
-         (claim :counter/reset :the xyz.counter/reset :as {{:counter entity}})
+         (concept :counter/reset :the xyz.counter/reset :as {{:counter entity}})
          (:counter/reset! {{:counter counter:a}})
-         (assert (?x :u/name ?a) (?x :t/name ?a))
+         (rule (deduce (?x :u/name ?a)) (?x :t/name ?a))
          (assert (x:9 :t/name \"Z\"))"
     );
     let plain = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());

@@ -37,7 +37,7 @@ struct Cost {
 }
 
 fn claim(at: usize) -> String {
-    format!("(claim :k{at}/v :the app.k{at}/v :as text)\n")
+    format!("(concept :k{at}/v :the app.k{at}/v :as text)\n")
 }
 
 fn select(at: usize) -> String {

@@ -69,7 +69,7 @@ fn uses(resolved: &phase::Resolved) -> Vec<String> {
                 .to_string()
                 .split_whitespace()
                 .map(|word| match word.split_once(':') {
-                    Some((kind @ ("claim" | "concept"), _)) => format!("{kind}:‹›"),
+                    Some((kind @ ("concept" | "inferred"), _)) => format!("{kind}:‹›"),
                     _ => word.to_string(),
                 })
                 .collect::<Vec<_>>()
@@ -108,14 +108,15 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     assert_eq!(step.rule, "view/html");
     let [lowered] = step.forms().try_into().expect("one form");
     assert_eq!(
-        lowered,
-        one(r#"(assert (?item :grocery/row {:html ?view})
+        lowered.to_string(),
+        one(r#"(rule (deduce (?item :grocery/row {:html ?view}))
                  :description "An item as a line of the list."
                  (?item :grocery/item {:name ?name :done ?done})
                  (?view = [:li
                            [:input {:type "checkbox" :checked ?done
                                     :on/change (grocery/toggle! {:item ?item})}]
                            ?name]))"#)
+        .to_string()
     );
     let core = phase::expand(&view)
         .map_err(|(_, error)| error)?
@@ -155,8 +156,8 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     assert_eq!(
         uses(&resolved),
         [
-            "{:name :grocery/item :refers claim:‹› :produced [:when 0]}",
-            "{:name :grocery/row :refers claim:‹› :produced [:assert 0]}",
+            "{:name :grocery/item :refers concept:‹› :produced [:when 0]}",
+            "{:name :grocery/row :refers concept:‹› :produced [:assert 0]}",
         ]
     );
     // The primitive form reads back as itself.
@@ -205,7 +206,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Result<()> {
     let claims: String = phase::read(GROCERY)?
         .iter()
-        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .filter(|form| matches!(form.applies(), Some("concept" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -458,7 +459,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
-    assert!(renamed.contains("(claim :grocery/check :the "));
+    assert!(renamed.contains("(concept :grocery/check :the "));
     assert!(renamed.contains(":onchange (:grocery/check! {:item ?item})"));
     let resolve = |text: &str, form: &Syntax| -> Result<phase::Resolved> {
         let core = phase::expand(form)
@@ -481,7 +482,7 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
     assert!(
         uses(&after)
             .iter()
-            .any(|used| used.starts_with("{:name :grocery/check! :refers claim:‹›")),
+            .any(|used| used.starts_with("{:name :grocery/check! :refers concept:‹›")),
         "{:?}",
         uses(&after)
     );
@@ -490,9 +491,9 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
 
 /// Claims a view of the grocery list may conclude into, and a note an
 /// item may have.
-const MORE: &str = r#"(claim :grocery/note :the demo.grocery/note :as text)
-(claim :grocery/card :the demo.grocery/card :as {:html any})
-(claim :grocery/listing :the demo.grocery/listing :as {:html any})"#;
+const MORE: &str = r#"(concept :grocery/note :the demo.grocery/note :as text)
+(concept :grocery/card :the demo.grocery/card :as {:html any})
+(concept :grocery/listing :the demo.grocery/listing :as {:html any})"#;
 
 /// `text`'s one form expanded, then resolved through the grocery list's
 /// claims and `MORE`'s.
@@ -618,7 +619,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     );
     let claims: String = phase::read(&format!("{GROCERY}\n{MORE}"))?
         .iter()
-        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .filter(|form| matches!(form.applies(), Some("concept" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -673,9 +674,9 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let optional = "(claim :grocery/annotate :the demo.grocery/annotate
+    let optional = "(concept :grocery/annotate :the demo.grocery/annotate
                       :as {:item entity :note (option text)})";
-    let required = "(claim :grocery/annotate :the demo.grocery/annotate
+    let required = "(concept :grocery/annotate :the demo.grocery/annotate
                       :as {:item entity :note text})";
 
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
@@ -752,7 +753,7 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?item :grocery/note ?note)
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let required = "(claim :grocery/annotate :the demo.grocery/annotate
+    let required = "(concept :grocery/annotate :the demo.grocery/annotate
                       :as {:item entity :note text})";
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(refused.is_empty(), "{refused:?}");
@@ -788,9 +789,9 @@ async fn it_draws_an_attribute_named_as_a_type_is() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :page/title :the xyz.page/title :as text)
-             (claim :page/size :the xyz.page/size :as natural)
-             (claim :page/head :the xyz.page/head :as {:html any})",
+            "(concept :page/title :the xyz.page/title :as text)
+             (concept :page/size :the xyz.page/size :as natural)
+             (concept :page/head :the xyz.page/head :as {:html any})",
         )
         .await?;
     let types = [
@@ -890,9 +891,9 @@ async fn it_says_which_whole_record_markup_places() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :page/title :the xyz.page/title :as text)
-             (claim :page/part :the xyz.page/part :as {:html any})
-             (claim :page/whole :the xyz.page/whole :as {:html any})",
+            "(concept :page/title :the xyz.page/title :as text)
+             (concept :page/part :the xyz.page/part :as {:html any})
+             (concept :page/whole :the xyz.page/whole :as {:html any})",
         )
         .await?;
     notebook
@@ -953,15 +954,15 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :page/title :the xyz.page/title :as text)
-             (claim :page/pick :the xyz.page/pick :as {:part any})
-             (claim :page/part :the xyz.page/part :as {:html any :title text})
-             (claim :page/whole :the xyz.page/whole :as {:html any})",
+            "(concept :page/title :the xyz.page/title :as text)
+             (concept :page/pick :the xyz.page/pick :as {:part any})
+             (concept :page/part :the xyz.page/part :as {:html any :title text})
+             (concept :page/whole :the xyz.page/whole :as {:html any})",
         )
         .await?;
     notebook
         .submit(
-            "(assert (?page :page/part {:html [:p {:title ?title} ?title] :title ?title})
+            "(rule (deduce (?page :page/part {:html [:p {:title ?title} ?title] :title ?title}))
                (?page :page/title ?title))",
         )
         .await?;
@@ -1020,11 +1021,11 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
 async fn it_filters_by_a_view_read_under_unless() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let documents = [
-        "(claim :page/title :the xyz.page/title :as text)
-         (claim :page/draft :the xyz.page/draft :as boolean)
-         (claim :page/part :the xyz.page/part :as {:html any :title text})
-         (claim :page/bare :the xyz.page/bare :as {:html any})",
-        "(assert (?page :page/part {:html [:p ?title] :title ?title})
+        "(concept :page/title :the xyz.page/title :as text)
+         (concept :page/draft :the xyz.page/draft :as boolean)
+         (concept :page/part :the xyz.page/part :as {:html any :title text})
+         (concept :page/bare :the xyz.page/bare :as {:html any})",
+        "(rule (deduce (?page :page/part {:html [:p ?title] :title ?title}))
            (?page :page/title ?title) (?page :page/draft true))",
         "(view/html (?page :page/bare ?bare) (?page :page/title ?title)
            (unless (?page :page/part _)) (?bare = [:p ?title]))",
@@ -1063,7 +1064,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let refused = refusals(&view("(:grocery/untoggle {:item ?item})"))?;
     assert!(
         matches!(refused.as_slice(), [(path, Error::Refused(message))]
-            if message.contains("grocery/untoggle") && message.contains("no claim in the channel")
+            if message.contains("grocery/untoggle") && message.contains("no concept in the channel")
                 && *path == [at.clone(), vec![Segment::Item(1), Segment::Item(1),
                                               Segment::Item(1), Segment::Value(0)]].concat()),
         "{refused:?}"
@@ -1084,12 +1085,12 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
            (?view = [:li ?name]))";
     assert!(refusals(line)?.is_empty());
     let refused = refusals(&format!(
-        "(claim :grocery/line :the demo.grocery/line :as {{:text text}})
+        "(concept :grocery/line :the demo.grocery/line :as {{:text text}})
          {line}"
     ))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Refused(message))]
-            if message.contains(":grocery/line") && message.contains("no claim")),
+            if message.contains(":grocery/line") && message.contains("no concept")),
         "{refused:?}"
     );
     Ok(())
@@ -1105,8 +1106,8 @@ async fn it_draws_bytes_as_an_answer_writes_them() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                r#"(claim :st/v :the xyz.st/v :as any)
-                   (claim :st/card :the xyz.st/card :as {:html any})
+                r#"(concept :st/v :the xyz.st/v :as any)
+                   (concept :st/card :the xyz.st/card :as {:html any})
                    (view/html (?t :st/card ?view)
                      (?t :st/v ?v)
                      (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#,
@@ -1154,8 +1155,8 @@ async fn it_draws_bytes_as_an_answer_writes_them() -> Result<()> {
 #[dialog_common::test]
 async fn it_draws_each_kind_of_value_as_it_is_written() -> Result<()> {
     let page = r#"
-        (claim :st/v :the xyz.st/v :as any)
-        (claim :st/card :the xyz.st/card :as {:html any})
+        (concept :st/v :the xyz.st/v :as any)
+        (concept :st/card :the xyz.st/card :as {:html any})
         (view/html (?t :st/card ?view)
           (?t :st/v ?v)
           (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#;
