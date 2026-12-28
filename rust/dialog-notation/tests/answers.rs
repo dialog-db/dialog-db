@@ -20,13 +20,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// Claims whose relations end alike in several domains, a record with a
 /// member of the same name, a list and an optional member.
-const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
-    (claim :u/name :the xyz.u/name :as text)
-    (claim :v/name :the abc.v/name :as text)
-    (claim :w/name :the xyz.t.inner/name :as text)
-    (claim :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
-    (claim :t/num :the xyz.t/num :as integer)
-    (claim :t/tags :the xyz.t/tags :as any)"#;
+const CLAIMS: &str = r#"(concept :t/name :the xyz.t/name :as text)
+    (concept :u/name :the xyz.u/name :as text)
+    (concept :v/name :the abc.v/name :as text)
+    (concept :w/name :the xyz.t.inner/name :as text)
+    (concept :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
+    (concept :t/num :the xyz.t/num :as integer)
+    (concept :t/tags :the xyz.t/tags :as any)"#;
 
 /// What the notebooks the tests read hold.
 const HELD: [&str; 8] = [
@@ -178,11 +178,11 @@ async fn a_pattern_for_each_item_of_a_list_reads_every_item() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :t/lines :the xyz.t/lines :as any)
-               (claim :t/skus :the xyz.t/skus :as any)
+            r#"(concept :t/lines :the xyz.t/lines :as any)
+               (concept :t/skus :the xyz.t/skus :as any)
                (assert (x:1 :t/lines [{:sku "nut" :n 4} {:sku "bolt" :n 2}]))
                (assert (x:2 :t/lines [{:sku "nut" :n 4} "a note"]))
-               (assert (?x :t/skus [... ?skus]) (?x :t/lines [... {:sku ?skus}]))"#,
+               (rule (deduce (?x :t/skus [... ?skus])) (?x :t/lines [... {:sku ?skus}]))"#,
         )
         .await?;
     for (select, expected) in [

@@ -5,7 +5,7 @@
 //! of the chapter reads as
 //!
 //! ```clj
-//! (effect (_ :grocery/toggle! {:item ?item})
+//! (rule (_ :grocery/toggle! {:item ?item})
 //!   @name :grocery/flip
 //!   :description "Toggling an item flips whether it is done."
 //!   (?item :grocery/item {:done ?done})
