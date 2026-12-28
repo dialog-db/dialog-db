@@ -4973,6 +4973,9 @@ What this changes for you:
   list, nor of one whose rule this release cannot decode: where the claims of
   the names it reads come to more than 64 combinations, it is set aside and
   reported, unless its own document claims the names.
+- A form in the primitive form names no concept, and is held to those of its
+  relation. It is in force as the rule its author stored, whether they knew none
+  of those that the documents claim, one or all.
 - Tell the documents that claim a name with those that use it. A form that uses
   a name no document told claims is set aside with the reason, though the
   branch holds a claim of it: `landed` does not look claims up, as `check_on`

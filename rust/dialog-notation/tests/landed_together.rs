@@ -2771,3 +2771,80 @@ async fn it_reads_no_rule_of_a_peer_once_for_each_claim() -> Result<()> {
     );
     Ok(())
 }
+
+/// A form in the primitive form is held to the claims of its relation that its
+/// author knew, and was accepted by those alone. Told with the documents of
+/// peers who claim the relation, in any order, it is in force as the rule its
+/// author stored, whether they knew no claim, one or all, and its reads are
+/// typed as they were then.
+#[dialog_common::test]
+async fn it_reads_a_primitive_form_by_the_claims_its_author_knew() -> Result<()> {
+    const TEXT: &str = "(concept :w/t :the ww.c/t :as text)";
+    const NUMBER: &str = "(concept :v/t :the ww.c/t :as integer)";
+    const COLLECTION: &str = "(concept :w/all :the ww.c :as {text text})";
+    let writes = |kind: &str, value: &str| {
+        format!(
+            "(concept :m/in :the zz.m/in :as {kind})
+(deduce {{:when #{{(?t :m/in ?n)}} :assert #{{(:memory claim-one {{:the :ww.c/t :of ?t :is {value}}})}}}})"
+        )
+    };
+    let reads = "(concept :m/out :the zz.m/out :as text)
+(deduce {:when #{(:memory claim-one {:the :ww.c/t :of ?t :is ?n})} :assert #{(?t :m/out ?n)}})";
+    // More relations than every combination of is tried.
+    let each = |form: &dyn Fn(usize) -> String| (0..8).map(form).collect::<Vec<_>>().join("\n");
+    let claimed = each(&|at| format!("(concept :w/t{at} :the ww.c/t{at} :as text)"));
+    let written = each(&|at| {
+        format!(
+            "(deduce {{:when #{{(?t :m/in ?n)}} :assert #{{(:memory claim-one {{:the :ww.c/t{at} :of ?t :is 7}})}}}})"
+        )
+    });
+    let written = format!("(concept :m/in :the zz.m/in :as text)\n{written}");
+    // What the author knew, the form, and what peers claim beside it.
+    let cases: [(&[&str], String, &[&str]); 10] = [
+        (&[], written, &[&claimed]),
+        (&[], writes("text", "7"), &[TEXT]),
+        (&[], writes("text", "7"), &[COLLECTION]),
+        (&[], writes("any", "?n"), &[TEXT]),
+        (&[TEXT], writes("any", "?n"), &[]),
+        (&[TEXT], writes("any", "?n"), &[NUMBER]),
+        (&[NUMBER], writes("any", "?n"), &[TEXT]),
+        (&[TEXT, NUMBER], writes("any", "?n"), &[]),
+        (&[TEXT], reads.to_string(), &[]),
+        (&[TEXT], reads.to_string(), &[NUMBER]),
+    ];
+    let mut distinct = std::collections::BTreeSet::new();
+    for (known, form, since) in &cases {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let fresh = Analyzer::new()?;
+        let mut stored = Vec::new();
+        let form = form.as_str();
+        let texts: Vec<&str> = (known.iter().copied())
+            .chain([form])
+            .chain(since.iter().copied())
+            .collect();
+        for text in &texts {
+            let checked = dialog_notation::check_on(&fresh, &branch, text, &env).await?;
+            let checked = taken(checked).context(form.to_string())?;
+            if *text == form {
+                stored = rules(&checked);
+            }
+            apply(&mut fresh.clone(), &branch, &checked, &env).await?;
+        }
+        assert!(!stored.is_empty(), "{form}");
+        distinct.extend(stored.clone());
+        for texts in orders(&texts) {
+            let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+            for (text, document) in texts.iter().zip(&documents) {
+                assert_eq!(refusals(document), [], "{texts:?}: {text}");
+                if *text == form {
+                    assert_eq!(rules(document), stored, "{texts:?}");
+                }
+            }
+        }
+    }
+    // Which claims were known tells the rules of one text apart.
+    assert!(distinct.len() > 3, "{distinct:?}");
+    Ok(())
+}

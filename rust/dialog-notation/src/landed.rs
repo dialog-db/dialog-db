@@ -18,6 +18,7 @@ use crate::analyze::{Analyzer, Landing};
 use crate::check::{Checked, check_landed};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::live::Reader;
+use crate::names::relations;
 use crate::phase::Relations;
 use crate::phase::Words;
 use crate::phase::claim::{Claim, INFERRED, Wanted};
@@ -159,6 +160,10 @@ const ANEW: usize = 4;
 /// the claims of one attribute in up to 64 combinations over its names. So is
 /// one that counts what it reads, or shows it in the rows of a list: such a name
 /// is read in a rule stored beside the form's own, which is not looked up.
+///
+/// A form in the primitive form names no claim, and is held to those of its
+/// relation. Its author may have known none of them, so where the branch does not
+/// hold what it comes to by all, it is read by none and by each alone too.
 ///
 /// A name is looked for among the claims of `texts` and of `analyzer`. Those the
 /// branch holds are not looked up, as [`check_on`](crate::check_on) does: tell
@@ -2470,6 +2475,13 @@ impl<'a> Readings<'a> {
             .filter_map(|form| trees.get(*form))
             .flat_map(|form| written(&form.to_string()))
             .collect();
+        // Those it writes of in the primitive form, where its author may have
+        // known no claim: the form is accepted all the same.
+        let primitive: BTreeSet<String> = amiss
+            .iter()
+            .filter_map(|form| trees.get(*form))
+            .flat_map(relations)
+            .collect();
         let base: Hidden = base
             .into_iter()
             .filter(|(name, _)| !named.contains(bare(name)))
@@ -2489,8 +2501,16 @@ impl<'a> Readings<'a> {
         };
         // The ways each form reads the names no other does.
         let mut beside: BTreeMap<usize, Vec<Hidden>> = BTreeMap::new();
+        // The claims of each relation it writes of by none of their names.
+        let mut unnamed: BTreeMap<&String, Hidden> = BTreeMap::new();
         for (name, claims) in known.relations().in_force() {
             if !named.contains(bare(name)) {
+                for claim in claims {
+                    if let Some(relation) = primitive.get(&claim.the) {
+                        let of = unnamed.entry(relation).or_default();
+                        of.insert((name.clone(), claim.told_by()));
+                    }
+                }
                 continue;
             }
             if claims.len() > 1 {
@@ -2525,6 +2545,24 @@ impl<'a> Readings<'a> {
             });
             let ways = of_form.unwrap_or(&mut ways);
             all &= multiply(ways, &of_name);
+        }
+        // All of them were known, or none, or one alone; and none of any
+        // relation, however many it writes of.
+        if !unnamed.is_empty() {
+            let every = unnamed.values().flatten().chain(&base);
+            single.push(every.cloned().collect());
+        }
+        for of in unnamed.into_values() {
+            let mut of_relation = vec![Hidden::new(), of.clone()];
+            if of.len() > 1 {
+                of_relation.extend(of.iter().map(|shown| {
+                    let hidden = of.iter().filter(|claim| *claim != shown);
+                    hidden.cloned().collect()
+                }));
+            }
+            let alone = of_relation.iter();
+            single.extend(alone.map(|way| way.union(&base).cloned().collect()));
+            all &= multiply(&mut ways, &of_relation);
         }
         let most = beside.values().map(Vec::len).max().unwrap_or_default();
         let side_by_side: Vec<Hidden> = (0..most)
@@ -2827,21 +2865,23 @@ impl<'a> Text<'a> {
         self.trees.iter().filter_map(name).collect()
     }
 
-    /// The names each form writes, and those a macro of the host writes in
+    /// The names each form writes, with the collection an entry in the primitive
+    /// form may be of, and those a macro of the host writes in
     /// what it makes of the form by `words`, a form refused too as far as it
     /// was expanded. What a macro makes is told by the form alone, so a
     /// reading says it whatever else it was by.
     fn forms(&self, words: &Words) -> Vec<BTreeSet<String>> {
         let builtins: BTreeSet<&str> = words.builtins().map(bare).collect();
         let names = |tree: &Syntax| {
-            let mut names = written(&tree.to_string());
+            let of = |tree: &Syntax| {
+                let mut names = written(&tree.to_string());
+                names.extend(relations(tree));
+                names
+            };
+            let mut names = of(tree);
             if names.iter().any(|name| builtins.contains(name.as_str())) {
                 let (steps, _) = words.walk(tree);
-                names.extend(
-                    steps
-                        .iter()
-                        .flat_map(|step| written(&step.form.to_string())),
-                );
+                names.extend(steps.iter().flat_map(|step| of(&step.form)));
             }
             names
         };
@@ -3330,7 +3370,7 @@ mod tests {
         for _ in 0..1 + rng(4) {
             let (name, other) = (NAMES[rng(5)], NAMES[rng(5)]);
             let (one, two) = (TYPES[rng(3)], ["one", "two"][rng(2)]);
-            text += &match rng(if macros { 11 } else { 8 }) {
+            text += &match rng(if macros { 14 } else { 11 }) {
                 0..=2 => format!(
                     "(concept :{name} :the app.{two}/{} :as {one})",
                     name.replace(['/', '*'], "")
@@ -3340,9 +3380,19 @@ mod tests {
                 6 => format!("(rule (deduce (?t :{name} ?n)) (?t :{other} ({one} ?n)))"),
                 7 => format!("(select (?t :{name} ?n))"),
                 8 => format!(
+                    "(deduce {{:when #{{(?t :{other} ?n)}} :assert #{{(:memory claim-one {{:the :app.{two}/{} :of ?t :is {}}})}}}})",
+                    name.replace(['/', '*'], ""),
+                    ["7", "?n", "\"s\""][rng(3)]
+                ),
+                9 => format!("(concept :k/{two} :the app.{two} :as {{text {one}}})"),
+                10 => format!(
+                    "(deduce {{:when #{{(:memory claim-one {{:the :app.{two}/{} :of ?t :is ?n}})}} :assert #{{(?t :{other} ?n)}}}})",
+                    name.replace(['/', '*'], "")
+                ),
+                11 => format!(
                     "(rule (deduce (?form :syntax-expansion* `(rule (deduce (?t :{name} ?n)) (?t :{other} ?n)))) (?form :syntax-form `(app/both ?t ?n)))"
                 ),
-                9 => format!(
+                12 => format!(
                     "(concept :app/v :the app.app/v :as {{:html any}})\n(view/html (?t :app/v [:p ?n]) (?t :{name} ?n))"
                 ),
                 _ => "(app/both ?t ?n)".to_string(),
@@ -3401,7 +3451,7 @@ mod tests {
         };
         let plain = Analyzer::new()?;
         let (mut refused, mut taken, mut expanded, mut reordered) = (0, 0, 0, 0);
-        for round in 0..80 {
+        for round in 0..160 {
             let macros = round % 3 == 0;
             let texts: Vec<String> = (0..2 + rng(4))
                 .map(|_| document(&mut rng, macros))
