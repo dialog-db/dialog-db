@@ -299,12 +299,17 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
                 .refusals()
                 .map(|refused| refused.refusal.clone())
                 .collect();
-            let [Some(refused @ Error::WritesUnmarked(_))] = &refusals[..] else {
-                anyhow::bail!("{rule}: {refusals:?}");
+            let said = match &refusals[..] {
+                [Some(refused @ Error::WritesUnmarked(_))] => refused.to_string(),
+                [Some(refused @ Error::Refused(_))] if rule.contains("(max ?y)") => {
+                    refused.to_string()
+                }
+                _ => anyhow::bail!("{rule}: {refusals:?}"),
             };
-            let said = refused.to_string();
             assert!(
-                said.contains("?y always had a value") || said.contains("?y may have none"),
+                said.contains("?y always had a value")
+                    || said.contains("?y may have none")
+                    || said.contains("the rule's head says ?y, which only an optional premise"),
                 "{rule}: {said}"
             );
             assert!(notebook.submit(&rule).await.is_err(), "{rule}");

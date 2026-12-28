@@ -63,7 +63,7 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize,
         .collect();
     unsaid.extend(unmarked_equal(premises, relations));
     for (at, premise) in premises.iter().enumerate() {
-        let inside = misplaced(premise, false).into_iter();
+        let inside = misplaced(premise).into_iter();
         unsaid.extend(inside.map(|error| (at, error)));
     }
     unsaid
@@ -90,7 +90,6 @@ fn unmarked_equal(premises: &[&Syntax], relations: &Relations) -> Vec<(usize, Er
     let missing = Missing {
         names: missing(premises),
         types: types.clone(),
-        drawn: false,
     };
     let mut refused = Vec::new();
     for (at, whole, record) in records {
@@ -194,7 +193,7 @@ pub(crate) fn unmarked_written(core: &Core, relations: &Relations) -> Vec<(bool,
     let mut refused = Vec::new();
     for (asserts, facts) in [(true, &core.assert), (false, &core.retract)] {
         for (at, fact) in facts.iter().enumerate() {
-            let inside = misplaced(&fact.form, false).into_iter();
+            let inside = misplaced(&fact.form).into_iter();
             refused.extend(inside.map(|error| (asserts, at, error)));
         }
     }
@@ -269,8 +268,10 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
             };
             for (key, value) in entries {
                 let Some(key) = member(key) else { continue };
-                let page = missing.drawn();
-                let missing = if key == PAGE { &page } else { missing };
+                // What a page shows of a missing value is its own to say.
+                if key == PAGE {
+                    continue;
+                }
                 let field = members.iter().find(|(named, _)| named == key);
                 let field = field.map(|(_, field)| field);
                 let Some(name) = missing.held(value) else {
@@ -288,11 +289,7 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
             }
         }
         (None, Syntax::Tuple(items)) => {
-            if !(missing.drawn && is_element(items)) {
-                refused.extend(parted(form, written, items, missing));
-            }
-            // What an element of a page holds is looked at for what is folded
-            // or repeated in it alone.
+            refused.extend(parted(form, written, items, missing));
             for item in items {
                 if missing.held(item).is_none() && option(item).is_none() {
                     refused.extend(omitted(form, item, None, missing));
@@ -306,12 +303,6 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
 
 /// The member of a record that holds a page.
 const PAGE: &str = "html";
-
-/// Whether `items` are those of an element, `[:li ?name]`, where they stand in
-/// a page. Elsewhere they are a list that starts with a keyword.
-fn is_element(items: &[Syntax]) -> bool {
-    items.first().and_then(Syntax::as_label).is_some()
-}
 
 /// The refusal of the list `written` of `items`, for its first part that is a
 /// plain variable that may be missing.
@@ -331,26 +322,26 @@ fn parted(form: &Syntax, written: &Syntax, items: &[Syntax], missing: &Missing) 
 
 /// The refusal of each list in `written` that marks a part `(option …)` that
 /// isn't its last. Without its last part a list is shorter. Without another,
-/// what stands behind it would stand in its place. `drawn` says that
-/// `written` stands in a page, whose elements are no lists.
-fn misplaced(written: &Syntax, drawn: bool) -> Vec<Error> {
+/// what stands behind it would stand in its place. An element of a page is no
+/// list.
+fn misplaced(written: &Syntax) -> Vec<Error> {
     match written {
         _ if is_data(written) => Vec::new(),
         Syntax::Tuple(items) => {
             let marked = |at: &usize| option(&items[*at]).is_some() && !is_last(items, *at);
             let at = (0..items.len()).find(marked);
-            let at = at.filter(|_| !(drawn && is_element(items)));
-            let inside = items.iter().flat_map(|item| misplaced(item, drawn));
+            let inside = items.iter().flat_map(misplaced);
             let refused = at.map(|at| before_end(written, items, at));
             refused.into_iter().chain(inside).collect()
         }
         Syntax::Map(entries) => entries
             .iter()
-            .flat_map(|(key, value)| misplaced(value, drawn || member(key) == Some(PAGE)))
+            .filter(|(key, _)| member(key) != Some(PAGE))
+            .flat_map(|(_, value)| misplaced(value))
             .collect(),
         Syntax::Application(_, operand) => {
             let parts = operand.items.iter().chain(operand.terms.values());
-            parts.flat_map(|part| misplaced(part, drawn)).collect()
+            parts.flat_map(misplaced).collect()
         }
         _ => Vec::new(),
     }
@@ -395,19 +386,9 @@ fn before_end(written: &Syntax, items: &[Syntax], at: usize) -> Error {
 struct Missing {
     names: BTreeSet<String>,
     types: BTreeMap<String, Bound>,
-    /// Whether what is looked at stands in a page.
-    drawn: bool,
 }
 
 impl Missing {
-    /// These, in a page.
-    fn drawn(&self) -> Self {
-        Missing {
-            drawn: true,
-            ..self.without(None)
-        }
-    }
-
     /// What `premises` leave missing, `None` where there is nothing.
     fn of(premises: &[&Syntax], relations: &Relations) -> Option<Self> {
         let names = missing(premises);
@@ -416,11 +397,7 @@ impl Missing {
         }
         let written: Vec<Syntax> = premises.iter().map(|premise| (*premise).clone()).collect();
         let types = super::view::types_written(&written, relations);
-        Some(Missing {
-            names,
-            types,
-            drawn: false,
-        })
+        Some(Missing { names, types })
     }
 
     fn has(&self, name: &str) -> bool {
@@ -438,7 +415,6 @@ impl Missing {
         Missing {
             names: kept.cloned().collect(),
             types: self.types.clone(),
-            drawn: self.drawn,
         }
     }
 

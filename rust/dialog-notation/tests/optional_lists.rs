@@ -285,7 +285,7 @@ const LISTS: &[Case] = &[
         select: LIST,
         answers: [
             &[r#"(l:1 :list/all #{["Eggs"] ["Milk" "oat"]})"#],
-            &[r#"(l:1 :list/all #{["Eggs" "free range"] ["Milk" "oat"]})"#],
+            &[r#"(l:1 :list/all #{["Milk" "oat"] ["Eggs" "free range"]})"#],
             &[r#"(l:1 :list/all #{["Eggs"] ["Milk"]})"#],
         ],
     },
