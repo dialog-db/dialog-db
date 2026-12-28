@@ -136,7 +136,7 @@ A rule that writes may also read stored relations and no command. It runs when a
 
 It makes no difference which came first, the tick or the shop. The `unless` says when there is nothing left to do: once the shop is written down, the conditions are no longer met.
 
-A rule runs while its conditions are met, so one that writes has to end what it acted on, in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` that its own write brings to an end. One that does none of them would write the same thing again at every turn, so the commit fails. [What a rule wrote](#what-a-rule-wrote) follows one fact through each.
+A rule runs while its conditions are met, so one that writes has to end what it acted on, in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` that its own write brings to an end. One that does none of them would write the same thing again at every turn, so the commit fails. [What a rule wrote](#what-a-rule-wrote) shows each.
 
 So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions are met again after each flip:
 
@@ -180,9 +180,9 @@ this rule acted on `(product:milk :product/aisle 4)` and
 before: it would act again for good.
 ```
 
-After the rule has written the aisle, the milk is still that product and the product is still in that aisle. Nothing says the rule is finished with the milk. Once a commit has settled, nothing a rule acted on may still hold with the same values.
+After the rule has written the aisle, the milk is still that product and the product is still in that aisle. Nothing says the rule is finished with the milk. Once a commit has settled, the conditions of a rule may not still be met by the facts it acted on.
 
-Written before there is any milk, the same rule is accepted, since only a fact it acts on shows whether it ends. When Alice adds the milk later, her commit goes through and the milk is on the list. The rule writes nothing for it and keeps working for everything else. What was set aside can be asked for, and the answer names the rule and the facts:
+Written before there is any milk, the same rule is accepted, since only a fact it acts on shows whether it ends. When Alice adds the milk later, her commit goes through and the milk is on the list. The rule writes nothing for it. What was set aside is noted on this device, in the layer `:session` that [Layers](./layers.md) explains, and can be asked for. The answer says which facts the rule would not have ended:
 
 ```clj
 (concept :rule/set-aside :the dialog.rule/set-aside :as text)
@@ -241,9 +241,9 @@ This one writes Bob's 7 back to 4 in the commit that wrote it, and follows the m
 | Bob takes the milk's aisle away | 5 | 5 |
 | The market drops milk from its list | 5 | 5 |
 
-So the guard says who may change what the rule wrote. The first lets anybody: the rule writes first and then stands aside. The second lets nobody: the rule puts its value back. A guard keeps a value that was changed, and not one that was removed. When Bob retracts the milk's aisle there is none, and either rule fills it in again.
+So the guard says who may change what the rule wrote. The first lets anybody: the rule writes first and then stands aside. The second lets nobody: the rule puts its value back. Neither guard keeps the aisle empty. When Bob retracts the milk's aisle there is none, and either rule fills it in again.
 
-The last row is the same for both, and it is the difference from `deduce`. Deduced, the aisle would be 4, then 5, and then gone with the listing, and there would be no fact for Bob to change.
+The last row is the same for both, and it is the difference from `deduce`. A deduced aisle would be gone with the market's listing, and there would be no fact for Bob to change.
 
 Neither rule gives Bob what he would like best: the market's aisle, wherever the market moves the milk, until he says otherwise. Two sources cannot share one fact. His own choice is a fact of its own, and then nothing has to be written, because what the list shows follows from the two:
 
