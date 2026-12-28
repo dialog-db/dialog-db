@@ -21,14 +21,14 @@ use session::Notebook;
 /// derived, and `:doc/memo` as the primary's `:doc/note`, concluded in the
 /// primary, so `doc:5` alone has a memo in the layer it is shared with.
 const DOCUMENTS: &str = r#"
-(claim :doc/title :the app.doc/title :as text)
-(claim :doc/shared :the app.doc/shared :as entity)
-(claim :doc/pick :the app.doc/pick :as entity)
-(claim :doc/lent :the app.doc/lent :as entity)
-(claim :doc/note :the app.doc/note :as text)
-(claim :doc/memo :the app.doc/memo :as text)
-(assert (?d :doc/lent* ?l) (?d :doc/shared* ?l))
-(assert (?d :doc/memo ?n) (?d :doc/note ?n))
+(concept :doc/title :the app.doc/title :as text)
+(concept :doc/shared :the app.doc/shared :as entity)
+(concept :doc/pick :the app.doc/pick :as entity)
+(concept :doc/lent :the app.doc/lent :as entity)
+(concept :doc/note :the app.doc/note :as text)
+(concept :doc/memo :the app.doc/memo :as text)
+(rule (deduce (?d :doc/lent* ?l)) (?d :doc/shared* ?l))
+(rule (deduce (?d :doc/memo ?n)) (?d :doc/note ?n))
 (assert (doc:1 :doc/title "one")) (assert (doc:1 :doc/shared* :session))
 (assert (doc:1 :doc/pick :session)) (assert (doc:1 :doc/note "hello" :in :session))
 (assert (doc:2 :doc/title "two")) (assert (doc:2 :doc/shared* :session))
@@ -76,8 +76,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 at += 1;
                 let rows = match notebook
                     .submit(&format!(
-                        "(claim :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text) :t text}})
-                         (assert (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
+                        "(concept :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text) :t text}})
+                         (rule (deduce (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}})) {body})
                          (select (?d :row/r{at}* ?r))"
                     ))
                     .await
@@ -101,8 +101,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 }
                 let rows = match notebook
                     .submit(&format!(
-                        "(claim :seen/s{at} :the app.seen/s{at} :as text)
-                         (assert (?d :seen/s{at}* ?t) {body})
+                        "(concept :seen/s{at} :the app.seen/s{at} :as text)
+                         (rule (deduce (?d :seen/s{at}* ?t)) {body})
                          (select (?d :seen/s{at}* ?t))"
                     ))
                     .await
@@ -127,8 +127,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
             at += 1;
             let rows = match notebook
                 .submit(&format!(
-                    "(claim :row/r{at} :the demo.row/r{at} :as {{:n (option text) :t text}})
-                     (assert (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
+                    "(concept :row/r{at} :the demo.row/r{at} :as {{:n (option text) :t text}})
+                     (rule (deduce (?d :row/r{at}* {{:t ?t :n (option ?n)}})) {body})
                      (select (?d :row/r{at}* ?r))"
                 ))
                 .await
@@ -150,7 +150,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
     // engine probes the reads as well as merging them.
     notebook
         .submit(
-            r#"(claim :doc/aside :the app.doc/aside :as text)
+            r#"(concept :doc/aside :the app.doc/aside :as text)
                (assert (doc:4 :doc/aside "elsewhere" :in :session))"#,
         )
         .await?;
@@ -160,8 +160,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         let body = format!("(?d :doc/title {title}) (?d :doc/shared* ?l) {read}");
         let rows = match notebook
             .submit(&format!(
-                "(claim :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text)}})
-                 (assert (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
+                "(concept :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text)}})
+                 (rule (deduce (?d :row/r{at}* {{:l ?l :n (option ?n)}})) {body})
                  (select (?d :row/r{at}* ?r))"
             ))
             .await
@@ -186,8 +186,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         at += 1;
         notebook
             .submit(&format!(
-                "(claim :row/r{at} :the demo.row/r{at} :as {{:a (option text) :l entity :n (option text)}})
-                 (assert (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
+                "(concept :row/r{at} :the demo.row/r{at} :as {{:a (option text) :l entity :n (option text)}})
+                 (rule (deduce (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}})) {body})"
             ))
             .await?;
         let expected: Vec<String> = [

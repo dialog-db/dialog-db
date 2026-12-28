@@ -1504,7 +1504,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             );
             continue;
         }
-        // `(retract (effect :todo/toggle! @name :app.todo/flip))`: the
+        // `(retract (rule :todo/toggle! @name :app.todo/flip))`: the
         // effects stored on the trigger under the name are revoked where
         // the document is applied, the trigger resolved here.
         if let Some(effect) = revoking(tree) {
@@ -1619,13 +1619,13 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     phased
 }
 
-/// The word of an effect: `(effect head @name … premise… (assert …))`
-/// defines one (`expand/word/effect.rs`), and `(retract (effect trigger @name …))`
+/// The word of an effect: `(rule head @name … premise… (assert …))`
+/// defines one (`expand/word/effect.rs`), and `(retract (rule trigger @name …))`
 /// revokes the effects stored on a trigger under a name.
 pub(crate) const EFFECT: &str = "effect";
 
-/// The effects `tree` revokes, `(effect trigger @name …)`, where it is
-/// their retraction, `(retract (effect trigger @name …))`, with or
+/// The effects `tree` revokes, `(rule trigger @name …)`, where it is
+/// their retraction, `(retract (rule trigger @name …))`, with or
 /// without what is said of them.
 pub(crate) fn revoking(tree: &Syntax) -> Option<&Syntax> {
     let operand = tree
@@ -1641,7 +1641,7 @@ pub(crate) fn revoking(tree: &Syntax) -> Option<&Syntax> {
     (form.applies() == Some(EFFECT)).then_some(effect)
 }
 
-/// The primitive form of `(retract (effect :todo/toggle! @name
+/// The primitive form of `(retract (rule :todo/toggle! @name
 /// :app.todo/flip))`, `effect` its operand: the revoke of every effect
 /// stored firing on the trigger that is called the name, or, of `@name
 /// _`, of every effect on the trigger
@@ -1656,7 +1656,7 @@ pub(crate) fn revoking(tree: &Syntax) -> Option<&Syntax> {
 /// where an effect's head is told among claims of one name by its value,
 /// so such a trigger is revoked by the attribute written in full.
 fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
-    let shape = "an effect is revoked by its trigger and its name, `(retract (effect \
+    let shape = "an effect is revoked by its trigger and its name, `(retract (rule \
                  :todo/toggle! @name :app.todo/flip))`, or every effect on a trigger by `@name _`";
     let refused = |path| {
         let error = Error::Refused(format!("{effect} revokes no effect: {shape}"));

@@ -3,7 +3,7 @@
 //! (#2132, the maintainer, 2026-12-27):
 //!
 //! ```clj
-//! (effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+//! (rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
 //!   (?todo :todo/status ?s)
 //!   (?s boolean-not ?next)
 //!   (assert (?todo :todo/status ?next)))
@@ -14,7 +14,7 @@
 //! reads none. The rule is labeled with them (`InductiveRule::labeled`),
 //! stored beside its body as `dialog.rule/trigger`. Its name is no part
 //! of the rule: it is a `dialog.meta/name` fact beside it, one of as many
-//! as were said. `(retract (effect :todo/toggle! @name :app.todo/flip))`
+//! as were said. `(retract (rule :todo/toggle! @name :app.todo/flip))`
 //! revokes the effects the relation fires that go by the name, whoever
 //! said it; `@name _` every effect it fires.
 //!
@@ -50,17 +50,17 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// To-dos, two causes declared in no layer, sent and read through `!`,
 /// and the relations their effects write.
-const CLAIMS: &str = r#"(claim :todo/title :the app.todo/title :as text)
-(claim :todo/status :the app.todo/status :as boolean)
-(claim :todo/seen :the app.todo/seen :as boolean)
-(claim :todo/toggle :the app.todo/toggle :as {:item entity})
-(claim :todo/rename :the app.todo/rename :as {:item entity :title text})
-(claim :rule/name :the dialog.meta/name :as any)
-(claim :rule/trigger :the dialog.rule/trigger :as any)
-(claim :rule/source :the dialog.rule/source :as any)"#;
+const CLAIMS: &str = r#"(concept :todo/title :the app.todo/title :as text)
+(concept :todo/status :the app.todo/status :as boolean)
+(concept :todo/seen :the app.todo/seen :as boolean)
+(concept :todo/toggle :the app.todo/toggle :as {:item entity})
+(concept :todo/rename :the app.todo/rename :as {:item entity :title text})
+(concept :rule/name :the dialog.meta/name :as any)
+(concept :rule/trigger :the dialog.rule/trigger :as any)
+(concept :rule/source :the dialog.rule/source :as any)"#;
 
 /// Flips a to-do's status when it is toggled.
-const FLIP: &str = r#"(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+const FLIP: &str = r#"(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
   (?todo :todo/status ?s)
   (?s boolean-not ?next)
   (assert (?todo :todo/status ?next)))"#;
@@ -78,12 +78,12 @@ const FLIP_INDUCE: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
   @name :app.todo/flip)"#;
 
 /// Marks a to-do seen when it is toggled: another effect on the trigger.
-const SEEN: &str = r#"(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/seen
+const SEEN: &str = r#"(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/seen
   (?todo :todo/status ?s)
   (assert (?todo :todo/seen true)))"#;
 
 /// Renames a to-do: an effect on another trigger, called by `FLIP`'s name.
-const RENAME: &str = r#"(effect (?c :todo/rename! {:item ?todo :title ?title}) @name :app.todo/flip
+const RENAME: &str = r#"(rule (?c :todo/rename! {:item ?todo :title ?title}) @name :app.todo/flip
   (?todo :todo/status ?s)
   (retract (?todo :todo/title _))
   (assert (?todo :todo/title ?title)))"#;
@@ -207,7 +207,7 @@ fn orders(name: &str, parts: &[&str]) -> Vec<String> {
         .into_iter()
         .map(|mut order| {
             order[0].push_str(&format!(" @name {name}"));
-            format!("(effect {})", order.join(" "))
+            format!("(rule {})", order.join(" "))
         })
         .collect()
 }
@@ -245,8 +245,8 @@ fn what_is_said_after_the_first_part_is_said_of_the_effect() -> Result<()> {
     let [command, status, not, write] = FLIPS;
     let mut entities = Vec::new();
     for text in [
-        format!("(effect {command} {said} {status} {not} {write})"),
-        format!("(effect {write} {said} {not} {status} {command})"),
+        format!("(rule {command} {said} {status} {not} {write})"),
+        format!("(rule {write} {said} {not} {status} {command})"),
     ] {
         entities.push(one_induced(&text)?.this());
         let form = phase::read(&text)?.remove(0);
@@ -280,7 +280,7 @@ where
         [write, not, status, command],
         [status, write, command, not],
     ] {
-        let text = format!("(effect {})", parts.join(" "));
+        let text = format!("(rule {})", parts.join(" "));
         stored.push(desk.install(&text).await?);
         for _ in 0..2 {
             desk.apply("(:todo/toggle! {:item todo:1})").await?;
@@ -341,7 +341,7 @@ where
     ] {
         let (subject, read) = rename.split_once(' ').unwrap_or_default();
         let text = format!(
-            "(effect {} ({subject} :todo/rename! {read}) (assert (?todo :todo/seen true)))",
+            "(rule {} ({subject} :todo/rename! {read}) (assert (?todo :todo/seen true)))",
             BOTH[0]
         );
         let rule = one_induced(&text)?;
@@ -350,7 +350,7 @@ where
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let text = format!(
-        "(effect {} @name :app.todo/both {})",
+        "(rule {} @name :app.todo/both {})",
         BOTH[0],
         BOTH[1..].join(" ")
     );
@@ -381,9 +381,9 @@ where
             ["(todo:1 :todo/title \"three\")"],
             "{by}"
         );
-        let beside = "(retract (effect :todo/status @name :app.todo/both))";
+        let beside = "(retract (rule :todo/status @name :app.todo/both))";
         assert!(revoked(&desk.apply(beside).await?.0).is_empty());
-        let revoke = format!("(retract (effect {by} @name :app.todo/both))");
+        let revoke = format!("(retract (rule {by} @name :app.todo/both))");
         assert_eq!(revoked(&desk.apply(&revoke).await?.0), [rule], "{by}");
         desk.apply(&format!("{toggle} {}", rename("four"))).await?;
         assert_eq!(
@@ -412,7 +412,7 @@ where
             .perform(&desk.operator)
             .await?;
         desk.branch.refresh(&desk.operator).await?;
-        let dormant = "(claim :rule/dormant :the dialog.rule/dormant :as any)
+        let dormant = "(concept :rule/dormant :the dialog.rule/dormant :as any)
             (select (?r :rule/dormant* ?t))";
         assert_eq!(
             desk.rows(dormant).await?,
@@ -481,19 +481,19 @@ async fn it_fires_on_each_of_several_relations() -> Result<()> {
 
     // One concluded by a rule beside one stored, and an entry, which fires
     // nothing yet.
-    let shown = "(claim :todo/shown :the app.todo/shown :as {:title text})
-        (claim :todo/tags :the app.todo.tags :as {text any})
-        (assert (?t :todo/shown {:title ?n}) (?t :todo/title ?n))";
+    let shown = "(concept :todo/shown :the app.todo/shown :as {:title text})
+        (concept :todo/tags :the app.todo.tags :as {text any})
+        (rule (deduce (?t :todo/shown {:title ?n})) (?t :todo/title ?n))";
     let mut analyzer = analyzer()?;
     for claims in [CLAIMS, shown] {
         let checked = check(&analyzer, claims);
         assert_eq!(checked.refusals().next(), None);
         analyzer.applied(&checked);
     }
-    let concluded = "(effect (?t :todo/shown {:title ?n}) (?t :todo/status true)
+    let concluded = "(rule (?t :todo/shown {:title ?n}) (?t :todo/status true)
         (assert (?t :todo/seen true)))";
     assert_eq!(check(&analyzer, concluded).refusals().next(), None);
-    let entry = "(effect (?t :todo/tags* {\"home\" ?v}) (?t :todo/status true)
+    let entry = "(rule (?t :todo/tags* {\"home\" ?v}) (?t :todo/status true)
         (assert (?t :todo/seen true)))";
     let checked = check(&analyzer, entry);
     let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
@@ -538,9 +538,8 @@ fn it_counts_only_what_an_effect_must_read() -> Result<()> {
         assert_eq!(rules.len(), 1, "{beside}");
     }
     // Read only where there is one, it fires on that.
-    let rule = one_induced(
-        "(effect (todo:1 :todo/status (option ?s)) (assert (todo:1 :todo/seen true)))",
-    )?;
+    let rule =
+        one_induced("(rule (todo:1 :todo/status (option ?s)) (assert (todo:1 :todo/seen true)))")?;
     assert_eq!(rule.label(), &label("app.todo/status"));
     Ok(())
 }
@@ -559,13 +558,13 @@ where
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     desk.apply(
-        "(claim :todo/label :the app.todo/label :as text)
-         (claim :todo/hidden :the app.todo/hidden :as boolean)
-         (claim :todo/asked :the app.todo/asked :as boolean)
-         (claim :todo/count :the app.todo/count :as integer)
-         (effect (assert (?t :todo/label ?n)) (?t :todo/title ?n) (?t :todo/status true)
+        "(concept :todo/label :the app.todo/label :as text)
+         (concept :todo/hidden :the app.todo/hidden :as boolean)
+         (concept :todo/asked :the app.todo/asked :as boolean)
+         (concept :todo/count :the app.todo/count :as integer)
+         (rule (assert (?t :todo/label ?n)) (?t :todo/title ?n) (?t :todo/status true)
             (unless (?t :todo/hidden true)))
-         (effect (?t :todo/asked true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+         (rule (?t :todo/asked true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
             (assert (?t :todo/count ?m)) (retract (?t :todo/asked true)))",
     )
     .await?;
@@ -613,21 +612,21 @@ where
 /// The three ways an effect of several relations goes round: it feeds itself,
 /// two feed each other, and one feeds a rule whose conclusion it reads.
 const ROUND: [&str; 3] = [
-    "(effect (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+    "(rule (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
         (assert (?t :todo/count ?m)))",
-    "(effect (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+    "(rule (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
         (assert (?t :todo/next ?m)))
-     (effect (?t :todo/status true) (?t :todo/next ?n) ({:of ?n :with 1} math-sum ?m)
+     (rule (?t :todo/status true) (?t :todo/next ?n) ({:of ?n :with 1} math-sum ?m)
         (assert (?t :todo/count ?m)))",
-    "(assert (?t :todo/next ?m) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m))
-     (effect (?t :todo/status true) (?t :todo/next ?m) (assert (?t :todo/count ?m)))",
+    "(rule (deduce (?t :todo/next ?m)) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m))
+     (rule (?t :todo/status true) (?t :todo/next ?m) (assert (?t :todo/count ?m)))",
 ];
 
 /// What the round of `ROUND` reads and writes, and how a reader asks what a
 /// commit set aside.
-const COUNTED: &str = "(claim :todo/count :the app.todo/count :as integer)
-     (claim :todo/next :the app.todo/next :as integer)
-     (claim :rule/aside :the dialog.rule/set-aside :as text)";
+const COUNTED: &str = "(concept :todo/count :the app.todo/count :as integer)
+     (concept :todo/next :the app.todo/next :as integer)
+     (concept :rule/aside :the dialog.rule/set-aside :as text)";
 
 /// An effect that goes round is stopped after 16 rounds. Where the commit
 /// that starts it installs it, that commit is refused and writes nothing.
@@ -680,7 +679,7 @@ where
             _ => None,
         })
         .collect();
-    desk.apply("(effect (?t :todo/status true) (?t :todo/count _) (assert (?t :todo/seen true)))")
+    desk.apply("(rule (?t :todo/status true) (?t :todo/count _) (assert (?t :todo/seen true)))")
         .await?;
     desk.apply("(assert (todo:1 :todo/status true))").await?;
     assert_eq!(
@@ -729,11 +728,11 @@ where
     desk.apply("(assert (todo:2 :todo/status true))").await?;
     desk.apply("(assert (todo:2 :todo/title \"b\"))").await?;
     assert!(desk.seen("todo:2").await?);
-    let revoke = "(retract (effect :todo/title @name :app.todo/titled))";
+    let revoke = "(retract (rule :todo/title @name :app.todo/titled))";
     assert_eq!(revoked(&desk.apply(revoke).await?.0), [old]);
 
     desk.apply(&format!(
-        "(effect {} {} (_ :todo/toggle! {{:item ?todo}}) {})",
+        "(rule {} {} (_ :todo/toggle! {{:item ?todo}}) {})",
         TITLED[0], TITLED[1], TITLED[2]
     ))
     .await?;
@@ -742,10 +741,10 @@ where
     assert!(desk.seen("todo:1").await?);
 
     desk.apply(
-        "(claim :todo/ready :the app.todo/ready :as {:title text})
-         (claim :todo/label :the app.todo/label :as text)
-         (assert (?t :todo/ready {:title ?n}) (?t :todo/title ?n) (?t :todo/status true))
-         (effect (?t :todo/ready {:title ?n}) (assert (?t :todo/label ?n)))",
+        "(concept :todo/ready :the app.todo/ready :as {:title text})
+         (concept :todo/label :the app.todo/label :as text)
+         (rule (deduce (?t :todo/ready {:title ?n})) (?t :todo/title ?n) (?t :todo/status true))
+         (rule (?t :todo/ready {:title ?n}) (assert (?t :todo/label ?n)))",
     )
     .await?;
     let label = async |desk: &mut Desk<S>, todo: &str| {
@@ -796,10 +795,10 @@ async fn two_replicas_that_write_it_in_two_orders_hold_one_effect() -> Result<()
     for notebook in [&mut ours, &mut theirs] {
         notebook.submit(CLAIMS).await?;
     }
-    ours.submit(&format!("(effect {command} {status} {not} {write})"))
+    ours.submit(&format!("(rule {command} {status} {not} {write})"))
         .await?;
     theirs
-        .submit(&format!("(effect {write} {status} {not} {command})"))
+        .submit(&format!("(rule {write} {status} {not} {command})"))
         .await?;
     theirs
         .submit("(assert (todo:1 :todo/status false))")
@@ -852,15 +851,15 @@ fn it_warns_of_an_effect_its_own_write_fires() -> Result<()> {
             "{text}: {said:?}"
         );
     }
-    let derived = "(claim :todo/shown :the app.todo/shown :as {:done boolean})
-        (assert (?t :todo/shown {:done ?d}) (?t :todo/status ?d))
-        (effect (?todo :todo/shown {:done ?s}) (?s boolean-not ?next)
+    let derived = "(concept :todo/shown :the app.todo/shown :as {:done boolean})
+        (rule (deduce (?t :todo/shown {:done ?d})) (?t :todo/status ?d))
+        (rule (?todo :todo/shown {:done ?s}) (?s boolean-not ?next)
           (assert (?todo :todo/status ?next)))";
     assert_eq!(refires(derived)?.len(), 1);
     for quiet in [
-        format!("(effect {status} {not} {write} {command})"),
-        "(effect (?t :todo/title _) (assert (?t :todo/seen true)))".to_string(),
-        "(effect (?t :todo/status ?s) (retract (?t :todo/status ?s)))".to_string(),
+        format!("(rule {status} {not} {write} {command})"),
+        "(rule (?t :todo/title _) (assert (?t :todo/seen true)))".to_string(),
+        "(rule (?t :todo/status ?s) (retract (?t :todo/status ?s)))".to_string(),
         TITLED_BY_TRIGGER.to_string(),
     ] {
         assert!(refires(&quiet)?.is_empty(), "{quiet}");
@@ -877,8 +876,8 @@ const TITLED_BY_TRIGGER: &str = "(induce {:on :todo/title
 /// fails the commit that would run it, which writes nothing.
 #[dialog_common::test]
 async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Result<()> {
-    let count = "(claim :todo/count :the app.todo/count :as integer)";
-    let to_three = "(effect (?t :todo/count ?n) (?n < 3) ({:of ?n :with 1} math-sum ?m)
+    let count = "(concept :todo/count :the app.todo/count :as integer)";
+    let to_three = "(rule (?t :todo/count ?n) (?n < 3) ({:of ?n :with 1} math-sum ?m)
         (assert (?t :todo/count ?m)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(count).await?;
@@ -892,9 +891,7 @@ async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Re
     desk.apply(CLAIMS).await?;
     desk.apply("(assert (todo:1 :todo/status false))").await?;
     let [_, status, not, write] = FLIPS;
-    let refused = desk
-        .apply(&format!("(effect {status} {not} {write})"))
-        .await;
+    let refused = desk.apply(&format!("(rule {status} {not} {write})")).await;
     let error = refused.err();
     assert!(
         matches!(
@@ -922,18 +919,18 @@ async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Re
 #[dialog_common::test]
 fn it_refuses_an_effect_nothing_fires() -> Result<()> {
     for (text, why) in [
-        ("(effect)", "reads nothing and writes nothing"),
-        ("(effect (?t :todo/title _))", "writes nothing"),
+        ("(rule)", "reads nothing and writes nothing"),
+        ("(rule (?t :todo/title _))", "writes nothing"),
         (
-            "(effect (assert (todo:1 :todo/seen true)))",
+            "(rule (assert (todo:1 :todo/seen true)))",
             "nothing fires it",
         ),
         (
-            "(effect (assert (todo:1 :todo/seen true)) (unless (todo:1 :todo/title _)))",
+            "(rule (assert (todo:1 :todo/seen true)) (unless (todo:1 :todo/title _)))",
             "nothing fires this effect",
         ),
         (
-            "(effect (true = ?s) (assert (todo:1 :todo/seen ?s)))",
+            "(rule (true = ?s) (assert (todo:1 :todo/seen ?s)))",
             "nothing fires it",
         ),
     ] {
@@ -952,15 +949,15 @@ fn it_refuses_an_effect_nothing_fires() -> Result<()> {
 /// fires on the entries it reads and on no other.
 #[dialog_common::test]
 async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
-    const TAGS: &str = "(claim :todo/tags :the app.todo.tags :as {text any})
-(claim :todo/home :the app.todo/home :as any)";
+    const TAGS: &str = "(concept :todo/tags :the app.todo.tags :as {text any})
+(concept :todo/home :the app.todo/home :as any)";
     let mut analyzer = analyzer()?;
     let claims = check(&analyzer, TAGS);
     assert!(claims.refusals().next().is_none());
     analyzer.applied(&claims);
     for (key, fired) in [("\"home\"", vec!["1"]), ("?k", vec!["1", "2"])] {
         let head = format!("(?x :todo/tags* {{{key} ?v}})");
-        let effect = format!("(effect {head} @name :app.todo/home (assert (?x :todo/home* ?v)))");
+        let effect = format!("(rule {head} @name :app.todo/home (assert (?x :todo/home* ?v)))");
         let checked = check(&analyzer, &effect);
         let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
         assert!(
@@ -1010,8 +1007,8 @@ async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<(
     let mut analyzer = analyzer()?;
     let claims = check(
         &analyzer,
-        "(claim :todo/tags :the app.todo.tags :as {text any})
-(claim :todo/home :the app.todo/home :as any)",
+        "(concept :todo/tags :the app.todo.tags :as {text any})
+(concept :todo/home :the app.todo/home :as any)",
     );
     assert!(claims.refusals().next().is_none());
     analyzer.applied(&claims);
@@ -1035,7 +1032,7 @@ async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<(
 #[dialog_common::test]
 fn a_subjectless_head_is_a_trigger() -> Result<()> {
     let rule = one_induced(
-        r#"(effect (:todo/toggle! {:item ?todo}) @name :app.todo/flip
+        r#"(rule (:todo/toggle! {:item ?todo}) @name :app.todo/flip
              (?todo :todo/status ?s)
              (?s boolean-not ?next)
              (assert (?todo :todo/status ?next)))"#,
@@ -1116,13 +1113,13 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
         "{deduced:?}"
     );
     for (text, says) in [
-        ("(effect)", "reads nothing and writes nothing"),
+        ("(rule)", "reads nothing and writes nothing"),
         (
-            "(effect @name :app.todo/flip (assert (todo:1 :todo/seen true)))",
+            "(rule @name :app.todo/flip (assert (todo:1 :todo/seen true)))",
             "nothing fires it",
         ),
         (
-            "(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+            "(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
                (?todo :todo/status ?s))",
             "writes nothing",
         ),
@@ -1135,7 +1132,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
     }
     for name in ["app:flip", r#""app.todo/flip""#] {
         let named = refusal(&format!(
-            "(effect (?c :todo/toggle! {{:item ?todo}}) @name {name}
+            "(rule (?c :todo/toggle! {{:item ?todo}}) @name {name}
                (assert (?todo :todo/seen true)))"
         ))?;
         assert!(
@@ -1144,13 +1141,13 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
         );
     }
     for within in [
-        "(effect (?c :todo/toggle! {:item ?todo}) :name :app.todo/flip
+        "(rule (?c :todo/toggle! {:item ?todo}) :name :app.todo/flip
            (assert (?todo :todo/seen true)))",
         "(induce {:when #{(?c :todo/toggle! {:item ?todo})} :on :todo/toggle!
                   :assert #{(?todo :todo/seen true)} :name :app.todo/flip})",
         "(induce {:when #{(?c :todo/toggle! {:item ?todo})}
                   :assert #{(?todo :todo/seen true)} :name :app.todo/flip})",
-        "(retract (effect :todo/toggle! :name :app.todo/flip))",
+        "(retract (rule :todo/toggle! :name :app.todo/flip))",
     ] {
         let named = refusal(within)?;
         assert!(
@@ -1184,16 +1181,16 @@ fn a_deductions_name_is_still_taken() -> Result<()> {
 /// no keyword, `Error::SaidType`. A refused document writes nothing.
 #[dialog_common::test]
 async fn a_malformed_revoke_is_refused_at_the_check() -> Result<()> {
-    let refused = refusal("(retract (effect :todo/toggle!))")?;
+    let refused = refusal("(retract (rule :todo/toggle!))")?;
     assert!(
         matches!(&refused, Error::Refused(why) if why.contains("revokes no effect")),
         "{refused:?}"
     );
-    let refused = refusal("(retract (effect :todo/toggle! @my/title :app.todo/flip))")?;
+    let refused = refusal("(retract (rule :todo/toggle! @my/title :app.todo/flip))")?;
     assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
-    let refused = refusal("(retract (effect :todo/nothing! @name :app.todo/flip))")?;
+    let refused = refusal("(retract (rule :todo/nothing! @name :app.todo/flip))")?;
     assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
-    let refused = refusal("(retract (effect :todo/toggle! @name \"flip\"))")?;
+    let refused = refusal("(retract (rule :todo/toggle! @name \"flip\"))")?;
     assert!(
         matches!(&refused, Error::SaidType(key, ..) if key == "name"),
         "{refused:?}"
@@ -1204,7 +1201,7 @@ async fn a_malformed_revoke_is_refused_at_the_check() -> Result<()> {
     notebook.submit(FLIP).await?;
     let before = notebook.branch.revision();
     let refused = notebook
-        .submit("(assert (todo:1 :todo/status false)) (retract (effect :todo/toggle! @name 1))")
+        .submit("(assert (todo:1 :todo/status false)) (retract (rule :todo/toggle! @name 1))")
         .await;
     let error = refused.expect_err("the document is refused");
     assert!(
@@ -1227,7 +1224,7 @@ async fn it_revokes_an_effect_whose_name_has_no_domain() -> Result<()> {
         .install(&FLIP.replace(":app.todo/flip", ":flip"))
         .await?;
     let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name :flip))")
+        .apply("(retract (rule :todo/toggle! @name :flip))")
         .await?;
     assert_eq!(revoked(&did), [flip]);
     Ok(())
@@ -1396,7 +1393,7 @@ where
     assert!(desk.seen("todo:1").await?);
 
     let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+        .apply("(retract (rule :todo/toggle! @name :app.todo/flip))")
         .await?;
     assert_eq!(revoked(&did), vec![flip.clone()]);
     assert!(
@@ -1429,14 +1426,12 @@ where
 
     // Revoking what is no longer there takes nothing, and is no error.
     let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+        .apply("(retract (rule :todo/toggle! @name :app.todo/flip))")
         .await?;
     assert!(revoked(&did).is_empty(), "{did:?}");
 
     // Every effect left on the toggle, whatever its name.
-    let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name _))")
-        .await?;
+    let (did, _) = desk.apply("(retract (rule :todo/toggle! @name _))").await?;
     assert_eq!(revoked(&did), vec![seen.clone()]);
     assert!(
         did.iter()
@@ -1472,7 +1467,7 @@ where
     let flip = one_induced(FLIP)?.this();
     let (did, _) = desk
         .apply(&format!(
-            "{FLIP}\n(retract (effect :todo/toggle! @name :app.todo/flip))"
+            "{FLIP}\n(retract (rule :todo/toggle! @name :app.todo/flip))"
         ))
         .await?;
     assert_eq!(revoked(&did), vec![flip.clone()]);
@@ -1516,13 +1511,13 @@ where
         assert_eq!(desk.stored(&flip, "name").await?.len(), 4);
 
         let (did, _) = desk
-            .apply("(retract (effect :todo/toggle! @name :app.todo/seen))")
+            .apply("(retract (rule :todo/toggle! @name :app.todo/seen))")
             .await?;
         assert_eq!((revoked(&did), kept(&did)), (vec![], vec![]), "{did:?}");
         for at in 0..names.len() {
             let name = names[(first + at) % names.len()];
             let (did, _) = desk
-                .apply(&format!("(retract (effect :todo/toggle! @name :{name}))"))
+                .apply(&format!("(retract (rule :todo/toggle! @name :{name}))"))
                 .await?;
             assert!(strayed(&did).is_empty(), "{did:?}");
             let last = at + 1 == names.len();
@@ -1563,7 +1558,7 @@ where
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let new = FLIP.replace(":app.todo/flip", ":app.todo/invert");
-    let revoke = "(retract (effect :todo/toggle! @name :app.todo/flip))";
+    let revoke = "(retract (rule :todo/toggle! @name :app.todo/flip))";
     let flip = one_induced(FLIP)?.this();
     for texts in [
         vec![FLIP.to_string(), format!("{new} {revoke}")],
@@ -1593,9 +1588,7 @@ where
             vec!["(todo:1 :todo/status true)"],
             "{texts:?}"
         );
-        let (did, _) = desk
-            .apply("(retract (effect :todo/toggle! @name _))")
-            .await?;
+        let (did, _) = desk.apply("(retract (rule :todo/toggle! @name _))").await?;
         assert_eq!(revoked(&did), vec![flip.clone()]);
         assert!(desk.stored(&flip, "name").await?.is_empty());
     }
@@ -1604,8 +1597,7 @@ where
     assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
     assert_eq!(desk.stored(&flip, "name").await?.len(), 1);
     // Retracted by its entity between, it stands too.
-    desk.apply("(retract (effect :todo/toggle! @name _))")
-        .await?;
+    desk.apply("(retract (rule :todo/toggle! @name _))").await?;
     desk.apply(&format!("{FLIP} (retract {flip}) {new}"))
         .await?;
     assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
@@ -1648,7 +1640,7 @@ where
         }
         Ok(changes)
     };
-    let revoke = "(retract (effect :todo/toggle! @name :app.todo/flip))";
+    let revoke = "(retract (rule :todo/toggle! @name :app.todo/flip))";
 
     dialog_repository::helpers::arrive(&desk.branch, &desk.operator, store()?).await?;
     desk.branch.refresh(&desk.operator).await?;
@@ -1730,7 +1722,7 @@ where
     for (trigger, rule) in [(":todo/toggle!", flip), (":todo/rename!", rename)] {
         assert_eq!(desk.stored(&rule, "source").await?.len(), 2);
         let (did, _) = desk
-            .apply(&format!("(retract (effect {trigger} @name _))"))
+            .apply(&format!("(retract (rule {trigger} @name _))"))
             .await?;
         assert_eq!(revoked(&did), vec![rule.clone()], "{trigger}");
         assert!(strayed(&did).is_empty(), "{did:?}");
@@ -1892,8 +1884,8 @@ async fn it_finds_an_effect_stored_with_its_name_on_a_filesystem_branch() -> Res
 
 /// Claims of one short name kept under two attributes, `:todo/x` told
 /// apart by its record.
-const TWO_X: &str = r#"(claim :todo/x :the app.x/a :as {:a text})
-(claim :todo/x :the app.x/b :as {:b text})"#;
+const TWO_X: &str = r#"(concept :todo/x :the app.x/a :as {:a text})
+(concept :todo/x :the app.x/b :as {:b text})"#;
 
 /// A trigger of a short name that names two attributes is refused at the
 /// check, `Error::Ambiguous`, naming both: an `induce`'s `:on` its
@@ -1904,7 +1896,7 @@ fn an_ambiguous_trigger_is_refused_at_the_check() -> Result<()> {
     for text in [
         "(induce {:when #{(?t :todo/x {:a ?v}) (?t :todo/x {:b ?w})}
                   :assert #{(?t :todo/seen true)} :on :todo/x})",
-        "(retract (effect :todo/x @name _))",
+        "(retract (rule :todo/x @name _))",
     ] {
         let refused = refusal(&format!("{TWO_X}\n{text}"))?;
         assert!(
@@ -1915,7 +1907,7 @@ fn an_ambiguous_trigger_is_refused_at_the_check() -> Result<()> {
     }
     // Written in full, the attribute is revoked.
     assert!(
-        refusal(&format!("{TWO_X}\n(retract (effect :app.x/a @name _))")).is_err(),
+        refusal(&format!("{TWO_X}\n(retract (rule :app.x/a @name _))")).is_err(),
         "accepted"
     );
     Ok(())
@@ -1927,7 +1919,7 @@ fn an_ambiguous_trigger_is_refused_at_the_check() -> Result<()> {
 fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
     for (write, says) in [
         (
-            "(assert (?todo :todo/seen true) (?todo :todo/status true))",
+            "(rule (deduce (?todo :todo/seen true)) (?todo :todo/status true))",
             "is no one fact",
         ),
         (
@@ -1936,7 +1928,7 @@ fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
         ),
     ] {
         let refused = refusal(&format!(
-            "(effect (?c :todo/toggle! {{:item ?todo}}) @name :app.todo/flip
+            "(rule (?c :todo/toggle! {{:item ?todo}}) @name :app.todo/flip
                (?todo :todo/status ?s)
                {write})"
         ))?;
@@ -1950,7 +1942,7 @@ fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
         ("(retract* [(?todo :todo/seen _)])", "`retract*`"),
     ] {
         let refused = refusal(&format!(
-            "(effect (?c :todo/toggle! {{:item ?todo}}) @name :app.todo/flip
+            "(rule (?c :todo/toggle! {{:item ?todo}}) @name :app.todo/flip
                (?todo :todo/status ?s)
                {write})"
         ))?;
@@ -1970,7 +1962,7 @@ async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+            "(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
                (?todo :todo/status ?s)
                (unless (?todo :todo/seen true))
                (?s boolean-not ?next)
@@ -2002,7 +1994,7 @@ async fn a_revoke_takes_no_rule_written_without_a_trigger() -> Result<()> {
     let rule = desk.install(UNTRIGGERED).await?;
     assert_eq!(desk.stored(&rule, "name").await?.len(), 1);
     let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name :app.todo/x))")
+        .apply("(retract (rule :todo/toggle! @name :app.todo/x))")
         .await?;
     assert!(revoked(&did).is_empty(), "{did:?}");
     desk.apply("(:todo/toggle! {:item todo:1})").await?;
@@ -2018,7 +2010,7 @@ async fn a_revoke_takes_no_rule_written_without_a_trigger() -> Result<()> {
 /// written.
 #[dialog_common::test]
 async fn a_rule_retracted_twice_in_a_document_is_taken_once() -> Result<()> {
-    let revoke = "(retract (effect :todo/toggle! @name :app.todo/flip))";
+    let revoke = "(retract (rule :todo/toggle! @name :app.todo/flip))";
     for revoke_first in [true, false] {
         let (operator, branch) = volatile().await?;
         let mut desk = Desk::new(operator, branch)?;
@@ -2090,7 +2082,7 @@ where
     desk.branch.refresh(&desk.operator).await?;
 
     let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+        .apply("(retract (rule :todo/toggle! @name :app.todo/flip))")
         .await?;
     assert_eq!(revoked(&did), vec![flip.clone()]);
     let mut found = strayed(&did);
@@ -2298,7 +2290,7 @@ where
     assert!(desk.seen("todo:1").await?, "the effect beside it fires");
 
     let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+        .apply("(retract (rule :todo/toggle! @name :app.todo/flip))")
         .await?;
     assert!(revoked(&did).is_empty(), "{did:?}");
     assert_eq!(desk.stored(&entity, "source").await?.len(), 1, "kept");
@@ -2374,7 +2366,7 @@ async fn it_keeps_an_effect_beside_a_changed_one_of_its_name() -> Result<()> {
     );
     assert!(desk.seen("todo:1").await?);
     let (did, _) = desk
-        .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+        .apply("(retract (rule :todo/toggle! @name :app.todo/flip))")
         .await?;
     let gone: std::collections::BTreeSet<_> = revoked(&did).into_iter().collect();
     assert_eq!(gone, [flip, changed].into());
@@ -2421,7 +2413,7 @@ fn it_says_what_to_write_of_a_name() -> Result<()> {
     let refused = refusal(&text)?;
     assert!(matches!(&refused, Error::NameWithin(name) if name == "5"));
     assert!(!refused.to_string().contains("@name 5"), "{refused}");
-    let refused = refusal("(retract (effect :todo/toggle!))")?.to_string();
+    let refused = refusal("(retract (rule :todo/toggle!))")?.to_string();
     for way in ["@name :app.todo/flip", "@name _", "(retract rule:"] {
         assert!(refused.contains(way), "{refused}");
     }
@@ -2455,7 +2447,7 @@ async fn two_replicas_agree_on_an_effect_renamed_and_revoked_at_once() -> Result
         theirs.apply(CLAIMS).await?;
 
         let (did, _) = ours
-            .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+            .apply("(retract (rule :todo/toggle! @name :app.todo/flip))")
             .await?;
         assert_eq!(revoked(&did), vec![flip.clone()]);
         theirs
@@ -2509,7 +2501,7 @@ async fn an_effect_two_replicas_took_a_name_of_each_has_none_and_stands() -> Res
     for (desk, name) in [(&mut ours, "flip"), (&mut theirs, "invert")] {
         let (did, _) = desk
             .apply(&format!(
-                "(retract (effect :todo/toggle! @name :app.todo/{name}))"
+                "(retract (rule :todo/toggle! @name :app.todo/{name}))"
             ))
             .await?;
         assert_eq!(kept(&did), vec![flip.clone()], "{name}");
@@ -2535,9 +2527,7 @@ async fn an_effect_two_replicas_took_a_name_of_each_has_none_and_stands() -> Res
             vec!["(todo:1 :todo/status true)".to_string()],
             "it fires on"
         );
-        let (did, _) = desk
-            .apply("(retract (effect :todo/toggle! @name _))")
-            .await?;
+        let (did, _) = desk.apply("(retract (rule :todo/toggle! @name _))").await?;
         assert_eq!(revoked(&did), vec![flip.clone()]);
         assert!(desk.stored(&flip, "source").await?.is_empty());
     }
@@ -2559,7 +2549,7 @@ fn an_analyzer_told_of_two_names_holds_the_effect_until_the_last() -> Result<()>
         assert!(sent.refusals().next().is_none(), "{text}");
         Ok(sent.diagnostics().is_empty())
     };
-    let revoke = |name: &str| format!("(retract (effect :todo/toggle! @name :app.todo/{name}))");
+    let revoke = |name: &str| format!("(retract (rule :todo/toggle! @name :app.todo/{name}))");
     assert!(!land(CLAIMS)?, "nothing reads it yet");
     assert!(land(FLIP)?);
     assert!(land(&FLIP.replace(":app.todo/flip", ":app.todo/invert"))?);
@@ -2589,8 +2579,8 @@ where
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let flip = one_induced(FLIP)?.this();
-    let revoke = "(retract (effect :todo/toggle! @name :app.todo/flip))";
-    for revoke in [revoke, "(retract (effect :todo/toggle! @name _))"] {
+    let revoke = "(retract (rule :todo/toggle! @name :app.todo/flip))";
+    for revoke in [revoke, "(retract (rule :todo/toggle! @name _))"] {
         for times in 1..4 {
             let text = format!("{FLIP} {revoke} ").repeat(times);
             desk.apply(&text).await?;

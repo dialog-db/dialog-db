@@ -15,16 +15,16 @@ use dialog_repository::Branch;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-(claim :list/name :the app.list/name :as text)
-(claim :list/owner :the app.list/owner :as text)
-(claim :item/list :the app.item/list :as entity)
-(claim :item/title :the app.item/title :as text)
-(claim :item/price :the app.item/price :as natural)
-(claim :item/tag :the app.item/tag :as text)
-(claim :item/rank :the app.item/rank :as any)
-(claim :item/note :the app.item/note :as text)
-(claim :list/shape :the app.list/shape :as any)
-(claim :list/read :the app.list/read :as any)
+(concept :list/name :the app.list/name :as text)
+(concept :list/owner :the app.list/owner :as text)
+(concept :item/list :the app.item/list :as entity)
+(concept :item/title :the app.item/title :as text)
+(concept :item/price :the app.item/price :as natural)
+(concept :item/tag :the app.item/tag :as text)
+(concept :item/rank :the app.item/rank :as any)
+(concept :item/note :the app.item/note :as text)
+(concept :list/shape :the app.list/shape :as any)
+(concept :list/read :the app.list/read :as any)
 "#;
 
 const FACTS: &str = r#"
@@ -64,7 +64,9 @@ const ITEMS: &str = "(?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t)";
 
 /// The shapes, each a head and its premises.
 fn shapes() -> Vec<String> {
-    let of = |value: &str, premises: &str| format!("(assert (?l :list/shape {value}) {premises})");
+    let of = |value: &str, premises: &str| {
+        format!("(rule (deduce (?l :list/shape {value})) {premises})")
+    };
     vec![
         of("{:name ?n :many (count ?i)}", ITEMS),
         of("{:name ?n :titles (distinct ?t)}", ITEMS),
@@ -98,8 +100,9 @@ fn shapes() -> Vec<String> {
             "{:all [... (distinct ?a)]}",
             "(?l :list/name _) (?m :list/name ?a)",
         ),
-        "(assert (all:lists :list/shape {:many (count ?l)}) (?l :list/name _))".into(),
-        "(assert (all:lists :list/shape {:names [... (distinct ?n)]}) (?l :list/name ?n))".into(),
+        "(rule (deduce (all:lists :list/shape {:many (count ?l)})) (?l :list/name _))".into(),
+        "(rule (deduce (all:lists :list/shape {:names [... (distinct ?n)]})) (?l :list/name ?n))"
+            .into(),
         // A count and rows of every item, beside rows of those with a note.
         of(
             "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct [?i ?o])]}",
@@ -309,7 +312,7 @@ async fn it_refuses_a_shape_no_replica_reads_back() -> Result<()> {
     let mut author = Program::open(&branch, &env).await?;
     let nested = |deep: usize| {
         let (open, close) = ("{:in ".repeat(deep), "}".repeat(deep));
-        format!("(assert (?l :list/shape {{:n (count ?i) :in {open} ?n {close}}}) {ITEMS})")
+        format!("(rule (deduce (?l :list/shape {{:n (count ?i) :in {open} ?n {close}}})) {ITEMS})")
     };
     let head = branch.revision();
     let checked = check(&author.analyzer, &branch, &nested(58), &env).await?;
@@ -337,13 +340,13 @@ async fn it_reads_a_stored_shape_in_a_rule_of_its_own() -> Result<()> {
     for (at, (shape, rule, first, then)) in [
         (
             &shapes[0],
-            "(assert (?l :list/read* ?n) (?l :list/shape {:name ?n :many ?m}) (?m > 1))",
+            "(rule (deduce (?l :list/read* ?n)) (?l :list/shape {:name ?n :many ?m}) (?m > 1))",
             vec!["Groceries"],
             vec!["Hardware"],
         ),
         (
             &shapes[2],
-            r#"(assert (?l :list/read* ?n) (?l :list/shape {:name ?n :items ?all}) (unless (?all = [])))"#,
+            r#"(rule (deduce (?l :list/read* ?n)) (?l :list/shape {:name ?n :items ?all}) (unless (?all = [])))"#,
             vec!["Groceries", "Hardware"],
             vec!["Empty", "Groceries", "Hardware"],
         ),
@@ -412,7 +415,7 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
             author.write(FACTS).await?;
             author
                 .write(&format!(
-                    "(assert (?l :list/shape {{:rows {rows} :x {field}}}) {noted})"
+                    "(rule (deduce (?l :list/shape {{:rows {rows} :x {field}}})) {noted})"
                 ))
                 .await?;
             // What is stored says it, to a program that never read the form.

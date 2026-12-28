@@ -3,11 +3,11 @@
 //!
 //! ```clj
 //! ; one author
-//! (claim :app/greeting :the demo.app/greeting :as text)
-//! (assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+//! (concept :app/greeting :the demo.app/greeting :as text)
+//! (rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))
 //!   (?form :syntax-form `(app/greet ?who ?text)))
 //! ; another, in another document
-//! (claim :app/greeting :the other.app/salute :as text)
+//! (concept :app/greeting :the other.app/salute :as text)
 //! (app/greet person:ada "Hello") ; writes :demo.app/greeting
 //! ```
 //!
@@ -402,7 +402,7 @@ fn own<'a>(relations: &'a Relations, name: &str) -> impl Iterator<Item = &'a Cla
     claims.filter(|claim| !claim.concept && claim.layer.is_none())
 }
 
-/// The claims the rule `core` says its names by, `:names #{(claim …)}`; `None`
+/// The claims the rule `core` says its names by, `:names #{(concept …)}`; `None`
 /// where it says none. Each is of the name the templates use it by, with a star
 /// or without, whichever it is written with.
 pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
@@ -412,7 +412,7 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
     let claims = phase::members(names).ok_or_else(|| {
         Error::Refused(format!(
             "`:{NAMES}` {names}: it is the set of the claims of the names a rule's templates \
-             write, `#{{(claim :app/greeting :the demo.app/greeting :as text)}}`"
+             write, `#{{(concept :app/greeting :the demo.app/greeting :as text)}}`"
         ))
     })?;
     let written = templates(core);

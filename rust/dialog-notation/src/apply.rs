@@ -459,7 +459,7 @@ pub enum Did {
     /// A rule whose value is structured, kept as the shape its selects
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
-    /// A revoke, `(retract (effect :todo/toggle! @name :app.todo/flip))`:
+    /// A revoke, `(retract (rule :todo/toggle! @name :app.todo/flip))`:
     /// the attribute it fires on, the name, `None` for `@name _`, the
     /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
     /// says, and those it took the name of alone. Both are empty where none
@@ -983,7 +983,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
 fn stored_claims() -> dialog_query::attribute::query::all::AttributeQueryAll {
     use dialog_query::Term;
     dialog_query::attribute::query::all::AttributeQueryAll::new(
-        Term::from(dialog_query::the!("dialog.claim/value")),
+        Term::from(dialog_query::the!("dialog.concept/value")),
         Term::var("of"),
         Term::var("is"),
         Term::var("cause"),
