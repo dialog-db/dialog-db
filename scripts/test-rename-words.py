@@ -82,6 +82,7 @@ KEPT = [
     "(assert (g:1 :a/b 1)) (assert (g:1 :a/c 2) @name :a/n) (assert …)",
     '(assert (g:1 :a/b "a \\" (b) c)")) (assert (g:1 :a/c 2))',
     "(?m = `(assert ... ?a))",
+    "(?def :syntax `(concept ... _))",
     "claim-one claim-many claim-max claim-min",
     "Each claim has an effect.",
     "dialog.concept/transient",
