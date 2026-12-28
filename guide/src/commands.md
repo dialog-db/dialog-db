@@ -175,7 +175,7 @@ Bob wants each item to know its aisle:
 Dialog refuses it, and nothing is stored:
 
 ```
-this effect acted on `(product:milk :product/aisle 4)` and
+this rule acted on `(product:milk :product/aisle 4)` and
 `(item:5 :grocery/product product:milk)`, and everything it reads holds as
 before: it would act again for good.
 ```
