@@ -769,7 +769,9 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
     let mut kept = Kept::new();
     for claim in claims {
         let read = in_head(claim);
-        let parts = read.operand().filter(|_| claim.applies() == Some("claim"));
+        let parts = read
+            .operand()
+            .filter(|_| claim.applies() == Some("concept"));
         let Some([head, attribute]) = parts.map(|parts| parts.items.as_slice()) else {
             continue;
         };
@@ -793,14 +795,14 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
         };
         let attribute = match (said.as_label(), any) {
             (Some(attribute), true) => Ok(attribute.to_string()),
-            _ => Err(unsupported(claim, "a claim of a type other than `any`")),
+            _ => Err(unsupported(claim, "a concept of a type other than `any`")),
         };
         let bare = name.trim_end_matches('*');
         for name in [bare.to_string(), format!("{bare}*")] {
             // A name claimed twice is claimed for one of them only as `any` is.
             match kept.get(&name) {
                 Some(Ok(known)) if attribute.as_ref() != Ok(known) => {
-                    let twice = unsupported(claim, "a relation claimed twice");
+                    let twice = unsupported(claim, "a relation declared twice");
                     kept.insert(name, Err(twice));
                 }
                 Some(_) => {}
@@ -876,7 +878,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
         (None, Some(of)) => format!("{KEPT}{of}"),
         (None, None) => {
             return Err(Error::Refused(format!(
-                "{written}: no claim says what `:{name}` is kept under"
+                "{written}: no concept says what `:{name}` is kept under"
             )));
         }
     };
