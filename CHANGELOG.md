@@ -2935,8 +2935,8 @@ What this changes for you:
 - Until a branch 0.5.0 wrote is migrated, a commit on it is refused with
   `CommitError::NeedsMigration`, and a push of it with
   `PushError::NeedsMigration`. Reads and pulls go on. Its rules answer nothing
-  and fire for nothing meanwhile. `Branch::replicate` goes on pulling, says so
-  once, and pushes after the migration.
+  and fire for nothing meanwhile. `Branch::replicate` and `Stack::replicate`
+  go on pulling, say so once, and push after the migration.
 - Ask `needs_migration` when you open a branch and after every pull, and never
   remember that a branch is migrated: a pull can bring what a device on 0.5.0
   wrote since. It fetches one block at most, the top of the branch's tree,
@@ -2960,6 +2960,8 @@ What this changes for you:
 - A rule fires once for what 0.5.0 had pulled and not yet run its rules over,
   and for nothing older. That holds of a rule you install in the migration as
   well: one that is to fire over what is stored is installed in a commit after.
+  It leaves alone what was changed after the fact it fires for, on another
+  device or by your own commits in the migration.
 - Bring your library's rules as effects where people edit what the rules write,
   each reading one stored relation or a command. An `induce` with no `:on`
   writes every match again whenever a relation it reads changes, in the

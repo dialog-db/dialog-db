@@ -21,7 +21,8 @@ use dialog_query::{
     Parameters, Term,
 };
 use dialog_storage::provider::storage::NativeSpace;
-use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
+use futures_util::future::{Either, select};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -778,8 +779,11 @@ async fn replicates_once_migrated(stacked: bool) -> Result<()> {
     let held = shared.revision();
     main.set_upstream(&shared).perform(&store.session).await?;
     let (tick, ticks) = unbounded_channel::<()>();
-    let ticks = stream::unfold(ticks, |mut ticks| async move {
-        ticks.recv().await.map(|tick| (tick, ticks))
+    // A tick is asked for once the step of the one before is taken.
+    let (ask, mut asked) = unbounded_channel::<()>();
+    let ticks = stream::unfold((ticks, ask), |(mut ticks, ask)| async move {
+        ask.send(()).ok()?;
+        ticks.recv().await.map(|tick| (tick, (ticks, ask)))
     });
     let stack = main.stack().perform(&store.session).await?;
     let mut done = match stacked {
@@ -804,7 +808,14 @@ async fn replicates_once_migrated(stacked: bool) -> Result<()> {
         "{told:?}"
     );
     // Nothing more is told, however often the host ticks.
-    assert!(done.next().now_or_never().is_none());
+    let taken = async {
+        for _ in 0..4 {
+            asked.recv().await;
+        }
+    };
+    if let Either::Left((said, _)) = select(done.next(), Box::pin(taken)).await {
+        panic!("{said:?}");
+    }
     shared.refresh(&store.session).await?;
     assert_eq!(shared.revision(), held, "nothing is pushed");
     store.migrate(&main).await?;
@@ -1205,6 +1216,30 @@ async fn it_undoes_nothing_done_after_what_it_fires_for() -> Result<()> {
         store.holds(&main, &edited, &when).await?;
         store.pull(&other, &main).await?;
         store.holds(&other, &edited, &when).await?;
+    }
+
+    // On a device still on 0.5.0 the rule wrote the label and a person changed
+    // it, so the edit comes with no rule of this release. `third` holds no rule
+    // at all until the migration brings one.
+    for name in ["main", "third"] {
+        let store = Store::open(DEVICES).await?;
+        let branch = store.branch(name).await?;
+        for (the, is) in [
+            ("app.user/name", "Fay"),
+            ("app.out/label", "Fay"),
+            ("app.out/label", "Changed"),
+        ] {
+            let one = Cardinality::One;
+            store
+                .land(&branch, &[(the, "user:fay", text(is), one)])
+                .await?;
+        }
+        store.replace(&branch, library()?).await?;
+        let edited: [(&str, &str, &[&str]); 2] = [
+            ("app.out/label", "user:fay", &["Changed"]),
+            ("app.out/later", "user:fay", &["Fay"]),
+        ];
+        store.holds(&branch, &edited, name).await?;
     }
 
     let store = Store::open(DEVICES).await?;
