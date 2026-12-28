@@ -21,15 +21,17 @@ says how to cut a release.
 A read of a concept may say a type on the variable or the blank it reads a
 field into, `{"type": {"uint": {}}}`. Where the field declared no type, the
 read answered a text for it when it stood among premises, in a select or in a
-rule, and held the type only when it was asked by itself. It is held in each
-place now, as a `type` premise beside the read holds it.
+rule. Asked by itself it held the type, but only of the newest value of a cell,
+whatever type that was of. It answers in each place now as it does with a
+`type` premise beside the read.
 
 What this changes for you:
 
 - A rule with such a read answers fewer rows: those whose value is of the
   type. Under `unless` it denies by those alone, so it answers more.
 - The value is elected among those of the type: of a cell that held the
-  natural 7 and then a text, `uint` reads 7.
+  natural 7 and then a text, `uint` reads 7. Asked by itself, such a read
+  answered nothing.
 - Two reads that say types no value is both of, a natural and a text, on one
   variable are refused where the rule is compiled
   (`TypeError::TypeInference`), as they are where a `type` premise says one.
