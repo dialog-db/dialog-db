@@ -158,8 +158,9 @@ async fn costs(selects: &[&str], ahead: bool) -> Result<Vec<(u128, usize)>> {
     Ok(costs)
 }
 
-#[dialog_common::test]
+#[tokio::test(start_paused = true)]
 async fn it_picks_beside_another_read_within_a_trip_of_reading_both() -> Result<()> {
+    let _counted = simulation::counting().await;
     for ahead in [false, true] {
         let costs = costs(
             &[
