@@ -551,7 +551,10 @@ fn present(shape: &mut Shape, alone: bool, each: &mut dyn FnMut(&mut Term, bool)
 /// `coalesce` and the whole number a formula of [`WHOLE`] gives, and says in
 /// `made` what it equals. So `(4.0 = ?0)` beside `({:source ?0 :fallback 4.0}
 /// coalesce ?1)` is lowered with the number in the place of `?0` as it is
-/// without.
+/// without. The fallback of a `coalesce` that must hold is named where it and
+/// the result are numbers the engine holds as two types: it takes no such two,
+/// and a definition holds `4.0` as `4`, so one its author wrote as two floats
+/// can be of two types here.
 fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &mut Vec<Member>) {
     let mut at = 0;
     let mut name = |shape: &mut Shape| {
@@ -571,24 +574,53 @@ fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &m
         })));
     };
     for member in members {
+        let must_hold = matches!(member, Member::Holds(_));
         let Premise::Formula(formula) = premise_of(member) else {
             continue;
         };
-        let cell = match engine_name(formula) {
-            Some(COALESCE) => match &mut formula.input {
-                Shape::Record { entries, .. } => entries
-                    .iter_mut()
-                    .find(|(key, _)| matches!(key, Value::String(key) if key == "source"))
-                    .map(|(_, held)| held),
-                _ => None,
-            },
-            Some(whole) if WHOLE.contains(&whole) => Some(&mut formula.output),
-            _ => None,
-        };
-        if let Some(cell @ Shape::Term(Term::Constant(_))) = cell {
-            name(cell);
+        match engine_name(formula) {
+            Some(COALESCE) => {
+                let Shape::Record { entries, .. } = &mut formula.input else {
+                    continue;
+                };
+                for (key, held) in entries {
+                    let named = match key {
+                        Value::String(key) if key == "source" => {
+                            matches!(held, Shape::Term(Term::Constant(_)))
+                        }
+                        Value::String(key) if key == "fallback" => {
+                            must_hold && numbers_of_two_types(held, &formula.output)
+                        }
+                        _ => false,
+                    };
+                    if named {
+                        name(held);
+                    }
+                }
+            }
+            Some(whole) if WHOLE.contains(&whole) => {
+                if let cell @ Shape::Term(Term::Constant(_)) = &mut formula.output {
+                    name(cell);
+                }
+            }
+            _ => {}
         }
     }
+}
+
+/// Whether both are numbers, each a constant, that the engine holds as two
+/// types.
+fn numbers_of_two_types(one: &Shape, other: &Shape) -> bool {
+    let number = |shape: &Shape| match shape {
+        Shape::Term(Term::Constant(
+            value @ (Value::UnsignedInt(_)
+            | Value::SignedInt(_)
+            | Value::Float(_)
+            | Value::Decimal(_)),
+        )) => Some(held(value).data_type()),
+        _ => None,
+    };
+    matches!((number(one), number(other)), (Some(one), Some(other)) if one != other)
 }
 
 /// Names each blank among `members` that an `=` has for a side, so that it is

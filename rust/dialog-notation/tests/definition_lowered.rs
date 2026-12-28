@@ -128,7 +128,8 @@ fn it_says_the_type_of_a_write_whichever_read_is_first() {
 /// A number tied to a variable stands in the variable's place in the canonical
 /// value, so the rule lowered from it is another to the engine. Its definition
 /// is the same one: a number is said to be of a type only where the variable
-/// was, in a read and in a write.
+/// was, in a read and in a write. A number that lowering ties to a variable is
+/// in its place again too.
 #[dialog_common::test]
 fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
     let claims = "(claim :c/any :the xyz.c/any :as any) (claim :c/i :the xyz.c/i :as integer)
@@ -145,6 +146,15 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
         (
             "(?p :c/out ?n)",
             "(?p :c/any ?n) (unless (?p :c/i ?n)) (?n = 1)",
+        ),
+        // Two floats to its author, a natural and a float in its definition.
+        (
+            "(?p :c/out ?n)",
+            "(?p :c/f ?n) ({:source ?n :fallback 1.5} coalesce 4.0)",
+        ),
+        (
+            "(?p :c/out ?n)",
+            "(?p :c/f ?n) ({:source ?n :fallback 4.0} coalesce 1.0e30)",
         ),
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");
@@ -172,8 +182,7 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
 
 /// The rule the notation compiles, taken as its definition and lowered, is
 /// that rule, so what a rule is stored as and lowered to does not grow each
-/// time it is read back. A quotient is not among them: the type its operand is
-/// read through has no word yet (#1665).
+/// time it is read back.
 #[dialog_common::test]
 fn it_lowers_the_definition_of_a_rule_to_the_rule() {
     let claims = "(claim :c/t :the xyz.c/t :as text) (claim :c/n :the xyz.c/n :as natural)
@@ -215,6 +224,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(assert (?p :c/outn (max ?n)) (?p :c/many* ?n))",
         "(assert (?p :c/outn (count ?n)) (?p :c/many* ?n))",
         "(assert (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
+        "(assert (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :by 2} math-quotient ?s))",
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));

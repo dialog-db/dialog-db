@@ -1572,3 +1572,35 @@ fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
         assert!(matches!(why, Unsayable::WholeQuotient), "{why}");
     }
 }
+
+/// The numbers a `coalesce` falls back on and gives can be of two types, as
+/// `4.0` is held as `4`. It is lowered whichever they are and answers as with
+/// each tied to a variable, and the definition of what it is lowered to is the
+/// one it was lowered from.
+#[dialog_common::test]
+async fn it_lowers_a_coalesce_of_two_types_of_number() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?3})";
+    let facts = [Value::Float(1.5), Value::Float(4.0), Value::SignedInt(-2)];
+    let numbers = [("4", 1), ("1.5", 1), ("-2", 1), ("1.0e30", 0)];
+    for (fallback, _) in numbers {
+        for (given, held) in numbers {
+            let tied = format!(
+                "{one} (?7 dialog/= {fallback}) (?8 dialog/= {given})
+                 ({{:source ?3 :fallback ?7}} dialog/coalesce ?8)"
+            );
+            let placed =
+                format!("{one} ({{:source ?3 :fallback {fallback}}} dialog/coalesce {given})");
+            let form = definition(&concluding(&placed, "?3"));
+            let answered = concluded(vec![rule(&form)], &facts).await?;
+            assert_eq!(answered.len(), held, "{placed}: {answered:?}");
+            assert_eq!(
+                answered,
+                answers(&concluding(&tied, "?3"), &facts).await?,
+                "{placed}"
+            );
+            let back = Definition::try_from(&rule(&form))?;
+            assert_eq!(back.canonical(), form.canonical(), "{placed}");
+        }
+    }
+    Ok(())
+}

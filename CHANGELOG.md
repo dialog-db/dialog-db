@@ -1175,6 +1175,10 @@ What this changes for you:
 - A deduction whose definition names a layer, or a variable its premises bind,
   is lowered to one that concludes there. A channel, a name that is no layer
   and a variable that holds no entity are refused, `LowerError::Misplaced`.
+- A definition holds `4.0` as `4`, so arithmetic on two constants past 2^53 is
+  exact once it is lowered: `({:of 9007199254740993 :subtract 4.0}
+  math-difference ?x)` gives 9007199254740989, and gives 9007199254740988 as it
+  is compiled today.
 
 Why: a rule is to be stored as its definition, and what is stored has to run.
 
