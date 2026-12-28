@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use dialog_corpus::{Changes, Composite, Entity, Selector, Statement as _, Value};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Checked, Meta, Step, answer, apply, check};
+use dialog_notation::{Analyzer, Checked, Meta, Said, Step, Syntax, answer, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::rule::statement::source_attr;
 use dialog_query::stream::TryStreamExt as _;
@@ -78,10 +78,37 @@ impl<'a, E: Writer> Program<'a, E> {
         let said = said.collect();
         let mut rows = Vec::new();
         for form in answer(self.branch, &checked, self.env).await.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.into_iter().map(|row| keyed(row).to_string()));
         }
         rows.sort();
         Ok((rows, drawn, said))
+    }
+}
+
+/// `row` with the entries of each map in the order of their keys. A program
+/// shows those of a view it wrote itself in the order they are written, and
+/// those of one it read in the order they are stored.
+fn keyed(row: Syntax) -> Syntax {
+    let all = |items: Vec<Syntax>| items.into_iter().map(keyed).collect::<Vec<_>>();
+    match row {
+        Syntax::Map(entries) => {
+            let mut entries: Vec<_> = (entries.into_iter())
+                .map(|(key, value)| (key, keyed(value)))
+                .collect();
+            entries.sort_by_key(|(key, _)| key.to_string());
+            Syntax::Map(entries)
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(all(items)),
+        Syntax::Said(of, said) => Syntax::Said(
+            of,
+            (said.into_iter())
+                .map(|Said { key, values }| Said {
+                    key,
+                    values: all(values),
+                })
+                .collect(),
+        ),
+        other => other,
     }
 }
 
