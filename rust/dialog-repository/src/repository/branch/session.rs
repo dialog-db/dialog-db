@@ -2486,13 +2486,12 @@ impl<'a> QueryEnv<'a> {
             if builtin_deriving(&concept).is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
-                && let Some(covering) = source
-                    .covering(&canonical)
-                    .map_err(|error| EvaluationError::Store(format!("covering rule: {error}")))?
+                && let Some(covering) = source.covering(&canonical)
             {
                 return Ok(bundle.with_exact(Exact {
                     rule: covering,
                     attributes: vec![attribute],
+                    source: source.held_under(),
                 }));
             }
             return Ok(bundle);
@@ -2599,12 +2598,13 @@ impl<'a> QueryEnv<'a> {
                     })
                     .map_err(|error| EvaluationError::Store(format!("selecting rule: {error}")))?;
                     let exact = match sole {
-                        Some((source, attributes)) => source
-                            .covering(descriptor)
-                            .map_err(|error| {
-                                EvaluationError::Store(format!("covering rule: {error}"))
-                            })?
-                            .map(|rule| Exact { rule, attributes }),
+                        Some((source, attributes)) => {
+                            source.covering(descriptor).map(|rule| Exact {
+                                rule,
+                                attributes,
+                                source: source.held_under(),
+                            })
+                        }
                         None => None,
                     };
                     let selecting = Selecting {

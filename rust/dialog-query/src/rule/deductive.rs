@@ -501,6 +501,14 @@ impl DeductiveRule {
         self.origin.as_deref()
     }
 
+    /// The identities a program analysis may set this rule aside by: its own,
+    /// and those of the heads it is read through, one for each attribute.
+    pub fn held_under(&self) -> Vec<Entity> {
+        let heads = self.heads().unwrap_or_default();
+        let heads = heads.iter().filter_map(|head| head.rule.try_this());
+        self.try_this().into_iter().chain(heads).collect()
+    }
+
     /// This rule marked as a head split from `origin`.
     pub(crate) fn with_origin(mut self, origin: Origin) -> Self {
         self.origin = Some(Arc::new(origin));
@@ -845,12 +853,16 @@ impl DeductiveRule {
     /// field is optional on either side (an optional concept field
     /// admits entities the rule derives nothing for), or when the rule
     /// folds.
-    pub fn covering(&self, concept: &ConceptDescriptor) -> Result<Option<Self>, TypeError> {
+    ///
+    /// `None` too when the re-headed body does not compile, whatever the
+    /// reason: this is a shortcut, and a read without one takes the rules'
+    /// own evaluation, so nothing a stored rule holds can fail a read here.
+    pub fn covering(&self, concept: &ConceptDescriptor) -> Option<Self> {
         use rename::{Rename, fresh_name, rename_premises, variables};
         use std::collections::BTreeSet;
 
         if !self.reduce().is_empty() {
-            return Ok(None);
+            return None;
         }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();
         let taken = variables(&premises);
@@ -874,7 +886,7 @@ impl DeductiveRule {
             // required: an optional one admits entities the rule derives
             // nothing for, which the rule's body never yields.
             if field.is_optional() || head.is_optional() {
-                return Ok(None);
+                return None;
             }
             shared.push(name);
             kept.insert(mine.to_string());
@@ -889,7 +901,7 @@ impl DeductiveRule {
             }
         }
         if shared.is_empty() {
-            return Ok(None);
+            return None;
         }
         // A body variable named like a concept operand it does not stand
         // for would be captured: move it aside.
@@ -900,7 +912,7 @@ impl DeductiveRule {
             }
         }
 
-        let mut body = rename_premises(&premises, &map)?;
+        let mut body = rename_premises(&premises, &map).ok()?;
         for (name, field) in concept.with().iter() {
             if shared.contains(&name) {
                 if let Some(target) = field.conforms() {
@@ -915,7 +927,7 @@ impl DeductiveRule {
                 body.extend(field_premises(name, field, false));
             }
         }
-        compile_internal::<Self>(concept.clone(), body).map(Some)
+        compile_internal::<Self>(concept.clone(), body).ok()
     }
 }
 

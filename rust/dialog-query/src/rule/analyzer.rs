@@ -388,6 +388,61 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
+    let analysis = analyze_head(conclusion, premises, reduce)?;
+    let negated = (kind == RuleKind::Deductive)
+        .then(|| self_negation(&analysis.conclusion, &analysis.premises))
+        .flatten();
+    match negated {
+        Some(error) => Err(error),
+        None => Ok(analysis),
+    }
+}
+
+/// The error for a rule one of whose `premises` tests the absence of the
+/// very concept `conclusion` it concludes, if one does.
+///
+/// A *deductive* rule that negates its own conclusion is a negative
+/// self-loop: it would derive a row exactly when it doesn't, and no
+/// stratification can order it. This is the local, always detectable case;
+/// negation over *other* derived concepts is a negative IDB edge, surfaced
+/// per rule by [`AnalyzedRule::negated_concepts`] for the global
+/// stratification pass to consume.
+///
+/// Asked of a rule its author wrote, who is refused. Not of one the engine
+/// writes for itself while it reads: a head split from a rule of several
+/// relations may negate the one it concludes where the rule as written
+/// negates part of its conclusion, and the program analysis is what sets
+/// that rule aside. An error here would fail the read instead.
+///
+/// An *inductive* rule is exempt: its `unless` reads the pre-transition
+/// state while its head asserts into the next one, so "assert P unless P
+/// exists" is the standard idempotence guard (Dedalus `P@next :- body, not
+/// P@now`), stratified by the time step rather than paradoxical. Inductive
+/// rules never join deductive resolution, so the head is base data to the
+/// same-instant program and no global negative edge arises either.
+pub(crate) fn self_negation(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+) -> Option<AnalysisError> {
+    premises.iter().find_map(|premise| match premise {
+        Premise::Unless(Negation(Proposition::Concept(query)))
+            if query.predicate.this() == conclusion.this() =>
+        {
+            Some(AnalysisError::SelfNegation {
+                concept: conclusion.this().to_string(),
+            })
+        }
+        _ => None,
+    })
+}
+
+/// [`analyze_with`] without the check that the rule does not negate its own
+/// conclusion ([`self_negation`]).
+pub(crate) fn analyze_head(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+    reduce: Vec<(String, ReduceSpec)>,
+) -> Result<AnalyzedRule, AnalysisError> {
     let head: Vec<(String, Kind)> = conclusion
         .with()
         .iter()
@@ -539,33 +594,6 @@ pub fn analyze_with(
     for premise in &premises {
         if let Premise::Unless(Negation(Proposition::OptionalAttribute(_))) = premise {
             return Err(AnalysisError::NegatedOptional);
-        }
-    }
-
-    // A *deductive* rule that negates its own conclusion is a
-    // negative self-loop: it would derive a row exactly when it
-    // doesn't, and no stratification can order it. This is the
-    // local, always detectable case; negation over *other* derived
-    // concepts is a negative IDB edge, surfaced per rule by
-    // [`AnalyzedRule::negated_concepts`] for the global
-    // stratification pass to consume.
-    //
-    // An *inductive* rule is exempt: its `unless` reads the
-    // pre-transition state while its head asserts into the next one,
-    // so "assert P unless P exists" is the standard idempotence
-    // guard (Dedalus `P@next :- body, not P@now`), stratified by the
-    // time step rather than paradoxical. Inductive rules never join
-    // deductive resolution, so the head is base data to the same-
-    // instant program and no global negative edge arises either.
-    if kind == RuleKind::Deductive {
-        for premise in &premises {
-            if let Premise::Unless(Negation(Proposition::Concept(query))) = premise
-                && query.predicate.this() == conclusion.this()
-            {
-                return Err(AnalysisError::SelfNegation {
-                    concept: conclusion.this().to_string(),
-                });
-            }
         }
     }
 

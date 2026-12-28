@@ -283,7 +283,18 @@ fn compile_rule_as<T: Compile>(
     {
         return Err(error);
     }
-    let analysis = match analyzer::analyze_with(conclusion.clone(), premises, T::KIND, reduce) {
+    let analysed =
+        analyzer::analyze_head(conclusion.clone(), premises, reduce).and_then(|analysis| {
+            let written = authored && matches!(T::KIND, RuleKind::Deductive);
+            let negated = written
+                .then(|| analyzer::self_negation(&analysis.conclusion, &analysis.premises))
+                .flatten();
+            match negated {
+                Some(error) => Err(error),
+                None => Ok(analysis),
+            }
+        });
+    let analysis = match analysed {
         Ok(analysis) => analysis,
         Err(err) => {
             let rule = T::in_progress(conclusion, display_premises);
@@ -415,15 +426,11 @@ fn compile_rule_as<T: Compile>(
                 premises: analysis.premises,
                 reduce: analysis.reduce,
             };
-            let mut analysis = analyzer::analyze_with(
-                conclusion.clone(),
-                canonical.premises,
-                T::KIND,
-                canonical.reduce,
-            )
-            .map_err(|error| TypeError::TypeInference {
-                reason: format!("canonical spelling fails analysis: {error:?}"),
-            })?;
+            let mut analysis =
+                analyzer::analyze_head(conclusion.clone(), canonical.premises, canonical.reduce)
+                    .map_err(|error| TypeError::TypeInference {
+                        reason: format!("canonical spelling fails analysis: {error:?}"),
+                    })?;
             if respelled {
                 analysis.authored = Some(Arc::new(authored));
             }

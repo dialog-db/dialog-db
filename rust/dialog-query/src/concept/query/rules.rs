@@ -98,6 +98,9 @@ pub struct Exact {
     pub rule: DeductiveRule,
     /// The attributes the rule is the only source of.
     pub attributes: Vec<CorpusRelation>,
+    /// The identities of the rules it stands for, any of which the analysis
+    /// may set aside ([`ConceptRules::without`]).
+    pub source: Vec<Entity>,
 }
 
 impl ConceptRules {
@@ -294,6 +297,15 @@ impl ConceptRules {
     pub fn without(mut self, quarantined: &[Quarantine]) -> Self {
         if quarantined.is_empty() {
             return self;
+        }
+        // A concept of several fields installs none of the rules deriving
+        // them, so its covering rule is asked about by its source.
+        if let Some(exact) = &self.exact
+            && quarantined
+                .iter()
+                .any(|aside| exact.source.contains(&aside.rule))
+        {
+            self.exact = None;
         }
         let before = self.installed.len();
         let kept: Vec<bool> = self

@@ -145,6 +145,8 @@ mod repeated_term_tests;
 #[cfg(test)]
 mod rewritten_fact_tests;
 #[cfg(test)]
+mod self_testing_rule_tests;
+#[cfg(test)]
 mod twin_tests;
 
 /// Type alias for the search tree index.
