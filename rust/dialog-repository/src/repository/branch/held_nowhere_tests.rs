@@ -8,9 +8,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::{Context as _, Result, ensure};
-use dialog_capability::Subject;
-use dialog_common::Blake3Hash;
+use anyhow::{Context as _, Result, bail, ensure};
+use dialog_capability::{Command, Fork, Resume, Subject};
+use dialog_common::time::sleep;
+use dialog_common::{Blake3Hash, ConditionalSend, Held};
 use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::{
     ArchiveDelta, Asset, AttributeKey, Cardinality, Datum, Entity, EntityKey, Fact, Instruction,
@@ -19,6 +20,7 @@ use dialog_corpus::{
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::Attest;
+use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
@@ -31,9 +33,12 @@ use dialog_query::{Parameters, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
+use futures_util::future::{Either, pending, select};
 use futures_util::{TryStreamExt as _, stream};
+use std::any::type_name;
 use std::collections::{BTreeSet, HashSet};
 use std::slice;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,7 +47,7 @@ use crate::helpers::{Counting, connect, reachable_blocks};
 use crate::repository::archive::{erased, persist, write_blob};
 use crate::rules::source_attr;
 use crate::{
-    ConnectedBranch, Download, Index, PullError, Repository, RepositoryExt as _,
+    ConnectedBranch, Download, Index, PullError, RemoteSite, Repository, RepositoryExt as _,
     RepositoryMemoryExt as _, SiteAddress, TreeReference,
 };
 
@@ -865,5 +870,166 @@ async fn it_reads_by_reference_after_another_session_closed_the_branch() -> Resu
     drop(rig_handle(&branch, &next).await?);
 
     assert_eq!(read(&branch, &session, "note/body").await?.len(), 10);
+    Ok(())
+}
+
+/// What this replica writes itself, though a peer named it before and nobody
+/// held it, goes up with the push, and is off the list after the next pull.
+#[dialog_common::test]
+async fn it_pushes_a_value_that_it_wrote_itself() -> Result<()> {
+    let rig = Rig::new(test_session_with_peer().await, 1).await?;
+    let (session, peer) = test_session_with_peer().await;
+    let branch = rig.replica(&session, &peer).await?;
+    let value = large("a");
+    rig.publish(&[fact("doc/body", "doc:1", value.clone())?], 0)
+        .await?;
+    let pulled = branch.pull(Download::Operational).report(&session).await?;
+    assert_eq!(named(&pulled.held_nowhere), names(&[("doc/body", "doc:1")]));
+
+    let own = fact("doc/body", "doc:2", value.clone())?;
+    let own = Instruction::Assert(own, Cardinality::One);
+    branch.commit(stream::iter([own])).perform(&session).await?;
+    let pushed = branch.push().perform(&session).await?;
+    assert!(pushed.is_some(), "the push lands");
+
+    let both = ["doc:1", "doc:2"].map(|of| (of.to_string(), value.clone()));
+    let (session_two, peer_two) = test_session_with_peer().await;
+    let other = rig.replica(&session_two, &peer_two).await?;
+    let pulled = other.pull(Download::Operational).report(&session_two);
+    assert_eq!(pulled.await?.held_nowhere, []);
+    assert_eq!(read(&other, &session_two, "doc/body").await?, both);
+
+    rig.branch
+        .pull(Download::MinimalRanges)
+        .perform(&rig.owner)
+        .await?;
+    rig.write(vec![fact("note/more", "note:1", text("more"))?])
+        .await?;
+    let pulled = branch
+        .pull(Download::MinimalRanges)
+        .report(&session)
+        .await?;
+    assert_eq!(pulled.held_nowhere, []);
+    assert_eq!(read(&branch, &session, "doc/body").await?, both);
+    Ok(())
+}
+
+/// A remote that the branch tracks since was not asked for what is on the
+/// list: a read asks it, and so does a pull, for more than it asks again.
+#[dialog_common::test]
+async fn it_asks_a_remote_added_later() -> Result<()> {
+    let mut rig = Rig::new(test_session_with_peer().await, 2).await?;
+    let later = rig.sites.pop().context("a second site")?;
+    let gone: Vec<_> = (0..20)
+        .map(|at| {
+            fact(
+                "doc/body",
+                &format!("doc:{at:02}"),
+                large(&format!("{at:02}")),
+            )
+        })
+        .collect::<Result<_>>()?;
+    rig.publish(&gone, 0).await?;
+    let all: Vec<_> = gone
+        .iter()
+        .map(|fact| (fact.of.to_string(), fact.is.clone()))
+        .collect();
+    for reads in [true, false] {
+        let (session, peer) = test_session_with_peer().await;
+        let branch = rig.replica(&session, &peer).await?;
+        let pulled = branch.pull(Download::Operational).report(&session).await?;
+        assert_eq!(named(&pulled.held_nowhere).len(), 20);
+        assert_eq!(read(&branch, &session, "doc/body").await?, []);
+
+        for (_, value) in &all {
+            let archive = ArchiveScope::new(rig.branch.subject());
+            let bytes = value.to_bytes();
+            write_blob(&later.store, &archive, &Blake3Hash::hash(&bytes), &bytes).await?;
+        }
+        let of = rig.repository.did();
+        let remote = connect("later", later.address.clone(), of, &session).await?;
+        let served = remote.branch("main").open().perform(&session).await?;
+        branch.pull_from(served).perform(&session).await?;
+        if reads {
+            assert_eq!(read(&branch, &session, "doc/body").await?, all);
+            continue;
+        }
+        rig.write(vec![fact("note/more", "note:1", text("more"))?])
+            .await?;
+        let pulled = branch.pull(Download::Operational).report(&session).await?;
+        assert_eq!(pulled.held_nowhere, []);
+        assert_eq!(read(&branch, &session, "doc/body").await?, all);
+    }
+    Ok(())
+}
+
+/// An env whose remotes answer so many reads of a blob and then no more.
+struct Silent<P> {
+    inner: P,
+    answers: AtomicUsize,
+}
+
+impl<P: Holds> Holds for Silent<P> {
+    fn held(&self, key: &str) -> Option<Held> {
+        self.inner.held(key)
+    }
+
+    fn hold(&self, key: String, handle: Held) {
+        self.inner.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> Held) -> Held {
+        self.inner.held_or(key, make)
+    }
+}
+
+impl<C, P> Provider<C> for Silent<P>
+where
+    C: Command + 'static,
+    C::Input: ConditionalSend + 'static,
+    C::Output: ConditionalSend + 'static,
+    P: Provider<C> + ConditionalSync,
+{
+    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let asked = type_name::<C>() == type_name::<Fork<RemoteSite, BlobRead>>();
+        let left = |left: usize| left.checked_sub(1);
+        let order = Ordering::SeqCst;
+        if asked && self.answers.fetch_update(order, order, left).is_err() {
+            return Resume::later(pending());
+        }
+        self.inner.execute(input)
+    }
+}
+
+/// A remote that never answers for what is on the list does not hold up a
+/// pull, and what it said before stands.
+#[dialog_common::test]
+async fn it_does_not_wait_for_a_remote_that_never_answers() -> Result<()> {
+    let rig = Rig::new(test_session_with_peer().await, 1).await?;
+    let (session, peer) = test_session_with_peer().await;
+    let branch = rig.replica(&session, &peer).await?;
+    let gone = [
+        fact("doc/body", "doc:1", large("a"))?,
+        fact("doc/body", "doc:2", large("b"))?,
+    ];
+    rig.publish(&gone, 0).await?;
+    let pulled = branch.pull(Download::Operational).report(&session).await?;
+    assert_eq!(named(&pulled.held_nowhere).len(), 2);
+    for fact in &gone {
+        rig.give(0, &fact.is.to_bytes()).await?;
+    }
+    rig.write(vec![fact("note/more", "note:1", text("more"))?])
+        .await?;
+    let env = Silent {
+        inner: session.clone(),
+        answers: AtomicUsize::new(1),
+    };
+    let pull = Box::pin(branch.pull(Download::MinimalRanges).report(&env));
+    let long = Box::pin(sleep(ASKED_FOR * 10));
+    let Either::Left((pulled, _)) = select(pull, long).await else {
+        bail!("the pull waits for a remote that does not answer");
+    };
+    assert_eq!(named(&pulled?.held_nowhere).len(), 1);
+    assert_eq!(branch.revision(), rig.branch.revision());
     Ok(())
 }

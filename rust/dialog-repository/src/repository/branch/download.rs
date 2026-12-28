@@ -10,7 +10,6 @@
 //! stands on, or of a revision it is about to adopt.
 
 use core::ops::RangeInclusive;
-use std::collections::HashSet;
 use std::mem::take;
 use std::sync::{Arc, Mutex};
 
@@ -31,8 +30,9 @@ use futures_util::StreamExt as _;
 
 use dialog_corpus::history::{TreeHistory, extend_skips};
 
-use super::held_nowhere::{Found, Missed, naming};
+use super::held_nowhere::{Answers, Found, Missed, naming};
 use crate::HeldCaches;
+use crate::repository::archive::routes::HydrationRoute;
 use crate::repository::archive::{erased, routes};
 use crate::repository::snapshot::Snapshot;
 use crate::{Branch, DownloadError, RemoteFallback, RemoteSite, Revision, TreeReference, Upstream};
@@ -221,7 +221,7 @@ impl<'a> DownloadBranch<'a> {
             None => Ok(()),
             // Of the head the branch stands on.
             Some(found) if adopted => {
-                let nothing = HashSet::default();
+                let nothing = Answers::default();
                 branch
                     .settle_held_nowhere(Some(&found), &nothing, env)
                     .await
@@ -344,6 +344,13 @@ impl<'a> DownloadBranch<'a> {
         // already hold by the time they are yielded, so draining the
         // stream is the whole job.
         let tree = Index::at(branch.subject(), NodeHash::from(*revision.tree.hash()));
+        let mut asked = routes::Routes::of(env).to(branch.of());
+        asked.extend(routes::route_of(&RemoteFallback::Remote(remote.clone())));
+        let asked = asked.iter().filter_map(|route| match route {
+            HydrationRoute::Remote { address, subject } => Some(routes::address(address, subject)),
+            HydrationRoute::Unavailable { .. } => None,
+        });
+        let asked = asked.collect();
         let missed = Arc::new(Mutex::new(Missed::new()));
         let export = Snapshot::cold(branch.subject(), revision, &HeldCaches::of(env))?
             .export()
@@ -364,6 +371,7 @@ impl<'a> DownloadBranch<'a> {
             scope.as_deref(),
             layer.as_ref(),
             &missed,
+            &asked,
             erased(env),
         )
         .await?;

@@ -12,6 +12,7 @@ use dialog_capability::Did;
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
+use dialog_common::time;
 use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, ContextCache, Held, History as _, region_writes};
 use dialog_corpus::merge;
@@ -31,7 +32,7 @@ use futures_util::{TryStreamExt as _, poll, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
 use super::fetch::fetch_one;
-use super::held_nowhere::{Found, HeldNowhere};
+use super::held_nowhere::{ASKED_FOR, Answers, Found, HeldNowhere};
 use super::migrate::aligned;
 use super::resolve::resolve;
 use super::twin::{self, Doubted, Doubts, Side, Twins};
@@ -314,12 +315,21 @@ impl<'a> Pull<'a> {
                 Either::Right(((), pulling)) => pulling,
             };
         }
-        let (pulled, came) = join(pulling, branch.ask_again(self.from.as_ref(), env)).await;
-        if !came.is_empty() {
-            branch
-                .settle_held_nowhere::<_, PullError>(None, &came, env)
-                .await?;
-        }
+        let answers = Mutex::default();
+        let asking = Box::pin(branch.ask_again(self.from.as_ref(), &answers, env));
+        let pulled = match select(pulling, asking).await {
+            Either::Left((pulled, asking)) => {
+                select(asking, Box::pin(time::sleep(ASKED_FOR))).await;
+                pulled
+            }
+            Either::Right(((), pulling)) => pulling.await,
+        };
+        let answers = answers
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner());
+        branch
+            .settle_held_nowhere::<_, PullError>(None, &answers, env)
+            .await?;
         Ok(pulled)
     }
 
@@ -2470,7 +2480,7 @@ impl PreparedPull<'_> {
             branch.contexts().insert(new_revision.version(), context);
         }
         if let Some(found) = &found {
-            let nothing = HashSet::new();
+            let nothing = Answers::default();
             let settling = branch.settle_held_nowhere::<_, PullError>(Some(found), &nothing, env);
             Box::pin(settling).await?;
         }

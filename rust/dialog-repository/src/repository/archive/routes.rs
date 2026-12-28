@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, Weak};
 use dialog_capability::{Did, Subject};
 use dialog_common::Blake3Hash;
 use dialog_effects::memory::Version;
+use dialog_network::NetworkAddress;
 pub use dialog_network::{Loan, Route as HydrationRoute, Routes, Routing, Served};
 
 use crate::repository::branch::{Answers, Writer, fallbacks_of};
@@ -110,9 +111,18 @@ impl Routing for Registered {
         })
     }
 
-    fn lacks(&self, block: &Blake3Hash) -> bool {
-        let writer = self.open.upgrade();
-        writer.is_some_and(|writer| writer.held_nowhere().lacks(block))
+    fn lacking(&self, block: &Blake3Hash) -> Option<Vec<HydrationRoute>> {
+        let listed = self.open.upgrade()?.held_nowhere();
+        let asked = listed.asked(block)?;
+        let mut routes = self.routes();
+        routes.retain(|route| match route {
+            HydrationRoute::Remote {
+                address,
+                subject: at,
+            } => asked.contains(&self::address(address, at)),
+            HydrationRoute::Unavailable { .. } => false,
+        });
+        Some(routes)
     }
 }
 
@@ -135,6 +145,13 @@ pub(crate) fn register(routes: &Routes, branch: &Branch, writer: &Arc<Writer>) {
             memo: Mutex::new(None),
         }),
     );
+}
+
+/// What the list of what is held nowhere names a remote by: the repository
+/// `subject` at `address`.
+pub(crate) fn address(address: &NetworkAddress, subject: &Did) -> Blake3Hash {
+    let named = serde_ipld_dagcbor::to_vec(&(address, subject));
+    Blake3Hash::hash(&named.unwrap_or_else(|_| format!("{address:?} {subject}").into_bytes()))
 }
 
 /// Where `fallback` hydrates from, as a route: `None` for no remote.

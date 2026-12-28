@@ -85,7 +85,7 @@ use crate::repository::archive::erased;
 use crate::repository::archive::routes;
 use crate::repository::archive::routes::HydrationRoute;
 use crate::repository::branch::readable_head;
-use crate::repository::branch::{Missed, MissingContent};
+use crate::repository::branch::{Missed, MissingContent, is_absent};
 use crate::repository::remote::Step;
 use crate::repository::source::{Caches, Live};
 use crate::{
@@ -1179,11 +1179,7 @@ where
         };
         match fetched {
             Ok(()) => return Ok(true),
-            Err(
-                BlobError::NotFound(_)
-                | BlobError::DigestMismatch { .. }
-                | BlobError::SizeMismatch { .. },
-            ) => {}
+            Err(error) if is_absent(&error) => {}
             Err(error) => unasked = unasked.or(Some(error)),
         }
     }

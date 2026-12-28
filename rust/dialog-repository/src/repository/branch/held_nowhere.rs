@@ -19,15 +19,20 @@
 //!   stays an error, since nobody has asked every remote for it.
 //! - each pull asks for it again, beside its own first request.
 //!
+//! The list says of each which remotes were asked. One the branch tracks since
+//! may hold it, so a read and a pull ask that one.
+//!
 //! [`Download::Operational`]: crate::Download::Operational
 //! [`Download::Everything`]: crate::Download::Everything
 //! [`Download::Ranges`]: crate::Download::Ranges
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::RangeInclusive;
+use std::sync::Mutex;
 
-use dialog_capability::Provider;
+use dialog_capability::{Did, Provider, Subject};
+use dialog_common::time::Duration;
 use dialog_common::{Blake3Hash, ConditionalSync, Holds};
 use dialog_corpus::history::{REVISION_ATTRIBUTE, Version};
 use dialog_corpus::tree::CorpusNode;
@@ -39,12 +44,14 @@ use dialog_effects::MethodExt as _;
 use dialog_effects::archive::prelude::{ArchiveExt as _, CatalogExt as _, GetBlockExt as _};
 use dialog_effects::archive::{Get, Load as ArchiveLoad};
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _};
-use dialog_effects::blob::{BlobError, Load as BlobLoad};
+use dialog_effects::blob::{BlobError, Load as BlobLoad, Read as BlobRead};
 use dialog_effects::memory::{Publish, Resolve};
+use dialog_network::NetworkAddress;
 use dialog_query::the;
 use dialog_search_tree::{Traversable as _, Visit, nodes};
 use dialog_storage::provider::load::read_all;
-use futures_util::{StreamExt as _, pin_mut, stream};
+use futures_util::future::join_all;
+use futures_util::{StreamExt as _, join, pin_mut};
 use serde::{Deserialize, Serialize};
 
 use super::replicate::nanoseconds;
@@ -101,6 +108,8 @@ pub(crate) struct SetAside {
     /// The entries of the tree that name it: the list is of what the present
     /// head names, and says so by asking for these.
     keys: BTreeSet<Key>,
+    /// The remotes that said they do not hold it ([`address`](routes::address)).
+    asked: BTreeSet<Blake3Hash>,
 }
 
 impl SetAside {
@@ -153,17 +162,20 @@ impl fmt::Display for HeldNowhere {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Listed {
     entries: Vec<SetAside>,
-    blocks: HashSet<Blake3Hash>,
+    /// The remotes asked for each block.
+    blocks: HashMap<Blake3Hash, BTreeSet<Blake3Hash>>,
 }
 
 impl From<&[SetAside]> for Listed {
     fn from(entries: &[SetAside]) -> Self {
+        let mut blocks: HashMap<_, BTreeSet<_>> = HashMap::new();
+        for entry in entries {
+            let asked = blocks.entry(entry.missing.block.clone()).or_default();
+            asked.extend(entry.asked.iter().cloned());
+        }
         Self {
             entries: entries.to_vec(),
-            blocks: entries
-                .iter()
-                .map(|entry| entry.missing.block.clone())
-                .collect(),
+            blocks,
         }
     }
 }
@@ -176,12 +188,20 @@ impl Listed {
 
     /// Whether `block` was set aside.
     pub(crate) fn lacks(&self, block: &Blake3Hash) -> bool {
-        self.blocks.contains(block)
+        self.blocks.contains_key(block)
+    }
+
+    /// The remotes that `block` was set aside after asking, if it was.
+    pub(crate) fn asked(&self, block: &Blake3Hash) -> Option<&BTreeSet<Blake3Hash>> {
+        self.blocks.get(block)
     }
 
     /// Whether all that `earlier` lists is on this list still.
     pub(crate) fn covers(&self, earlier: &Self) -> bool {
-        earlier.blocks.is_subset(&self.blocks)
+        earlier
+            .blocks
+            .keys()
+            .all(|block| self.blocks.contains_key(block))
     }
 }
 
@@ -256,8 +276,8 @@ impl Found {
 }
 
 /// The entries of `tree`, or of the parts of it in `scope`, that name what
-/// is `missed`. The walk is local: what it reads, the download that missed
-/// them has just brought.
+/// is `missed`, by the remotes `asked`. The walk is local: what it reads, the
+/// download that missed them has just brought.
 ///
 /// The record of a revision is not set aside, as a tree node is not: what a
 /// merge takes as seen is read off it.
@@ -266,6 +286,7 @@ pub(crate) async fn naming(
     scope: Option<&[RangeInclusive<Vec<u8>>]>,
     layer: Option<&Entity>,
     missed: &Missed,
+    asked: &BTreeSet<Blake3Hash>,
     store: &dyn TreeEnv,
 ) -> Result<Vec<SetAside>, DownloadError> {
     let mut found: Vec<SetAside> = Vec::new();
@@ -314,6 +335,7 @@ pub(crate) async fn naming(
                     layer: layer.cloned(),
                 },
                 keys: BTreeSet::from([key]),
+                asked: asked.clone(),
             };
             match found.iter_mut().find(|known| known.names(&entry)) {
                 Some(known) => {
@@ -347,6 +369,28 @@ pub(crate) async fn naming(
     Ok(found)
 }
 
+/// Whether a remote that answered `error` for a blob does not hold it: one that
+/// serves other content than the address names does not.
+pub(crate) fn is_absent(error: &BlobError) -> bool {
+    matches!(
+        error,
+        BlobError::NotFound(_) | BlobError::DigestMismatch { .. } | BlobError::SizeMismatch { .. }
+    )
+}
+
+/// What the remotes said to what was asked for again.
+#[derive(Debug, Default)]
+pub(super) struct Answers {
+    /// What is here now.
+    came: HashSet<Blake3Hash>,
+    /// The remotes that do not hold a block.
+    without: BTreeMap<Blake3Hash, BTreeSet<Blake3Hash>>,
+}
+
+/// How long a pull that has landed waits for the remotes that were asked for
+/// what is on the list. One that never answers holds up no pull.
+pub(super) const ASKED_FOR: Duration = Duration::from_secs(2);
+
 /// How many blocks of the list a pull asks for again. Each is asked of every
 /// remote beside the pull's first request, so a long list, which a peer can
 /// write, is asked for over several pulls and makes none of them longer.
@@ -359,22 +403,30 @@ impl Branch {
         ListHeldNowhere { branch: self }
     }
 
+    /// Whether this replica holds `block` itself.
+    pub(super) async fn holds<Env>(&self, block: &Blake3Hash, env: &Env) -> bool
+    where
+        Env: Provider<BlobRead> + ConditionalSync,
+    {
+        let blobs = self.subject().reader().archive().blob();
+        blobs.read(block.clone()).perform(env).await.is_ok()
+    }
+
     /// Ask every remote of this branch, and that of `from`, for what the
-    /// list names, all at once. Answers what came, which is here now.
-    /// A remote that does not answer leaves the list as it is.
+    /// list names, all at once, and note in `answers` what each says as it
+    /// says it. What came is here then. What this replica holds by now, as a
+    /// commit of its own wrote it, is asked of none.
     pub(super) async fn ask_again<Env: PullEnv>(
         &self,
         from: Option<&Upstream>,
+        answers: &Mutex<Answers>,
         env: &Env,
-    ) -> HashSet<Blake3Hash> {
+    ) {
         let listed = self.writer().held_nowhere();
         let listed = listed.entries.iter();
         let mut blocks: Vec<(Blake3Hash, MissingContent)> = listed
             .map(|entry| (entry.missing.block.clone(), entry.missing.content))
             .collect();
-        if blocks.is_empty() {
-            return HashSet::new();
-        }
         blocks.sort();
         blocks.dedup();
         if blocks.len() > ASKED_AGAIN {
@@ -386,51 +438,62 @@ impl Branch {
         let routes = Routes::of(env).to(self.of());
         let mut asks = Vec::new();
         for (block, content) in &blocks {
+            if self.holds(block, env).await {
+                let mut answers = answers.lock().unwrap_or_else(|poison| poison.into_inner());
+                answers.came.insert(block.clone());
+                continue;
+            }
             for route in &routes {
                 let HydrationRoute::Remote { address, subject } = route else {
                     continue;
                 };
                 asks.push(async move {
-                    let blob = subject
-                        .clone()
-                        .reader()
-                        .archive()
-                        .blob()
-                        .read(block.clone());
-                    let blob = blob.fork(address);
-                    let came = match content {
-                        MissingContent::Blob { size } => {
-                            let reader = blob.perform(env).await;
-                            match reader {
-                                Ok(reader) => {
-                                    fetch_blob(reader, self.subject(), block, *size, env).await
-                                }
-                                Err(error) => Err(error),
-                            }
+                    let said = self.ask(block, *content, (address, subject), env).await;
+                    let mut answers = answers.lock().unwrap_or_else(|poison| poison.into_inner());
+                    match said {
+                        Ok(()) => {
+                            answers.came.insert(block.clone());
                         }
-                        MissingContent::Value => {
-                            let blob = async { read_all(blob.perform(env).await?).await };
-                            // Where values spilled to before they were blobs.
-                            let index = subject.clone().reader().archive().catalog("index");
-                            let index = index.get(block.clone()).fork(address);
-                            let (blob, index) = futures_util::join!(blob, index.perform(env));
-                            let index = index.ok().flatten();
-                            let mut held = blob.ok().into_iter().chain(index);
-                            match held.find(|bytes| block.matches(bytes)) {
-                                Some(bytes) => {
-                                    write_blob(env, &self.archive(), block, &bytes).await
-                                }
-                                None => Err(BlobError::NotFound(block.to_string())),
-                            }
+                        Err(error) if is_absent(&error) => {
+                            let remote = routes::address(address, subject);
+                            let asked = answers.without.entry(block.clone()).or_default();
+                            asked.insert(remote);
                         }
-                    };
-                    came.is_ok().then(|| block.clone())
+                        Err(_) => {}
+                    }
                 });
             }
         }
-        let width = asks.len().max(1);
-        let came = stream::iter(asks).buffer_unordered(width);
-        came.filter_map(async |came| came).collect().await
+        join_all(asks).await;
+    }
+
+    /// Bring `block` here from the repository `subject` at `address`.
+    async fn ask<Env: PullEnv>(
+        &self,
+        block: &Blake3Hash,
+        content: MissingContent,
+        (address, subject): (&NetworkAddress, &Did),
+        env: &Env,
+    ) -> Result<(), BlobError> {
+        let archive = Subject::from(subject.clone()).reader().archive();
+        let blob = archive.clone().blob().read(block.clone()).fork(address);
+        if let MissingContent::Blob { size } = content {
+            let reader = blob.perform(env).await?;
+            return fetch_blob(reader, self.subject(), block, size, env).await;
+        }
+        let blob = async { read_all(blob.perform(env).await?).await };
+        // Where values spilled to before they were blobs.
+        let index = archive.catalog("index").get(block.clone()).fork(address);
+        let (blob, index) = join!(blob, index.perform(env));
+        let mut held = blob.iter().chain(index.iter().flatten());
+        if let Some(bytes) = held.find(|bytes| block.matches(bytes)) {
+            return write_blob(env, &self.archive(), block, bytes).await;
+        }
+        index.map_err(|error| BlobError::Storage(error.to_string()))?;
+        match blob {
+            Err(error) if !is_absent(&error) => Err(error),
+            _ => Err(BlobError::NotFound(block.to_string())),
+        }
     }
 
     /// Keep `found` on the list, before the head it was found in is adopted:
@@ -454,11 +517,11 @@ impl Branch {
     }
 
     /// Bring the list to what the head just adopted names, as `found` in it,
-    /// without what `came` since.
+    /// with what the remotes said in `answers` since.
     pub(super) async fn settle_held_nowhere<Env, E>(
         &self,
         found: Option<&Found>,
-        came: &HashSet<Blake3Hash>,
+        answers: &Answers,
         env: &Env,
     ) -> Result<(), E>
     where
@@ -470,7 +533,12 @@ impl Branch {
                 Some(found) => found.over(listed),
                 None => listed.to_vec(),
             };
-            list.retain(|entry| !came.contains(&entry.missing.block));
+            list.retain(|entry| !answers.came.contains(&entry.missing.block));
+            for entry in &mut list {
+                if let Some(without) = answers.without.get(&entry.missing.block) {
+                    entry.asked.extend(without.iter().cloned());
+                }
+            }
             list
         })
         .await
