@@ -141,18 +141,18 @@ impl Random {
     }
 }
 
-const CLAIMS: &str = "(claim :n/w* :the app.n/w :as natural)
-(claim :n/u* :the app.n/u :as natural)
-(claim :n/v* :the app.n/v :as natural)
-(claim :n/s* :the app.n/s :as text)
-(claim :n/next* :the app.n/next :as entity)
-(claim :n/to* :the app.n/to :as entity)
-(claim :h/i* :the demo.h/i :as natural)
-(claim :h/j* :the demo.h/j :as natural)
-(claim :h/t* :the demo.h/t :as text)
+const CLAIMS: &str = "(claim :n/w :the app.n/w :as natural)
+(claim :n/u :the app.n/u :as natural)
+(claim :n/v :the app.n/v :as natural)
+(claim :n/s :the app.n/s :as text)
+(claim :n/next :the app.n/next :as entity)
+(claim :n/to :the app.n/to :as entity)
+(claim :h/i :the demo.h/i :as natural)
+(claim :h/j :the demo.h/j :as natural)
+(claim :h/t :the demo.h/t :as text)
 (claim :h/one :the demo.h/one :as natural)
-(claim :h/r* :the demo.h/r :as natural)
-(claim :h/k* :the demo.h/k :as natural)";
+(claim :h/r :the demo.h/r :as natural)
+(claim :h/k :the demo.h/k :as natural)";
 
 const READ: &str = "(select (?t :h/r* ?x))";
 
@@ -206,9 +206,9 @@ async fn it_holds_a_row_a_derived_member_brings() -> Result<()> {
 /// the recursion that reads its own conclusion.
 #[dialog_common::test]
 async fn it_drops_a_row_that_only_its_own_rule_would_keep() -> Result<()> {
-    let rules = "(claim :n/f* :the app.n/f :as entity)
-(claim :h/q* :the demo.h/q :as entity)
-(claim :h/p* :the demo.h/p :as entity)
+    let rules = "(claim :n/f :the app.n/f :as entity)
+(claim :h/q :the demo.h/q :as entity)
+(claim :h/p :the demo.h/p :as entity)
 (assert (?z :h/q* ?z) (t:a :n/f* ?z))
 (assert (?y :h/p* ?y) (?z :h/q* ?y))
 (assert (?w :h/p* ?w) (?w :h/p* ?w))";
@@ -420,13 +420,12 @@ async fn a_standing_recursion_over_numbers_of_several_types_holds_what_is_read_a
 {
     let mut claims = format!(
         "{CLAIMS}
-(claim :raw/w* :the app.n/w :as any)
-(claim :raw/u* :the app.n/u :as any)
-(claim :raw/v* :the app.n/v :as any)"
+(claim :raw/w :the app.n/w :as any)
+(claim :raw/u :the app.n/u :as any)
+(claim :raw/v :the app.n/v :as any)"
     );
-    for name in ["h/i*", "h/r*", "h/one"] {
-        let the = name.trim_end_matches('*');
-        let as_type = |kind: &str| format!(":{name} :the demo.{the} :as {kind})");
+    for name in ["h/i", "h/r", "h/one"] {
+        let as_type = |kind: &str| format!(":{name} :the demo.{name} :as {kind})");
         let (natural, integer) = (as_type("natural"), as_type("integer"));
         assert!(claims.contains(&natural), "{name}");
         claims = claims.replace(&natural, &integer);
@@ -541,7 +540,7 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
 (claim :n/s :the app.n/s :as natural)
 (claim :h/m :the demo.h/m :as text)
 (claim :h/v :the demo.h/v :as natural)
-(claim :c/k* :the demo.c/k :as {:mark text :value natural})
+(claim :c/k :the demo.c/k :as {:mark text :value natural})
 (assert (?t :c/k* {:mark ?m :value ?v}) (?t :h/m ?m) (?t :h/v ?v))
 (assert (?t :c/k* {:mark ?m :value ?v}) (?t :c/k* {:mark ?m :value ?v}))";
     let read = "(select (?t :c/k* {:mark ?m :value ?v}))";
@@ -572,10 +571,10 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
 
 /// The rules of a link of one value that a derived member and the
 /// recursion both follow.
-const ELECTING: &str = "(claim :n/w* :the app.n/w :as natural)
+const ELECTING: &str = "(claim :n/w :the app.n/w :as natural)
 (claim :n/up :the app.n/up :as entity)
-(claim :h/e* :the demo.h/e :as entity)
-(claim :h/r* :the demo.h/r :as natural)
+(claim :h/e :the demo.h/e :as entity)
+(claim :h/r :the demo.h/r :as natural)
 (assert (?a :h/e* ?b) (?a :n/up ?b))
 (assert (?a :h/r* ?x) (?a :h/e* ?b) (?b :h/r* ?x))
 (assert (?a :h/r* ?x) (?a :n/w* ?x))
@@ -684,7 +683,7 @@ async fn a_standing_recursion_over_contested_cells_holds_what_is_read_anew() -> 
         }
         rules.dedup();
         let text = format!(
-            "{CLAIMS}\n(claim :n/up :the app.n/up :as entity)\n(claim :n/one :the app.n/one :as natural)\n(claim :h/e* :the demo.h/e :as entity)\n{}",
+            "{CLAIMS}\n(claim :n/up :the app.n/up :as entity)\n(claim :n/one :the app.n/one :as natural)\n(claim :h/e :the demo.h/e :as entity)\n{}",
             rules.join("\n")
         );
         let mut ours = Replica::open(&text).await?;

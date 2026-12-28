@@ -34,6 +34,8 @@ mod any_as_stored;
 mod apply;
 #[path = "assert_rule.rs"]
 mod assert_rule;
+#[path = "attribute_named_of.rs"]
+mod attribute_named_of;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -50,6 +52,10 @@ mod check_state;
 mod claim_spelling;
 #[path = "claim_takes.rs"]
 mod claim_takes;
+#[path = "claimed_names.rs"]
+mod claimed_names;
+#[path = "claimed_names_cost.rs"]
+mod claimed_names_cost;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
@@ -74,6 +80,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "declared_names.rs"]
+mod declared_names;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -108,6 +116,8 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "evaluation_trips.rs"]
+mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
 #[path = "fallback_types.rs"]
@@ -248,6 +258,8 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "live_recursion_in_layers.rs"]
+mod live_recursion_in_layers;
 #[path = "lone_of_member.rs"]
 mod lone_of_member;
 #[path = "lower.rs"]
@@ -282,6 +294,8 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+#[path = "number_verdicts.rs"]
+mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
 #[path = "older_reports.rs"]

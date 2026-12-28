@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result, ensure};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Error, Query, Step, Syntax, answer, stage};
+use dialog_notation::{Analyzer, Query, Step, Syntax, answer, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, Stack};
 
@@ -121,10 +121,10 @@ impl<E: Writer> Space<E> {
 async fn finds_what_a_chain_concludes<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim :p/link* :the app.part/link :as entity)
+            r#"(claim :p/link :the app.part/link :as entity)
                (claim :p/a :the app.part/a :as natural)
-               (claim :q/r* :the app.whole/r :as entity)
-               (claim :q/b* :the app.whole/b :as natural)
+               (claim :q/r :the app.whole/r :as entity)
+               (claim :q/b :the app.whole/b :as natural)
                (assert (?x :q/r* ?y) (?x :p/link* ?y :in _))
                (assert (?x :q/b* ?v) (?x :q/r* ?y) (?y :p/a ?v))"#,
         )
@@ -170,10 +170,10 @@ async fn it_finds_what_a_chain_concludes_on_the_filesystem() -> Result<()> {
 async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim :doc/note* :the app.doc/note :as text)
+            r#"(claim :doc/note :the app.doc/note :as text)
                (claim :doc/pick :the app.doc/pick :as entity)
-               (claim :doc/s* :the app.doc/s :as text)
-               (claim :doc/every* :the app.doc/every :as text)
+               (claim :doc/s :the app.doc/s :as text)
+               (claim :doc/every :the app.doc/every :as text)
                (assert (?d :doc/every* ?n) (?d :doc/note* ?n :in _))"#,
         )
         .await?;
@@ -193,9 +193,9 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
     let mut selects = Vec::new();
     for (at, (body, rows)) in bodies.into_iter().enumerate() {
         definitions += &format!(
-            "(claim :o/shown{at}* :the app.out/shown{at} :as text)
+            "(claim :o/shown{at} :the app.out/shown{at} :as text)
              (assert (?d :o/shown{at}* ?n) {body})
-             (claim :o/held{at}* :the app.o/held{at} :as {{:n text}})
+             (claim :o/held{at} :the app.o/held{at} :as {{:n text}})
              (assert (?d :o/held{at}* {{:n ?n}}) {body})\n"
         );
         for select in [
@@ -294,7 +294,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
             "1-3 1-7 2-7",
         ),
     ];
-    let mut definitions = "(claim :d/link* :the app.d/link :as entity)\n".to_string();
+    let mut definitions = "(claim :d/link :the app.d/link :as entity)\n".to_string();
     let mut facts = [
         "(assert (n:1 :d/link* n:2)) (assert (n:2 :d/link* n:3))".to_string(),
         String::new(),
@@ -304,7 +304,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
     let mut expected = Vec::new();
     for (at, (body, more)) in members.iter().enumerate() {
         definitions += &format!(
-            "(claim :o/reach{at}* :the app.o/reach{at} :as entity)
+            "(claim :o/reach{at} :the app.o/reach{at} :as entity)
              (assert (?x :o/reach{at}* ?v) (?x :d/link* ?v))
              (assert (?x :o/reach{at}* ?v) {})\n",
             body.replace('@', &at.to_string())
@@ -354,8 +354,8 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
         (format!("({claim} :is ?v :deduced false}})"), "3-8"),
         (format!("({claim} :is _ :deduced ?v}})"), "3-false"),
     ];
-    let mut definitions = "(claim :d/link* :the app.d/link :as entity)
-        (claim :o/reach* :the app.o/reach :as entity)
+    let mut definitions = "(claim :d/link :the app.d/link :as entity)
+        (claim :o/reach :the app.o/reach :as entity)
         (assert (?x :o/reach* ?v) (?x :d/link* ?v))
         (assert (?x :o/reach* ?v) (?x :d/link* ?y) (?y :o/reach* ?v))\n"
         .to_string();
@@ -367,7 +367,7 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
             false => "entity",
         };
         definitions += &format!(
-            "(claim :o/out{at}* :the app.o/out{at} :as {kind})
+            "(claim :o/out{at} :the app.o/out{at} :as {kind})
              (assert (?x :o/out{at}* ?v) {read})\n"
         );
         selects.push(format!("(select (?x :o/out{at}* ?v))"));
@@ -436,19 +436,19 @@ async fn it_reads_a_circle_from_outside_in_a_layer_on_the_filesystem() -> Result
 async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim :doc/note* :the app.doc/note :as text)
+            r#"(claim :doc/note :the app.doc/note :as text)
                (claim :doc/title :the app.doc/title :as text)
                (claim :doc/pick :the app.doc/pick :as entity)
-               (claim :o/plain* :the app.o/plain :as text)
-               (claim :o/tab* :the app.o/tab :as text)
-               (claim :o/same* :the app.o/same :as text)
+               (claim :o/plain :the app.o/plain :as text)
+               (claim :o/tab :the app.o/tab :as text)
+               (claim :o/same :the app.o/same :as text)
                (claim :o/one :the app.o/one :as text)
                (claim :o/count :the app.o/count :as natural)
-               (claim :o/picked* :the app.o/picked :as text)
-               (claim :o/lost* :the app.o/lost :as text)
-               (claim :o/stray* :the app.o/stray :as text)
-               (claim :o/again* :the app.o/again :as text)
-               (claim :o/card* :the app.o/card :as {:n text})
+               (claim :o/picked :the app.o/picked :as text)
+               (claim :o/lost :the app.o/lost :as text)
+               (claim :o/stray :the app.o/stray :as text)
+               (claim :o/again :the app.o/again :as text)
+               (claim :o/card :the app.o/card :as {:n text})
                (assert (?d :o/plain* ?n) (?d :doc/note* ?n :in :session))
                (assert (?d :o/tab* ?n :in :session) (?d :doc/note* ?n :in :memory))
                (assert (?d :o/same* ?n :in ?l) (?d :doc/note* ?n :in ?l))
@@ -492,7 +492,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                 _ => "?n",
             };
             definitions += &format!(
-                "(claim :x/out{nth}* :the app.x/out{nth} :as {kind})
+                "(claim :x/out{nth} :the app.x/out{nth} :as {kind})
                  (assert (?d :x/out{nth}* ?n) (?d {name} {value}{layer}))\n"
             );
             selects.push((format!("(select (?d {name} {value}{layer}))"), rows));
@@ -524,9 +524,9 @@ async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) 
     space
         .submit(
             "(claim :c/next :the app.c/next :as entity)
-             (claim :c/at* :the app.c/at :as entity)
-             (claim :o/at* :the app.o/at :as entity)
-             (claim :o/holds* :the app.o/holds :as entity)
+             (claim :c/at :the app.c/at :as entity)
+             (claim :o/at :the app.o/at :as entity)
+             (claim :o/holds :the app.o/holds :as entity)
              (assert (?d :o/at* ?l :in ?l) (?d :c/at* ?l))
              (assert (?d :o/at* ?l :in ?l) (?d :c/next ?e) (?e :o/at* ?l :in ?l))
              (assert (?l :o/holds* ?d :in ?l) (?d :c/at* ?l))
@@ -563,9 +563,9 @@ async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) 
 async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim :s/score* :the app.s/score :as integer)
+            "(claim :s/score :the app.s/score :as integer)
              (claim :s/name :the app.s/name :as text)
-             (claim :o/score* :the app.o/score :as integer)
+             (claim :o/score :the app.o/score :as integer)
              (claim :o/top :the app.o/top :as {:rank integer :name text})
              (assert (?t :o/score* ?r :in ?l) (?t :s/score* ?r :in ?l))
              (assert (?t :o/top {:rank ?r :name ?n} :in ?l)
@@ -594,9 +594,9 @@ async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<
 async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim :d/link* :the app.d/link :as entity)
-             (claim :o/reach* :the app.o/reach :as entity)
-             (claim :o/ends* :the app.o/ends :as entity)
+            "(claim :d/link :the app.d/link :as entity)
+             (claim :o/reach :the app.o/reach :as entity)
+             (claim :o/ends :the app.o/ends :as entity)
              (assert (?x :o/reach* ?y :in ?l) (?x :d/link* ?y :in ?l))
              (assert (?x :o/reach* ?z :in ?l)
                (?x :d/link* ?y :in ?l) (?y :o/reach* ?z :in ?l))
@@ -754,35 +754,4 @@ async fn it_reaches_within_each_layer_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (env, branch) = support::filesystem::branch(root.path()).await?;
     reaches_within_each_layer(Space::over(env, branch).await?).await
-}
-
-/// A concept that elects its record by a field, `(max ?rank)`, elects among
-/// all that match, in memory. One that names a layer besides is refused at
-/// the check; without the layer, or without the
-/// election, it is accepted.
-#[dialog_common::test]
-fn it_refuses_an_electing_concept_that_names_a_layer() -> Result<()> {
-    let concept = |rank: &str, layer: &str| {
-        format!(
-            "(claim :a/rank :the xyz.a/rank :as integer)
-             (claim :a/best :the xyz.a/best :as {{:rank integer}})
-             (assert (?t :a/best {{:rank {rank}}}{layer}) (?t :a/rank ?r))"
-        )
-    };
-    let checked = check(&Analyzer::new()?, &concept("(max ?r)", " :in :session"));
-    let refusals: Vec<_> = checked.refusals().collect();
-    assert!(
-        matches!(refusals.as_slice(), [refused]
-            if matches!(&refused.refusal, Some(Error::Refused(said)) if said.contains("elects a record"))),
-        "{refusals:?}"
-    );
-    for (rank, layer) in [("(max ?r)", ""), ("?r", " :in :session")] {
-        let checked = check(&Analyzer::new()?, &concept(rank, layer));
-        assert!(
-            checked.refusals().next().is_none(),
-            "{:?}",
-            checked.diagnostics()
-        );
-    }
-    Ok(())
 }

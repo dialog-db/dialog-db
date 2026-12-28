@@ -25,6 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation, Value};
+#[cfg(feature = "repository")]
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
@@ -706,6 +708,42 @@ fn redomained(
     let text = serde_json::to_string(concept).map_err(failed)?;
     let text = text.replace(&format!("\"{from}/"), &format!("\"{to}/"));
     serde_json::from_str(&text).map_err(failed)
+}
+
+impl Query {
+    /// The facts its premises ask the store for, whatever the others
+    /// answer: each relation read, of the entity and with the value the form
+    /// gives where it gives one.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let read = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(Proposition::Concept(read)) => Some(read),
+            _ => None,
+        });
+        read.flat_map(|read| {
+            let given = |name: &str| match read.terms.get(name) {
+                Some(dialog_query::Term::Constant(value)) => Some(value.clone()),
+                _ => None,
+            };
+            let of = match given("this") {
+                Some(Value::Entity(of)) => dialog_query::Term::from(of),
+                _ => dialog_query::Term::var("of"),
+            };
+            read.predicate
+                .with()
+                .iter()
+                .filter_map(move |(name, field)| {
+                    let is = given(name).map(dialog_query::Term::Constant);
+                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    Some(AttributeQueryAll::new(
+                        dialog_query::Term::from(the.ok()?),
+                        of.clone(),
+                        is.unwrap_or_else(|| dialog_query::Term::var("is")),
+                        dialog_query::Term::var("cause"),
+                    ))
+                })
+        })
+    }
 }
 
 impl Query {
@@ -1968,10 +2006,11 @@ pub(crate) fn rule_of(
             if apply != "count"
                 && apply != crate::primitive::LIST
                 && apply != crate::primitive::DISTINCT
+                && !matches!(apply.as_str(), "max" | "min")
             {
                 return Err(Error::Unsupported(format!(
-                    "{} folds by {apply}: a deduction folds by `count`, by `distinct`, or by \
-                     `list` ordered by a position",
+                    "{} folds by {apply}: a deduction folds by `count`, `distinct`, `max` \
+                     or `min`, or by `list` ordered by a position",
                     field.attribute
                 )));
             }
@@ -2045,9 +2084,21 @@ pub(crate) fn rule_of(
                     variable(&place)
                 }
                 // A folded value is the variable folded, and the fold
-                // beside it: what it applies, and the position a list
-                // orders by.
-                Term::Fold { of: folded, .. } => scope.term(folded, field.kind.as_deref())?,
+                // beside it: what it applies, and what it orders or ranks
+                // by. A record a `max` or a `min` picks is built in the body,
+                // and the fold is of the variable it is bound to.
+                Term::Fold { of: folded, .. } => match &**folded {
+                    Term::Struct(record) if has_variable(record) => {
+                        let pattern = concluded(record, &mut |name| match name {
+                            Some(name) => Variable::var(scope.name(name)),
+                            None => Variable::blank(),
+                        })?;
+                        let place = scope.fresh();
+                        scope.shapes.push((place.clone(), record.clone(), pattern));
+                        variable(&place)
+                    }
+                    folded => scope.term(folded, field.kind.as_deref())?,
+                },
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
@@ -3396,6 +3447,29 @@ impl Scope {
         self.arithmetic(QUOTIENT, vec![("of".into(), of), ("by".into(), by)], is)
     }
 
+    /// The number `is`, written `text`, at what a formula making `kind`
+    /// makes. One the type holds and the descriptor has no whole number for,
+    /// `1.0e30`, is tied to a variable there, as `(?k = 1.0e30)` ties it: the
+    /// tie stands among what must hold, where the formula is under `unless`
+    /// too, since it is of a constant.
+    fn number_given(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
+        let written = self.term(is, kind);
+        let held = |kind| {
+            let number = syntax::number(text).ok()?;
+            crate::phase::claim::as_number(kind, &number)
+        };
+        if written.is_ok() || kind.and_then(held).is_none() {
+            return written;
+        }
+        let place = self.fresh();
+        let number = self.term(is, None)?;
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": variable(&place), "is": number }
+        }));
+        Ok(variable(&place))
+    }
+
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
         self.bound = rule.bound();
         for premise in &rule.when {
@@ -3985,6 +4059,11 @@ impl Scope {
                         )));
                     }
                     (Some(result), None) => result.clone(),
+                    // A number written out is one of the type the formula
+                    // makes: the length `2.0` is `2`.
+                    (None, Some(is @ Term::Number(text))) => {
+                        self.number_given(is, text, crate::phase::view::number_type_made(engine))?
+                    }
                     (None, Some(is)) => self.term(is, None)?,
                     (None, None) => return Err(missing("`:is` field")),
                 };

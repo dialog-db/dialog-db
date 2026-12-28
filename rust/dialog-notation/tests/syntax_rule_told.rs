@@ -671,7 +671,7 @@ fn a_concept_about_syntax_gives_no_name() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_over_data_that_holds_a_backtick_is_not_passed_over() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let data = "(claim :todo/form* :the demo.todo/form :as any)
+    let data = "(claim :todo/form :the demo.todo/form :as any)
 (claim :todo/done :the demo.todo/done :as any)
 (assert (?t :todo/form* `(a ?d)) (?t :todo/done ?d))";
     let alone = check(&Analyzer::new()?, data);
