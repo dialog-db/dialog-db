@@ -4,10 +4,13 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use dialog_corpus::Entity;
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
-use dialog_query::the;
+use dialog_notation::phase::{Kind, engine};
+use dialog_notation::{Analyzer, Step};
+use dialog_query::{DeductiveRule, InductiveRule, the};
 use dialog_repository::{CommitError, Download};
 
 #[path = "support/session.rs"]
@@ -179,5 +182,60 @@ async fn it_reads_what_a_peer_wrote_and_follows_it() -> Result<()> {
         .await?;
     assert_eq!(answers(&mut fact, &ours).await?, [r#"(t:2 :a/of "y")"#]);
     assert_eq!(answers(&mut said, &ours).await?, [r#"(t:2 :a/said "y")"#]);
+    Ok(())
+}
+
+/// Rules that read, conclude, write and retract an attribute named `of`, or
+/// ask that there is none.
+const RULES: [&str; 6] = [
+    "(deduce {:when #{(?t :a/of ?v)} :assert #{(?t :a/said ?v)}})",
+    "(deduce {:when #{(?t :a/said ?v)} :assert #{(?t :a/of ?v)}})",
+    "(deduce {:when #{(?t :a/said ?v) (unless (?t :a/of _))} :assert #{(?t :a/other ?v)}})",
+    "(induce {:when #{(_ :a/go! {:item ?t :to ?v})} :assert #{(?t :a/of ?v)}})",
+    "(induce {:when #{(_ :a/go! {:item ?t :to _}) (?t :a/of ?v)} :retract #{(?t :a/of ?v)}})",
+    "(induce {:when #{(_ :a/go! {:item ?t :to ?v})} :assert #{(?t :b/of {:x ?v})}})",
+];
+
+/// Such a rule, shown as text and read again, is the same rule.
+#[dialog_common::test]
+fn it_is_the_same_rule_shown_as_text_and_read_again() -> Result<()> {
+    let compiled = |text: &str| -> Result<Step> {
+        let checked = check(&Analyzer::new()?, text);
+        let rule = |step: &&Step| matches!(step, Step::Deduce(_) | Step::Induce(_));
+        let found = checked.steps().iter().find(rule).cloned();
+        found.ok_or_else(|| anyhow!("no rule: {text}: {:?}", checked.diagnostics()))
+    };
+    for rule in RULES {
+        let (shown, entity) = match compiled(&format!(
+            "(claim :a/of :the xyz.a/of :as text) (claim :a/said :the xyz.a/said :as text)
+             (claim :a/other :the xyz.a/other :as text) (claim :b/of :the xyz.b/of :as {{:x text}})
+             (claim :a/go :the xyz.a/go :as {{:item entity :to text}}) {rule}"
+        ))? {
+            Step::Deduce(rule) => {
+                let back = DeductiveRule::read(&rule.encode())?;
+                let body = back
+                    .definition()
+                    .ok_or_else(|| anyhow!("a rule of writes"))?;
+                let body = body.deduce;
+                let (when, unless) = (&body.when, &body.unless);
+                let shown = engine::shown(Kind::Deduce, when, unless, &body.assert, &[])?;
+                (shown.form().to_string(), rule.this())
+            }
+            Step::Induce(rule) => {
+                let body = InductiveRule::read(&rule.encode())?.descriptor().induce;
+                let (when, unless) = (&body.when, &body.unless);
+                let (assert, retract) = (&body.assert, &body.retract);
+                let shown = engine::shown(Kind::Induce, when, unless, assert, retract)?;
+                (shown.form().to_string(), rule.this())
+            }
+            step => return Err(anyhow!("{step:?} is no rule")),
+        };
+        let again = match compiled(&shown)? {
+            Step::Deduce(rule) => rule.this(),
+            Step::Induce(rule) => rule.this(),
+            step => return Err(anyhow!("{step:?} is no rule")),
+        };
+        assert_eq!(again, entity, "{rule}\nshown as {shown}");
+    }
     Ok(())
 }
