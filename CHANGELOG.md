@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
-For [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
+[#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
 [#2308](https://github.com/dialog-db/dialog-db/issues/2308), rows 1 and 2.
 
 A list may end before its last part:
@@ -59,7 +59,8 @@ into its place. A row was lost and nothing said so.
 
 ### A rule may conclude or write one value that may be missing
 
-For [#2308](https://github.com/dialog-db/dialog-db/issues/2308), row 10.
+[#2330](https://github.com/dialog-db/dialog-db/pull/2330), for
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308), row 10.
 
 `(rule (deduce (?item :grocery/copy (option ?note))) …)` concludes nothing for an
 item with no note.
