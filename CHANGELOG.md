@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A whole number past 64 bits is picked by `max` and `min` as any other
+
+For [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
+
+Where several rows of a group hold values that rank alike, a fold keeps the one
+with the smaller DAG-CBOR encoding. DAG-CBOR has no integer past 64 bits, and a
+float with no fraction is held as the whole number it is. So a stored `1.0e30`
+that two rows of a group held failed the fold, and every read of the rule.
+
+What this changes for you:
+
+- `(max ?v)` and `(min ?v)`, alone and with `:by`, answer over such numbers.
+  They failed with `EvaluationError::Serialization`.
+- What a fold keeps of other values that rank alike is what it kept.
+- A formula whose outputs are remembered computes such an input each time, where
+  it failed. Only those that read a revision are remembered.
+
+Why: one number a peer wrote must not fail a read.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
@@ -512,25 +531,6 @@ What this changes for you:
 
 Why: whether an element is drawn must depend on its value alone, not on how the
 value is read or on what else reads it.
-
-### A whole number past 64 bits is picked by `max` and `min` as any other
-
-For [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
-
-Where several rows of a group hold values that rank alike, a fold keeps the one
-with the smaller DAG-CBOR encoding. DAG-CBOR has no integer past 64 bits, and a
-float with no fraction is held as the whole number it is. So a stored `1.0e30`
-that two rows of a group held failed the fold, and every read of the rule.
-
-What this changes for you:
-
-- `(max ?v)` and `(min ?v)`, alone and with `:by`, answer over such numbers.
-  They failed with `EvaluationError::Serialization`.
-- What a fold keeps of other values that rank alike is what it kept.
-- A formula whose outputs are remembered computes such an input each time, where
-  it failed. Only those that read a revision are remembered.
-
-Why: one number a peer wrote must not fail a read.
 
 ### A rule that rewrites the value it reads is kept
 
