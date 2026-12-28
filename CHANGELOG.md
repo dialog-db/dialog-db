@@ -1244,6 +1244,29 @@ that changes nothing the writer can see should change nothing for the others.
   it did before. The exception is an effect that reads one number as two types
   and writes the narrower: an older release sets it aside as invalid.
 
+### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
+
+[#2133](https://github.com/dialog-db/dialog-db/pull/2133), for [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
+
+`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
+of a subject, the one of the least `:rank`. What it wrote was not compared
+with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
+
+What this changes for you:
+
+- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
+  read from one that lists the same or fewer. It was refused, and the message
+  asked for `([:a :b] ?c)`, which was refused with the same message.
+- A record with a case the claim does not list is no candidate. One that a
+  peer wrote, or one read through `any`, could be elected, and the subject
+  then answered nothing though it had a record that is listed.
+- **Refused, and taken before:** a field read from one that lists a case the
+  claim does not (`Error::Unlisted`), and a value of another type, a text
+  where the claim says `natural` (`Error::Mistyped`).
+
+Why: a rule that is accepted has to conclude what its claim says, and what a
+message advises has to be accepted.
+
 ### A rule registry answers a concept by the names its reader gives
 
 [#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
@@ -1288,29 +1311,6 @@ What this changes for you:
 
 Why: what is accepted has to run, and a peer could write such a rule and break
 the reads of its conclusion on every replica that pulled it.
-
-### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
-
-[#2133](https://github.com/dialog-db/dialog-db/pull/2133), for [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
-
-`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
-of a subject, the one of the least `:rank`. What it wrote was not compared
-with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
-
-What this changes for you:
-
-- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
-  read from one that lists the same or fewer. It was refused, and the message
-  asked for `([:a :b] ?c)`, which was refused with the same message.
-- A record with a case the claim does not list is no candidate. One that a
-  peer wrote, or one read through `any`, could be elected, and the subject
-  then answered nothing though it had a record that is listed.
-- **Refused, and taken before:** a field read from one that lists a case the
-  claim does not (`Error::Unlisted`), and a value of another type, a text
-  where the claim says `natural` (`Error::Mistyped`).
-
-Why: a rule that is accepted has to conclude what its claim says, and what a
-message advises has to be accepted.
 
 ### Breaking: rules about syntax are evaluated in one place, and the expander is gone
 

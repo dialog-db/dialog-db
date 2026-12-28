@@ -19,15 +19,15 @@ use session::Notebook;
 mod spellings;
 use spellings::orders;
 
-const CLAIMS: &str = "(claim :s/case* :the xyz.s/case :as {:rank natural :state [:a :b]})
-    (claim :s/wide* :the xyz.s/case :as {:rank natural :state any})
-    (claim :s/less* :the xyz.s/less :as {:rank natural :state [:a]})
-    (claim :s/more* :the xyz.s/more :as {:rank natural :state [:a :b :c]})
-    (claim :s/any* :the xyz.s/any :as {:rank natural :state any})
-    (claim :s/text* :the xyz.s/text :as {:rank text :state [:a :b]})
+const CLAIMS: &str = "(claim :s/case :the xyz.s/case :as {:rank natural :state [:a :b]})
+    (claim :s/wide :the xyz.s/case :as {:rank natural :state any})
+    (claim :s/less :the xyz.s/less :as {:rank natural :state [:a]})
+    (claim :s/more :the xyz.s/more :as {:rank natural :state [:a :b :c]})
+    (claim :s/any :the xyz.s/any :as {:rank natural :state any})
+    (claim :s/text :the xyz.s/text :as {:rank text :state [:a :b]})
     (claim :s/pick :the xyz.s/pick :as {:rank natural :state [:a :b]})
-    (claim :s/keyed* :the xyz.s.keyed :as {text [:a :b]})
-    (claim :s/set* :the xyz.s/set :as [:a :b])";
+    (claim :s/keyed :the xyz.s.keyed :as {text [:a :b]})
+    (claim :s/set :the xyz.s/set :as [:a :b])";
 
 const FACTS: &str =
     "(assert (s:1 :s/case* {:rank 2 :state :b})) (assert (s:1 :s/case* {:rank 1 :state :a}))
