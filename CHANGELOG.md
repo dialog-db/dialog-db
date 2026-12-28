@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A missing value in a row is answered alike by every program
 
-[#MISSPR](https://github.com/dialog-db/dialog-db/pull/MISSPR), for [#2273](https://github.com/dialog-db/dialog-db/issues/2273).
+[#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2273](https://github.com/dialog-db/dialog-db/issues/2273).
 
 A rule whose value holds rows, over an optional read that finds nothing for one
 of them, was answered with a `_` in that place by the program that wrote it, and
@@ -36,7 +36,7 @@ Why: what a rule answers does not depend on which program wrote it.
 
 ### Breaking: a view with no concept of its own is asked for by its name on every device
 
-[#VIEWCLAIM](https://github.com/dialog-db/dialog-db/pull/VIEWCLAIM), for [#2267](https://github.com/dialog-db/dialog-db/issues/2267).
+[#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2267](https://github.com/dialog-db/dialog-db/issues/2267).
 
 A view needs no concept in the text that defines it. A program that pulled such a
 view was refused when it asked for it, `(select (i:1 :item/page {:html ?page}))`,
