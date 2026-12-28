@@ -211,6 +211,7 @@ const NEW_CLAIMS: &str = r#"
 
 const SHELF: &str = r#"
 (rule (?item :grocery/name _)
+  (unless (?item :grocery/shelf _))
   (assert (?item :grocery/shelf "unsorted")))
 "#;
 
@@ -221,9 +222,9 @@ const SIZE: &str = r#"
 
 /// Butter named and moved to "dairy" by Alice stays there on both, though the
 /// effect on the name runs on Bob's replica too, and a rule counts it once.
-/// A new name is answered on both as the first was.
+/// A new name leaves it there, and without a shelf it is unsorted again.
 #[dialog_common::test]
-async fn it_keeps_a_shelf_the_effect_would_write_again() -> Result<()> {
+async fn it_keeps_the_shelf_a_person_chose() -> Result<()> {
     let (mut bob, mut alice) = two().await?;
     run(&mut bob, NEW_CLAIMS).await?;
     run(&mut alice, NEW_CLAIMS).await?;
@@ -255,6 +256,8 @@ async fn it_keeps_a_shelf_the_effect_would_write_again() -> Result<()> {
         r#"(assert (item:4 :grocery/name "Salted butter"))"#,
     )
     .await?;
+    assert_eq!(run(&mut alice, shelf).await?, dairy);
+    run(&mut alice, "(retract (item:4 :grocery/shelf _))").await?;
     assert_eq!(run(&mut alice, shelf).await?, unsorted);
     Ok(())
 }
