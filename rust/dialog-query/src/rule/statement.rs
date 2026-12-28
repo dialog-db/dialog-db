@@ -152,7 +152,9 @@ pub fn dormant_attr() -> CorpusRelation {
 /// The `dialog.rule/warning` attribute: a rule a branch holds and evaluates
 /// that says something its author all but certainly did not mean, valued
 /// with what, its kind first: `unmatched`, an `unless` asking for a value
-/// the relation it reads never holds, so that it leaves nothing out. Such a
+/// the relation it reads never holds, so that it leaves nothing out, or
+/// `no-fallback`, a `coalesce` that falls back to its own source or to a
+/// blank, so that it leaves out each row whose source has no value. Such a
 /// rule is refused where it is written, and one that a peer wrote, or a
 /// claim declared again under another type made so, runs as it says. Never
 /// stored: a branch answers it from the rules and the declarations it holds.

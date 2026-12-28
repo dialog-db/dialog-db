@@ -34,7 +34,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
-use dialog_query::rule::unmatched::Unmatched;
+use dialog_query::rule::warning::Warning;
 use dialog_query::selection::Match;
 use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
@@ -5105,25 +5105,29 @@ impl<'a> QueryEnv<'a> {
         )))
     }
 
-    /// Every rule the layers hold with an `unless` that never matches, with
-    /// why, sorted by rule: one asking for a value no value of the type it
-    /// reads is, or none of a type the relation is declared with on the
-    /// primary. The rule is evaluated as it says. The declarations are read
-    /// for the relations such an `unless` names alone, so a branch whose
-    /// rules hold none reads nothing.
-    pub(crate) async fn warnings(&self) -> Result<Vec<(Entity, Unmatched)>, EvaluationError> {
+    /// Every rule the layers hold that says something its author all but
+    /// certainly did not mean, with what, sorted by rule: a `coalesce` with no
+    /// value to fall back to, or an `unless` that never matches, asking for a
+    /// value no value of the type it reads is, or none of a type the relation
+    /// is declared with on the primary. The rule is evaluated as it says. The
+    /// declarations are read for the relations such an `unless` names alone,
+    /// so a branch whose rules hold none reads nothing.
+    pub(crate) async fn warnings(&self) -> Result<Vec<(Entity, Warning)>, EvaluationError> {
         let bodies = self.rule_bodies_held().await?;
-        let mut warnings: Vec<(Entity, Unmatched)> = Vec::new();
+        let mut warnings: Vec<(Entity, Warning)> = Vec::new();
         let mut undecided = Vec::new();
         for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
-            let reads = match rule {
-                Some(Hydrated::Deductive(rule)) => rule.analysis().negated_constants(),
-                Some(Hydrated::Inductive(rule)) => rule.analysis().negated_constants(),
+            let analysis = match &rule {
+                Some(Hydrated::Deductive(rule)) => rule.analysis(),
+                Some(Hydrated::Inductive(rule)) => rule.analysis(),
                 None => continue,
             };
-            for read in reads {
+            for fallback in analysis.empty_fallbacks() {
+                warnings.push((entity.clone(), Warning::EmptyFallback(fallback)));
+            }
+            for read in analysis.negated_constants() {
                 match read.misread() {
-                    Some(why) => warnings.push((entity.clone(), why)),
+                    Some(why) => warnings.push((entity.clone(), Warning::Unmatched(why))),
                     None => undecided.push((entity.clone(), read)),
                 }
             }
@@ -5144,7 +5148,7 @@ impl<'a> QueryEnv<'a> {
         for (entity, read) in undecided {
             let kinds = declared.get(&read.the.to_string());
             if let Some(why) = kinds.and_then(|kinds| read.undeclared(kinds)) {
-                warnings.push((entity, why));
+                warnings.push((entity, Warning::Unmatched(why)));
             }
         }
         // A rule that says one thing of two reads says it once.

@@ -1,10 +1,11 @@
 //! Rules a peer stored that this release's notation refuses where they are
 //! written, since they can never do what they say (#1849, #1274): one whose
-//! premises tie a variable to two values, and one whose `unless` leaves
-//! nothing out. Each is held, is no error, and changes no other answer: the
-//! first never fires, and the second concludes for every row and is told by
-//! `dialog.rule/warning` (#1228), which a claim declared again under another
-//! type moves.
+//! premises tie a variable to two values, one whose `unless` leaves nothing
+//! out, and one whose `coalesce` has nothing to fall back to. Each is held, is
+//! no error, and changes no other answer: the first never fires, the second
+//! concludes for every row, and the third for each that needs no fallback.
+//! `dialog.rule/warning` (#1228) tells the last two, and a claim declared
+//! again under another type moves what it tells of the second.
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Statement as _, Value};
@@ -331,6 +332,117 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         assert_eq!(texts(&branch, session, diagnostic).await?, Vec::new());
     }
     Ok(())
+}
+
+/// A `coalesce` that falls back to its own source, by name or through an
+/// equality, or to a blank, leaves out each row whose source has no value. A
+/// rule of one that a peer wrote is told and answers so, and one that falls
+/// back to a value is not told.
+async fn fallback_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule = |attribute: &str,
+                beside: &[serde_json::Value],
+                fallback: serde_json::Value|
+     -> Result<DeductiveRule> {
+        let read = json!({
+            "assert": { "with": {
+                "title": { "the": "doc/title", "as": "text:" },
+                "nick": { "the": "doc/nick", "as": "text:", "optional": true }
+            } },
+            "where": { "this": var("this"), "title": var("title"), "nick": var("nick") }
+        });
+        let named = json!({
+            "assert": "coalesce",
+            "where": { "source": var("nick"), "fallback": fallback, "is": var("text") }
+        });
+        let premises: Vec<_> = once(read)
+            .chain(beside.iter().cloned())
+            .chain(once(named))
+            .collect();
+        Ok(serde_json::from_value(json!({
+            "deduce": { "with": { "text": { "the": attribute, "as": "text:" } } },
+            "when": premises
+        }))?)
+    };
+    let own = rule("mail/own", &[], var("nick"))?;
+    let tied = rule("mail/tied", &[tie("other", var("nick"))], var("other"))?;
+    let blank = rule("mail/blank", &[], json!({ "?": {} }))?;
+    let titled = rule("mail/titled", &[], var("title"))?;
+    let written = rule("mail/written", &[], json!("none"))?;
+
+    let repo = test_repo(session, peer).await;
+    let local = repo.branch("main").open().perform(session).await?;
+    entitled(&local, session, "doc:1", "hello").await?;
+    entitled(&local, session, "doc:2", "there").await?;
+    let nick = dialog_query::the!("doc/nick")
+        .of("doc:1".parse::<Entity>()?)
+        .is("hi".to_owned());
+    let transaction = local.transaction().assert(nick);
+    transaction.commit().publish().perform(session).await?;
+    let remote = repo.branch("remote").open().perform(session).await?;
+    let mut changes = Changes::new();
+    for rule in [&own, &tied, &blank, &titled, &written] {
+        rule.assert(&mut changes);
+    }
+    arrive(&remote, session, changes).await?;
+    let mut live = local.subscribe(texts_of("dialog.rule/warning")?);
+    assert_eq!(warned(&mut live, &local, session).await?, Vec::new());
+    local
+        .pull(crate::Download::MinimalRanges)
+        .from(&remote)
+        .perform(session)
+        .await?;
+
+    let (one, two) = ("doc:1".parse::<Entity>()?, "doc:2".parse::<Entity>()?);
+    let hi = (one, "hi".to_string());
+    for (attribute, second) in [
+        ("mail/own", None),
+        ("mail/tied", None),
+        ("mail/blank", None),
+        ("mail/titled", Some("there")),
+        ("mail/written", Some("none")),
+    ] {
+        let second = second.map(|text| (two.clone(), text.to_string()));
+        let expected: Vec<_> = once(hi.clone()).chain(second).collect();
+        let answered = texts(&local, session, attribute).await?;
+        assert_eq!(answered, expected, "{attribute}");
+    }
+    let says = |fallback: &str| {
+        format!(
+            "no-fallback: `coalesce` of doc/nick falls back to {fallback}, \
+             so it leaves out each row whose source has no value"
+        )
+    };
+    let mut expected = vec![
+        (own.this(), says("its own source")),
+        (tied.this(), says("its own source")),
+        (blank.this(), says("a blank")),
+    ];
+    expected.sort();
+    assert_eq!(warned(&mut live, &local, session).await?, expected);
+    for diagnostic in [
+        "dialog.rule/invalid",
+        "dialog.rule/error",
+        "dialog.rule/quarantined",
+    ] {
+        let told = texts(&local, session, diagnostic).await?;
+        assert_eq!(told, Vec::new(), "{diagnostic}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_warns_of_a_fallback_of_no_value_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    fallback_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_warns_of_a_fallback_of_no_value_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    fallback_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
