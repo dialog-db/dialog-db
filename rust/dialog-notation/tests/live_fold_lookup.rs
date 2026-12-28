@@ -12,11 +12,11 @@ use dialog_notation::live::Live;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :game/score :the app.game/score :as natural)
-(claim :game/mark :the app.game/mark :as natural)
-(claim :game/result :the app.game/result :as natural)
-(claim :prize/at :the app.prize/at :as natural)
-(claim :prize/open :the app.prize/open :as natural)";
+const CLAIMS: &str = "(concept :game/score :the app.game/score :as natural)
+(concept :game/mark :the app.game/mark :as natural)
+(concept :game/result :the app.game/result :as natural)
+(concept :prize/at :the app.prize/at :as natural)
+(concept :prize/open :the app.prize/open :as natural)";
 
 /// The prizes at the result of some game.
 const WON: &str = "(select (?p :prize/at ?n) (?g :game/result* ?n))";
@@ -56,7 +56,7 @@ const SECOND: &str = "(prize:2 :prize/at 2)";
 
 #[dialog_common::test]
 async fn it_follows_a_greatest_a_fact_more_moves() -> Result<()> {
-    let rule = "(assert (?g :game/result (max ?n)) (?g :game/score* ?n))";
+    let rule = "(rule (deduce (?g :game/result (max ?n))) (?g :game/score* ?n))";
     let writes: &[(&str, &[&str])] = &[
         ("(assert (game:1 :game/score* 1))", &[FIRST]),
         ("(assert (game:1 :game/score* 2))", &[SECOND]),
@@ -74,7 +74,7 @@ async fn it_follows_a_greatest_a_fact_more_moves() -> Result<()> {
 
 #[dialog_common::test]
 async fn it_follows_a_least_a_fact_more_moves() -> Result<()> {
-    let rule = "(assert (?g :game/result (min ?n)) (?g :game/score* ?n))";
+    let rule = "(rule (deduce (?g :game/result (min ?n))) (?g :game/score* ?n))";
     let writes: &[(&str, &[&str])] = &[
         ("(assert (game:1 :game/score* 2))", &[SECOND]),
         ("(assert (game:1 :game/score* 1))", &[FIRST]),
@@ -86,14 +86,17 @@ async fn it_follows_a_least_a_fact_more_moves() -> Result<()> {
 /// Of what is stored, and of what another rule concludes.
 #[dialog_common::test]
 async fn it_follows_a_count_a_fact_more_moves() -> Result<()> {
-    let stored = "(assert (?g :game/result (count ?n)) (?g :game/score* ?n))";
+    let stored = "(rule (deduce (?g :game/result (count ?n))) (?g :game/score* ?n))";
     let writes: &[(&str, &[&str])] = &[
         ("(assert (game:1 :game/score* 7))", &[FIRST]),
         ("(assert (game:1 :game/score* 8))", &[SECOND]),
         ("(assert (game:1 :game/score* 9))", &[]),
     ];
     follows(&[stored], WON, writes).await?;
-    let concluded = ["(assert (?g :game/score* ?n) (?g :game/mark* ?n))", stored];
+    let concluded = [
+        "(rule (deduce (?g :game/score* ?n)) (?g :game/mark* ?n))",
+        stored,
+    ];
     let writes: &[(&str, &[&str])] = &[
         ("(assert (game:1 :game/mark* 7))", &[FIRST]),
         ("(assert (game:1 :game/score* 8))", &[SECOND]),
@@ -106,8 +109,8 @@ async fn it_follows_a_count_a_fact_more_moves() -> Result<()> {
 #[dialog_common::test]
 async fn it_follows_a_fold_a_rule_finds_by() -> Result<()> {
     let rules = [
-        "(assert (?g :game/result (max ?n)) (?g :game/score* ?n))",
-        "(assert (?p :prize/open* ?n) (?p :prize/at ?n) (?g :game/result* ?n))",
+        "(rule (deduce (?g :game/result (max ?n))) (?g :game/score* ?n))",
+        "(rule (deduce (?p :prize/open* ?n)) (?p :prize/at ?n) (?g :game/result* ?n))",
     ];
     let writes: &[(&str, &[&str])] = &[
         (
@@ -128,7 +131,7 @@ async fn it_follows_a_fold_a_rule_finds_by() -> Result<()> {
 #[dialog_common::test]
 async fn it_follows_what_a_premise_picks() -> Result<()> {
     let won = "(select (?p :prize/open* ?n))";
-    let most = "(assert (?p :prize/open* ?n) (?p :prize/at ?n) (?g :game/score* (max ?n)))";
+    let most = "(rule (deduce (?p :prize/open* ?n)) (?p :prize/at ?n) (?g :game/score* (max ?n)))";
     let writes: &[(&str, &[&str])] = &[
         (
             "(assert (game:1 :game/score* 1))",
@@ -141,7 +144,7 @@ async fn it_follows_what_a_premise_picks() -> Result<()> {
         ("(assert (game:1 :game/score* 3))", &[]),
     ];
     follows(&[most], won, writes).await?;
-    let least = "(assert (?p :prize/open* ?n) (?p :prize/at ?n) (?g :game/score* (min ?n)))";
+    let least = "(rule (deduce (?p :prize/open* ?n)) (?p :prize/at ?n) (?g :game/score* (min ?n)))";
     let writes: &[(&str, &[&str])] = &[
         (
             "(assert (game:1 :game/score* 2))",
@@ -170,28 +173,28 @@ impl Dice {
 
 /// What the random programs hold: `f` folds what is stored or concluded, `g`
 /// folds what `f` holds, and `h` finds by a fold and is found by.
-const DECLARED: &str = "(claim :z/a :the z.d/a :as natural) (claim :z/r :the z.d/r :as natural)
-(claim :z/o :the z.d/o :as natural) (claim :z/f :the z.d/f :as natural)
-(claim :z/g :the z.d/g :as natural) (claim :z/h :the z.d/h :as entity)
-(claim :z/n :the z.d/n :as entity)";
+const DECLARED: &str = "(concept :z/a :the z.d/a :as natural) (concept :z/r :the z.d/r :as natural)
+(concept :z/o :the z.d/o :as natural) (concept :z/f :the z.d/f :as natural)
+(concept :z/g :the z.d/g :as natural) (concept :z/h :the z.d/h :as entity)
+(concept :z/n :the z.d/n :as entity)";
 
 const FOLDS: [&str; 5] = [
-    "(assert (?e :z/f (max ?v)) (?e :z/r* ?v))",
-    "(assert (?e :z/f (min ?v)) (?e :z/r* ?v))",
-    "(assert (?e :z/f (count ?v)) (?e :z/r* ?v))",
-    "(assert (?e :z/f (max ?v)) (?e :z/n* ?x) (?x :z/r* ?v))",
-    "(assert (?e :z/f (count ?v)) (?e :z/r* ?v) (unless (?e :z/o* ?v)))",
+    "(rule (deduce (?e :z/f (max ?v))) (?e :z/r* ?v))",
+    "(rule (deduce (?e :z/f (min ?v))) (?e :z/r* ?v))",
+    "(rule (deduce (?e :z/f (count ?v))) (?e :z/r* ?v))",
+    "(rule (deduce (?e :z/f (max ?v))) (?e :z/n* ?x) (?x :z/r* ?v))",
+    "(rule (deduce (?e :z/f (count ?v))) (?e :z/r* ?v) (unless (?e :z/o* ?v)))",
 ];
 const SECOND_FOLDS: [&str; 4] = [
-    "(assert (?e :z/g (max ?v)) (?e :z/n* ?x) (?x :z/f* ?v))",
-    "(assert (?e :z/g (count ?x)) (?e :z/a ?v) (?x :z/f* ?v))",
-    "(assert (?e :z/g (min ?v)) (?e :z/f* ?v))",
-    "(assert (?e :z/g ?v) (?e :z/f ?v))",
+    "(rule (deduce (?e :z/g (max ?v))) (?e :z/n* ?x) (?x :z/f* ?v))",
+    "(rule (deduce (?e :z/g (count ?x))) (?e :z/a ?v) (?x :z/f* ?v))",
+    "(rule (deduce (?e :z/g (min ?v))) (?e :z/f* ?v))",
+    "(rule (deduce (?e :z/g ?v)) (?e :z/f ?v))",
 ];
 const FINDS: [&str; 3] = [
-    "(assert (?e :z/h* ?x) (?e :z/a ?v) (?x :z/f* ?v))",
-    "(assert (?e :z/h* ?x) (?e :z/n* ?x) (?e :z/a ?v) (unless (?x :z/f* ?v)))",
-    "(assert (?e :z/h* ?x) (?e :z/f* ?v) (?x :z/g* ?v))",
+    "(rule (deduce (?e :z/h* ?x)) (?e :z/a ?v) (?x :z/f* ?v))",
+    "(rule (deduce (?e :z/h* ?x)) (?e :z/n* ?x) (?e :z/a ?v) (unless (?x :z/f* ?v)))",
+    "(rule (deduce (?e :z/h* ?x)) (?e :z/f* ?v) (?x :z/g* ?v))",
 ];
 const READS: [&str; 10] = [
     "(?w :z/f* ?v) (?e :z/a ?v)",

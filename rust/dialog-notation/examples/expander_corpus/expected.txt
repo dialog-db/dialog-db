@@ -6,7 +6,7 @@
 (deduce {:when #{(?c :card/title ?t)} :assert #{(?c :card/heading {:title ?t})} :name :card/heading})
 
 # view / a relation in full
-(claim (:xyz.card/heading {:title ?t}) {:the :xyz.card/heading :cardinality :one})
+(concept :xyz.card/heading :the xyz.card/heading :as {:title ?t})
 (deduce {:when #{(?c :card/title ?t)} :assert #{(?c :xyz.card/heading {:title ?t})} :name :xyz.card/heading})
 
 # view / one part too few
@@ -19,28 +19,28 @@
 (deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :memo/note {:text ?x_own})} :name :memo/note})
 
 # memo-kind / a relation in full
-(claim (:xyz.memo/note {:text ?x_own}) {:the :xyz.memo/note :cardinality :one})
+(concept :xyz.memo/note :the xyz.memo/note :as {:text ?x_own})
 (deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :xyz.memo/note {:text ?x_own})} :name :xyz.memo/note})
 
 # memo-kind / a starred relation
 (deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :memo/note* {:text ?x_own})} :name :memo/note*})
 
 # memo-claim / a claim
-(claim (:memo/note text) :xyz.memo/text)
+(concept :memo/note :the xyz.memo/text :as text)
 
 # frob / a claim of a record
-(claim (:app/go {:page entity}) {:the :demo.app/go})
+(concept :app/go :the demo.app/go :as {:page entity})
 
 # declare-pair / two claims
-(claim (:test/id entity) :app.test/id)
-(claim (:test/title text) :app.test/title)
+(concept :test/id :the app.test/id :as entity)
+(concept :test/title :the app.test/title :as text)
 
 # pair / a concept and a rule
 (deduce {:when #{(?t_own :c/k ?x_own)} :assert #{(?t_own :k/p ?x_own)} :name :k/p})
 (deduce {:when #{(?t_own :c/k ?x_own)} :assert #{(?t_own :k/n ?x_own)} :name :k/n})
 
 # mc / a claim and a concept
-(claim (:k/a {:x natural}) :xyz.k/a)
+(concept :k/a :the xyz.k/a :as {:x natural})
 (deduce {:when #{(?t_own :c/k ?y_own)} :assert #{(?t_own :k/b ?y_own)} :name :k/b})
 
 # both / two concepts
@@ -100,7 +100,7 @@
 (deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/aside {:html [:h2 ?t]})} :name :app/aside})
 
 # go-page / a claim and a view that invokes it
-(claim (:app/go {:page entity}) :demo.app/go)
+(concept :app/go :the demo.app/go :as {:page entity})
 (deduce {:when #{(app:main :app/title ?t)} :assert #{(app:main :app/page {:html [:h1 {:on/click (app/go! {:page app:main})} ?t]})} :name :app/page})
 
 # panel / a handler of the macro's own
@@ -195,16 +195,16 @@
 ! (?c :todo/toggle! {:item ?todo}) is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`
 
 # effect / no head
-! (effect) has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`
+! (effect) has no head: an effect's first part is the fact of its trigger, `(rule (?todo :todo/toggle! {}) @name :app.todo/flip …)`
 
 # effect / a head that is no fact
-! (effect :todo/toggle! (assert (todo:1 :todo/seen true))) has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`
+! (rule :todo/toggle! (assert (todo:1 :todo/seen true))) has no head: an effect's first part is the fact of its trigger, `(rule (?todo :todo/toggle! {}) @name :app.todo/flip …)`
 
 # concept / a short name
 (deduce {:when #{(?i :grocery/name ?n) (?i :grocery/done ?d)} :assert #{(?i :grocery/item {:name ?n :done ?d})} :name :grocery/item})
 
 # concept / a relation in full
-(claim (:demo.grocery/entry {:name ?n}) {:the :demo.grocery/entry :cardinality :one})
+(concept :demo.grocery/entry :the demo.grocery/entry :as {:name ?n})
 (deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :demo.grocery/entry {:name ?n})} :name :demo.grocery/entry})
 
 # concept / a starred relation in full
@@ -214,7 +214,7 @@
 (deduce {:assert #{(item:1 :grocery/kind "fruit")} :name :grocery/kind})
 
 # concept / a head of two relations
-! (concept (?i {:grocery/a ?n :grocery/b ?n}) (?i :grocery/name ?n)) is taken by no rule
+! (rule (deduce (?i {:grocery/a ?n :grocery/b ?n})) (?i :grocery/name ?n)) is taken by no rule
 
 # concept-bound / markup bound by an equality
 (deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})
