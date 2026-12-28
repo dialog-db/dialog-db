@@ -14,7 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### Another view's markup is refused as an attribute's value
 
 [#2218](https://github.com/dialog-db/dialog-db/pull/2218), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
@@ -33,7 +32,7 @@ What this changes for you:
 
 Why: an attribute takes text and single values, and what a check accepts means
 what its author wrote.
-=======
+
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
 [#2208](https://github.com/dialog-db/dialog-db/pull/2208), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
@@ -501,7 +500,6 @@ What this changes for you:
 Why: "you could write assert in the head and command it tail it should not
 matter". This replaces the choice of #1361, that the first relation alone fires
 an effect.
->>>>>>> 018ec9c3a
 
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 

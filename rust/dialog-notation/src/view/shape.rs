@@ -328,7 +328,6 @@ pub enum ShapeError {
         /// the variable is bound to a record that holds a value.
         member: Option<String>,
     },
-<<<<<<< HEAD
     /// A premise that binds a variable to a record or the markup of a rule
     /// kept as a shape, `(?t :todo/card {:html ?card})`, where the value of
     /// an attribute holds the variable, `[:li {:title ?card}]`: an
@@ -348,21 +347,6 @@ pub enum ShapeError {
         /// `{:title ?card}`, where the rule's record has one.
         member: Option<Box<str>>,
     },
-    /// A premise that reads the value of a rule kept as a shape without
-    /// placing it in the value, to filter by.
-    #[error(
-        "{premise} reads the value of {relation}, a rule kept as a shape, to filter by: nothing \
-         of a shaped rule is stored to read, so place every variable the read binds in this \
-         rule's value, which calls that rule, or read what that rule reads"
-    )]
-    Filtered {
-        /// The read.
-        premise: String,
-        /// The shaped rule's relation.
-        relation: String,
-    },
-=======
->>>>>>> 018ec9c3a
     /// A shaped rule that reads its own value.
     #[error(
         "{premise} reads the value of {relation}, the rule's own: a value kept as a shape is \
@@ -440,7 +424,6 @@ fn sent(variable: &str, member: &Option<String>) -> String {
     }
 }
 
-<<<<<<< HEAD
 /// What an attribute whose value holds `variable` is told where it is no
 /// value: the `member` to read in its place, or that there is none.
 fn valued(variable: &str, attribute: &str, member: &Option<Box<str>>) -> String {
@@ -451,7 +434,9 @@ fn valued(variable: &str, attribute: &str, member: &Option<Box<str>>) -> String 
     match member {
         Some(member) => format!("{said}, so read the member to show, `{member}`, in its place"),
         None => format!("{said}, so read what that rule reads"),
-=======
+    }
+}
+
 /// What to write in the place of `fold`, a fold by `word` that nothing works
 /// out where it stands ([`ShapeError::Folded`]).
 fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
@@ -464,7 +449,6 @@ fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
                   ?x)` or, in an order, `(list ?x :by ?at)`, and by no other fold: conclude one \
                   of these, and show what is read of it"
             .into(),
->>>>>>> 018ec9c3a
     }
 }
 
@@ -511,7 +495,6 @@ impl ShapeError {
                 variable,
                 member,
             },
-<<<<<<< HEAD
             ShapeError::MarkupInAttribute {
                 premise,
                 variable,
@@ -523,12 +506,6 @@ impl ShapeError {
                 attribute,
                 member,
             },
-            ShapeError::Filtered { premise, relation } => ShapeError::Filtered {
-                premise: say(&premise),
-                relation,
-            },
-=======
->>>>>>> 018ec9c3a
             ShapeError::Recursive { premise, relation } => ShapeError::Recursive {
                 premise: say(&premise),
                 relation,

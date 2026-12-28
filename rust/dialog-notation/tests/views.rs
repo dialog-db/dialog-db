@@ -1014,7 +1014,6 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
     Ok(())
 }
 
-<<<<<<< HEAD
 /// What another view puts together is no attribute's value, alone or as a
 /// part of one: it is refused at the check by the premise that reads it, with
 /// a member to read in its place, and that member is taken. A list of parts,
@@ -1116,11 +1115,8 @@ async fn it_refuses_the_markup_of_another_view_in_an_attribute() -> Result<()> {
     Ok(())
 }
 
-/// A view read under `unless` is refused by the premise as it is written.
-=======
 /// A view read under `unless` is a filter as any relation is: the page is
 /// there where the other view concludes nothing.
->>>>>>> 018ec9c3a
 #[dialog_common::test]
 async fn it_filters_by_a_view_read_under_unless() -> Result<()> {
     let mut notebook = Notebook::open().await?;
