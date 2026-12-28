@@ -252,7 +252,7 @@ pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED, UNREVOCABLE};
+pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED};
 pub use form::{Form, Part, read};
 #[cfg(feature = "repository")]
 pub use names::{check_forms_on, check_on};
@@ -487,6 +487,8 @@ impl Error {
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
+            Error::Uninstalls(a) => Error::Uninstalls(a),
+            Error::NotInstalled(a) => Error::NotInstalled(a),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Approves => Error::Approves,
@@ -736,18 +738,20 @@ impl Mistyped {
 /// What [`Error::ByName`] says of the retract of `name`, which `rules`
 /// define.
 fn by_name(name: &str, rules: &[String]) -> String {
-    let refused = format!("`(retract :{name})` names no rule: a rule is retracted by its entity");
+    let refused = format!("`:{name}` names no one rule: a rule is uninstalled by its entity");
     match rules {
         [] => {
-            format!("{refused}, `(retract rule:…)`, and a fact by its subject, relation and value")
+            format!(
+                "{refused}, `(uninstall rule:…)`, and a fact is retracted by its subject, relation and value"
+            )
         }
         _ => {
             let each: Vec<String> = rules
                 .iter()
-                .map(|rule| format!("`(retract {rule})`"))
+                .map(|rule| format!("`(uninstall {rule})`"))
                 .collect();
             format!(
-                "{refused}, and what is known here of that name is retracted by {}",
+                "{refused}, and what is known here of that name is uninstalled by {}",
                 each.join(" and ")
             )
         }
@@ -761,7 +765,7 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
         true => format!(
             "{claim} would take the place of the claim a rule for {earlier} gave it: what \
              reads {earlier} would stop reading what that rule concluded or what was written \
-             under its claim; give the claim another name, or retract the rules for {earlier} and \
+             under its claim; give the claim another name, or uninstall the rules for {earlier} and \
              write the claim and then the rules, in one text or in two, and any rule that \
              reads {earlier} after them"
         ),
@@ -1513,15 +1517,29 @@ pub enum Error {
     /// told from what uses the one retracted.
     #[error(
         "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
-         the text retracts it without the rest: retract it in a text of its own, after this one"
+         the text uninstalls it without the rest: uninstall it in a text of its own, after this one"
     )]
     RetractedPart(String, String),
-    /// A retract of a name alone, `(retract :todo/open)`: the name, and the
+    /// A retract or uninstall of a name alone, `(uninstall :todo/open)`: the name, and the
     /// entities of the rules known here that define it, sorted. A rule is
-    /// retracted by its entity: a name may be defined by several, some of
+    /// uninstalled by its entity: a name may be defined by several, some of
     /// them other writers'.
     #[error("{}", by_name(.0, .1))]
     ByName(String, Vec<String>),
+    /// A retract of a definition, by its entity or by the form of an effect,
+    /// as written: `retract` takes facts alone.
+    #[error(
+        "`(retract {0})` says no fact: a fact is retracted by its subject, relation and value, \
+         and a definition is taken out by its entity, `(uninstall rule:…)`"
+    )]
+    Uninstalls(String),
+    /// An uninstall of an entity no definition in force is stored under.
+    /// Raised where the document is applied, and nothing of it is.
+    #[error(
+        "`(uninstall {0})` finds no definition in force under that entity here, so nothing of \
+         this document is applied"
+    )]
+    NotInstalled(String),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the
@@ -1660,8 +1678,7 @@ pub enum Error {
     Untriggerable(String),
     /// A short name of an effect's trigger that names several attributes:
     /// the name as written and the attributes, each `:domain/name`. An
-    /// `induce`'s `:on` whose premises read it as two claims, or a
-    /// revoke's trigger that names claims kept under two attributes. An
+    /// `induce`'s `:on` whose premises read it as two claims. An
     /// effect fires on one attribute, so the trigger is written in full.
     #[error(
         "{0} names {attributes}: an effect fires on one attribute, so write the one meant in \
