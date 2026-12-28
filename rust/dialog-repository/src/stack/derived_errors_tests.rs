@@ -1207,10 +1207,14 @@ async fn ping_pong_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await;
-    assert!(
-        matches!(committed, Err(CommitError::InductionDivergence(_))),
-        "{committed:?}"
-    );
+    let Err(CommitError::InductionDivergence(said)) = committed else {
+        panic!("{committed:?}");
+    };
+    assert_eq!(said.rule.as_ref(), Some(&installed));
+    assert_eq!(said.beside, [theirs.this()]);
+    for rule in [&installed, &theirs.this()] {
+        assert!(said.to_string().contains(rule.as_str()), "{said}");
+    }
     for the in ["cmd.step/a", "cmd.step/b"] {
         assert_eq!(stored(&branch, session, the).await?, Vec::<String>::new());
     }
@@ -1231,6 +1235,57 @@ async fn ping_pong_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await?;
+    assert_eq!(
+        stored(&branch, session, "cmd.step/a").await?,
+        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
+        "the peer's rule derives"
+    );
+    Ok(())
+}
+
+/// The rule [`ping_pong_scenario`] refuses, installed with nothing for the two
+/// to count: whether they settle is of the data, so the commit is accepted.
+/// The first counters to turn the cycle land, and the rule installed last is
+/// set aside for them and reported, naming the other.
+async fn ping_pong_later_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let theirs = stepping("b", "a")?;
+    let mut rules = Changes::new();
+    theirs.clone().assert(&mut rules);
+    let branch = planted(session, peer, rules).await?;
+    let ours = stepping("a", "b")?;
+    let installed = ours.this();
+    branch
+        .transaction()
+        .assert(ours)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(reasons(branch.overlay(), &installed).is_empty());
+
+    let mut zero = Changes::new();
+    for the in ["cmd.step/a", "cmd.step/b"] {
+        zero.associate(
+            the.parse()?,
+            entity("n:1"),
+            Value::SignedInt(0),
+            Cardinality::One,
+        );
+    }
+    branch
+        .transaction()
+        .assert(zero)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let said = reasons(branch.overlay(), &installed);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(theirs.this().as_str()), "{said:?}");
+    assert!(reasons(branch.overlay(), &theirs.this()).is_empty());
     assert_eq!(
         stored(&branch, session, "cmd.step/a").await?,
         vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
@@ -1384,6 +1439,14 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 ping_pong_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_sets_aside_a_rule_ping_ponging_at_the_first_value_that_turns_it()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                ping_pong_later_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

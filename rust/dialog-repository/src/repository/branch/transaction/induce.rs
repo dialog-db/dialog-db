@@ -667,7 +667,7 @@ where
             // commit installs itself is the last installed, and its writer is
             // there to act: it is refused instead.
             let Some(start) = &first else {
-                return Err(CommitError::InductionDivergence(MAX_ROUNDS));
+                return Err(ring::divergence(MAX_ROUNDS, None));
             };
             if !take(&mut rerun) {
                 let ran = round - 1;
@@ -703,7 +703,7 @@ where
                     it.installed == Installed::Pending && installing.contains(&it.rule)
                 };
                 if broken.is_empty() || broken.iter().any(own) {
-                    return Err(CommitError::InductionDivergence(ran));
+                    return Err(ring::divergence(ran, broken.into_iter().find(own)));
                 }
                 for Broken { rule, beside, .. } in broken {
                     unsettled_reasons.push((rule.clone(), ring::reason(&rule, &beside, ran)));
@@ -2458,47 +2458,64 @@ impl<'a> Dispatch<'a> {
         Ok(Some(Link::new(rule.clone(), installed, &body, moves)))
     }
 
-    /// When `rule` was installed: since when the lines `named` have held its
-    /// body, the first of them, as replicas holding the same claims agree on.
-    /// One no line holds, that memory holds or this commit saves, is newer
-    /// than every one that is committed.
-    ///
-    /// The body is what every firing of the rule read, so nothing is fetched.
+    /// When `rule` was installed: since when the line its body is read from
+    /// has held it. That is the first of the lines `named` that holds one, as
+    /// [`rule`](Self::rule) reads it, so the replicas of one stack agree, and
+    /// a line whose body no firing needed is not asked: its block may not be
+    /// here, and no remote may answer. A rule no line holds, that memory holds
+    /// or this commit saves, is newer than every one that is committed.
     async fn installed<Env: RuleEnv>(
         &self,
         rule: &Entity,
         named: &Named,
         env: &Env,
     ) -> Result<Installed, CommitError> {
+        let lines = self.lines().map(|(_, line)| line);
+        let mut naming = lines.enumerate().filter(|(at, _)| named.contains(at));
+        let Some((_, first)) = naming.next() else {
+            return Ok(Installed::Pending);
+        };
+        let mut since = first.held_since(rule, env).await?;
+        if since.is_none() {
+            let rest: Vec<_> = naming.collect();
+            let read = rest.iter().map(|(_, line)| line.held_since(rule, env));
+            since = together(read).await?.into_iter().flatten().next();
+        }
+        Ok(since.map_or(Installed::Pending, Installed::Committed))
+    }
+
+    /// Since when this line's tree has held the body of `rule`.
+    async fn held_since<Env: RuleEnv>(
+        &self,
+        rule: &Entity,
+        env: &Env,
+    ) -> Result<Option<Standing>, CommitError> {
         fn probed(error: impl Into<DialogCorpusError>) -> CommitError {
             CommitError::probing("committed", error)
         }
-        let mut first: Option<Installed> = None;
-        for (at, (_, line)) in self.lines().enumerate() {
-            if !named.contains(&at) {
+        if self.view.revision().is_none() {
+            return Ok(None);
+        }
+        let bodies = self.view.rule_cache().bodies_of(rule);
+        let rows = crate::Select::from_view(self.view.clone(), bodies)
+            .perform(env)
+            .await
+            .map_err(probed)?;
+        let mut rows = Box::pin(rows);
+        let mut since: Option<Standing> = None;
+        while let Some(row) = rows.try_next().await.map_err(probed)? {
+            let standing = Standing::new(row.first_standing());
+            let Fact { of, is, .. } = row.to_owned().map_err(probed)?;
+            let Value::Bytes(body) = is else { continue };
+            if of != *rule || judge_body(rule, &body).is_err() {
                 continue;
             }
-            let bodies = line.view.rule_cache().bodies_of(rule);
-            let rows = crate::Select::from_view(line.view.clone(), bodies)
-                .perform(env)
-                .await
-                .map_err(probed)?;
-            let mut rows = Box::pin(rows);
-            while let Some(row) = rows.try_next().await.map_err(probed)? {
-                let standing = Standing::new(row.first_standing());
-                let Fact { of, is, .. } = row.to_owned().map_err(probed)?;
-                let Value::Bytes(body) = is else { continue };
-                if of != *rule || judge_body(rule, &body).is_err() {
-                    continue;
-                }
-                let here = Installed::Committed(standing);
-                first = Some(match first {
-                    Some(first) => first.min(here),
-                    None => here,
-                });
-            }
+            since = Some(match since {
+                Some(since) => since.min(standing),
+                None => standing,
+            });
         }
-        Ok(first.unwrap_or(Installed::Pending))
+        Ok(since)
     }
 
     /// Whether the concept at `concept` carries the

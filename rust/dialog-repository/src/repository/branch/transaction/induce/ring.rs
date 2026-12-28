@@ -21,6 +21,7 @@ use dialog_query::rule::statement::Reach;
 
 use super::trigger::Trigger;
 use super::{MAX_ROUNDS, Named, PremiseReach, SOURCE, premise_reach};
+use crate::{CommitError, Divergence};
 
 /// How a report begins of a rule set aside because its firings did not settle.
 /// Such a report is of the rules of its cycle, and is taken back once one of
@@ -229,25 +230,33 @@ fn cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     cycles
 }
 
-/// How many of the rules beside it a report names.
-const NAMED: usize = 16;
-
-/// Why `rule` is set aside, its cycle being it and `beside`.
+/// Why `rule` is set aside, its cycle being it and `beside`. It names them
+/// all: the report ends once any of them is withdrawn.
 pub(super) fn reason(rule: &Entity, beside: &[Entity], rounds: u32) -> String {
     let settles = format!("rule {rule}'s firings {UNSETTLED} {rounds} rounds of induction");
     if beside.is_empty() {
         return format!("{settles}, and were set aside");
     }
-    let named: Vec<String> = beside.iter().take(NAMED).map(Entity::to_string).collect();
-    let more = match beside.len().saturating_sub(NAMED) {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
+    let named: Vec<&str> = beside.iter().map(Entity::as_str).collect();
     format!(
-        "{settles} beside those of {}{more}, and were set aside: of the rules that keep firing \
+        "{settles} beside those of {}, and were set aside: of the rules that keep firing \
          one another it is the one installed last",
         named.join(", ")
     )
+}
+
+/// The refusal of a commit that did not settle within `rounds`, for the rule
+/// of `broken`, which it installs, where one is known.
+pub(super) fn divergence(rounds: u32, broken: Option<Broken>) -> CommitError {
+    let (rule, beside) = match broken {
+        Some(Broken { rule, beside, .. }) => (Some(rule), beside),
+        None => (None, Vec::new()),
+    };
+    CommitError::InductionDivergence(Box::new(Divergence {
+        rounds,
+        rule,
+        beside,
+    }))
 }
 
 /// The rules a commit, or what arrived before it, withdraws: a cycle one was

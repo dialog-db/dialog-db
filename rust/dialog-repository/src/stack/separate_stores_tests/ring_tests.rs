@@ -492,3 +492,80 @@ async fn it_sets_aside_the_rule_installed_later_on_the_filesystem() -> Result<()
     }
     Ok(())
 }
+
+/// A ring of many rules, each turning one value into the next: the report of
+/// the one set aside ends whichever other rule of it is withdrawn.
+#[dialog_common::test]
+async fn it_ends_the_report_of_a_long_ring_whichever_rule_is_withdrawn() -> Result<()> {
+    const RULES: usize = 24;
+    let ring: Vec<InductiveRule> = (0..RULES)
+        .map(|at| turns(&format!("v{at}"), &format!("v{}", (at + 1) % RULES)))
+        .collect::<Result<_>>()?;
+    let last = ring.iter().map(InductiveRule::this).max();
+    let last = last.expect("a ring has rules");
+    let mut others: Vec<&InductiveRule> = ring.iter().filter(|it| it.this() != last).collect();
+    others.sort_by_key(|rule| rule.this());
+    for (at, withdrawn) in [3, 20].into_iter().enumerate() {
+        let seed = Seed::new(1420 + at as u64);
+        let _entropy = seed.entropy();
+        let replicas = apart(&seed, volatile_peers(&seed, 2).await).await?;
+        let (a, _) = pair(replicas);
+        a.commit(rules(&ring)).await?;
+        a.commit(value("v0")).await?;
+        assert_eq!(a.aside(), BTreeSet::from([last.clone()]), "{withdrawn}");
+        let mut gone = Changes::new();
+        others[withdrawn].clone().retract(&mut gone);
+        a.commit(gone).await?;
+        assert_eq!(a.aside(), BTreeSet::new(), "{withdrawn}");
+    }
+    Ok(())
+}
+
+/// A ring that the primary and the layer both hold, on a replica that has
+/// fetched of the layer what names the rules and not their bodies, and has
+/// lost the remote. A firing reads a body from the primary, so the value that
+/// turns the ring lands and one rule is set aside, as where the primary alone
+/// holds them.
+async fn turns_offline<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, mut b) = pair(replicas);
+    let ring = [turns("w", "v")?, turns("v", "w")?];
+    a.commit(rules(&ring)).await?;
+    // Bodies enough that the ring's stand in blocks of their own.
+    let others: Vec<InductiveRule> = (0..200)
+        .map(|at| copies(&format!("doc.many/n{at}"), &format!("doc.copied/n{at}")))
+        .collect::<Result<_>>()?;
+    let mut layered = rules(&ring);
+    layered.merge(rules(&others));
+    a.commit(layered.into_layer(notes())).await?;
+    a.sync(Download::QueriedRanges).await?;
+    b.sync(Download::QueriedRanges).await?;
+    // Asks which rules a tag may fire, of the primary and of the layer, and
+    // turns nothing.
+    b.commit(value("x")).await?;
+    b.offline().await?;
+    let layer = b.stack.pointed(&notes()).expect("the layer has a tree");
+    let root = Blake3Hash::from(*layer.tree.hash());
+    let whole = reachable_blocks(&b.operator, b.stack.primary().of(), once(root)).await;
+    assert!(whole.is_err(), "the replica holds the layer whole");
+
+    b.commit(value("w")).await?;
+    assert_eq!(b.aside().len(), 1);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_breaks_a_ring_offline_whose_bodies_in_a_layer_are_not_here() -> Result<()> {
+    let seed = Seed::new(1430);
+    let _entropy = seed.entropy();
+    turns_offline(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_breaks_a_ring_offline_whose_bodies_in_a_layer_are_not_here_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(1431);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_peers(&seed, 2, root.path()).await?;
+    turns_offline(apart(&seed, peers).await?).await
+}

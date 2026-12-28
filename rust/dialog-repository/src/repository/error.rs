@@ -555,6 +555,38 @@ pub enum FetchError {
     Upstreams(#[from] ResolveUpstreamsError),
 }
 
+/// A commit whose rules did not settle, by the rule it installs that keeps them
+/// firing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    /// How many rounds ran.
+    pub rounds: u32,
+    /// The rule the commit installs, where it is known which.
+    pub rule: Option<Entity>,
+    /// The rules it keeps firing and that keep firing it, a peer's among
+    /// them. None where it fires itself.
+    pub beside: Vec<Entity>,
+}
+
+impl fmt::Display for Divergence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Inductive rules did not settle within {} rounds",
+            self.rounds
+        )?;
+        let Some(rule) = &self.rule else {
+            return Ok(());
+        };
+        write!(f, ": {rule}, which this commit installs, ")?;
+        if self.beside.is_empty() {
+            return f.write_str("keeps firing itself");
+        }
+        let beside: Vec<&str> = self.beside.iter().map(Entity::as_str).collect();
+        write!(f, "and {} keep firing one another", beside.join(", "))
+    }
+}
+
 /// Errors specific to a commit operation.
 #[derive(Error, Debug)]
 pub enum CommitError {
@@ -604,8 +636,8 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error("Inductive rules did not settle within {0} rounds")]
-    InductionDivergence(u32),
+    #[error("{0}")]
+    InductionDivergence(Box<Divergence>),
 
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
