@@ -224,7 +224,7 @@ So whether a node is here is asked by a command, and so is the download. Dialog 
 | `dialog.node.probe/node` | looks whether the node is here, and downloads nothing | `dialog.node.probed/node`, `dialog.node.probed/local` |
 | `dialog.node.fetch/node` | downloads the node if it is not here | `dialog.node.fetched/node`, `dialog.node.fetched/local` |
 
-An effect invokes them, and other effects receive the answers:
+A rule invokes them, and other rules receive the answers:
 
 ```clj
 (concept :node/fetch :the dialog.node.fetch/node :as entity)
@@ -251,11 +251,11 @@ An effect invokes them, and other effects receive the answers:
   (assert (?node :node/here ?here :in :session)))
 ```
 
-An answer is two facts about one entity, the command's, so the effects that receive it join the two. After Bob opens the root, his page knows it and each child, with `true` or `false` for whether it is here. It can draw the children he has and mark the others, and nothing was downloaded but the node he opened. What a command cannot get, because no device it can reach has the node, is answered with `false` too.
+An answer is two facts about one entity, the command's, so the rules that receive it join the two. After Bob opens the root, his page knows it and each child, with `true` or `false` for whether it is here. It can draw the children he has and mark the others, and nothing was downloaded but the node he opened. What a command cannot get, because no device it can reach has the node, is answered with `false` too.
 
 The answers go to `:session`. Which nodes a device holds is about that device, so Alice has no use for it.
 
-These two are the only commands of Dialog's own that an effect may invoke. A rule cannot, and neither can a text at the top level: every other name that starts with `dialog.` is Dialog's to write, and a program that writes one is refused.
+These two are the only commands of Dialog's own that a rule may invoke, with an `assert`. A `deduce` cannot, and neither can a text at the top level: every other name that starts with `dialog.` is Dialog's to write, and a program that writes one is refused.
 
 The program that embeds Dialog switches the answers on, once for each stack:
 
