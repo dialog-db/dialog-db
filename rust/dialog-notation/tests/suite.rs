@@ -106,8 +106,12 @@ mod determined;
 mod display;
 #[path = "display_macro.rs"]
 mod display_macro;
+#[path = "distinct_spread.rs"]
+mod distinct_spread;
 #[path = "effect.rs"]
 mod effect;
+#[path = "effect_after_pull.rs"]
+mod effect_after_pull;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
 #[path = "elected_shapes.rs"]
@@ -170,6 +174,8 @@ mod guide_layers;
 mod guide_macros;
 #[path = "guide_model.rs"]
 mod guide_model;
+#[path = "guide_queries.rs"]
+mod guide_queries;
 #[path = "guide_sharing.rs"]
 mod guide_sharing;
 #[path = "guide_view.rs"]
@@ -442,8 +448,12 @@ mod star_at_use;
 mod store;
 #[path = "stored_pick.rs"]
 mod stored_pick;
+#[path = "stored_shapes.rs"]
+mod stored_shapes;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "synced_views.rs"]
+mod synced_views;
 #[path = "syntax_approval.rs"]
 mod syntax_approval;
 #[path = "syntax_differential.rs"]
