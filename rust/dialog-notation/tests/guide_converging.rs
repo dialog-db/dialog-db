@@ -203,3 +203,58 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
     );
     Ok(())
 }
+
+const NEW_CLAIMS: &str = r#"
+(claim :grocery/shelf :the demo.grocery/shelf :as text)
+(claim :shop/size :the demo.shop/size :as natural)
+"#;
+
+const SHELF: &str = r#"
+(effect (?item :grocery/name _)
+  (assert (?item :grocery/shelf "unsorted")))
+"#;
+
+const SIZE: &str = r#"
+(assert (?shop :shop/size (count ?item))
+  (?item :grocery/shop ?shop))
+"#;
+
+/// Butter named and moved to "dairy" by Alice stays there on both, though the
+/// effect on the name runs on Bob's replica too, and a rule counts it once.
+/// A new name is answered on both as the first was.
+#[dialog_common::test]
+async fn it_keeps_a_shelf_the_effect_would_write_again() -> Result<()> {
+    let (mut bob, mut alice) = two().await?;
+    run(&mut bob, NEW_CLAIMS).await?;
+    run(&mut alice, NEW_CLAIMS).await?;
+    run(&mut bob, SHELF).await?;
+    run(&mut bob, SIZE).await?;
+    pull(&mut alice, &bob).await?;
+    run(&mut alice, r#"(assert (item:4 :grocery/name "Butter"))"#).await?;
+    run(&mut alice, "(assert (item:4 :grocery/shop shop:bakery))").await?;
+    let shelf = "(select (item:4 :grocery/shelf ?shelf))";
+    let unsorted = [r#"(item:4 :grocery/shelf "unsorted")"#];
+    assert_eq!(run(&mut alice, shelf).await?, unsorted);
+    run(&mut alice, r#"(assert (item:4 :grocery/shelf "dairy"))"#).await?;
+    for _ in 0..2 {
+        sync(&mut bob, &mut alice).await?;
+        for replica in [&mut bob, &mut alice] {
+            run(replica, "(assert (item:3 :grocery/done true))").await?;
+            run(replica, "(assert (item:3 :grocery/done false))").await?;
+        }
+    }
+    let dairy = [r#"(item:4 :grocery/shelf "dairy")"#];
+    assert_eq!(both(&mut bob, &mut alice, shelf).await?, dairy);
+    assert_eq!(
+        both(&mut bob, &mut alice, "(select (?shop :shop/size ?n))").await?,
+        ["(shop:bakery :shop/size 2)"]
+    );
+
+    run(
+        &mut alice,
+        r#"(assert (item:4 :grocery/name "Salted butter"))"#,
+    )
+    .await?;
+    assert_eq!(run(&mut alice, shelf).await?, unsorted);
+    Ok(())
+}
