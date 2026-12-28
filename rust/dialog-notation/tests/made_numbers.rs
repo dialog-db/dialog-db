@@ -13,17 +13,17 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :a/f :the xyz.a/f :as float)
-    (claim :a/n :the xyz.a/n :as natural)
-    (claim :a/i :the xyz.a/i :as integer)
-    (claim :c/go :the xyz.c/go :as any)
-    (claim :k/cell :the xyz.k/cell :as {:x any})
-    (claim :k/tie :the xyz.k/tie :as {:x any})
-    (claim :k/v :the xyz.k/v :as {:x any})
-    (claim :o/any :the xyz.o/any :as any)
-    (claim :o/int :the xyz.o/int :as integer)
-    (claim :o/one :the xyz.o/one :as any)
-    (claim :o/fired :the xyz.o/fired :as any)";
+const CLAIMS: &str = "(concept :a/f :the xyz.a/f :as float)
+    (concept :a/n :the xyz.a/n :as natural)
+    (concept :a/i :the xyz.a/i :as integer)
+    (concept :c/go :the xyz.c/go :as any)
+    (concept :k/cell :the xyz.k/cell :as {:x any})
+    (concept :k/tie :the xyz.k/tie :as {:x any})
+    (concept :k/v :the xyz.k/v :as {:x any})
+    (concept :o/any :the xyz.o/any :as any)
+    (concept :o/int :the xyz.o/int :as integer)
+    (concept :o/one :the xyz.o/one :as any)
+    (concept :o/fired :the xyz.o/fired :as any)";
 
 /// What each relation holds of `t:0`, `t:1` and so on.
 const STORED: [(&str, &[&str]); 3] = [
@@ -109,11 +109,11 @@ async fn it_compares_a_number_written_as_the_result_by_value_in_every_form() -> 
                         format!("(assert (?p :o/any* ?r) {read} {bound} {tie})"),
                         format!("(assert (?p :o/int* ?r) {read} {bound} {tie})"),
                         format!(
-                            "(effect (?p :c/go! _) @name :app/cell {read} {cell}
+                            "(rule (?p :c/go! _) @name :app/cell {read} {cell}
                                (assert (?p :o/fired* :cell)))"
                         ),
                         format!(
-                            "(effect (?p :c/go! _) @name :app/tie {read} {bound} {tie}
+                            "(rule (?p :c/go! _) @name :app/tie {read} {bound} {tie}
                                (assert (?p :o/fired* :tie)))"
                         ),
                     ],

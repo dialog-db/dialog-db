@@ -67,11 +67,11 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
         ("integer32", "3"),
     ] {
         let claims = format!(
-            "(claim :a/t :the xyz.a/t :as text)
-             (claim :a/v :the xyz.a/v :as {kind})
-             (claim :s/v :the xyz.s/v :as {kind})
-             (claim :r/t :the xyz.r/t :as text)
-             (claim :pg/x :the xyz.pg/x :as {{:html any}})"
+            "(concept :a/t :the xyz.a/t :as text)
+             (concept :a/v :the xyz.a/v :as {kind})
+             (concept :s/v :the xyz.s/v :as {kind})
+             (concept :r/t :the xyz.r/t :as text)
+             (concept :pg/x :the xyz.pg/x :as {{:html any}})"
         );
         let titles = "(assert (z:1 :a/t \"one\")) (assert (z:2 :a/t \"two\"))";
         let stored = format!("{titles} (assert (z:1 :a/v {value}))");
@@ -125,9 +125,9 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
     for star in ["", "*"] {
-        let claims = "(claim :a/t :the xyz.a/t :as text)
-             (claim :tf/v :the xyz.tf/v :as text)
-             (claim :tg/v :the xyz.tg/v :as text)"
+        let claims = "(concept :a/t :the xyz.a/t :as text)
+             (concept :tf/v :the xyz.tf/v :as text)
+             (concept :tg/v :the xyz.tg/v :as text)"
             .to_string();
         let fact = "(assert (p:1 :a/t \"q\"))";
         let rules = [
@@ -170,9 +170,9 @@ async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
 async fn it_reads_derived_entries_through_a_concept_of_several_fields() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
-        "(claim :l/meta :the xyz.l :as {text text})
-         (claim :o/name :the xyz.o/name :as text)
-         (claim :o/src :the xyz.o/src :as text)",
+        "(concept :l/meta :the xyz.l :as {text text})
+         (concept :o/name :the xyz.o/name :as text)
+         (concept :o/src :the xyz.o/src :as text)",
         "(assert (e:1 :o/name \"n1\" :o/src \"d1\"))
          (assert (e:2 :o/name \"n2\" :o/src \"d2\"))
          (assert (e:1 :l/meta* {\"stored\" \"s\"}))",

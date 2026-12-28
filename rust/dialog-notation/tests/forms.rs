@@ -22,14 +22,14 @@ use session::Notebook;
 /// A grocery list, and two commands whose payloads are records of
 /// several members.
 const CLAIMS: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/count :the demo.grocery/count :as natural)
-(claim :grocery/note :the demo.grocery/note :as text)
-(claim :list/title :the demo.list/title :as text)
-(claim :list/slot :the demo.list.slot :as {text entity})
-(claim :grocery/add :the demo.grocery/add :as {:list entity :title text})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/count :the demo.grocery/count :as natural)
+(concept :grocery/note :the demo.grocery/note :as text)
+(concept :list/title :the demo.list/title :as text)
+(concept :list/slot :the demo.list.slot :as {text entity})
+(concept :grocery/add :the demo.grocery/add :as {:list entity :title text})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 "#;
 
 /// The refusals `text`, after `CLAIMS`, meets.
@@ -88,7 +88,7 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(claim :grocery/card :the demo.grocery/card
+            r#"(concept :grocery/card :the demo.grocery/card
                  :as {:title text :done boolean})
                (induce {:when   #{(?i :grocery/name ?n :grocery/done ?d)}
                         :assert #{(?i :grocery/card {:title ?n :done ?d})}})
@@ -109,7 +109,7 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(effect (_ :grocery/add! {:list ?list :title ?title})
+            r#"(rule (_ :grocery/add! {:list ?list :title ?title})
                  @name :grocery/add
                  ({:list ?list :title ?title} entity-from ?item)
                  (assert (?item :grocery/name ?title :grocery/done false))
@@ -316,7 +316,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         .submit(
             r#"(assert (item:1 :grocery/name "milk" :grocery/done false :grocery/count 2))
                (assert (item:2 :grocery/name "eggs" :grocery/done true :grocery/count 12))
-               (effect (_ :grocery/toggle! {:item ?item})
+               (rule (_ :grocery/toggle! {:item ?item})
                  @name :grocery/toggle
                  (?item :grocery/done ?done)
                  (?done boolean-not ?flipped)
@@ -446,13 +446,13 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(claim :grocery/item :the demo.grocery/item
+            r#"(concept :grocery/item :the demo.grocery/item
                  :as {:name text :done boolean})
                (assert (?item :grocery/item {:name ?name :done ?done})
                  (?item :grocery/name ?name :grocery/done ?done))
                (assert (item:1 :grocery/name "milk" :grocery/done false))
                (assert (item:2 :grocery/name "eggs" :grocery/done true))
-               (claim :grocery/open :the demo.grocery/open :as text)
+               (concept :grocery/open :the demo.grocery/open :as text)
                (assert (?item :grocery/open ?name)
                  (?item :grocery/item {:name ?name :done false}))"#,
         )
@@ -473,7 +473,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     // has, with another value type, declares a second claim of that
     // name, and a use whose terms fit both is refused, naming both.
     let refused = refusals(
-        "(claim :grocery/name :the demo.grocery/name-done :as {:done boolean})
+        "(concept :grocery/name :the demo.grocery/name-done :as {:done boolean})
          (assert (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
          (select (?item :grocery/name ?n))",
     )?;
@@ -505,7 +505,7 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
             r#"(list:a :list/slot {"second" item:3})"#,
         ]
     );
-    let refused = refusals("(claim :list/by-item :the demo.list/by-item :as {entity text})")?;
+    let refused = refusals("(concept :list/by-item :the demo.list/by-item :as {entity text})")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a key is `text`, `keyword` or `position`")),
         "{refused:?}"
@@ -663,13 +663,13 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
 #[dialog_common::test]
 fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    analyzer.applied(&check(&analyzer, "(claim :c/i :the app.c/i :as integer)"));
+    analyzer.applied(&check(&analyzer, "(concept :c/i :the app.c/i :as integer)"));
     let refused = "(assert (?x :k/u {:l ?v}) (?x :k/s* {:n ?v}))";
     let write = "(assert (x:1 :k/u 1))";
     let forms = [
-        "(claim :k/u :the app.k/s :as any)",
+        "(concept :k/u :the app.k/s :as any)",
         refused,
-        "(claim :k/s :the demo.k/s :as {:m integer :n integer})
+        "(concept :k/s :the demo.k/s :as {:m integer :n integer})
          (assert (?x :k/s* {:m ?v :n ?w}) (?x :c/i ?v) (?x :c/i ?w))",
         write,
     ];
@@ -724,7 +724,7 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
 fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
     let length = 200;
     let mut text = String::from(
-        "(claim :c/base :the xyz.c/base :as text)
+        "(concept :c/base :the xyz.c/base :as text)
          (assert (?x :xyz.c/two ?v) (?x :xyz.c/link0 ?v))
          (assert (?x :xyz.c/two ?v) (?x :c/base ?v))
          (assert (?x :xyz.c/reader ?v) (?x :xyz.c/two ?v))

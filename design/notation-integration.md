@@ -113,7 +113,7 @@ Check each concept body for multiplicity that can reach the head. Then combine c
 ### C1. Several witnesses, one record
 
 ```clojure
-(concept (?doc :doc/review {:needed true})
+(assert (?doc :doc/review {:needed true})
   (?doc :doc/tag* ?tag))
 ```
 
@@ -132,7 +132,7 @@ An implementation may use an existence probe and stop at its first witness **for
 ### C2. Several witnesses, several records
 
 ```clojure
-(concept (?doc :doc/review {:tag ?tag})
+(assert (?doc :doc/review {:tag ?tag})
   (?doc :doc/tag* ?tag))
 ```
 
@@ -153,7 +153,7 @@ Group each fold or election by the relevant bound subject. Adding a tag to anoth
 ### C3. A variable absent from the head can still matter
 
 ```clojure
-(concept (?doc :doc/review {:needed true})
+(assert (?doc :doc/review {:needed true})
   (?doc :doc/tag* ?tag)
   (?tag :tag/requires-review true))
 ```
@@ -163,7 +163,7 @@ Group each fold or election by the relevant bound subject. Adding a tag to anoth
 ### C4. Reading a single-valued relation backwards
 
 ```clojure
-(concept (?person :person/document {:doc ?doc})
+(assert (?person :person/document {:doc ?doc})
   (?doc :doc/owner ?person))
 ```
 
@@ -314,7 +314,7 @@ Claims and concepts accept reads with any subset of arguments bound, including n
 For a finite declaration restrict the explicit coordinate to the declared variants. Every layer's value of a relation is read through a starred relation declared for it: two layers holding identical statuses remain distinguishable through their layer coordinates there, and the subject alone can have several output records. The concept that would project the layer from an unstarred claim read in a free layer,
 
 ```clojure
-(concept (?todo :todo/status-by-layer* {:in ?layer :status ?s})
+(assert (?todo :todo/status-by-layer* {:in ?layer :status ?s})
   (?todo :todo/status ?s :in ?layer))
 ```
 
@@ -406,7 +406,7 @@ after a merge, where nothing can be refused.
 
 | Case | Example |
 |---|---|
-| A claim and a concept of one name | `(claim (:todo/summary text) …)` here, `(concept (?t :todo/summary {:title ?x}) …)` there |
+| A claim and a concept of one name | `(claim (:todo/summary text) …)` here, `(assert (?t :todo/summary {:title ?x}) …)` there |
 | A stored relation and a view (a shape) | a rule stores `:todo/summary`; a view keeps it as a shape |
 | Two types | `(claim (:todo/summary text) …)` here, `(claim (:todo/summary integer) …)` there |
 | Two definitions, one name, same type | A1: already defined (both are sources, one elected) |
@@ -463,8 +463,8 @@ The check-time refusals among these rows are rows of `accepted.rs` too. A `view`
 ### A1. No sentinel
 
 ```clojure
-(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
-(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
+(assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
+(assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
 ```
 
 **Built, 2026-12-13** (`tests/determined.rs`): a concept's claim is cardinality one unless starred, and the engine's ordinary election picks the whole candidate. **Accept both definitions.** If imported yields an older A and edited a newer B, read one card with B. Reverse installation order and obtain B again. At equal standing the result must agree with the ordinary tiebreaker for the candidates. Retract the winning support and read A. Run the same case with definitions supplied by separate documents.
@@ -474,9 +474,9 @@ The check-time refusals among these rows are rows of `accepted.rs` too. A `view`
 ### A2. Ranked sentinel in the head
 
 ```clojure
-(concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+(assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
   (?d :doc/local-card {:state ?state :title ?t}))
-(concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+(assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
   (?d :doc/shared-card {:state ?state :title ?t}))
 ```
 
@@ -485,7 +485,7 @@ The check-time refusals among these rows are rows of `accepted.rs` too. A `view`
 ### A3. Maximum field in a concept head
 
 ```clojure
-(concept (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title})
+(assert (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title})
   (?layer :layer/visible true :layer/rank ?rank)
   (?todo :todo/title ?title :in ?layer))
 ```
@@ -511,8 +511,8 @@ Built (`src/phase/fold.rs`): each folding read derives a relation of the notatio
 
 **Decided by the maintainer, 2026-12-13.** No special move handling in the engine. Two shapes, chosen by what the collection is for:
 
-- **A list** is a positional relation, `(claim (:chat/message* {position entity}) :app.chat.message)`, read `(?c :chat/message* {?at ?m})`. It is an ordered bag: a member may stand at several positions, and nothing dedupes. It is for large, append-mostly collections, chat messages, that are paged in position order and not reordered. A member written at two positions by two replicas stands at both, which is what a list means.
-- **A reorderable set** is an ordinary starred relation of its members, with each member's place an unstarred attribute of the member: `(claim (:todo/item* entity) :app.todo/item)` and `(claim (:todo/position text) :app.todo/position)`, a fractional position text that `dialog/position` makes between two neighbours. A move is one write of the member's position. Two replicas that move one member at once write two values of one attribute, and the ordinary election keeps one, last, then the tie-break (§3, "What a read elects"): the member can never stand twice. The position is a text, so a peer or an author can write one there that is no position, `"zzz"` or `"a"`. `dialog/position` reads such a bound as open and always makes a position, whatever carries it to a key. So a maximum that places the next member ranks valid positions only: `({:member ?t :after ?at :before ?at} dialog/position ?at)` holds where `?at` is one. Every position sorts before a small letter, so members added to a list seeded by hand with `"a"`, `"b"`, `"c"` stand before those; seed one with positions, `"A"`, `"B"`, `"C"`. The todos of the layered todo and the layers of its sidebar are reorderable sets.
+- **A list** is a positional relation, `(concept :chat/message :the app.chat.message :as {position entity})`, read `(?c :chat/message* {?at ?m})`. It is an ordered bag: a member may stand at several positions, and nothing dedupes. It is for large, append-mostly collections, chat messages, that are paged in position order and not reordered. A member written at two positions by two replicas stands at both, which is what a list means.
+- **A reorderable set** is an ordinary starred relation of its members, with each member's place an unstarred attribute of the member: `(concept :todo/item :the app.todo/item :as entity)` and `(concept :todo/position :the app.todo/position :as text)`, a fractional position text that `dialog/position` makes between two neighbours. A move is one write of the member's position. Two replicas that move one member at once write two values of one attribute, and the ordinary election keeps one, last, then the tie-break (§3, "What a read elects"): the member can never stand twice. The position is a text, so a peer or an author can write one there that is no position, `"zzz"` or `"a"`. `dialog/position` reads such a bound as open and always makes a position, whatever carries it to a key. So a maximum that places the next member ranks valid positions only: `({:member ?t :after ?at :before ?at} dialog/position ?at)` holds where `?at` is one. Every position sorts before a small letter, so members added to a list seeded by hand with `"a"`, `"b"`, `"c"` stand before those; seed one with positions, `"A"`, `"B"`, `"C"`. The todos of the layered todo and the layers of its sidebar are reorderable sets.
 
 A view orders a reorderable set with the keyed spread, `[:ul ... {?at ROW}]`, its key the position the row reads of its own entity, `(?l :todo/item* ?t) (?t :todo/position ?at)`: where no entry of a keyed collection or positional relation introduces the rows, the key may be a value one a subject the row's entity holds (`view/shape.rs`, `assign`). A write of the position alone is a `move` of the row, select and subscription agree, and two members at one position both stand, in the order of their identity (`conformance.rs`, `it_moves_a_row_whose_position_attribute_changes_alone`).
 

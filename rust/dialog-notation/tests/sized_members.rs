@@ -60,9 +60,9 @@ const READ: [(&str, [Stored; 4]); 4] = [
 /// record with no `:m`.
 async fn holding(kind: &str, stored: &[&str]) -> Result<Notebook> {
     let mut text = format!(
-        "(claim :w/n :the xyz.c/n :as any) (claim :c/n :the xyz.c/n :as {kind})
-         (claim :w/r :the xyz.c/r :as any) (claim :c/p :the xyz.c/r :as {{:m {kind}}})
-         (claim :c/r :the xyz.c/r :as {{:m (option {kind})}}) (claim :c/out :the xyz.c/out :as any)
+        "(concept :w/n :the xyz.c/n :as any) (concept :c/n :the xyz.c/n :as {kind})
+         (concept :w/r :the xyz.c/r :as any) (concept :c/p :the xyz.c/r :as {{:m {kind}}})
+         (concept :c/r :the xyz.c/r :as {{:m (option {kind})}}) (concept :c/out :the xyz.c/out :as any)
          (assert (t:9 :w/r {{:k 1}}))"
     );
     for (at, value) in stored.iter().enumerate() {

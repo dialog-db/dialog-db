@@ -972,7 +972,7 @@ fn momentary(checked: &mut Checked, trees: &[Syntax]) {
         };
         let message = format!(
             "{head} holds only while the command {command} is there, which is for one turn, and \
-             nothing is stored. To store it when the command comes, write an effect: `(effect \
+             nothing is stored. To store it when the command comes, write an effect: `(rule \
              {command}{others} (assert {head}))`"
         );
         let mut diagnostic =
@@ -983,7 +983,7 @@ fn momentary(checked: &mut Checked, trees: &[Syntax]) {
 }
 
 /// A warning on each effect that reads no command and asserts what fires it,
-/// `(effect (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
+/// `(rule (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
 /// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
 /// comes to rest works, so it is not refused; one that does not fails the
 /// commit that installs it over facts, and is set aside where they arrive
@@ -1358,7 +1358,7 @@ fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnos
                 trees.get(*at).cloned(),
                 vec![Segment::Item(*at)],
                 format!(
-                    "the rule `@name :{name}` {UNREVOCABLE}: to revoke it by `(retract (effect \
+                    "the rule `@name :{name}` {UNREVOCABLE}: to revoke it by `(retract (rule \
                      <trigger> @name :{name}))`, add `:on <trigger>`, the relation it fires on, \
                      or write it as an `effect`",
                     UNREVOCABLE = crate::diagnostic::UNREVOCABLE
@@ -2057,36 +2057,36 @@ mod tests {
     fn it_refuses_only_what_is_under_the_notations_own_namespace() -> Result<(), Error> {
         let refused = [
             (
-                "(claim :r/x :the dialog.n.query.row/x :as text)",
+                "(concept :r/x :the dialog.n.query.row/x :as text)",
                 "dialog.n.query.row/x",
             ),
             (
-                "(claim :r/x :the dialog.n.select/x :as text)",
+                "(concept :r/x :the dialog.n.select/x :as text)",
                 "dialog.n.select/x",
             ),
             (
-                "(claim :r/x :the dialog.n.once.write/n :as text)",
+                "(concept :r/x :the dialog.n.once.write/n :as text)",
                 "dialog.n.once.write/n",
             ),
             (
-                "(claim :r/x :the dialog.n.view.layer/row :as text)",
+                "(concept :r/x :the dialog.n.view.layer/row :as text)",
                 "dialog.n.view.layer/row",
             ),
             (
-                "(claim :r/x :the dialog.n.report.qabc/c0 :as text)",
+                "(concept :r/x :the dialog.n.report.qabc/c0 :as text)",
                 "dialog.n.report.qabc/c0",
             ),
             (
-                "(claim :r/x :the dialog.n.concept.list.count-open/is :as text)",
+                "(concept :r/x :the dialog.n.concept.list.count-open/is :as text)",
                 "dialog.n.concept.list.count-open/is",
             ),
-            ("(claim :r/x :the dialog.n/x :as text)", "dialog.n/x"),
+            ("(concept :r/x :the dialog.n/x :as text)", "dialog.n/x"),
             (
-                "(claim :r/x :the dialog.n.anything/x :as text)",
+                "(concept :r/x :the dialog.n.anything/x :as text)",
                 "dialog.n.anything/x",
             ),
             (
-                r#"(claim :meta/description :the syntax.meta/description :as text)
+                r#"(concept :meta/description :the syntax.meta/description :as text)
                    (assert (rule:1 :meta/description "mine"))"#,
                 "syntax.meta",
             ),
@@ -2104,18 +2104,18 @@ mod tests {
             assert!(checked.steps.is_empty(), "{text}");
         }
         for text in [
-            "(claim :q/total :the report.quarterly/total :as natural) (select (?x :q/total ?y))",
-            "(claim :l/name :the concept.list/name :as text) (select (?x :l/name ?y))",
-            "(claim :a/n :the xyz.a/n :as natural) (select (?a.b :a/n ?n))",
-            "(claim :a/n :the xyz.a/n :as natural) (select (?a :a/n ?view-of))",
-            "(claim :a/n :the xyz.a/n :as natural) (select (?a :a/n ?source-key))",
-            "(claim :a/n :the xyz.a/n :as natural) (claim :a/m :the xyz.a/m :as natural) (select (?a :a/n ?collect-0 :a/m ?query-row))",
-            "(claim :meta/description :the syntax.meta/description :as text) (select (?rule :meta/description ?text))",
+            "(concept :q/total :the report.quarterly/total :as natural) (select (?x :q/total ?y))",
+            "(concept :l/name :the concept.list/name :as text) (select (?x :l/name ?y))",
+            "(concept :a/n :the xyz.a/n :as natural) (select (?a.b :a/n ?n))",
+            "(concept :a/n :the xyz.a/n :as natural) (select (?a :a/n ?view-of))",
+            "(concept :a/n :the xyz.a/n :as natural) (select (?a :a/n ?source-key))",
+            "(concept :a/n :the xyz.a/n :as natural) (concept :a/m :the xyz.a/m :as natural) (select (?a :a/n ?collect-0 :a/m ?query-row))",
+            "(concept :meta/description :the syntax.meta/description :as text) (select (?rule :meta/description ?text))",
             // The engine's own `dialog.node` shares a string prefix with
             // `dialog.n` and no segment: the notation leaves it alone.
-            "(claim :probe/node :the dialog.node.probe/node :as entity) (select (?c :probe/node ?node))",
+            "(concept :probe/node :the dialog.node.probe/node :as entity) (select (?c :probe/node ?node))",
             // Nothing under the namespace the notation had is its own.
-            "(claim :sel/n :the dialog.notation.select/n :as natural) (select (?x :sel/n ?y))",
+            "(concept :sel/n :the dialog.notation.select/n :as natural) (select (?x :sel/n ?y))",
         ] {
             let analyzer = Analyzer::new()?;
             let checked = check(&analyzer, text);
@@ -2138,8 +2138,8 @@ mod tests {
         // The reader never reads a `[` in a variable, so no document
         // writes a variable the notation makes.
         for text in [
-            "(claim :a/v :the xyz.a/v :as natural) (select (?x[1] :a/v 1))",
-            "(claim :a/v :the xyz.a/v :as natural) (select (?[q1]x :a/v 1))",
+            "(concept :a/v :the xyz.a/v :as natural) (select (?x[1] :a/v 1))",
+            "(concept :a/v :the xyz.a/v :as natural) (select (?[q1]x :a/v 1))",
         ] {
             assert!(
                 crate::parse(text)
@@ -2155,7 +2155,8 @@ mod tests {
         // An author's `?a.b` is the author's variable: named only where
         // it must not hold, it is refused as any such variable is, and
         // not taken for one an expansion made.
-        let claims = "(claim :a/n :the xyz.a/n :as natural) (claim :b/m :the xyz.b/m :as natural)";
+        let claims =
+            "(concept :a/n :the xyz.a/n :as natural) (concept :b/m :the xyz.b/m :as natural)";
         let checked = check(
             &Analyzer::new()?,
             &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
@@ -2183,10 +2184,10 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let checked = check(
             &analyzer,
-            "(claim :a/n :the xyz.a/n :as natural)
-             (claim :b/n :the xyz.b/n :as natural)
-             (claim :c/n :the xyz.c/n :as natural)
-             (claim :d/n :the xyz.d/n :as natural)
+            "(concept :a/n :the xyz.a/n :as natural)
+             (concept :b/n :the xyz.b/n :as natural)
+             (concept :c/n :the xyz.c/n :as natural)
+             (concept :d/n :the xyz.d/n :as natural)
              (select (?a :a/n ?n) (?b :b/n ?n))
              (select (?a :c/n ?n) (?b :d/n ?n))",
         );
@@ -2389,19 +2390,19 @@ mod tests {
     fn it_means_the_same_in_every_order_of_its_forms() -> Result<(), Error> {
         let documents: Vec<Vec<&str>> = vec![
             vec![
-                "(claim :todo/text :the xyz.todo/text :as text)",
-                "(claim :out/n :the xyz.out/n :as text)",
-                "(claim :task/item :the demo.task/item :as {:title text})
+                "(concept :todo/text :the xyz.todo/text :as text)",
+                "(concept :out/n :the xyz.out/n :as text)",
+                "(concept :task/item :the demo.task/item :as {:title text})
                  (assert (?t :task/item {:title ?x}) (?t :todo/text ?x))",
                 "(assert (?t :out/n ?x) (?t :task/item {:title ?x}))",
                 "(select (?t :task/item {:title ?x}))",
             ],
             // A concept over another concept beside what reads it.
             vec![
-                "(claim :alt/text :the xyz.alt/text :as text)",
-                "(claim :alt/card :the xyz.alt/card :as {:text text})
+                "(concept :alt/text :the xyz.alt/text :as text)",
+                "(concept :alt/card :the xyz.alt/card :as {:text text})
                  (assert (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
-                "(claim :doc/plain :the demo.doc/plain :as {:text any})
+                "(concept :doc/plain :the demo.doc/plain :as {:text any})
                  (assert (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
                 "(select (?d :doc/plain {:text ?x}))",
             ],
@@ -2429,10 +2430,10 @@ mod tests {
     fn it_declares_every_line_as_its_primitive_read() -> Result<(), Error> {
         let checked = check(
             &Analyzer::new()?,
-            r#"(claim :todo/text :the xyz.todo/text :as text)
-               (claim :todo/state :the xyz.todo/state :as [:open :done])
-               (claim :todo/list :the xyz.todo/list :as entity)
-               (claim :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
+            r#"(concept :todo/text :the xyz.todo/text :as text)
+               (concept :todo/state :the xyz.todo/state :as [:open :done])
+               (concept :todo/list :the xyz.todo/list :as entity)
+               (concept :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
                (assert (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
@@ -2486,17 +2487,17 @@ mod tests {
             "; How a list is kept.
 
 ; Something to do, on a list.
-(claim :todo/text :the xyz.todo/text :as text)
-(claim :todo/done :the xyz.todo/done :as boolean)
-(claim :todo/pending :the xyz.pending/text :as text)
-(claim :todo/completed :the xyz.done/text :as text)
+(concept :todo/text :the xyz.todo/text :as text)
+(concept :todo/done :the xyz.todo/done :as boolean)
+(concept :todo/pending :the xyz.pending/text :as text)
+(concept :todo/completed :the xyz.done/text :as text)
 
 ; Adding a to-do.
-(claim :todo/add :the xyz.todo/add :as {:todo entity :text text})
+(concept :todo/add :the xyz.todo/add :as {:todo entity :text text})
 
 ; Adding a to-do
 ; opens it.
-(effect (_ :todo/add! {:todo ?t :text ?x}) @name :todo/open
+(rule (_ :todo/add! {:todo ?t :text ?x}) @name :todo/open
   (assert (?t :todo/text ?x :todo/done false))) ; and that is all
 
 ; What is left to do.
@@ -2574,7 +2575,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let checked = check(
             &analyzer,
-            "(claim :todo/text :the xyz.todo/text :as text)\n(claim :todo/add :the xyz.todo/add :as {:text text})\n(assert (todo:1 :todo/text \"milk\"))\n(:todo/add! {:text \"eggs\"})\n",
+            "(concept :todo/text :the xyz.todo/text :as text)\n(concept :todo/add :the xyz.todo/add :as {:text text})\n(assert (todo:1 :todo/text \"milk\"))\n(:todo/add! {:text \"eggs\"})\n",
         );
         assert_eq!(checked.refusals().count(), 0);
         let [warning] = checked.diagnostics.as_slice() else {
@@ -2602,7 +2603,7 @@ mod tests {
 
         let unknown = check(
             &analyzer,
-            "(claim :a/n :the xyz.a/n :as natural)\n(select (?a :a/n ?n)\n  (frobnicate ?a))",
+            "(concept :a/n :the xyz.a/n :as natural)\n(select (?a :a/n ?n)\n  (frobnicate ?a))",
         );
         let [refused] = unknown.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unknown.diagnostics);
@@ -2619,7 +2620,7 @@ mod tests {
 
         let unsupported = check(
             &analyzer,
-            "(claim :a/n :the xyz.a/n :as natural)\n  (select (?a :a/n ?n) (?n like \"x\"))",
+            "(concept :a/n :the xyz.a/n :as natural)\n  (select (?a :a/n ?n) (?n like \"x\"))",
         );
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
@@ -2635,7 +2636,7 @@ mod tests {
     #[dialog_common::test]
     fn it_refuses_what_a_record_and_three_dots_may_not_say() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
-        let text = "(claim :a/n :the xyz.a/n :as natural)\n  (f {:of 1 :of 2})";
+        let text = "(concept :a/n :the xyz.a/n :as natural)\n  (f {:of 1 :of 2})";
         let checked = check(&analyzer, text);
         let [refused] = checked.diagnostics.as_slice() else {
             panic!("one refusal of {text}: {:?}", checked.diagnostics);
@@ -2661,7 +2662,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let refused = check(
             &analyzer,
-            "(claim :item/n :the xyz.a/n :as natural)\n(select (?a :item/n ?n) (?n like \"x\"))",
+            "(concept :item/n :the xyz.a/n :as natural)\n(select (?a :item/n ?n) (?n like \"x\"))",
         );
         assert!(matches!(
             refused
@@ -2682,15 +2683,15 @@ mod tests {
         Ok(())
     }
 
-    const LIST: &str = "(claim :todo/text :the xyz.todo/text :as text)
-(claim :todo/list :the xyz.todo/list :as entity)
-(claim :todo/item :the xyz.todo/item :as {:list entity :text text})
+    const LIST: &str = "(concept :todo/text :the xyz.todo/text :as text)
+(concept :todo/list :the xyz.todo/list :as entity)
+(concept :todo/item :the xyz.todo/item :as {:list entity :text text})
 (assert (?t :todo/item {:text ?x :list ?l})
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
-(claim :list/items :the xyz.list :as {position entity})
-(claim :list/entry :the demo.list/entry :as {:item entity :key text})
+(concept :list/items :the xyz.list :as {position entity})
+(concept :list/entry :the demo.list/entry :as {:item entity :key text})
 (assert (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
@@ -2748,7 +2749,7 @@ mod tests {
     fn it_says_which_form_each_declaration_and_step_came_of() -> Result<(), Error> {
         let text = format!(
             "{LIST}
-(claim :listed/text :the xyz.listed/text :as text)
+(concept :listed/text :the xyz.listed/text :as text)
 (assert (todo:1 :todo/text \"milk\" :todo/list list:1))
 
 ; What is on a list.
@@ -2779,7 +2780,7 @@ mod tests {
     fn it_checks_a_document_form_by_form() -> Result<(), Error> {
         let text = format!(
             "{LIST}
-(claim :listed/text :the xyz.listed/text :as text)
+(concept :listed/text :the xyz.listed/text :as text)
 (nowhere ?t)
 
 ; What is on a list.
@@ -2820,7 +2821,7 @@ mod tests {
     #[dialog_common::test]
     fn it_keeps_the_other_forms_of_a_document_the_compiler_refuses_a_form_of() -> Result<(), Error>
     {
-        let text = "(claim :item/n :the xyz.a/n :as natural)
+        let text = "(concept :item/n :the xyz.a/n :as natural)
 (select (?a :item/n ?n) (?n like \"x\"))
 (assert (item:1 :item/n 1))
 ";
@@ -2841,8 +2842,8 @@ mod tests {
     /// rule it expanded to.
     #[test]
     fn it_quotes_the_authors_form_form_by_form_as_whole() -> Result<(), Error> {
-        let claims = "(claim :list/name :the xyz.list/name :as text)
-                      (claim :list/label :the xyz.list/label :as text)";
+        let claims = "(concept :list/name :the xyz.list/name :as text)
+                      (concept :list/label :the xyz.list/label :as text)";
         let text = format!("{claims} (select (?l :list/name ?n) (unless (?l :list/label ?q)))");
         let said = |checked: Checked| {
             checked
@@ -2888,9 +2889,9 @@ mod tests {
     /// shapes are looked for, and paired there with what it came to.
     #[test]
     fn it_compiles_each_form_to_its_own_steps_beside_a_refused_one() -> Result<(), Error> {
-        let claims = "(claim :b/n :the xyz.b/n :as text)
-                      (claim :b/m :the xyz.b/m :as text)
-                      (claim :b/o :the xyz.b/o :as text)";
+        let claims = "(concept :b/n :the xyz.b/n :as text)
+                      (concept :b/m :the xyz.b/m :as text)
+                      (concept :b/o :the xyz.b/o :as text)";
         let counts = "(assert (?t :app.c/n ?n) (?t :b/n ?n) (?t :b/m (count ?m)))";
         // Two rules, the second of which the compiler refuses.
         let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
@@ -2950,7 +2951,7 @@ mod tests {
     /// form.
     #[test]
     fn it_says_a_compile_refusal_once_per_form() -> Result<(), Error> {
-        let text = "(claim :b/n :the xyz.b/Name :as text) (select (?t :b/n ?n))";
+        let text = "(concept :b/n :the xyz.b/Name :as text) (select (?t :b/n ?n))";
         for checked in [
             check(&Analyzer::new()?, text),
             check_forms(&Analyzer::new()?, text),
@@ -2971,17 +2972,17 @@ mod tests {
     fn it_keeps_a_write_written_again_and_installs_a_rule_once() -> Result<(), Error> {
         for (text, steps) in [
             (
-                r#"(claim :r/o :the xyz.r/o :as text)
+                r#"(concept :r/o :the xyz.r/o :as text)
                    (assert (x:1 :r/o "A"))
                    (retract (x:1 :r/o "A"))
                    (assert (x:1 :r/o "A"))"#,
                 3,
             ),
             (
-                r#"(claim :m/tag :the xyz.m/tag :as text)
-                   (claim :n/v :the xyz.n/v :as natural)
-                   (effect (?t :n/v 3) (assert (?t :m/tag "seen")))
-                   (effect (?t :n/v 3) (assert (?t :m/tag "seen")))"#,
+                r#"(concept :m/tag :the xyz.m/tag :as text)
+                   (concept :n/v :the xyz.n/v :as natural)
+                   (rule (?t :n/v 3) (assert (?t :m/tag "seen")))
+                   (rule (?t :n/v 3) (assert (?t :m/tag "seen")))"#,
                 1,
             ),
         ] {
@@ -3005,8 +3006,8 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let claims = check(
             &analyzer,
-            "(claim :c/v :the xyz.c/v :as integer)
-             (claim :out/m :the xyz.out/m :as integer)",
+            "(concept :c/v :the xyz.c/v :as integer)
+             (concept :out/m :the xyz.out/m :as integer)",
         );
         assert!(
             claims.refusals().next().is_none(),

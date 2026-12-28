@@ -107,14 +107,14 @@ pub const FITS: &str = "syntax-rule/fits*";
 /// form's facts, the patterns it is said to fit, and what a rule
 /// concludes about a form.
 pub const CLAIMS: &str = r#"
-(claim :syntax-rule/fits* :the syntax.rule/fits :as text)
-(claim :syntax-rule/expansion* :the syntax.rule/expansion :as any)
-(claim :syntax-rule/claim* :the syntax.rule/claim :as any)
-(claim :syntax-rule/induction* :the syntax.rule/induction :as any)
-(claim :syntax-rule/deduction* :the syntax.rule/deduction :as any)
-(claim :syntax-rule/error* :the syntax.rule/error :as any)
-(claim :syntax-rule/warning* :the syntax.rule/warning :as any)
-(claim :syntax-rule/origin* :the syntax.rule/origin :as any)
+(concept :syntax-rule/fits :the syntax.rule/fits :as text)
+(concept :syntax-rule/expansion :the syntax.rule/expansion :as any)
+(concept :syntax-rule/concept :the syntax.rule/concept :as any)
+(concept :syntax-rule/induction :the syntax.rule/induction :as any)
+(concept :syntax-rule/deduction :the syntax.rule/deduction :as any)
+(concept :syntax-rule/error :the syntax.rule/error :as any)
+(concept :syntax-rule/warning :the syntax.rule/warning :as any)
+(concept :syntax-rule/origin :the syntax.rule/origin :as any)
 "#;
 
 /// The namespaces of the relations the driver keeps for itself, as a
@@ -221,7 +221,7 @@ pub const LATER: &str = "syntax-rule/later*";
 
 /// The claim of [`LATER`], beside [`CLAIMS`] where a rule reads the
 /// origin.
-pub const LATER_CLAIMS: &str = "(claim :syntax-rule/later* :the syntax.rule/later :as any)\n";
+pub const LATER_CLAIMS: &str = "(concept :syntax-rule/later :the syntax.rule/later :as any)\n";
 
 /// The relation a rule about syntax reads which rule concluded what of
 /// a form by, as its author writes it:
@@ -238,13 +238,13 @@ pub const READ_ATTRIBUTE: &str = "dialog.syntax/origin";
 /// rule concludes about a form ([`Conclusion::attribute`]), beside
 /// [`CLAIMS`] where a rule reads one of them.
 pub const READ_CLAIMS: &str = r#"
-(claim :syntax-origin* :the dialog.syntax/origin :as any)
-(claim :syntax-expansion* :the dialog.syntax/expansion :as any)
-(claim :syntax-claim* :the dialog.syntax/claim :as any)
-(claim :syntax-induction* :the dialog.syntax/induction :as any)
-(claim :syntax-deduction* :the dialog.syntax/deduction :as any)
-(claim :syntax-error* :the dialog.syntax/error :as any)
-(claim :syntax-warning* :the dialog.syntax/warning :as any)
+(concept :syntax-origin :the dialog.syntax/origin :as any)
+(concept :syntax-expansion :the dialog.syntax/expansion :as any)
+(concept :syntax-concept :the dialog.syntax/concept :as any)
+(concept :syntax-induction :the dialog.syntax/induction :as any)
+(concept :syntax-deduction :the dialog.syntax/deduction :as any)
+(concept :syntax-error :the dialog.syntax/error :as any)
+(concept :syntax-warning :the dialog.syntax/warning :as any)
 "#;
 
 /// The field of what [`ORIGIN`] holds that says what was concluded.
@@ -454,7 +454,7 @@ pub enum Conclusion {
     /// `(?f :syntax-expansion* `form)`: a form compiled in its place,
     /// which may be a form a rule takes again.
     Expansion,
-    /// `(?f :syntax-claim* `(claim …))`: a claim the form stands for.
+    /// `(?f :syntax-concept* `(concept …))`: a claim the form stands for.
     Claim,
     /// `(?f :syntax-induction* `(induce …))`: an induction it stands for.
     Induction,
@@ -482,7 +482,7 @@ impl Conclusion {
     pub fn written(self) -> &'static str {
         match self {
             Conclusion::Expansion => "syntax-expansion*",
-            Conclusion::Claim => "syntax-claim*",
+            Conclusion::Claim => "syntax-concept*",
             Conclusion::Induction => "syntax-induction*",
             Conclusion::Deduction => "syntax-deduction*",
             Conclusion::Error => "syntax-error*",
@@ -494,7 +494,7 @@ impl Conclusion {
     pub fn concluded(self) -> &'static str {
         match self {
             Conclusion::Expansion => "syntax-rule/expansion*",
-            Conclusion::Claim => "syntax-rule/claim*",
+            Conclusion::Claim => "syntax-rule/concept*",
             Conclusion::Induction => "syntax-rule/induction*",
             Conclusion::Deduction => "syntax-rule/deduction*",
             Conclusion::Error => "syntax-rule/error*",
@@ -508,7 +508,7 @@ impl Conclusion {
     pub fn attribute(self) -> &'static str {
         match self {
             Conclusion::Expansion => "dialog.syntax/expansion",
-            Conclusion::Claim => "dialog.syntax/claim",
+            Conclusion::Claim => "dialog.syntax/concept",
             Conclusion::Induction => "dialog.syntax/induction",
             Conclusion::Deduction => "dialog.syntax/deduction",
             Conclusion::Error => "dialog.syntax/error",
@@ -628,7 +628,7 @@ fn refusal_fact(conclusion: &Syntax, subject: Option<&Syntax>) -> Result<Syntax,
             Conclusion::Error.written()
         )));
     };
-    // The part is written as syntax, `(effect ?head)`, as in a template.
+    // The part is written as syntax, `(rule ?head)`, as in a template.
     let part = match part {
         Syntax::Application(..) if part.applies() != Some(QUASIQUOTE) => {
             phase::apply(QUASIQUOTE, vec![part.clone()])
@@ -1493,7 +1493,7 @@ impl Pattern {
     pub fn claims(&self) -> Vec<String> {
         let claim = |relation: String, kind: &str| {
             format!(
-                "(claim :{} :the {} :as {kind})",
+                "(concept :{} :the {} :as {kind})",
                 relation.trim_end_matches('*'),
                 Pattern::attribute(&relation)
             )
@@ -3020,7 +3020,7 @@ mod tests {
         "(assert (?f :syntax-expansion* `(?t :todo/overdue true))
            (?f :syntax-form `(app/overdue ?t))
            (unless (?f :syntax-form `(app/overdue :never))))",
-        "(assert (?f :syntax-claim* `(claim (?name text) ?the))
+        "(assert (?f :syntax-concept* `(claim (?name text) ?the))
            (?f :syntax-form `(app/text ?name ?the)))",
         "(deduce {:when #{(?f :syntax-form `(app/when ?when ?then))}
                   :assert #{(?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
@@ -3099,15 +3099,15 @@ mod tests {
                 Some(":syntax-match/p1-fits*"),
             ),
             (
-                "(claim :a/b :the syntax.rule/origin :as any)",
+                "(concept :a/b :the syntax.rule/origin :as any)",
                 Some("syntax.rule/origin"),
             ),
             (
-                "(claim :a/b :the :syntax.rule/origin :as any)",
+                "(concept :a/b :the syntax.rule/origin :as any)",
                 Some(":syntax.rule/origin"),
             ),
             (
-                "(claim :a/b :the syntax.rule/origin :as any)",
+                "(concept :a/b :the syntax.rule/origin :as any)",
                 Some("syntax.rule/origin"),
             ),
             (

@@ -41,14 +41,14 @@ pub(super) const OTHER: &str = "other";
 /// A pair may come both ways round, and the driver tells it once; so it
 /// gives each approval both ways round.
 pub(super) const RULES: &str = r#"
-(claim :syntax-rule/compiled* :the syntax.rule/compiled :as any)
-(claim :syntax-rule/apart* :the syntax.rule/apart :as any)
+(concept :syntax-rule/compiled :the syntax.rule/compiled :as any)
+(concept :syntax-rule/apart :the syntax.rule/apart :as any)
 (assert (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
   (?form :syntax-origin* {:concluded ?made :rule ?rule} :in :session)
   (?form :syntax-expansion* ?made :in :session))
 (assert (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
   (?form :syntax-origin* {:concluded ?made :rule ?rule} :in :session)
-  (?form :syntax-claim* ?made :in :session))
+  (?form :syntax-concept* ?made :in :session))
 (assert (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
   (?form :syntax-origin* {:concluded ?made :rule ?rule} :in :session)
   (?form :syntax-deduction* ?made :in :session))

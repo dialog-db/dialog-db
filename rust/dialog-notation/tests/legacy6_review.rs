@@ -19,23 +19,23 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/n8 :the xyz.a/n8 :as natural8)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/f2 :the xyz.a/f2 :as float)
-(claim :a/any :the xyz.a/any :as any)
-(claim :r/n :the xyz.r/n :as natural)
-(claim :r/n8 :the xyz.r/n8 :as natural8)
-(claim :r/i :the xyz.r/i :as integer)
-(claim :r/f :the xyz.r/f :as float)
-(claim :r/f2 :the xyz.r/f2 :as float)
-(claim :c/n8 :the xyz.c/n8 :as natural8)
-(claim :c/n :the xyz.c/n :as natural)
-(claim :c/i :the xyz.c/i :as integer)
-(claim :c/rec :the xyz.c/rec :as {:v float})
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :item/page :the xyz.item/page :as {:html any})"#;
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/any :the xyz.a/any :as any)
+(concept :r/n :the xyz.r/n :as natural)
+(concept :r/n8 :the xyz.r/n8 :as natural8)
+(concept :r/i :the xyz.r/i :as integer)
+(concept :r/f :the xyz.r/f :as float)
+(concept :r/f2 :the xyz.r/f2 :as float)
+(concept :c/n8 :the xyz.c/n8 :as natural8)
+(concept :c/n :the xyz.c/n :as natural)
+(concept :c/i :the xyz.c/i :as integer)
+(concept :c/rec :the xyz.c/rec :as {:v float})
+(concept :dst/any :the xyz.dst/any :as any)
+(concept :item/page :the xyz.item/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -487,7 +487,7 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
     .await?;
     notebook
         .submit(
-            "(claim :c/s :the xyz.c/s :as {:v any})
+            "(concept :c/s :the xyz.c/s :as {:v any})
              (assert (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))
              (assert (?p :c/q {:v ?r}) (?p :a/n ?x) ({:of ?x :by 2} math-quotient ?r))",
         )
@@ -530,7 +530,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     .await?;
     notebook
         .submit(
-            "(claim :b/f :the xyz.b/f :as float) (assert (x:1 :b/f 2.0)) (assert (x:2 :b/f 2.0))",
+            "(concept :b/f :the xyz.b/f :as float) (assert (x:1 :b/f 2.0)) (assert (x:2 :b/f 2.0))",
         )
         .await?;
     assert_eq!(
@@ -543,7 +543,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     );
     notebook
         .submit(
-            "(claim :z/f :the xyz.z/f :as float) (assert (x:1 :z/f 0.0))
+            "(concept :z/f :the xyz.z/f :as float) (assert (x:1 :z/f 0.0))
              (assert (?p :dst/any ?q) (?p :a/f ?x) (?p :z/f ?y) ({:of ?x :by ?y} math-quotient ?q))",
         )
         .await?;
@@ -843,7 +843,7 @@ async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
     }
     notebook
         .submit(
-            "(claim :c/s :the xyz.c/s :as {:v any})
+            "(concept :c/s :the xyz.c/s :as {:v any})
                  (assert (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))",
         )
         .await?;

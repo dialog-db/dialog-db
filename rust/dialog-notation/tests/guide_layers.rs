@@ -15,14 +15,14 @@ use session::Notebook;
 
 /// What names the list's relations.
 const CLAIMS: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/left :the demo.grocery/left :as boolean)
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/left :the demo.grocery/left :as boolean)
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 "#;
 
 /// The list's rules, its toggle and its row, and the list.
@@ -36,7 +36,7 @@ const LIST: &str = r#"
 (assert (?item :grocery/left true)
   (?item :grocery/item {:done false}))
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -54,18 +54,18 @@ const LIST: &str = r#"
 (assert (item:5 :grocery/name "Butter" :grocery/shop shop:market :grocery/done false))
 "#;
 
-const HERE: &str = "(claim :grocery/here :the demo.grocery/here :as entity)";
+const HERE: &str = "(concept :grocery/here :the demo.grocery/here :as entity)";
 
 const ENTER: &str = r#"
-(claim :grocery/enter :the demo.grocery/enter :as {:shop entity})
+(concept :grocery/enter :the demo.grocery/enter :as {:shop entity})
 
 ; Walking into a shop says where this device is.
-(effect (_ :grocery/enter! {:shop ?shop})
+(rule (_ :grocery/enter! {:shop ?shop})
   (assert (app:grocery :grocery/here ?shop :in :session)))
 "#;
 
 const NEARBY: &str = r#"
-(claim :grocery/nearby :the demo.grocery/nearby :as boolean)
+(concept :grocery/nearby :the demo.grocery/nearby :as boolean)
 
 ; What is still to get in the shop this device is in.
 (assert (?item :grocery/nearby true)
@@ -231,12 +231,12 @@ async fn it_keeps_the_session_out_of_what_another_replica_pulls() -> Result<()> 
     }
     run(
         &mut alice,
-        "(claim :grocery/nearby :the demo.grocery/nearby :as boolean)",
+        "(concept :grocery/nearby :the demo.grocery/nearby :as boolean)",
     )
     .await?;
     run(
         &mut alice,
-        "(claim :grocery/enter :the demo.grocery/enter :as {:shop entity})",
+        "(concept :grocery/enter :the demo.grocery/enter :as {:shop entity})",
     )
     .await?;
     run(&mut bob, "(:grocery/enter! {:shop shop:bakery})").await?;

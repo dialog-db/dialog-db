@@ -14,16 +14,16 @@ use session::Notebook;
 
 /// The data model, and the list as the chapter before leaves it.
 const MODEL: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag :the demo.grocery/tag :as text)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
 
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/left :the demo.grocery/left :as boolean)
-(claim :shop/left :the demo.shop/left :as natural)
+(concept :grocery/left :the demo.grocery/left :as boolean)
+(concept :shop/left :the demo.shop/left :as natural)
 
 ; A line of the list.
 (assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
@@ -51,38 +51,38 @@ const LIST: &str = r#"
 (assert (item:4 :grocery/name "Flour" :grocery/shop shop:bakery))
 "#;
 
-const TOGGLE: &str = "(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
+const TOGGLE: &str = "(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
 
 const FLIP: &str = r#"
 ; Toggling an item flips whether it is done.
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 "#;
 
 const ADD: &str = r#"
-(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
 
 ; Adding puts an item on the list, not yet in the basket.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
 "#;
 
 const RENAME: &str = r#"
-(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+(concept :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
 
 ; Renaming gives an item on the list another name.
-(effect (_ :grocery/rename! {:item ?item :name ?name})
+(rule (_ :grocery/rename! {:item ?item :name ?name})
   (?item :grocery/name _)
   (assert (?item :grocery/name ?name)))
 "#;
 
 const CLEAR: &str = r#"
-(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+(concept :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
 ; Clearing takes what is in the basket from a shop off the list.
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
@@ -191,7 +191,7 @@ async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
 #[dialog_common::test]
 async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
     let turned = r#"
-(effect (assert (?item :grocery/done ?flipped))
+(rule (assert (?item :grocery/done ?flipped))
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (_ :grocery/toggle! {:item ?item}))
@@ -199,7 +199,7 @@ async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
     let mut notebook = list().await?;
     run(&mut notebook, FLIP).await?;
     run(&mut notebook, turned).await?;
-    let effects = "(claim :rule/on :the dialog.rule/trigger :as any)
+    let effects = "(concept :rule/on :the dialog.rule/trigger :as any)
         (select (?effect :rule/on* ?relation))";
     let stored = run(&mut notebook, effects).await?;
     assert_eq!(stored.len(), 1, "{stored:?}");
@@ -214,7 +214,7 @@ async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
 #[dialog_common::test]
 async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<()> {
     let endless = r#"
-(effect (?item :grocery/done ?done)
+(rule (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 "#;
@@ -262,14 +262,14 @@ async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<(
 #[dialog_common::test]
 async fn it_waits_for_what_a_rule_gathers() -> Result<()> {
     let bought = r#"
-(claim :grocery/bought :the demo.grocery/bought :as {:shop entity})
-(claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
+(concept :grocery/bought :the demo.grocery/bought :as {:shop entity})
+(concept :grocery/last-shop :the demo.grocery/last-shop :as entity)
 
 (assert (?item :grocery/bought {:shop ?shop})
   (?item :grocery/done true)
   (?item :grocery/shop ?shop))
 
-(effect (?item :grocery/bought {:shop ?shop})
+(rule (?item :grocery/bought {:shop ?shop})
   (assert (?item :grocery/last-shop ?shop)))
 "#;
     let mut notebook = Notebook::open().await?;
@@ -293,7 +293,7 @@ async fn it_waits_for_what_a_rule_gathers() -> Result<()> {
         assert_eq!(kept, [Vec::new(), vec![line]]);
     }
 
-    let both = "(effect (?item :grocery/done true) (?item :grocery/shop ?shop)
+    let both = "(rule (?item :grocery/done true) (?item :grocery/shop ?shop)
         (assert (?item :grocery/last-shop ?shop)))";
     let refused = notebook.submit(both).await.err().context("accepted")?;
     let refused = refused.downcast::<Error>().map_err(anyhow::Error::msg)?;

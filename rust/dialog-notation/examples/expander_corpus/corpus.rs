@@ -117,7 +117,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/check.rs, tests/descriptions.rs (`app/declare-text`)",
         old: r#"(deduce {:when #{(expand (app/memo-claim ?rel ?the))}
          :assert #{(syntax (claim (?rel text) ?the))}} @name :app/memo-claim)"#,
-        new: r#"(assert (?f :syntax-claim* `(claim (?rel text) ?the))
+        new: r#"(assert (?f :syntax-concept* `(claim (?rel text) ?the))
   (?f :syntax-form `(app/memo-claim ?rel ?the)))"#,
         waits: None,
         cases: &[same(
@@ -130,7 +130,7 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/display_macro.rs (`app/frob`)",
         old: r#"(deduce {:when #{(expand (app/frob ?r ?the))}
          :assert #{(syntax (claim (?r {:page entity}) {:the ?the}))}} @name :command)"#,
-        new: r#"(assert (?f :syntax-claim* `(claim (?r {:page entity}) {:the ?the}))
+        new: r#"(assert (?f :syntax-concept* `(claim (?r {:page entity}) {:the ?the}))
   (?f :syntax-form `(app/frob ?r ?the)))"#,
         waits: None,
         cases: &[same(
@@ -145,8 +145,8 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(syntax (claim (?r entity) :app.test/id))
                    (syntax (claim (?s text) :app.test/title))}} @name :declare-pair)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/declare-pair ?r ?s))}
-         :assert #{(?f :syntax-claim* `(claim (?r entity) :app.test/id))
-                   (?f :syntax-claim* `(claim (?s text) :app.test/title))}})"#,
+         :assert #{(?f :syntax-concept* `(claim (?r entity) :app.test/id))
+                   (?f :syntax-concept* `(claim (?s text) :app.test/title))}})"#,
         waits: None,
         cases: &[same(
             "two claims",
@@ -198,11 +198,11 @@ pub const CORPUS: &[Macro] = &[
         name: "toggle",
         source: "tests/phases.rs",
         old: r#"(deduce {:when #{(expand (app/toggle ?flag ?command))}
-         :assert #{(syntax (effect (_ ?command {:item ?item})
+         :assert #{(syntax (rule (_ ?command {:item ?item})
                              (?item ?flag ?was)
                              (?was boolean-not ?flipped)
                              (assert (?item ?flag ?flipped))))}} @name :grocery/toggle)"#,
-        new: r#"(assert (?f :syntax-expansion* `(effect (_ ?command {:item ?item})
+        new: r#"(assert (?f :syntax-expansion* `(rule (_ ?command {:item ?item})
                                   (?item ?flag ?was)
                                   (?was boolean-not ?flipped)
                                   (assert (?item ?flag ?flipped))))
@@ -342,7 +342,7 @@ pub const CORPUS: &[Macro] = &[
         name: "go-page",
         source: "tests/display_macro.rs (`app/go-page`)",
         old: r#"(deduce {:when #{(expand (app/go-page ?p ?t ?m))}
-         :assert #{(syntax (claim :app/go :the demo.app/go :as {:page entity}))
+         :assert #{(syntax (concept :app/go :the demo.app/go :as {:page entity}))
                    (syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}} @name :go-page)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
          :assert #{(?f :syntax-expansion* `(claim (:app/go {:page entity}) :demo.app/go))
@@ -474,27 +474,27 @@ pub const CORPUS: &[Macro] = &[
         cases: &[
             same(
                 "asserts",
-                "(effect (?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was)
+                "(rule (?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was)
   (?was boolean-not ?next) (assert (?todo :todo/status ?next)))",
             ),
             same(
                 "asserts and retracts",
-                "(effect (?c :item/retag! {:item ?i :from ?a :to ?b})
+                "(rule (?c :item/retag! {:item ?i :from ?a :to ?b})
   (assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a)))",
             ),
             same(
                 "a premise that must not hold",
-                "(effect (?c :todo/toggle! {:item ?todo}) (unless (?todo :todo/done true))
+                "(rule (?c :todo/toggle! {:item ?todo}) (unless (?todo :todo/done true))
   (assert (?todo :todo/status true)))",
             ),
             same(
                 "writes nothing",
-                "(effect (?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was))",
+                "(rule (?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was))",
             ),
-            same("no head", "(effect)"),
+            same("no head", "(rule)"),
             same(
                 "a head that is no fact",
-                "(effect :todo/toggle! (assert (todo:1 :todo/seen true)))",
+                "(rule :todo/toggle! (assert (todo:1 :todo/seen true)))",
             ),
         ],
     },
@@ -675,11 +675,11 @@ const CORE_FORM_CASES: &[Case] = &[
 /// form writes is no longer chosen by the order of rules, so both are
 /// read into the same facts of the form.
 const CORE_FORM: &str = r#"
-(claim :app-do/assert :the app.do.form/assert :as any)
-(claim :app-do/retract :the app.do.form/retract :as any)
-(claim :app-do/derive :the app.do.form/derive :as any)
-(claim :app-do/writes :the app.do.form/writes :as boolean)
-(claim :app-do/derives :the app.do.form/derives :as boolean)
+(concept :app-do/assert :the app.do.form/assert :as any)
+(concept :app-do/retract :the app.do.form/retract :as any)
+(concept :app-do/derive :the app.do.form/derive :as any)
+(concept :app-do/writes :the app.do.form/writes :as boolean)
+(concept :app-do/derives :the app.do.form/derives :as boolean)
 
 (assert (?f :app-do/assert* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
@@ -731,30 +731,30 @@ const CORE_FORM: &str = r#"
 /// The `effect` of the prelude with no formula: each part of its body is
 /// told by its shape, and each kind gathered.
 const EFFECT: &str = r#"
-(claim :syntax-effect/assert :the syntax.of.effect/assert :as any)
-(claim :syntax-effect/retract :the syntax.of.effect/retract :as any)
-(claim :syntax-effect/premise :the syntax.of.effect/premise :as any)
-(claim :syntax-effect/write :the syntax.of.effect/write :as any)
-(claim :syntax-effect/writes :the syntax.of.effect/writes :as boolean)
+(concept :syntax-effect/assert :the syntax.of.effect/assert :as any)
+(concept :syntax-effect/retract :the syntax.of.effect/retract :as any)
+(concept :syntax-effect/premise :the syntax.of.effect/premise :as any)
+(concept :syntax-effect/write :the syntax.of.effect/write :as any)
+(concept :syntax-effect/writes :the syntax.of.effect/writes :as boolean)
 
 (assert (?f :syntax-effect/assert* ?fact)
-  (?f :syntax-form `(effect _ ... ?body))
+  (?f :syntax-form `(rule _ ... ?body))
   (?body collection-member ?part)
   (?part = `(assert ?fact)))
 (assert (?f :syntax-effect/retract* ?fact)
-  (?f :syntax-form `(effect _ ... ?body))
+  (?f :syntax-form `(rule _ ... ?body))
   (?body collection-member ?part)
   (?part = `(retract ?fact)))
 (assert (?f :syntax-effect/premise* ?part)
-  (?f :syntax-form `(effect _ ... ?body))
+  (?f :syntax-form `(rule _ ... ?body))
   (?body collection-member ?part)
   (unless (?f :syntax-effect/write* ?part)))
 (assert (?f :syntax-effect/write* ?part)
-  (?f :syntax-form `(effect _ ... ?body))
+  (?f :syntax-form `(rule _ ... ?body))
   (?body collection-member ?part)
   (?part = `(assert ?fact)))
 (assert (?f :syntax-effect/write* ?part)
-  (?f :syntax-form `(effect _ ... ?body))
+  (?f :syntax-form `(rule _ ... ?body))
   (?body collection-member ?part)
   (?part = `(retract ?fact)))
 (assert (?f :syntax-effect/writes* true) (?f :syntax-effect/assert* _))
@@ -762,21 +762,21 @@ const EFFECT: &str = r#"
 
 (assert (?f :syntax-induction*
             `(induce {:when #{(?subject ?on ?value) ... ?premise} :assert ?asserts :retract ?retracts :on ?on}))
-  (?f :syntax-form `(effect (?subject ?on ?value) ... _))
+  (?f :syntax-form `(rule (?subject ?on ?value) ... _))
   (?f :syntax-effect/writes* true)
   (?f :syntax-effect/premise* (distinct ?premise))
   (?f :syntax-effect/assert* (distinct ?asserts))
   (?f :syntax-effect/retract* (distinct ?retracts)))
 
 (assert (?f :syntax-error* {:at ?head :reason "is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`"})
-  (?f :syntax-form `(effect ?head ... _))
-  (?f :syntax-form `(effect (_ _ _) ... _))
+  (?f :syntax-form `(rule ?head ... _))
+  (?f :syntax-form `(rule (_ _ _) ... _))
   (unless (?f :syntax-effect/writes* true)))
-(assert (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
-  (?f :syntax-form `(effect)))
-(assert (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
-  (?f :syntax-form `(effect _ ... _))
-  (unless (?f :syntax-form `(effect (_ _ _) ... _))))
+(assert (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(rule (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
+  (?f :syntax-form `(rule)))
+(assert (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(rule (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
+  (?f :syntax-form `(rule _ ... _))
+  (unless (?f :syntax-form `(rule (_ _ _) ... _))))
 "#;
 
 /// The `concept` of the prelude, as the guide writes it

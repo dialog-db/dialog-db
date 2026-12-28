@@ -16,9 +16,9 @@
 //! a macro that checks markup and expands to a concept.
 //!
 //! ```clj
-//! (claim :todo/title :the xyz.todo/title :as text)
-//! (claim :todo/done :the xyz.todo/done :as boolean)
-//! (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
+//! (concept :todo/title :the xyz.todo/title :as text)
+//! (concept :todo/done :the xyz.todo/done :as boolean)
+//! (concept :todo/item :the xyz.todo/item :as {:done boolean :title text})
 //! (assert (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
@@ -48,9 +48,9 @@
 //! let checked = check(
 //!     &analyzer,
 //!     &branch,
-//!     r#"(claim :todo/title :the xyz.todo/title :as text)
-//!        (claim :todo/done :the xyz.todo/done :as boolean)
-//!        (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
+//!     r#"(concept :todo/title :the xyz.todo/title :as text)
+//!        (concept :todo/done :the xyz.todo/done :as boolean)
+//!        (concept :todo/item :the xyz.todo/item :as {:done boolean :title text})
 //!        (assert (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
@@ -129,7 +129,7 @@
 //! use dialog_notation::{Analyzer, compile, parse};
 //!
 //! let trees = parse(
-//!     "(claim :todo/text :the xyz.todo/text :as text)
+//!     "(concept :todo/text :the xyz.todo/text :as text)
 //!      (select (?t :todo/text ?x))",
 //! )?;
 //! let analyzer = Analyzer::new()?;
@@ -161,11 +161,11 @@
 //! # let repo = test_repo(&operator, &profile).await;
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let document = r#"
-//!   (claim :list/name :the xyz.list/name :as text)
-//!   (claim :item/title :the xyz.item/title :as text)
-//!   (claim :list/item :the xyz.list/item :as entity)
-//!   (claim :list/titles :the xyz.list/titles :as {:all any :n any})
-//!   (claim :list/size :the xyz.list/size :as {:items any})
+//!   (concept :list/name :the xyz.list/name :as text)
+//!   (concept :item/title :the xyz.item/title :as text)
+//!   (concept :list/item :the xyz.list/item :as entity)
+//!   (concept :list/titles :the xyz.list/titles :as {:all any :n any})
+//!   (concept :list/size :the xyz.list/size :as {:items any})
 //!   (assert (list:a :list/name "chores"))
 //!   (assert (list:a :list/item* item:1))
 //!   (assert (list:a :list/item* item:2))
@@ -829,7 +829,7 @@ pub struct Unlisted {
     /// The type the premises read the variable as, `entity`.
     pub bound: String,
     /// The claim to write for the concept the variable is read through,
-    /// `(claim :k/r :the domain.name/r :as {:a [:done :todo]})`, where none is
+    /// `(concept :k/r :the domain.name/r :as {:a [:done :todo]})`, where none is
     /// written and its definitions give cases the listing lists.
     pub claim: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
@@ -939,10 +939,10 @@ fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
         Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
-            "(claim :{}/{rest} :the {name} :as text)",
+            "(concept :{}/{rest} :the {name} :as text)",
             domain.rsplit('.').next().unwrap_or(domain)
         ),
-        _ => format!("(claim {relation} :the domain.name/name :as text)"),
+        _ => format!("(concept {relation} :the domain.name/name :as text)"),
     }
 }
 
@@ -997,7 +997,7 @@ pub enum Error {
     /// said of it, `@name :app.todo/flip`.
     #[error(
         "`:name {0}` is no part of a rule: what a rule is called is said of its form, a \
-         keyword after `@name`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)` \
+         keyword after `@name`, as in `(rule (?t :todo/toggle! {{}}) @name :app.todo/flip …)` \
          or `(deduce {{…}} @name :app.todo/overdue)`"
     )]
     NameWithin(String),
@@ -1020,7 +1020,7 @@ pub enum Error {
          part of the form",
         claim = match .0.strip_suffix('!') {
             // A command is claimed without its `!`, by its fields.
-            Some(command) => format!("(claim {command} :the domain.name/name :as {{:field text}})"),
+            Some(command) => format!("(concept {command} :the domain.name/name :as {{:field text}})"),
             None => declaration(.0),
         }
     )]
@@ -1332,7 +1332,7 @@ pub enum Error {
     /// claim and the domain: its facts are kept under one attribute.
     #[error(
         "{0} keeps its facts under the domain {1}: a domain alone is a collection's, \
-         `(claim :list/item :the app.list.item :as {{text entity}})`; any other claim names the \
+         `(concept :list/item :the app.list.item :as {{text entity}})`; any other claim names the \
          attribute its facts are kept under, a domain and a name, `:app.todo/title`"
     )]
     AttributeDomain(String, String),
@@ -1594,7 +1594,7 @@ pub enum Error {
     /// comes to hold, so it reads it there.
     #[error(
         "{0} triggers the effect, and no premise under `:when` reads it: an effect fires on a \
-         relation its premises read, `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+         relation its premises read, `(rule (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
     /// An effect that reads no command and several relations, each as
@@ -1644,7 +1644,7 @@ pub enum Error {
     /// effect, an `induce`, fires on a relation.
     #[error(
         "`:on {0}` is written on a `deduce`, which holds while its premises hold and fires on \
-         nothing: an effect, `(effect …)` or `induce`, fires on a relation"
+         nothing: an effect, `(rule …)` or `induce`, fires on a relation"
     )]
     Untriggerable(String),
     /// A short name of an effect's trigger that names several attributes:
@@ -1683,7 +1683,7 @@ pub enum Error {
     /// to hold is retracted by an effect.
     #[error(
         "{0} has premises, and a `retract` outside an effect takes one fact back, once: to \
-         retract when a fact comes to hold, write an effect, `(effect (?todo :todo/drop! {{}}) \
+         retract when a fact comes to hold, write an effect, `(rule (?todo :todo/drop! {{}}) \
          premise… (retract (?todo :todo/status ?status)))`; for a fact that holds only while \
          something else does, write `(assert (?todo :todo/status ?status) premise…)`, which \
          ends by itself"

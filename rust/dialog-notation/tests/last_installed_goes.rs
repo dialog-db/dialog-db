@@ -10,10 +10,10 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :r/best :the app.best :as {text integer})
-    (claim :r/b :the xyz.r/b :as integer) (claim :r/c :the xyz.r/c :as integer)
-    (claim :p/key :the xyz.p/key :as text)
-    (claim :rule/quarantined :the dialog.rule/quarantined :as entity)";
+const CLAIMS: &str = "(concept :r/best :the app.best :as {text integer})
+    (concept :r/b :the xyz.r/b :as integer) (concept :r/c :the xyz.r/c :as integer)
+    (concept :p/key :the xyz.p/key :as text)
+    (concept :rule/quarantined :the dialog.rule/quarantined :as entity)";
 
 const FACTS: &str = r#"(assert (p:1 :r/best {"x" 7})) (assert (p:1 :p/key "k"))"#;
 

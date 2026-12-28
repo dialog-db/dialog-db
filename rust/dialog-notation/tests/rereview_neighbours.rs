@@ -17,19 +17,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/i :the xyz.src/i :as integer)
-(claim :src/f2 :the xyz.src/f2 :as float)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :dst/f :the xyz.dst/f :as float)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :x/rec :the xyz.x/rec :as {:a float :b text})
-(claim :x/keyed :the xyz.x.keyed :as {text float})
-(claim :x/pair :the xyz.x/pair :as {:a any :b any})
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/f2 :the xyz.app/f2 :as {:n float})"#;
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/i :the xyz.src/i :as integer)
+(concept :src/f2 :the xyz.src/f2 :as float)
+(concept :dst/n :the xyz.dst/n :as natural)
+(concept :dst/f :the xyz.dst/f :as float)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/any :the xyz.dst/any :as any)
+(concept :x/rec :the xyz.x/rec :as {:a float :b text})
+(concept :x/keyed :the xyz.x.keyed :as {text float})
+(concept :x/pair :the xyz.x/pair :as {:a any :b any})
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/f2 :the xyz.app/f2 :as {:n float})"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()

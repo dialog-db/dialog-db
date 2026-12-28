@@ -13,20 +13,20 @@ use dialog_notation::{Analyzer, Error};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/r :the xyz.c/r :as {:m (option [:done :todo]) :n any})
-    (claim :c/one :the xyz.c/one :as [:done :todo])
-    (claim :c/some :the xyz.c/some :as [:done])
-    (claim :c/wide :the xyz.c/wide :as [:done :todo :huge])
-    (claim :c/keyword :the xyz.c/keyword :as keyword)
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/text :the xyz.c/text :as text)
-    (claim :c/n :the xyz.c/n :as natural)
-    (claim :out/v :the xyz.out/v :as [:done :todo])
-    (claim :out/record :the xyz.out/record :as {:state [:done :todo] :n any})
-    (claim :out/keyed :the xyz.out.keyed :as {text [:done :todo]})
-    (claim :out/n :the xyz.out/n :as natural)
-    (claim :out/any :the xyz.out/any :as any)
-    (claim :k/any :the demo.k/any :as any)
+const CLAIMS: &str = "(concept :c/r :the xyz.c/r :as {:m (option [:done :todo]) :n any})
+    (concept :c/one :the xyz.c/one :as [:done :todo])
+    (concept :c/some :the xyz.c/some :as [:done])
+    (concept :c/wide :the xyz.c/wide :as [:done :todo :huge])
+    (concept :c/keyword :the xyz.c/keyword :as keyword)
+    (concept :c/any :the xyz.c/any :as any)
+    (concept :c/text :the xyz.c/text :as text)
+    (concept :c/n :the xyz.c/n :as natural)
+    (concept :out/v :the xyz.out/v :as [:done :todo])
+    (concept :out/record :the xyz.out/record :as {:state [:done :todo] :n any})
+    (concept :out/keyed :the xyz.out.keyed :as {text [:done :todo]})
+    (concept :out/n :the xyz.out/n :as natural)
+    (concept :out/any :the xyz.out/any :as any)
+    (concept :k/any :the demo.k/any :as any)
     (assert (?x :k/any ?v) (?x :c/any ?v))";
 
 /// The error `text` is refused with beside [`CLAIMS`].
@@ -177,7 +177,7 @@ fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
         matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.bound == "natural"),
         "{error:?}"
     );
-    let claim = "(claim :out/text :the xyz.out/text :as text)";
+    let claim = "(concept :out/text :the xyz.out/text :as text)";
     let error = refused(&format!("{claim} (assert (?t :out/text* ?v) {premises})"))?;
     assert!(
         matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
@@ -192,14 +192,14 @@ fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()> {
     let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :huge} coalesce ?v)";
-    let command = "(claim :c/set :the xyz.c/set :as {:to [:done :todo]})
-                   (claim :c/page :the xyz.c/page :as {:html any})";
+    let command = "(concept :c/set :the xyz.c/set :as {:to [:done :todo]})
+                   (concept :c/page :the xyz.c/page :as {:html any})";
     for text in [
         format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/v* ?v)}}}})"),
         format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/keyed* {{:a ?v}})}}}})"),
         format!("(induce {{:when #{{{premises}}} :retract #{{(?t :out/v* ?v)}}}})"),
-        format!("(effect (?t :c/text! ?x) @name :app/e {premises} (assert (?t :out/v* ?v)))"),
-        format!("(effect (?t :c/text! ?x) @name :app/e {premises} (retract (?t :out/v* ?v)))"),
+        format!("(rule (?t :c/text! ?x) @name :app/e {premises} (assert (?t :out/v* ?v)))"),
+        format!("(rule (?t :c/text! ?x) @name :app/e {premises} (retract (?t :out/v* ?v)))"),
         format!(
             "{command} (view/html (?t :c/page [:button {{:onclick (:c/set! {{:to ?v}})}} \"set\"]) \
              {premises})"
@@ -256,14 +256,14 @@ async fn it_answers_a_listed_fallback() -> Result<()> {
     Ok(())
 }
 
-const RECORDS: &str = "(claim :c/z :the xyz.c/z :as natural)
-    (claim :rec/a :the xyz.rec/a :as {:a text})
-    (claim :rec/any :the xyz.rec/any :as {:a any})
-    (claim :rec/b :the xyz.rec/b :as {:b natural})
-    (claim :rec/more :the xyz.rec/more :as {:a text :b (option natural)})
-    (claim :out/a :the xyz.out/a :as {:a text})
-    (claim :out/more :the xyz.out/more :as {:a text :b (option natural)})
-    (claim :out/s :the xyz.out/s :as {:s [:done :todo]})";
+const RECORDS: &str = "(concept :c/z :the xyz.c/z :as natural)
+    (concept :rec/a :the xyz.rec/a :as {:a text})
+    (concept :rec/any :the xyz.rec/any :as {:a any})
+    (concept :rec/b :the xyz.rec/b :as {:b natural})
+    (concept :rec/more :the xyz.rec/more :as {:a text :b (option natural)})
+    (concept :out/a :the xyz.out/a :as {:a text})
+    (concept :out/more :the xyz.out/more :as {:a text :b (option natural)})
+    (concept :out/s :the xyz.out/s :as {:s [:done :todo]})";
 
 /// A member of a record written by an equality is held as one written in
 /// place is.
@@ -415,8 +415,8 @@ fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_key_that_names_no_member() -> Result<()> {
     let claims = format!(
-        "{RECORDS} (claim :rec/option :the xyz.rec/option :as {{:a (option text)}})
-         (claim :out/option :the xyz.out/option :as {{:a (option text)}})"
+        "{RECORDS} (concept :rec/option :the xyz.rec/option :as {{:a (option text)}})
+         (concept :out/option :the xyz.out/option :as {{:a (option text)}})"
     );
     for (name, fallback, fits) in [
         ("a", "{:a \"s\" \"k\" 1}", false),
@@ -623,8 +623,9 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
 /// that `=` ties to a float is one a float field holds (#1438).
 #[dialog_common::test]
 fn it_holds_a_fallback_tied_to_a_float_in_any_order() -> Result<()> {
-    let claims = "(claim :c/z :the xyz.c/z :as natural) (claim :c/int :the xyz.c/int :as integer)
-        (claim :c/float :the xyz.c/float :as float) (claim :out/f :the xyz.out/f :as float)";
+    let claims =
+        "(concept :c/z :the xyz.c/z :as natural) (concept :c/int :the xyz.c/int :as integer)
+        (concept :c/float :the xyz.c/float :as float) (concept :out/f :the xyz.out/f :as float)";
     let given = [
         "(?t :c/z _)",
         "(?t :c/float (option ?u))",
@@ -652,7 +653,7 @@ async fn it_writes_of_any_only_what_the_claim_holds() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
         notebook
-            .submit("(claim :c/z :the xyz.c/z :as natural) (claim :out/member :the xyz.out/member :as {:n natural})")
+            .submit("(concept :c/z :the xyz.c/z :as natural) (concept :out/member :the xyz.out/member :as {:n natural})")
             .await?;
         notebook
             .submit(&format!(

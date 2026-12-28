@@ -183,7 +183,7 @@ fn last(name: &str) -> String {
 mod tests {
     use super::*;
 
-    const DOCUMENT: &str = "(claim :c/base :the xyz.c/base :as text)
+    const DOCUMENT: &str = "(concept :c/base :the xyz.c/base :as text)
         (assert (?x :c/one ?v) (?x :c/base ?v))
         (assert (?x :c/two* ?v) (?x :c/one ?v))
         (assert (x:1 :c/two* 1))
@@ -206,7 +206,7 @@ mod tests {
         // A refusal of a relation called `name` touches its readers alone.
         let named = Names::of(
             &crate::parse(
-                "(claim :c/name :the xyz.c/name :as text) (claim :c/age :the xyz.c/age :as natural)
+                "(concept :c/name :the xyz.c/name :as text) (concept :c/age :the xyz.c/age :as natural)
                  (assert (?x :c/one ?v) (?x :c/age ?v))
                  (assert (?x :c/two ?v) (?x :c/name ?v))",
             )

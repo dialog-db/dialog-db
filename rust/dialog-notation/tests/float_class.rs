@@ -13,19 +13,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/f2 :the xyz.src/f2 :as float)
-(claim :src/f :the xyz.src/f :as float)
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/n16 :the xyz.src/n16 :as natural16)
-(claim :dst/n8 :the xyz.dst/n8 :as natural8)
-(claim :wide/n :the xyz.dst/n8 :as natural)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/g2 :the xyz.dst/g2 :as float)
-(claim :wide/f :the xyz.dst/f2 :as float)
-(claim :wide/g :the xyz.dst/g2 :as float)
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/n :the xyz.app/n :as {:n natural8})"#;
+(concept :src/f2 :the xyz.src/f2 :as float)
+(concept :src/f :the xyz.src/f :as float)
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/n16 :the xyz.src/n16 :as natural16)
+(concept :dst/n8 :the xyz.dst/n8 :as natural8)
+(concept :wide/n :the xyz.dst/n8 :as natural)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/g2 :the xyz.dst/g2 :as float)
+(concept :wide/f :the xyz.dst/f2 :as float)
+(concept :wide/g :the xyz.dst/g2 :as float)
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/n :the xyz.app/n :as {:n natural8})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.

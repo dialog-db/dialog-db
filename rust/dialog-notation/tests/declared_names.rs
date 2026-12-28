@@ -33,81 +33,81 @@ fn refused(document: &str) -> Result<Vec<Error>> {
 async fn it_refuses_a_name_no_declared_name_is_spelled_as() -> Result<()> {
     let cases = [
         (
-            "(claim :t/Todo :the demo.t/x :as text)",
+            "(concept :t/Todo :the demo.t/x :as text)",
             ":t/Todo",
             "`Todo` starts with `T`",
         ),
         (
-            "(claim :T/todo :the demo.t/x :as text)",
+            "(concept :T/todo :the demo.t/x :as text)",
             ":T/todo",
             "`T` starts with `T`",
         ),
         (
-            "(claim :t/to_do :the demo.t/x :as text)",
+            "(concept :t/to_do :the demo.t/x :as text)",
             ":t/to_do",
             "`to_do` holds `_`",
         ),
         (
-            "(claim :t/to--do :the demo.t/x :as text)",
+            "(concept :t/to--do :the demo.t/x :as text)",
             ":t/to--do",
             "`to--do` holds `--`",
         ),
         (
-            "(claim :t/todo- :the demo.t/x :as text)",
+            "(concept :t/todo- :the demo.t/x :as text)",
             ":t/todo-",
             "`todo-` ends with `-`",
         ),
         (
-            "(claim :t/a :the demo.t/a :as {:Bad text})",
+            "(concept :t/a :the demo.t/a :as {:Bad text})",
             ":Bad",
             "`Bad` starts with `B`",
         ),
         (
-            "(claim :t/a :the demo.t/a :as {:good text :to_do (option text)})",
+            "(concept :t/a :the demo.t/a :as {:good text :to_do (option text)})",
             ":to_do",
             "`to_do` holds `_`",
         ),
         (
-            "(claim :g/card :the demo.g/card :as {:tags* text})",
+            "(concept :g/card :the demo.g/card :as {:tags* text})",
             ":tags*",
             "`tags*` holds `*`",
         ),
         // The short form, still read.
         (
-            "(claim (:t/Todo text) :demo.t/x)",
+            "(concept :t/Todo :the demo.t/x :as text)",
             ":t/Todo",
             "`Todo` starts with `T`",
         ),
         (
-            "(claim (:t/a {:Bad text}) :demo.t/a)",
+            "(concept :t/a :the demo.t/a :as {:Bad text})",
             ":Bad",
             "`Bad` starts with `B`",
         ),
         // A name nothing claims: a view declares its own, and a rule may
         // not be told to claim one that is refused.
         (
-            "(claim :t/x :the demo.t/x :as text) (view/html (?i :t/to--do [:b ?x]) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (view/html (?i :t/to--do [:b ?x]) (?i :t/x ?x))",
             ":t/to--do",
             "`to--do` holds `--`",
         ),
         (
-            "(claim :t/x :the demo.t/x :as text) (view/html (?i :T/card [:b ?x]) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (view/html (?i :T/card [:b ?x]) (?i :t/x ?x))",
             ":T/card",
             "`T` starts with `T`",
         ),
         (
-            "(claim :t/x :the demo.t/x :as text) (assert (?i :t/Bad ?x) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (assert (?i :t/Bad ?x) (?i :t/x ?x))",
             ":t/Bad",
             "`Bad` starts with `B`",
         ),
         // A record a rule concludes with no claim to declare its members.
         (
-            "(claim :t/x :the demo.t/x :as text) (assert (?i :demo.t/r {:Bad ?x}) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (assert (?i :demo.t/r {:Bad ?x}) (?i :t/x ?x))",
             ":Bad",
             "`Bad` starts with `B`",
         ),
         (
-            "(claim :t/x :the demo.t/x :as text) (assert (?i :demo.t/r {:tag* ?x}) (?i :t/x ?x))",
+            "(concept :t/x :the demo.t/x :as text) (assert (?i :demo.t/r {:tag* ?x}) (?i :t/x ?x))",
             ":tag*",
             "`tag*` holds `*`",
         ),
@@ -127,16 +127,16 @@ async fn it_refuses_a_name_no_declared_name_is_spelled_as() -> Result<()> {
 #[dialog_common::test]
 async fn it_declares_the_names_the_rule_takes() -> Result<()> {
     for document in [
-        "(claim :t/to-2do :the demo.t/x :as text)",
-        "(claim :notebook/count-open :the demo.t/y :as {:made-at natural :v2 (option text)})",
-        "(claim :t/tag :the demo.t/tag :as text)",
+        "(concept :t/to-2do :the demo.t/x :as text)",
+        "(concept :notebook/count-open :the demo.t/y :as {:made-at natural :v2 (option text)})",
+        "(concept :t/tag :the demo.t/tag :as text)",
     ] {
         let errors = refused(document)?;
         assert!(errors.is_empty(), "{document}: {errors:?}");
     }
     let mut notebook = Notebook::open().await?;
-    let document = "(claim :t/x :the demo.t/x :as text)
-         (claim :t/Bad :the demo.t/bad :as text)
+    let document = "(concept :t/x :the demo.t/x :as text)
+         (concept :t/Bad :the demo.t/bad :as text)
          (assert (x:1 :t/x \"beside\"))";
     let said = notebook
         .submit(document)
@@ -144,7 +144,7 @@ async fn it_declares_the_names_the_rule_takes() -> Result<()> {
         .map_err(|error| error.downcast::<Error>());
     assert!(matches!(said, Err(Ok(Error::Unspelled(..)))), "{said:?}");
     let (rows, _) = notebook
-        .submit("(claim :t/x :the demo.t/x :as text) (select (?i :t/x ?x))")
+        .submit("(concept :t/x :the demo.t/x :as text) (select (?i :t/x ?x))")
         .await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
@@ -157,7 +157,8 @@ async fn it_declares_the_names_the_rule_takes() -> Result<()> {
 /// claim of `{:Bad text :tags* text}` kept.
 #[dialog_common::test]
 async fn it_reads_a_record_stored_with_such_members() -> Result<()> {
-    const CLAIMS: &str = "(claim :t/x :the demo.t/x :as text) (claim :t/a :the demo.t/a :as any)";
+    const CLAIMS: &str =
+        "(concept :t/x :the demo.t/x :as text) (concept :t/a :the demo.t/a :as any)";
     let mut notebook = Notebook::open().await?;
     let stored = r#"(assert (x:1 :t/a {"Bad" "x" "tags*" "y"})) (assert (x:1 :t/x "beside"))"#;
     notebook.submit(&format!("{CLAIMS} {stored}")).await?;
@@ -183,8 +184,8 @@ async fn it_reads_a_record_stored_with_such_members() -> Result<()> {
 /// document that defines it and in one that finds it stored.
 #[dialog_common::test]
 async fn it_expands_by_a_relation_kept_under_an_attribute_no_claim_is_named_by() -> Result<()> {
-    const CLAIMS: &str = "(claim :app/part :the demo.app/part--one :as any)
-         (claim :app/z :the demo.app/z :as natural)";
+    const CLAIMS: &str = "(concept :app/part :the demo.app/part--one :as any)
+         (concept :app/z :the demo.app/z :as natural)";
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(
@@ -209,13 +210,13 @@ const MISNAMED: [(&str, &str); 2] = [
     (
         "(deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
                   :assert #{(?f :syntax-expansion* `(assert (?who :app/to_do ?text)))}
-                  :names  #{(claim :app/to_do :the demo.app/greeting :as text)}})",
+                  :names  #{(concept :app/to_do :the demo.app/greeting :as text)}})",
         ":app/to_do",
     ),
     (
         "(deduce {:when   #{(?f :syntax-form `(app/card ?who ?text))}
                   :assert #{(?f :syntax-expansion* `(assert (?who :app/card {:Bad ?text})))}
-                  :names  #{(claim :app/card :the demo.app/card :as {:Bad text})}})",
+                  :names  #{(concept :app/card :the demo.app/card :as {:Bad text})}})",
         ":Bad",
     ),
 ];
@@ -239,8 +240,8 @@ async fn it_expands_by_a_stored_rule_whose_claims_are_named_otherwise() -> Resul
         .await?;
     let (mut rows, said) = notebook
         .submit(
-            "(claim :app/greeting :the demo.app/greeting :as text)
-             (claim :app/card :the demo.app/card :as any)
+            "(concept :app/greeting :the demo.app/greeting :as text)
+             (concept :app/card :the demo.app/card :as any)
              (select (?p :app/greeting ?t)) (select (?p :app/card ?c))",
         )
         .await?;
@@ -261,7 +262,7 @@ async fn it_expands_by_a_stored_rule_whose_claims_are_named_otherwise() -> Resul
 /// spelling. Nothing of it is stored.
 #[dialog_common::test]
 async fn it_refuses_a_rule_about_syntax_that_names_by_such_a_claim() -> Result<()> {
-    let beside = "(claim :app/to_do :the demo.app/to-do :as text)
+    let beside = "(concept :app/to_do :the demo.app/to-do :as text)
          (deduce {:when   #{(?f :syntax-form `(app/add ?w ?t))}
                   :assert #{(?f :syntax-expansion* `(assert (?w :app/to_do ?t)))}})";
     for (document, name) in MISNAMED.into_iter().chain([(beside, ":app/to_do")]) {
@@ -290,8 +291,8 @@ async fn it_refuses_a_rule_about_syntax_that_names_by_such_a_claim() -> Result<(
 #[dialog_common::test]
 async fn it_says_what_is_wrong_with_a_name_in_full() -> Result<()> {
     for document in [
-        "(claim :demo.t/to_do :the demo.t/x :as text)",
-        "(claim :t/x :the demo.t/x :as text) (assert (?i :demo.t/to_do ?x) (?i :t/x ?x))",
+        "(concept :demo.t/to_do :the demo.t/x :as text)",
+        "(concept :t/x :the demo.t/x :as text) (assert (?i :demo.t/to_do ?x) (?i :t/x ?x))",
     ] {
         let errors = refused(document)?;
         assert!(
@@ -312,7 +313,7 @@ async fn it_leaves_the_keys_of_a_value_free() -> Result<()> {
         "(assert (i:1 :t/any {:Bad \"x\"}))",
     ] {
         let errors = refused(&format!(
-            "(claim :t/x :the demo.t/x :as text) (claim :t/any :the demo.t/any :as any) {rule}"
+            "(concept :t/x :the demo.t/x :as text) (concept :t/any :the demo.t/any :as any) {rule}"
         ))?;
         assert!(errors.is_empty(), "{rule}: {errors:?}");
     }

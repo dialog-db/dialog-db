@@ -24,9 +24,9 @@ use tokio::runtime::{Builder, Runtime};
 
 /// `app/do` of the corpus, and the forms over it.
 const CORE_FORM: &str = r#"
-(claim :app-do/assert :the app.do.form/assert :as any)
-(claim :app-do/retract :the app.do.form/retract :as any)
-(claim :app-do/writes :the app.do.form/writes :as boolean)
+(concept :app-do/assert :the app.do.form/assert :as any)
+(concept :app-do/retract :the app.do.form/retract :as any)
+(concept :app-do/writes :the app.do.form/writes :as boolean)
 (assert (?f :app-do/assert* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)

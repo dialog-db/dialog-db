@@ -23,10 +23,10 @@ mod spellings;
 use session::Notebook;
 use spellings::orders;
 
-const CLAIMS: &str = "(claim :c/go :the xyz.c/go :as any)
-    (claim :a/f :the xyz.a/f :as float) (claim :a/i :the xyz.a/i :as integer)
-    (claim :a/n :the xyz.a/n :as natural) (claim :a/any :the xyz.a/any :as any)
-    (claim :m/any :the xyz.m/any :as any) (claim :m/w :the xyz.m/w :as {:u integer8})";
+const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
+    (concept :a/f :the xyz.a/f :as float) (concept :a/i :the xyz.a/i :as integer)
+    (concept :a/n :the xyz.a/n :as natural) (concept :a/any :the xyz.a/any :as any)
+    (concept :m/any :the xyz.m/any :as any) (concept :m/w :the xyz.m/w :as {:u integer8})";
 
 /// Bodies about `?p` that bind `?v`, by their premises. Two are left out, which
 /// do not answer alike yet: a stored fraction read as an integer that is tied to
@@ -124,7 +124,7 @@ async fn notebook() -> Result<Notebook> {
     notebook.branch.refresh(&notebook.operator).await?;
     notebook.submit(&members).await?;
     notebook
-        .submit("(claim :m/raw :the xyz.m/w :as any) (assert (x:m0 :m/raw {:u 1})) (assert (x:m1 :m/raw {:u 2}))")
+        .submit("(concept :m/raw :the xyz.m/w :as any) (assert (x:m0 :m/raw {:u 1})) (assert (x:m1 :m/raw {:u 2}))")
         .await?;
     Ok(notebook)
 }
@@ -149,15 +149,15 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
             let body = order.join(" ");
             let forms = [
                 format!(
-                    "(claim :o/rule{at} :the xyz.o/rule{at} :as any) (assert (?p :o/rule{at}* ?v) {body})"
+                    "(concept :o/rule{at} :the xyz.o/rule{at} :as any) (assert (?p :o/rule{at}* ?v) {body})"
                 ),
                 format!(
-                    "(claim :o/concept{at} :the xyz.o/concept{at} :as {{:v any}})
+                    "(concept :o/concept{at} :the xyz.o/concept{at} :as {{:v any}})
                      (assert (?p :o/concept{at}* {{:v ?v}}) {body})"
                 ),
                 format!(
-                    "(claim :o/effect{at} :the xyz.o/effect{at} :as any)
-                     (effect (?p :c/go! ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"
+                    "(concept :o/effect{at} :the xyz.o/effect{at} :as any)
+                     (rule (?p :c/go! ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"
                 ),
             ];
             let mut taken = Vec::new();
@@ -310,10 +310,10 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             let body = order.join(" ");
             let mut notebook = Notebook::open().await?;
             for line in [
-                "(claim :c/id :the xyz.c/id :as any) (claim :c/i :the xyz.c/i :as integer)
-                 (claim :c/n :the xyz.c/n :as natural) (claim :c/sent :the xyz.c/sent :as any)
-                 (claim :o/v :the xyz.o/v :as any) (claim :o/view :the xyz.o/view :as {:html any})
-                 (claim :o/send :the xyz.o/send :as {:n any}) (claim :o/top :the xyz.o/top :as integer)"
+                "(concept :c/id :the xyz.c/id :as any) (concept :c/i :the xyz.c/i :as integer)
+                 (concept :c/n :the xyz.c/n :as natural) (concept :c/sent :the xyz.c/sent :as any)
+                 (concept :o/v :the xyz.o/v :as any) (concept :o/view :the xyz.o/view :as {:html any})
+                 (concept :o/send :the xyz.o/send :as {:n any}) (concept :o/top :the xyz.o/top :as integer)"
                     .to_string(),
                 "(assert (c:1 :c/id 1)) (assert (c:2 :c/id 1)) (assert (c:3 :c/id 1))
                  (assert (c:4 :c/id 1))

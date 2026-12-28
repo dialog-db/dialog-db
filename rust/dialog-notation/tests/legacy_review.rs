@@ -17,19 +17,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/i :the xyz.src/i :as integer)
-(claim :src/f :the xyz.src/f :as float)
-(claim :src/any :the xyz.src/any :as any)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :dst/i :the xyz.dst/i :as integer)
-(claim :dst/f :the xyz.dst/f :as float)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/t :the xyz.dst/t :as text)
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/n :the xyz.app/n :as {:n natural})
-(claim :app/t :the xyz.app/t :as {:t text})"#;
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/i :the xyz.src/i :as integer)
+(concept :src/f :the xyz.src/f :as float)
+(concept :src/any :the xyz.src/any :as any)
+(concept :dst/n :the xyz.dst/n :as natural)
+(concept :dst/i :the xyz.dst/i :as integer)
+(concept :dst/f :the xyz.dst/f :as float)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/t :the xyz.dst/t :as text)
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/n :the xyz.app/n :as {:n natural})
+(concept :app/t :the xyz.app/t :as {:t text})"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()
@@ -237,8 +237,8 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
 /// declaration").
 #[dialog_common::test]
 fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
-    let document = "(claim :mail/send :the xyz.mail/send :as {:to text})
-(claim :mail/relay :the xyz.mail/relay :as {:to text})
+    let document = "(concept :mail/send :the xyz.mail/send :as {:to text})
+(concept :mail/relay :the xyz.mail/relay :as {:to text})
 (induce {:when   #{(?i :mail/send! {:to ?t})}
          :assert #{(?i :mail/relay {:to ?t} :in channel:outbox)}})";
     let refused = refusals(document);
@@ -267,7 +267,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
             "}})",
         ),
         (
-            "(effect (?p :app/title ?t) @name :app/page",
+            "(rule (?p :app/title ?t) @name :app/page",
             " (assert (?p :app/page {:html ?h})))",
         ),
     ] {

@@ -1335,7 +1335,7 @@ pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
     })
 }
 
-/// `(effect part :key value… part…)`, its premises and what it writes in
+/// `(rule part :key value… part…)`, its premises and what it writes in
 /// whatever order, closed over the equalities among its premises, as
 /// [`closed_core`] closes the `induce` it stands for.
 pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {

@@ -21,18 +21,18 @@ mod filesystem;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const BASE: &str = r#"
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/n :the xyz.c/n :as natural)
-    (claim :c/i :the xyz.c/i :as integer)
-    (claim :c/k :the xyz.c/k :as keyword)
-    (claim :c/t :the xyz.c/t :as text)
-    (claim :c/e :the xyz.c/e :as entity)
-    (claim :c/go :the xyz.c/go :as entity)
-    (claim :c/r :the xyz.c/r :as {:m [:done :todo]})
-    (claim :rule/quarantined :the dialog.rule/quarantined :as entity)
-    (claim :out/a :the xyz.out/a :as any)
-    (claim :out/f :the xyz.out/f :as any)
-    (claim :out/t :the xyz.out/t :as text)
+    (concept :c/any :the xyz.c/any :as any)
+    (concept :c/n :the xyz.c/n :as natural)
+    (concept :c/i :the xyz.c/i :as integer)
+    (concept :c/k :the xyz.c/k :as keyword)
+    (concept :c/t :the xyz.c/t :as text)
+    (concept :c/e :the xyz.c/e :as entity)
+    (concept :c/go :the xyz.c/go :as entity)
+    (concept :c/r :the xyz.c/r :as {:m [:done :todo]})
+    (concept :rule/quarantined :the dialog.rule/quarantined :as entity)
+    (concept :out/a :the xyz.out/a :as any)
+    (concept :out/f :the xyz.out/f :as any)
+    (concept :out/t :the xyz.out/t :as text)
     (assert (c:1 :c/any 7.5))
     (assert (c:2 :c/any 7))
     (assert (c:4 :c/any "text"))
@@ -47,8 +47,8 @@ const FIRES: &str = "(assert (c:9 :c/go c:1)) (assert (c:8 :c/go c:2)) (assert (
 /// The claims of the concepts that hold many values: a name with a `*` is
 /// never one written in full, so a claim declares it. Each is of `any`,
 /// which every record and value fits.
-const MANY: &str = "(claim :app-k/b :the app.k/b :as any) (claim :app-k/r :the app.k/r :as any)
-    (claim :app-k/p :the app.k/p :as any) (claim :app-k/m :the app.k/m :as any)";
+const MANY: &str = "(concept :app-k/b :the app.k/b :as any) (concept :app-k/r :the app.k/r :as any)
+    (concept :app-k/p :the app.k/p :as any) (concept :app-k/m :the app.k/m :as any)";
 
 /// Sets of definitions, and of concepts that read them.
 const CONCEPTS: [&[&str]; 9] = [
@@ -351,7 +351,7 @@ async fn outcome(
     let aside = notebook.submit(aside).await?.0;
     let mutual = set
         .iter()
-        .any(|text| text.starts_with("(concept (?x :app.k/b {:m ?v}) (?x :app.k/r "));
+        .any(|text| text.starts_with("(assert (?x :app.k/b {:m ?v}) (?x :app.k/r "));
     if mutual {
         assert!(aside.is_empty(), "{set:?}: {aside:?}");
     }
@@ -394,7 +394,7 @@ async fn one_outcome_in_every_arrival(sets: &[&[&str]]) -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_claimed_concept_alike_in_every_arrival() -> Result<()> {
     const CLAIMS: &str =
-        "(claim :k/b :the app.k/b :as {:m any}) (claim :k/r :the app.k/r :as {:m any})";
+        "(concept :k/b :the app.k/b :as {:m any}) (concept :k/r :the app.k/r :as {:m any})";
     let records = |set: &&&[&str]| {
         set.iter()
             .all(|text| !text.contains("* ?v)") || !text.contains(":app-k/b* ?v"))
@@ -700,15 +700,15 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: &[&str]) -> Re
         .enumerate()
         .map(|(at, kind)| {
             format!(
-                "(claim :c/t{at} :the xyz.c/t{at} :as {kind})
-                 (claim :c/r{at} :the xyz.c/r{at} :as {{:m {kind}}})
-                 (claim :c/p{at} :the xyz.c/p{at} :as {{:m (option {kind})}})
-                 (claim :c/o{at} :the xyz.c/o{at} :as {{:n natural :m (option {kind})}})\n"
+                "(concept :c/t{at} :the xyz.c/t{at} :as {kind})
+                 (concept :c/r{at} :the xyz.c/r{at} :as {{:m {kind}}})
+                 (concept :c/p{at} :the xyz.c/p{at} :as {{:m (option {kind})}})
+                 (concept :c/o{at} :the xyz.c/o{at} :as {{:n natural :m (option {kind})}})\n"
             )
         })
         .collect();
     let concepts =
-        "(claim :k/g :the xyz.k/g :as {:m any}) (assert (?x :k/g* {:m ?v}) (?x :c/t1* ?v))";
+        "(concept :k/g :the xyz.k/g :as {:m any}) (assert (?x :k/g* {:m ?v}) (?x :c/t1* ?v))";
     assert!(!verdict(&base, &format!("{claims}{concepts}")).contains(&"refused".to_string()));
     landed(&mut base, &format!("{claims}{concepts}"));
 
@@ -733,7 +733,7 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: &[&str]) -> Re
     ];
     for kind in declared {
         let mut analyzer = base.clone();
-        let claim = format!("(claim :k/p :the xyz.k/p :as {{:m {kind}}})");
+        let claim = format!("(concept :k/p :the xyz.k/p :as {{:m {kind}}})");
         assert_eq!(landed(&mut analyzer, &claim).refusals().count(), 0);
         for (first, second) in reads {
             for left in 0..TYPES.len() {
@@ -937,8 +937,8 @@ async fn it_stores_only_values_of_the_type_through_a_coalesce() -> Result<()> {
         notebook.submit(MANY).await?;
         notebook
             .submit(&format!(
-                r#"(claim :out/w :the xyz.out/w :as text)
-                   (claim :raw/w :the xyz.out/w :as any)
+                r#"(concept :out/w :the xyz.out/w :as text)
+                   (concept :raw/w :the xyz.out/w :as any)
                    (assert (?x :app-k/p* ?v) (?x :c/any ?v))
                    (assert (?x :app-k/m* {{:m ?v}}) (?x :c/any ?v))
                    (assert (?x :out/w* ?v) {read}
@@ -963,13 +963,13 @@ fn it_types_a_generic_member_by_the_claim_written() -> Result<()> {
     landed(&mut analyzer, BASE);
     landed(
         &mut analyzer,
-        "(assert (?x :app.k/b {:m ?v}) (?x :c/t ?v)) (claim :k/w :the app.k/w :as {:m text})",
+        "(assert (?x :app.k/b {:m ?v}) (?x :c/t ?v)) (concept :k/w :the app.k/w :as {:m text})",
     );
     let concept = "(assert (?x :k/w* {:m ?v}) (?x :app.k/b {:m ?v}))";
     assert_eq!(check(&analyzer, concept).refusals().count(), 0);
     let second = landed(
         &mut analyzer,
-        "(claim :k/w :the app.k/other :as {:m natural})",
+        "(concept :k/w :the app.k/other :as {:m natural})",
     );
     assert_eq!(second.refusals().count(), 0);
     let checked = landed(&mut analyzer, concept);
@@ -999,13 +999,13 @@ fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Resul
                 let mut verdicts = Vec::new();
                 for (name, claim) in [
                     (":xyz.k/b", ""),
-                    (":k/b*", "(claim :k/b :the xyz.k/b :as VALUE)"),
+                    (":k/b*", "(concept :k/b :the xyz.k/b :as VALUE)"),
                 ] {
                     let claim = claim.replace("VALUE", &head.replace("?v", "any"));
                     let mut analyzer = Analyzer::new()?;
                     assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
                     let program = format!(
-                        "(claim :out/w :the xyz.out/w :as {into}) {claim}
+                        "(concept :out/w :the xyz.out/w :as {into}) {claim}
                          (assert (?x {name} {head}) (?x :c/any ?v))
                          (assert (?x :out/w* ?v) (?x {name} {read}))"
                     );

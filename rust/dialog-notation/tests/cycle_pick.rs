@@ -16,8 +16,9 @@ use dialog_notation::live::Live;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/n :the xyz.c/n :as integer) (claim :c/up :the xyz.c/up :as entity)
-(claim :k/r :the app.k/r :as any) (claim :out/any :the app.out/any :as any)";
+const CLAIMS: &str =
+    "(concept :c/n :the xyz.c/n :as integer) (concept :c/up :the xyz.c/up :as entity)
+(concept :k/r :the app.k/r :as any) (concept :out/any :the app.out/any :as any)";
 
 /// The concept, its second definition reading it: of the entity itself, or
 /// of its parent.
@@ -91,7 +92,7 @@ async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
                         "{CLAIMS}
                          (assert (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
                          (assert (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))
-                         (claim :out/head :the app.out/head :as {{:at any}})
+                         (concept :out/head :the app.out/head :as {{:at any}})
                          (assert (?x :out/head {{:at ({pick} ?v)}}) (?x :k/r* ?v))
                          (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))"
                     ))

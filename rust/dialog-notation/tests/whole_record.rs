@@ -14,21 +14,21 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Mistyped, Step};
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :out/r :the xyz.out/r :as {:a text})
-    (claim :out/may :the xyz.out/may :as {:a text :b (option natural)})
-    (claim :in/r :the xyz.in/r :as {:b natural})
-    (claim :in/same :the xyz.in/same :as {:a text})
-    (claim :in/more :the xyz.in/more :as {:a text :b natural})
-    (claim :in/one :the xyz.in/one :as {:a text :b natural})
-    (claim :in/may :the xyz.in/may :as {:a (option text)})
-    (claim :in/kind :the xyz.in/kind :as {:a natural})
-    (claim :in/any :the xyz.in/any :as {:a any})
-    (claim :out/both :the xyz.out/both :as {:a text :b natural})
-    (claim :out/l :the xyz.out/l :as {:a [:x :y]})
-    (claim :in/list :the xyz.in/list :as {:a [:x :y]})
-    (claim :in/t :the xyz.in/t :as text)
-    (claim :in/n :the xyz.in/n :as natural)
-    (claim :do/clean :the xyz.do/clean :as {:on entity})";
+const CLAIMS: &str = "(concept :out/r :the xyz.out/r :as {:a text})
+    (concept :out/may :the xyz.out/may :as {:a text :b (option natural)})
+    (concept :in/r :the xyz.in/r :as {:b natural})
+    (concept :in/same :the xyz.in/same :as {:a text})
+    (concept :in/more :the xyz.in/more :as {:a text :b natural})
+    (concept :in/one :the xyz.in/one :as {:a text :b natural})
+    (concept :in/may :the xyz.in/may :as {:a (option text)})
+    (concept :in/kind :the xyz.in/kind :as {:a natural})
+    (concept :in/any :the xyz.in/any :as {:a any})
+    (concept :out/both :the xyz.out/both :as {:a text :b natural})
+    (concept :out/l :the xyz.out/l :as {:a [:x :y]})
+    (concept :in/list :the xyz.in/list :as {:a [:x :y]})
+    (concept :in/t :the xyz.in/t :as text)
+    (concept :in/n :the xyz.in/n :as natural)
+    (concept :do/clean :the xyz.do/clean :as {:on entity})";
 
 /// Submit `rule` after [`CLAIMS`] and assert that it is refused as a value of
 /// another type than its claim's, and that nothing of it is kept.
@@ -85,7 +85,7 @@ async fn it_refuses_a_whole_record_its_claim_does_not_describe() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_value_that_is_no_record() -> Result<()> {
     refused("(assert (?t :out/r* ?v) (?t :in/t ?v))").await?;
-    refused("(claim :out/t :the xyz.out/t :as text) (assert (?t :out/t* ?v) (?t :in/same* ?v))")
+    refused("(concept :out/t :the xyz.out/t :as text) (assert (?t :out/t* ?v) (?t :in/same* ?v))")
         .await
 }
 
@@ -279,12 +279,13 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
 /// of a record. What the refusal says to write concludes what fits alone.
 #[dialog_common::test]
 async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
-    let facts = "(claim :in/w :the xyz.in/w :as any) (claim :out/any :the xyz.out/any :as {:a any})
+    let facts =
+        "(concept :in/w :the xyz.in/w :as any) (concept :out/any :the xyz.out/any :as {:a any})
          (assert (c:3 :in/any* {:a 1})) (assert (c:3 :in/any* {:a \"t\"}))
          (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))
          (assert (c:3 :in/w* {:a 7})) (assert (c:3 :in/w* {:a :zz}))
-         (claim :k/any :the demo.k/any :as {:a any})
-         (assert (?x :k/any* ?v) (?x :in/any* ?v)) (claim :k/w :the demo.k/w :as any)
+         (concept :k/any :the demo.k/any :as {:a any})
+         (assert (?x :k/any* ?v) (?x :in/any* ?v)) (concept :k/w :the demo.k/w :as any)
           (assert (?x :k/w* ?v) (?x :in/w* ?v))";
     for (read, expected) in [
         ("(?x :in/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
@@ -317,7 +318,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         assert_eq!(concluded(&followed, "out/r*").await?, [expected], "{whole}");
     }
     // A keyword is no type word, and is written with its type as they are.
-    let into = format!("{facts} (claim :out/k :the xyz.out/k :as {{:a keyword}})");
+    let into = format!("{facts} (concept :out/k :the xyz.out/k :as {{:a keyword}})");
     for read in ["(?x :in/w* ?v)", "(?x :k/w* ?v)"] {
         let program = format!("{into} (assert (?x :out/k* ?v) {read})");
         let whole = misfit(&program).await?.whole.expect("a record is written");
@@ -336,7 +337,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         );
     }
     // A member a concept never gives has no read by name to say.
-    let program = "(claim :k/w :the demo.k/w :as {:a text})
+    let program = "(concept :k/w :the demo.k/w :as {:a text})
                    (assert (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
          (assert (?x :out/both* ?v) (?x :k/w* ?v))";
     let whole = misfit(program).await?.whole.expect("a record is written");
@@ -516,14 +517,14 @@ async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Resu
     assert_eq!(way, "(?t :out/r* ?v)");
     for rule in [
         retract(way),
-        format!("(effect (_ :do/clean! {{:on ?t}}) @name :app.out/clean {way} (retract {way}))"),
+        format!("(rule (_ :do/clean! {{:on ?t}}) @name :app.out/clean {way} (retract {way}))"),
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
         // What a rule stored before the check, and a peer, may have left.
         notebook
             .submit(
-                "(claim :raw/r :the xyz.out/r :as any)
+                "(concept :raw/r :the xyz.out/r :as any)
                  (assert (c:1 :raw/r* {:b 1})) (assert (c:1 :out/r* {:a \"x\"}))",
             )
             .await?;
@@ -721,7 +722,9 @@ async fn it_judges_no_write_into_a_relation_claimed_as_any() -> Result<()> {
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
-        notebook.submit("(claim :k/w :the xyz.k/w :as any)").await?;
+        notebook
+            .submit("(concept :k/w :the xyz.k/w :as any)")
+            .await?;
         notebook.submit(definitions).await?;
         notebook
             .submit("(assert (c:1 :in/t \"t\")) (assert (c:1 :in/r* {:b 1}))")

@@ -207,7 +207,7 @@ Open: the empty label and how a set is written. No set is built: nothing in the 
 Decided by Irakli, 2026-12-24, in place of labels, and built for #1464 with the comma of #1497. A relation written among a form's parts is about the form and is none of its parts:
 
 ```clj
-(deduce (?t :todo/loud ?x) (?t :todo/title ?x) @name :todo/loudly @doc/tag* :greeting, :lobby)
+(assert (?t :todo/loud ?x) (?t :todo/title ?x) @name :todo/loudly @doc/tag* :greeting, :lobby)
 ```
 
 - The tree is a node around the application, `Syntax::Said(form, relations)`. It is taken off before the form is analyzed, so the way to a part, what the form expands to and the identity of what it defines are the same with it and without it.

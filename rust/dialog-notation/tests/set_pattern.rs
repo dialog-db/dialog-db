@@ -16,22 +16,22 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Orders that hold their effects as one set, each effect a list of a
 /// kind and a fact, and a note among the effects of one.
 const ORDERS: &str = r#"
-(claim :order/effects :the app.order/effects :as any)
-(claim :order/asserted :the app.order/asserted :as any)
-(claim :order/kinds :the app.order/kinds :as any)
-(claim :order/only :the app.order/only :as any)
-(claim :order/open :the app.order/open :as any)
-(claim :order/others :the app.order/others :as any)
-(claim :order/kept :the app.order/kept :as any)
-(claim :order/left :the app.order/left :as any)
+(concept :order/effects :the app.order/effects :as any)
+(concept :order/asserted :the app.order/asserted :as any)
+(concept :order/kinds :the app.order/kinds :as any)
+(concept :order/only :the app.order/only :as any)
+(concept :order/open :the app.order/open :as any)
+(concept :order/others :the app.order/others :as any)
+(concept :order/kept :the app.order/kept :as any)
+(concept :order/left :the app.order/left :as any)
 (assert (order:1 :order/effects #{["assert" 1] ["retract" 2] ["assert" 3]}))
 (assert (order:2 :order/effects #{["retract" 2]}))
 (assert (order:3 :order/effects #{["assert" 1] "a note"}))
-(claim :order/tag :the app.order/tag :as any)
-(claim :order/note :the app.order/note :as any)
-(claim :order/tags :the app.order/tags :as any)
-(claim :order/pair :the app.order/pair :as any)
-(claim :order/all :the app.order/all :as any)
+(concept :order/tag :the app.order/tag :as any)
+(concept :order/note :the app.order/note :as any)
+(concept :order/tags :the app.order/tags :as any)
+(concept :order/pair :the app.order/pair :as any)
+(concept :order/all :the app.order/all :as any)
 (assert (order:7 :order/tag "pinned"))
 (assert (order:7 :order/note "pinned"))
 (assert (order:8 :order/tag "other"))
@@ -49,15 +49,15 @@ const ORDERS: &str = r#"
   (?o :order/effects #{... [?op ?x] ... ["assert" ?a]}))
 (assert (?o :order/open #{... ?a})
   (?o :order/effects #{... ["assert" ?a] ...}))
-(claim :order/each :the app.order/each :as any)
-(claim :order/turned :the app.order/turned :as any)
-(claim :order/noted :the app.order/noted :as any)
-(claim :order/listed :the app.order/listed :as any)
-(claim :order/first :the app.order/first :as any)
-(claim :order/steps :the app.order/steps :as any)
-(claim :order/record :the app.order/record :as any)
-(claim :order/both :the app.order/both :as any)
-(claim :order/with-a :the app.order/with-a :as any)
+(concept :order/each :the app.order/each :as any)
+(concept :order/turned :the app.order/turned :as any)
+(concept :order/noted :the app.order/noted :as any)
+(concept :order/listed :the app.order/listed :as any)
+(concept :order/first :the app.order/first :as any)
+(concept :order/steps :the app.order/steps :as any)
+(concept :order/record :the app.order/record :as any)
+(concept :order/both :the app.order/both :as any)
+(concept :order/with-a :the app.order/with-a :as any)
 (assert (order:1 :order/steps [["assert" 3] ["assert" 1]]))
 (assert (order:9 :order/record {:a 1}))
 (assert (order:10 :order/record {:a 1 :b 2}))
@@ -365,8 +365,8 @@ async fn contacts(rule: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
     let mut rows = Vec::new();
     let given = r#"
-(claim :person/contacts :the app.person/contacts :as any)
-(claim :t/out :the app.t/out :as any)
+(concept :person/contacts :the app.person/contacts :as any)
+(concept :t/out :the app.t/out :as any)
 (assert (person:1 :person/contacts
   #{{:email "e1"} {:phone "p1"} {:email "e2" :phone "p2" :kind "work"}}))
 (assert (person:2 :person/contacts #{{:email "e3"} {:fax "f"}}))
@@ -479,9 +479,9 @@ fn checked(text: &str) -> Result<dialog_notation::Checked> {
     Ok(check(
         &analyzer,
         &format!(
-            "(claim :order/effects :the app.order/effects :as any)\n\
-             (claim :order/steps :the app.order/steps :as any)\n\
-             (claim :order/first :the app.order/first :as any)\n{text}"
+            "(concept :order/effects :the app.order/effects :as any)\n\
+             (concept :order/steps :the app.order/steps :as any)\n\
+             (concept :order/first :the app.order/first :as any)\n{text}"
         ),
     ))
 }
@@ -579,8 +579,8 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
 /// naming.
 #[dialog_common::test]
 async fn a_rule_that_builds_a_set_is_one_rule_under_every_naming() -> Result<()> {
-    let claims = "(claim :n/x :the app.n/x :as any) (claim :n/y :the app.n/y :as any) \
-                  (claim :n/z :the app.n/z :as any)\n\
+    let claims = "(concept :n/x :the app.n/x :as any) (concept :n/y :the app.n/y :as any) \
+                  (concept :n/z :the app.n/z :as any)\n\
                   (assert (n:1 :n/x #{1 2})) (assert (n:1 :n/y #{3}))";
     for (rule, expected) in [
         (

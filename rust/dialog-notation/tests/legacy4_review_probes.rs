@@ -25,25 +25,25 @@ use session::Notebook;
 const KINDS: [&str; 4] = ["n", "i", "f", "any"];
 
 const CLAIMS: &str = r#"
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/f2 :the xyz.a/f2 :as float)
-(claim :a/any :the xyz.a/any :as any)
-(claim :b/n :the xyz.b/n :as natural)
-(claim :b/i :the xyz.b/i :as integer)
-(claim :b/f :the xyz.b/f :as float)
-(claim :b/any :the xyz.b/any :as any)
-(claim :r/f :the xyz.r/f :as float)
-(claim :r/n :the xyz.r/n :as natural)
-(claim :r/any :the xyz.r/any :as any)
-(claim :t/t :the xyz.t/t :as text)
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :dst/f :the xyz.dst/f :as float)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :dst/n8 :the xyz.dst/n8 :as natural8)
-(claim :app/page :the xyz.app/page :as {:html any})"#;
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/any :the xyz.a/any :as any)
+(concept :b/n :the xyz.b/n :as natural)
+(concept :b/i :the xyz.b/i :as integer)
+(concept :b/f :the xyz.b/f :as float)
+(concept :b/any :the xyz.b/any :as any)
+(concept :r/f :the xyz.r/f :as float)
+(concept :r/n :the xyz.r/n :as natural)
+(concept :r/any :the xyz.r/any :as any)
+(concept :t/t :the xyz.t/t :as text)
+(concept :dst/any :the xyz.dst/any :as any)
+(concept :dst/f :the xyz.dst/f :as float)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/n :the xyz.dst/n :as natural)
+(concept :dst/n8 :the xyz.dst/n8 :as natural8)
+(concept :app/page :the xyz.app/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -753,7 +753,7 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         wrong.push(format!("{document}: {refused:?}"));
     }
     let concept = refusals(
-        "(claim :c/v :the app.c/v :as {:x natural}) \
+        "(concept :c/v :the app.c/v :as {:x natural}) \
          (assert (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/n ?x)) \
          (assert (?q :dst/n8 ?v) (?q :c/v {:x ?v}))",
     );
@@ -763,7 +763,7 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         ));
     }
     let concept = refusals(
-        "(claim :c/w :the app.c/w :as {:x natural}) (assert (?p :c/w {:x ?x}) (?p :a/n ?x)) \
+        "(concept :c/w :the app.c/w :as {:x natural}) (assert (?p :c/w {:x ?x}) (?p :a/n ?x)) \
          (assert (?q :dst/n8 ?v) (?q :c/w {:x ?v}))",
     );
     if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "natural") {

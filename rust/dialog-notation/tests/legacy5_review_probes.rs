@@ -27,21 +27,21 @@ use session::Notebook;
 const KINDS: [&str; 4] = ["n", "i", "f", "any"];
 
 const CLAIMS: &str = r#"
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/f2 :the xyz.a/f2 :as float)
-(claim :a/any :the xyz.a/any :as any)
-(claim :b/n :the xyz.b/n :as natural)
-(claim :b/i :the xyz.b/i :as integer)
-(claim :b/f :the xyz.b/f :as float)
-(claim :b/any :the xyz.b/any :as any)
-(claim :r/n :the xyz.r/n :as natural)
-(claim :r/i :the xyz.r/i :as integer)
-(claim :r/f :the xyz.r/f :as float)
-(claim :r/f2 :the xyz.r/f2 :as float)
-(claim :r/any :the xyz.r/any :as any)
-(claim :dst/any :the xyz.dst/any :as any)"#;
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/any :the xyz.a/any :as any)
+(concept :b/n :the xyz.b/n :as natural)
+(concept :b/i :the xyz.b/i :as integer)
+(concept :b/f :the xyz.b/f :as float)
+(concept :b/any :the xyz.b/any :as any)
+(concept :r/n :the xyz.r/n :as natural)
+(concept :r/i :the xyz.r/i :as integer)
+(concept :r/f :the xyz.r/f :as float)
+(concept :r/f2 :the xyz.r/f2 :as float)
+(concept :r/any :the xyz.r/any :as any)
+(concept :dst/any :the xyz.dst/any :as any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -317,7 +317,7 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
             let concept = format!("c/p{x}{y}");
             let (_, said) = notebook
                 .submitted(&format!(
-                    "(claim :{concept} :the xyz.{concept} :as {{:x any :y any}})
+                    "(concept :{concept} :the xyz.{concept} :as {{:x any :y any}})
                      (assert (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
                 ))
                 .await?;
@@ -464,14 +464,14 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     let mut notebook = two_reads().await?;
     let (_, said) = notebook
         .submitted(
-            "(claim :c/k :the demo.c/k :as {:x float})
+            "(concept :c/k :the demo.c/k :as {:x float})
                     (assert (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))",
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (_, said) = notebook
         .submitted(
-            "(claim :c/j :the demo.c/j :as {:x float})
+            "(concept :c/j :the demo.c/j :as {:x float})
                     (assert (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))",
         )
         .await?;

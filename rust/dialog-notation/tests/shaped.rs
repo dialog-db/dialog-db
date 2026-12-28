@@ -17,11 +17,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// Boards and their lists.
 const BOARDS: &str = r#"
-(claim :board/name :the app.board/name :as text)
-(claim :list/board :the app.list/board :as entity)
-(claim :list/name :the app.list/name :as text)
-(claim :board/view :the app.board/view :as any)
-(claim :board/busy :the app.board/busy :as boolean)
+(concept :board/name :the app.board/name :as text)
+(concept :list/board :the app.list/board :as entity)
+(concept :list/name :the app.list/name :as text)
+(concept :board/view :the app.board/view :as any)
+(concept :board/busy :the app.board/busy :as boolean)
 (assert (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
@@ -159,12 +159,12 @@ async fn it_reads_a_shaped_value_for_a_filter() -> Result<()> {
 #[dialog_common::test]
 async fn it_joins_a_premise_on_a_count() -> Result<()> {
     const HELD: &str =
-        "(claim :k/on :the app.k/on :as boolean) (claim :k/m :the app.k/m :as natural)
-        (claim :k/held :the app.k/held :as any) (claim :k/board :the app.k/board :as entity)
-        (claim :k/r :the app.k/r :as {:n natural :s text})
-        (claim :k/e :the app.k.e :as {text natural}) (claim :k/size :the app.k/size :as {:n any})
-        (claim :k/one :the app.k/one :as any) (claim :k/each :the app.k/each :as any)
-        (claim :k/two :the app.k/two :as {:n any})";
+        "(concept :k/on :the app.k/on :as boolean) (concept :k/m :the app.k/m :as natural)
+        (concept :k/held :the app.k/held :as any) (concept :k/board :the app.k/board :as entity)
+        (concept :k/r :the app.k/r :as {:n natural :s text})
+        (concept :k/e :the app.k.e :as {text natural}) (concept :k/size :the app.k/size :as {:n any})
+        (concept :k/one :the app.k/one :as any) (concept :k/each :the app.k/each :as any)
+        (concept :k/two :the app.k/two :as {:n any})";
     const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
         (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))
         (assert (t:1 :k/board x:1)) (assert (t:2 :k/board x:1)) (assert (t:3 :k/board x:2))
@@ -274,12 +274,12 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
 
 /// Todos, for what tells a repeat's rows apart.
 const TODOS: &str = r#"
-(claim :board/name :the app.board/name :as text)
-(claim :board/tag :the app.board/tag :as text)
-(claim :todo/board :the app.todo/board :as entity)
-(claim :todo/title :the app.todo/title :as text)
-(claim :board/titles :the app.board/titles :as any)
-(claim :board/tags :the app.board/tags :as any)
+(concept :board/name :the app.board/name :as text)
+(concept :board/tag :the app.board/tag :as text)
+(concept :todo/board :the app.todo/board :as entity)
+(concept :todo/title :the app.todo/title :as text)
+(concept :board/titles :the app.board/titles :as any)
+(concept :board/tags :the app.board/tags :as any)
 "#;
 
 /// A repeat over an entity and a value read of it is told apart by the

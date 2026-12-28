@@ -16,18 +16,18 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// `(app/over ?t)` by two rules: a task is over where it is done, and where
 /// it is dropped. `(app/hot ?t)` likewise: it is urgent, or it is late.
 const RULES: &str = r#"
-(claim :todo/title :the demo.todo/title :as text)
-(claim :todo/done :the demo.todo/done :as boolean)
-(claim :todo/dropped :the demo.todo/dropped :as boolean)
-(claim :todo/urgent :the demo.todo/urgent :as boolean)
-(claim :todo/late :the demo.todo/late :as boolean)
-(claim :todo/tag :the demo.todo/tag :as text)
-(claim :todo/found :the demo.todo/found :as any)
-(claim :todo/poke :the demo.todo/poke :as {:item entity})
-(claim :todo/poked :the demo.todo/poked :as text)
-(claim :todo/ended :the demo.todo/ended :as {:title text})
-(claim :todo/total :the demo.todo/total :as {:n any})
-(claim :todo/card :the demo.todo/card :as {:v any})
+(concept :todo/title :the demo.todo/title :as text)
+(concept :todo/done :the demo.todo/done :as boolean)
+(concept :todo/dropped :the demo.todo/dropped :as boolean)
+(concept :todo/urgent :the demo.todo/urgent :as boolean)
+(concept :todo/late :the demo.todo/late :as boolean)
+(concept :todo/tag :the demo.todo/tag :as text)
+(concept :todo/found :the demo.todo/found :as any)
+(concept :todo/poke :the demo.todo/poke :as {:item entity})
+(concept :todo/poked :the demo.todo/poked :as text)
+(concept :todo/ended :the demo.todo/ended :as {:title text})
+(concept :todo/total :the demo.todo/total :as {:n any})
+(concept :todo/card :the demo.todo/card :as {:v any})
 (assert (?f :syntax-expansion* `(?t :todo/done true)) @name :app/done
   (?f :syntax-form `(app/over ?t)))
 (assert (?f :syntax-expansion* `(?t :todo/dropped true)) @name :app/dropped
@@ -202,7 +202,7 @@ async fn every_rule_that_holds_such_a_premise_means_either() -> Result<()> {
 #[dialog_common::test]
 async fn an_effect_fires_where_either_expansion_holds() -> Result<()> {
     let (rows, _) = answers(
-        "(effect (_ :todo/poke! {:item ?t}) @name :demo.todo/poke-over
+        "(rule (_ :todo/poke! {:item ?t}) @name :demo.todo/poke-over
            (app/over ?t) (assert (?t :todo/poked* \"poked\")))",
         "(:todo/poke! {:item t:2}) (:todo/poke! {:item t:3}) (:todo/poke! {:item t:4})
          (select (?t :todo/poked* ?p))",
@@ -258,7 +258,7 @@ async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
             "no premise",
         ),
         (
-            "(effect (_ :todo/poke! {:item ?t}) (assert (app/over ?t)))",
+            "(rule (_ :todo/poke! {:item ?t}) (assert (app/over ?t)))",
             "no premise",
         ),
         (
@@ -335,7 +335,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
     ] {
         let mut analyzer = Analyzer::new()?;
         let text = format!(
-            "{claims}(claim :todo/ended :the demo.todo/ended :as {{:title text}})
+            "{claims}(concept :todo/ended :the demo.todo/ended :as {{:title text}})
                      (assert (?t :todo/ended {{:title ?title}})
                (?t :todo/title ?title) {premise})
              (select (?t :todo/ended {{:title ?title}}))"
@@ -381,11 +381,11 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
 #[dialog_common::test]
 async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
     let values = r#"
-(claim :todo/size :the demo.todo/size :as integer)
-(claim :todo/rank :the demo.todo/rank :as integer)
-(claim :todo/said :the demo.todo/said :as integer)
-(claim :todo/value :the demo.todo/value :as integer)
-(claim :todo/values :the demo.todo/values :as integer)
+(concept :todo/size :the demo.todo/size :as integer)
+(concept :todo/rank :the demo.todo/rank :as integer)
+(concept :todo/said :the demo.todo/said :as integer)
+(concept :todo/value :the demo.todo/value :as integer)
+(concept :todo/values :the demo.todo/values :as integer)
 (assert (?f :syntax-expansion* `(?t :todo/size ?v)) @name :app/size
   (?f :syntax-form `(app/value ?t ?v)))
 (assert (?f :syntax-expansion* `(?t :todo/rank ?v)) @name :app/rank
@@ -427,7 +427,7 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
         let (found, _) = answers(&format!("{values}{form}"), &format!("{facts}{ask}")).await?;
         assert_eq!(found, rows, "{form}");
     }
-    let picked = "(concept (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))";
+    let picked = "(assert (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))";
     let error = refusal(&format!("{values}{picked}")).await?.to_string();
     assert!(
         error.contains("gathers in what it concludes"),
@@ -443,7 +443,7 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
 async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     let view = |premise: &str| {
         format!(
-            "{RULES}(claim :todo/page :the demo.todo/page :as {{:html any}})
+            "{RULES}(concept :todo/page :the demo.todo/page :as {{:html any}})
                     (assert (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
                (?h = [:p ?x]))"
         )
@@ -474,7 +474,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     // The way round.
     let round = format!(
         "{RULES}(assert (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
-         (claim :todo/page :the demo.todo/page :as {{:html any}})
+         (concept :todo/page :the demo.todo/page :as {{:html any}})
          (assert (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
     );
     let checked = syntax_rules::check_written(&analyzer, &round, &operator).await?;

@@ -13,10 +13,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim :todo/title :the app.todo/title :as text)
-    (claim :todo/flag :the app.todo/flag :as text)
-    (claim :todo/raw :the app.todo/raw :as any)
-    (claim :todo/plain :the app.todo/plain :as any)";
+    (concept :todo/title :the app.todo/title :as text)
+    (concept :todo/flag :the app.todo/flag :as text)
+    (concept :todo/raw :the app.todo/raw :as any)
+    (concept :todo/plain :the app.todo/plain :as any)";
 
 /// `t:1` has a flag, in its record too; `t:2` has none in either; `t:3` has
 /// one in its record alone, and `t:4` one that its record lacks.
@@ -41,7 +41,7 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
                 body.reverse();
             }
             let concept = format!(
-                "(claim :c/read :the demo.c/read :as any) (assert (?t :c/read {head}) {})",
+                "(concept :c/read :the demo.c/read :as any) (assert (?t :c/read {head}) {})",
                 body.join(" ")
             );
             let mut notebook = Notebook::open().await?;
@@ -158,7 +158,7 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(claim :todo/copy :the app.todo/copy :as text)
+            "(concept :todo/copy :the app.todo/copy :as text)
              (assert (?t :todo/copy (text ?y))
                (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
         )
@@ -374,9 +374,9 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    r#"(claim :todo/title :the xyz.todo/title :as text)
-                       (claim :todo/flag :the xyz.todo/flag :as text)
-                       (claim :todo/other :the xyz.todo/other :as text)
+                    r#"(concept :todo/title :the xyz.todo/title :as text)
+                       (concept :todo/flag :the xyz.todo/flag :as text)
+                       (concept :todo/other :the xyz.todo/other :as text)
                        (assert (t:1 :todo/title "has both"))
                        (assert (t:1 :todo/flag "f"))
                        (assert (t:1 :todo/other "f"))

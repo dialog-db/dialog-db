@@ -16,15 +16,15 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-(claim :grocery/name :the app.grocery/name :as text)
-(claim :grocery/done :the app.grocery/done :as boolean)
-(claim :grocery/open :the app.grocery/open :as text)
-(claim :grocery/tag :the app.grocery/tag :as natural)
-(claim :grocery/card :the app.grocery/card :as {:name text})
-(claim :grocery/page :the app.grocery/page :as {:html any})
-(claim :grocery/top :the app.grocery/top :as {:tag natural})
-(claim :grocery/buy :the app.grocery/buy :as {:item entity})
-(claim :grocery/pick :the app.grocery/pick :as entity)";
+(concept :grocery/name :the app.grocery/name :as text)
+(concept :grocery/done :the app.grocery/done :as boolean)
+(concept :grocery/open :the app.grocery/open :as text)
+(concept :grocery/tag :the app.grocery/tag :as natural)
+(concept :grocery/card :the app.grocery/card :as {:name text})
+(concept :grocery/page :the app.grocery/page :as {:html any})
+(concept :grocery/top :the app.grocery/top :as {:tag natural})
+(concept :grocery/buy :the app.grocery/buy :as {:item entity})
+(concept :grocery/pick :the app.grocery/pick :as entity)";
 
 const OPEN: &str = "(assert (?item :grocery/open ?name)
   (?item :grocery/name ?name)
@@ -172,9 +172,9 @@ fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     const MORE: &str = "
-(claim :grocery/aisle :the app.grocery.aisle :as {text text})
-(claim :grocery/count :the app.grocery/count :as integer)
-(claim :grocery/weight :the app.grocery/weight :as float)";
+(concept :grocery/aisle :the app.grocery.aisle :as {text text})
+(concept :grocery/count :the app.grocery/count :as integer)
+(concept :grocery/weight :the app.grocery/weight :as float)";
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(MORE).await?;
@@ -283,7 +283,7 @@ fn it_warns_of_a_rule_that_needs_a_command() -> Result<()> {
     ] {
         let text = format!("(assert (?item :grocery/done true) {command})");
         let said = warnings(&text)?;
-        let effect = format!("(effect {command} (assert (?item :grocery/done true)))");
+        let effect = format!("(rule {command} (assert (?item :grocery/done true)))");
         assert!(
             matches!(said.as_slice(), [one] if one.contains(&effect)),
             "{text}: {said:?}"
@@ -307,7 +307,7 @@ fn it_refuses_premises_where_nothing_is_concluded() -> Result<()> {
         "{retract:?}"
     );
     let effect = refused(
-        "(effect (_ :grocery/buy! {:item ?item})
+        "(rule (_ :grocery/buy! {:item ?item})
            (assert (?item :grocery/done true) (?item :grocery/name _)))",
     )?;
     assert!(

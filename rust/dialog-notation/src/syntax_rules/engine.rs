@@ -4358,7 +4358,7 @@ mod tests {
     /// `unless`, or a rule that gathers.
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
-        let text = "(claim :app/part* :the demo.app/part :as any)
+        let text = "(concept :app/part :the demo.app/part :as any)
              (assert (?f :syntax-expansion* `(assert (?t :app/x 1)))
                (?f :syntax-form `(app/one ?t)))
              (assert (?f :syntax-expansion* `(assert (?t :app/y 1)))
@@ -4443,7 +4443,7 @@ mod tests {
         let text = "(assert (?f :syntax-warning* \"it is expanded\")
                (?f :syntax-expansion* ?made)
                (?f :syntax-origin* {:concluded ?made :rule ?rule})
-               (unless (?f :syntax-claim* _)))
+               (unless (?f :syntax-concept* _)))
              (assert (?f :syntax-error* \"it is expanded twice\")
                (?f :syntax-expansion* (count ?n))
                (?n > 1))";

@@ -36,9 +36,9 @@ const NOTE: &str = r#"(assert (?f :syntax-expansion* `(assert (?t :todo/note "ov
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The claims of what the expansions write.
-const CLAIMS: &str = "(claim :todo/overdue :the demo.todo/overdue :as boolean)
-(claim :todo/late :the demo.todo/late :as boolean)
-(claim :todo/note :the demo.todo/note :as text)";
+const CLAIMS: &str = "(concept :todo/overdue :the demo.todo/overdue :as boolean)
+(concept :todo/late :the demo.todo/late :as boolean)
+(concept :todo/note :the demo.todo/note :as text)";
 
 fn tree(text: &str) -> Result<Syntax> {
     Ok(Syntax::try_from(read(text)?.first().context("a form")?)?)
@@ -317,8 +317,8 @@ fn no_rule_approves_two_rules() -> Result<()> {
     // names are of the one relation.
     for fine in [":app/fine*", ":app/fine"] {
         let claims = format!(
-            "(claim :app/pair :the demo.app/pair :as entity)
-(claim {fine} :the dialog.syntax/approved-with :as entity)"
+            "(concept :app/pair :the demo.app/pair :as entity)
+(concept {fine} :the dialog.syntax/approved-with :as entity)"
         );
         for rule in [
             "(deduce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
@@ -401,8 +401,8 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let claims = "(claim :app/fine :the dialog.syntax/approved-with :as entity)
-(claim :todo/late :the demo.todo/late :as boolean)";
+    let claims = "(concept :app/fine :the dialog.syntax/approved-with :as entity)
+(concept :todo/late :the demo.todo/late :as boolean)";
     let rules = "(assert (?f :syntax-expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax-form `(app/sneak ?x)))
 (assert (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
     let mut author = Analyzer::new()?;
@@ -481,10 +481,10 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
         format!("(assert (?f :syntax-expansion* `{made}) (?f :syntax-form `({form})))")
     };
     for claim in [
-        "(claim :app/ok :the dialog.syntax/approved-with :as entity)",
-        "(claim :app/ok* :the dialog.syntax/approved-with :as entity)",
+        "(concept :app/ok :the dialog.syntax/approved-with :as entity)",
+        "(concept :app/ok* :the dialog.syntax/approved-with :as entity)",
         "(claim (:app/ok entity) :dialog.syntax/approved-with)",
-        "(claim ?ok :the dialog.syntax/approved-with :as entity)",
+        "(concept ?ok :the dialog.syntax/approved-with :as entity)",
     ] {
         let refused = syntax_rules::stored(&tree(&expands(claim, "app/sneak ?ok"))?, &[]);
         assert!(
@@ -498,7 +498,10 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut stored = branch.transaction();
     for rule in [
-        expands("(claim ?n :the ?the :as ?kind)", "app/claim ?n ?the ?kind"),
+        expands(
+            "(concept ?n :the ?the :as ?kind)",
+            "app/claim ?n ?the ?kind",
+        ),
         expands("(claim (?n entity) ?the)", "app/claim-older ?n ?the"),
         expands("(assert (rule:a :app/ok* rule:evil))", "app/write"),
         expands("(assert (rule:a :app/ok rule:evil))", "app/write-last"),
@@ -515,7 +518,7 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
         "(app/claim :app/ok dialog.syntax/approved-with entity)",
         "(app/claim :app/ok* dialog.syntax/approved-with entity)",
         "(app/claim-older :app/ok :dialog.syntax/approved-with)",
-        "(app/do (claim :app/ok :the dialog.syntax/approved-with :as entity))",
+        "(app/do (concept :app/ok :the dialog.syntax/approved-with :as entity))",
     ];
     let mut texts = Vec::new();
     for claim in claims {
@@ -569,7 +572,7 @@ async fn an_expansion_approves_by_no_name_the_branch_claims() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let claim = "(claim :app/ok :the dialog.syntax/approved-with :as entity)";
+    let claim = "(concept :app/ok :the dialog.syntax/approved-with :as entity)";
     write(&branch, claim, &operator).await?;
     let mut stored = branch.transaction();
     for (form, name) in [("app/write", "ok*"), ("app/write-last", "ok")] {

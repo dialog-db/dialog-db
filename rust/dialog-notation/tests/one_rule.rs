@@ -41,21 +41,21 @@ use spellings::spellings;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
-    (claim :c/go :the xyz.c/go :as text)
-    (claim :c/other :the xyz.c/other :as any)
-    (claim :c/s :the xyz.c/s :as text)
-    (claim :c/k :the xyz.c/k :as keyword)
-    (claim :c/n :the xyz.c/n :as integer)
-    (claim :c/m :the xyz.c/m :as integer)
-    (claim :c/r :the xyz.c/r :as {:x text})
-    (claim :c/card :the xyz.c/card :as {:name text :nick (option text)})
-    (claim :c/page :the xyz.c/page :as {:html any})
-    (claim :k/v :the xyz.k/v :as {:v text})
-    (claim :k/any :the xyz.k/any :as {:v any})
-    (claim :k/last :the xyz.k/last :as {:at any :item any})
-    (claim :k/all :the xyz.k/all :as {:k text :all any})
-    (claim :out/v :the xyz.out/v :as any)";
+const CLAIMS: &str = "(concept :c/b :the xyz.c/b :as text)
+    (concept :c/go :the xyz.c/go :as text)
+    (concept :c/other :the xyz.c/other :as any)
+    (concept :c/s :the xyz.c/s :as text)
+    (concept :c/k :the xyz.c/k :as keyword)
+    (concept :c/n :the xyz.c/n :as integer)
+    (concept :c/m :the xyz.c/m :as integer)
+    (concept :c/r :the xyz.c/r :as {:x text})
+    (concept :c/card :the xyz.c/card :as {:name text :nick (option text)})
+    (concept :c/page :the xyz.c/page :as {:html any})
+    (concept :k/v :the xyz.k/v :as {:v text})
+    (concept :k/any :the xyz.k/any :as {:v any})
+    (concept :k/last :the xyz.k/last :as {:at any :item any})
+    (concept :k/all :the xyz.k/all :as {:k text :all any})
+    (concept :out/v :the xyz.out/v :as any)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
 /// premises at `%`.
@@ -68,7 +68,7 @@ const FORMS: [(&str, &str); 5] = [
     ),
     (
         "effect",
-        "(effect (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
+        "(rule (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
     ),
     (
         "induce, core",
@@ -235,7 +235,7 @@ const WHOLE: &[Case] = &[
                 &[B, "(?t :c/other* ?o)"],
             ),
             (
-                "(concept (?t :k/last {:at (max ?o) :item ?b}) %)",
+                "(assert (?t :k/last {:at (max ?o) :item ?b}) %)",
                 &[B, "(?t :c/other* ?o)"],
             ),
             (
@@ -345,11 +345,11 @@ const WHOLE: &[Case] = &[
         "a layer an effect writes in",
         &[
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in :session)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b :in :session)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in ?l)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b :in ?l)))",
                 &["(?t :c/k _)", "(?l = :session)"],
             ),
         ],
@@ -393,11 +393,11 @@ const WHOLE: &[Case] = &[
         "an effect and the map it stands for",
         &[
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* :tui)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* :tui)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?v)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?v)))",
                 &["(?t :c/k _)", "(?v = :tui)"],
             ),
             (
@@ -410,11 +410,11 @@ const WHOLE: &[Case] = &[
         "what an effect retracts",
         &[
             (
-                "(effect (?t :c/go! ?b) % (retract (?t :c/s \"a\")))",
+                "(rule (?t :c/go! ?b) % (retract (?t :c/s \"a\")))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (retract (?t :c/s ?s)))",
+                "(rule (?t :c/go! ?b) % (retract (?t :c/s ?s)))",
                 &["(?t :c/k _)", "(?s = \"a\")"],
             ),
         ],
@@ -484,11 +484,11 @@ const WHOLE: &[Case] = &[
         "two writes of an effect tied",
         &[
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
                 &["(?t :c/s ?b)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
                 &["(?t :c/s ?s)", "(?b = ?s)"],
             ),
         ],
@@ -682,8 +682,8 @@ const MACROS: &[(&str, &[&str])] = &[
 async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let claims = "(claim :o/a :the xyz.o/a :as any) (claim :o/b :the xyz.o/b :as any) (claim :o/n :the xyz.o/n :as any) (claim :o/page :the xyz.o/page :as any)
-        (claim :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
+    let claims = "(concept :o/a :the xyz.o/a :as any) (concept :o/b :the xyz.o/b :as any) (concept :o/n :the xyz.o/n :as any) (concept :o/page :the xyz.o/page :as any)
+        (concept :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
         (assert (t:1 :c/item* {\"two\" \"y\"}))";
     let gathered =
         "(assert (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
@@ -765,7 +765,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
 async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let page = "(claim :o/page :the xyz.o/page :as any)";
+    let page = "(concept :o/page :the xyz.o/page :as any)";
     let head = "(?t :o/page {:title ?b :items [... (distinct {:text ?x :kind KIND})]})";
     let of = "(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})";
     for (head, ways) in [

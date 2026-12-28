@@ -115,7 +115,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "origin/every-kind",
-        "(assert (?f :syntax-claim* `(claim (?name text) ?the)) @name :app/claim
+        "(assert (?f :syntax-concept* `(claim (?name text) ?the)) @name :app/claim
            (?f :syntax-form `(app/text ?name ?the)))
          (assert (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
            @name :app/induce
@@ -223,7 +223,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "set/one-member-and-rest",
-        "(claim :t/member :the app.t/member :as any)
+        "(concept :t/member :the app.t/member :as any)
          (assert (?f :t/member* ?m)
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
@@ -234,7 +234,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "set/gathered-as-parts",
-        "(claim :t/member :the app.t/member :as any)
+        "(concept :t/member :the app.t/member :as any)
          (assert (?f :t/member* ?m)
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
@@ -407,7 +407,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/run-members-read",
-        "(claim :t/asserted :the app.t/asserted :as any)
+        "(concept :t/asserted :the app.t/asserted :as any)
          (assert (?f :t/asserted* ?fact)
            (?f :syntax-form `(app/part #{... ?effects}))
            (?effects collection-member ?effect)
@@ -580,7 +580,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "members/each-pair",
-        "(claim :t/pair :the app.t/pair :as any)
+        "(concept :t/pair :the app.t/pair :as any)
          (assert (?f :t/pair* [?a ?b])
            (?f :syntax-form `(app/pairs #{... ?members}))
            (?members collection-member ?a)
@@ -592,7 +592,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "set/gathered-among-members",
-        "(claim :t/member :the app.t/member :as any)
+        "(concept :t/member :the app.t/member :as any)
          (assert (?f :t/member* ?m)
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
@@ -754,7 +754,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "map/each-key-as-a-fact",
-        "(claim :t/key :the app.t/key :as any)
+        "(concept :t/key :the app.t/key :as any)
          (assert (?f :t/key* [?key ?value]) (?f :syntax-form `(app/every 1 {?key ?value ... _})))
          (assert (?f :syntax-expansion* `(app/list ... ?all))
            (?f :syntax-form `(app/every ... _)) (?f :t/key* (distinct ?all)))",
@@ -860,8 +860,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "unless/gathered-relation",
-        "(claim :t/item :the app.t/item :as any)
-         (claim :t/count :the app.t/count :as integer)
+        "(concept :t/item :the app.t/item :as any)
+         (concept :t/count :the app.t/count :as integer)
          (assert (?f :t/item* ?x)
            (?f :syntax-form `(app/bag #{... ?members}))
            (?members collection-member ?x))
@@ -875,8 +875,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "fold/gathered-read-again",
-        "(claim :t/item :the app.t/item :as any)
-         (claim :t/count :the app.t/count :as integer)
+        "(concept :t/item :the app.t/item :as any)
+         (concept :t/count :the app.t/count :as integer)
          (assert (?f :t/item* ?x)
            (?f :syntax-form `(app/bag #{... ?members}))
            (?members collection-member ?x))
@@ -890,7 +890,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "one/two-rules-one-value",
-        "(claim :t/kind :the app.t/kind :as text)
+        "(concept :t/kind :the app.t/kind :as text)
          (assert (?f :t/kind \"a\") (?f :syntax-form `(app/kind ?x)))
          (assert (?f :t/kind \"b\") (?f :syntax-form `(app/kind ?x)))
          (assert (?f :syntax-expansion* `(app/is ?k))
@@ -953,7 +953,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "told/premises-in-another-order",
-        "(claim :t/member :the app.t/member :as any)
+        "(concept :t/member :the app.t/member :as any)
          (assert (?f :t/member* ?m) @name :app/member
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))

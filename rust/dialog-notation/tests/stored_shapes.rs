@@ -15,16 +15,16 @@ use dialog_repository::Branch;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-(claim :list/name :the app.list/name :as text)
-(claim :list/owner :the app.list/owner :as text)
-(claim :item/list :the app.item/list :as entity)
-(claim :item/title :the app.item/title :as text)
-(claim :item/price :the app.item/price :as natural)
-(claim :item/tag :the app.item/tag :as text)
-(claim :item/rank :the app.item/rank :as any)
-(claim :item/note :the app.item/note :as text)
-(claim :list/shape :the app.list/shape :as any)
-(claim :list/read :the app.list/read :as any)
+(concept :list/name :the app.list/name :as text)
+(concept :list/owner :the app.list/owner :as text)
+(concept :item/list :the app.item/list :as entity)
+(concept :item/title :the app.item/title :as text)
+(concept :item/price :the app.item/price :as natural)
+(concept :item/tag :the app.item/tag :as text)
+(concept :item/rank :the app.item/rank :as any)
+(concept :item/note :the app.item/note :as text)
+(concept :list/shape :the app.list/shape :as any)
+(concept :list/read :the app.list/read :as any)
 "#;
 
 const FACTS: &str = r#"

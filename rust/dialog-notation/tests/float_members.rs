@@ -14,21 +14,21 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/f2 :the xyz.src/f2 :as float)
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/f :the xyz.src/f :as float)
-(claim :x/rec :the xyz.x/rec :as {:a float :b text})
-(claim :x/keyed :the xyz.x.keyed :as {text float})
-(claim :wide/rec :the xyz.x/rec :as {:a float :b text})
-(claim :wide/keyed :the xyz.x.keyed :as {text float})
-(claim :hit/a :the xyz.hit/a :as natural)
-(claim :x/small :the xyz.x/small :as {:a natural8 :b text})
-(claim :x/smalls :the xyz.x.smalls :as {text natural8})
-(claim :app/s :the xyz.app/s :as {:s natural8 :t text})
-(claim :seen/c :the xyz.seen/c :as any)
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/r :the xyz.app/r :as {:r float :t text})"#;
+(concept :src/f2 :the xyz.src/f2 :as float)
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/f :the xyz.src/f :as float)
+(concept :x/rec :the xyz.x/rec :as {:a float :b text})
+(concept :x/keyed :the xyz.x.keyed :as {text float})
+(concept :wide/rec :the xyz.x/rec :as {:a float :b text})
+(concept :wide/keyed :the xyz.x.keyed :as {text float})
+(concept :hit/a :the xyz.hit/a :as natural)
+(concept :x/small :the xyz.x/small :as {:a natural8 :b text})
+(concept :x/smalls :the xyz.x.smalls :as {text natural8})
+(concept :app/s :the xyz.app/s :as {:s natural8 :t text})
+(concept :seen/c :the xyz.seen/c :as any)
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/r :the xyz.app/r :as {:r float :t text})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.

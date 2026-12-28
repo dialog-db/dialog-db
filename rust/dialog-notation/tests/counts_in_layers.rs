@@ -19,14 +19,14 @@ use dialog_peer::{Peer, Session};
 use dialog_repository::{Branch, Download, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
-const CLAIMS: &str = "(claim :t/start :the xyz.t/start :as natural)
-    (claim :t/count :the xyz.t/count :as natural)
-    (claim :t/other :the xyz.t/other :as natural)
-    (claim :t/note :the xyz.t/note :as natural)
-    (claim :t/twice :the xyz.t/twice :as natural)
-    (claim :t/place :the xyz.t/place :as entity)
-    (claim :t/edge :the xyz.t/edge :as entity)
-    (claim :t/path :the xyz.t/path :as entity)
+const CLAIMS: &str = "(concept :t/start :the xyz.t/start :as natural)
+    (concept :t/count :the xyz.t/count :as natural)
+    (concept :t/other :the xyz.t/other :as natural)
+    (concept :t/note :the xyz.t/note :as natural)
+    (concept :t/twice :the xyz.t/twice :as natural)
+    (concept :t/place :the xyz.t/place :as entity)
+    (concept :t/edge :the xyz.t/edge :as entity)
+    (concept :t/path :the xyz.t/path :as entity)
     (assert (?a :t/twice* ?m) (?a :t/note ?n) ({:of ?n :with ?n} math-sum ?m))";
 
 struct Replica {

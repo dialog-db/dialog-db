@@ -19,9 +19,9 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :o/r :the xyz.o/r :as any) \
-    (claim :c/m :the xyz.c/m :as natural) (claim :c/l :the xyz.c/l :as any) \
-    (claim :k/r :the xyz.k/r :as any)";
+const CLAIMS: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :o/r :the xyz.o/r :as any) \
+    (concept :c/m :the xyz.c/m :as natural) (concept :c/l :the xyz.c/l :as any) \
+    (concept :k/r :the xyz.k/r :as any)";
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
@@ -29,7 +29,7 @@ const FORMS: [&str; 5] = [
     "(assert (?e :k/r* ?a) (?e :c/v ?a) %)",
     "(assert (?e :o/r* 1) (?e :c/v ?a) %)",
     "(induce {:when #{(?e :c/v ?a) %} :assert #{(?e :o/r* 1)}})",
-    "(effect (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",
+    "(rule (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",
 ];
 
 /// Premises that need a value where a blank stands, and the part it is.

@@ -16,8 +16,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 #[path = "support/filesystem.rs"]
 mod filesystem;
 
-const CLAIMS: &str = r#"(claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/loud :the xyz.todo/loud :as text)
+const CLAIMS: &str = r#"(concept :todo/title :the xyz.todo/title :as text)
+    (concept :todo/loud :the xyz.todo/loud :as text)
     (assert (todo:1 :todo/title "A"))"#;
 const RULE: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x))";
 
@@ -130,7 +130,7 @@ async fn says_what_was_stored<E: Writer>(branch: &Branch, env: &E) -> Result<()>
 /// last, and one after it that takes the value is said to.
 async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    let claim = "(claim :todo/tag :the xyz.todo/tag :as text)";
+    let claim = "(concept :todo/tag :the xyz.todo/tag :as text)";
     did(&mut analyzer, branch, env, claim).await?;
     let retract = |name: &str, tag: &str| format!(r#"(retract (todo:9 {name} "{tag}"))"#);
     let (a, b) = (retract(":todo/tag", "a"), retract(":todo/tag", "b"));
@@ -181,8 +181,8 @@ async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Resul
         (retract (todo:7 :todo/tag "a"))"#;
     assert_eq!(did(&mut analyzer, branch, env, text).await?, "+-0");
     // Two stored numbers read as 4, and each retraction of 4 takes one.
-    let claims = "(claim :todo/score :the xyz.todo/score :as integer)
-        (claim :todo/stored :the xyz.todo/score :as any)
+    let claims = "(concept :todo/score :the xyz.todo/score :as integer)
+        (concept :todo/stored :the xyz.todo/score :as any)
         (assert (todo:9 :todo/stored* 4.3))";
     did(&mut analyzer, branch, env, claims).await?;
     let another = "(assert (todo:9 :todo/stored* 4.7))";
@@ -233,10 +233,10 @@ async fn an_effect_leaves_a_number_that_is_not_the_last() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let env = &operator;
     for text in [
-        "(claim :todo/score :the xyz.todo/score :as integer)
-         (claim :todo/stored :the xyz.todo/score :as any)
-         (claim :todo/drop :the xyz.todo/drop :as integer)
-         (effect (?t :todo/drop ?n) @name :todo/dropping (retract (?t :todo/score ?n)))",
+        "(concept :todo/score :the xyz.todo/score :as integer)
+         (concept :todo/stored :the xyz.todo/score :as any)
+         (concept :todo/drop :the xyz.todo/drop :as integer)
+         (rule (?t :todo/drop ?n) @name :todo/dropping (retract (?t :todo/score ?n)))",
         "(assert (todo:1 :todo/stored* 4))",
         "(assert (todo:1 :todo/stored* 7))",
         "(assert (todo:1 :todo/drop 4))",

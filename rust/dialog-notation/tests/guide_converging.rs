@@ -13,16 +13,16 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/quantity :the demo.grocery/quantity :as natural)
-(claim :grocery/want :the demo.grocery/want :as natural)
-(claim :grocery/amount :the demo.grocery/amount :as natural)
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/quantity :the demo.grocery/quantity :as natural)
+(concept :grocery/want :the demo.grocery/want :as natural)
+(concept :grocery/amount :the demo.grocery/amount :as natural)
 "#;
 
 const LIST: &str = r#"
@@ -32,7 +32,7 @@ const LIST: &str = r#"
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -205,12 +205,12 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
 }
 
 const NEW_CLAIMS: &str = r#"
-(claim :grocery/shelf :the demo.grocery/shelf :as text)
-(claim :shop/size :the demo.shop/size :as natural)
+(concept :grocery/shelf :the demo.grocery/shelf :as text)
+(concept :shop/size :the demo.shop/size :as natural)
 "#;
 
 const SHELF: &str = r#"
-(effect (?item :grocery/name _)
+(rule (?item :grocery/name _)
   (assert (?item :grocery/shelf "unsorted")))
 "#;
 

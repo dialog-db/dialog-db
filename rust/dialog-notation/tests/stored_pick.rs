@@ -14,8 +14,8 @@ use dialog_notation::live::Live;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/n :the mx.c/n :as integer) (claim :k/r :the mx.k/r :as integer)
-(claim :o/m :the mx.o/m :as integer) (claim :o/none :the mx.o/none :as entity)";
+const CLAIMS: &str = "(concept :c/n :the mx.c/n :as integer) (concept :k/r :the mx.k/r :as integer)
+(concept :o/m :the mx.o/m :as integer) (concept :o/none :the mx.o/none :as entity)";
 
 const RULE: &str = "(assert (?x :k/r* ?v) (?x :c/n* ?v))";
 
@@ -38,14 +38,14 @@ fn readers(pick: &str) -> [(String, &'static str); 3] {
         ),
         (
             format!(
-                "(claim :o/c :the mx.o/c :as {{:at integer}})
+                "(concept :o/c :the mx.o/c :as {{:at integer}})
                      (assert (?x :o/c {{:at ?v}}) (?x :k/r* ({pick} ?v)))"
             ),
             "(select (?x :o/c {:at ?v}))",
         ),
         (
             format!(
-                "(claim :o/c :the mx.o/c :as {{:at any}})
+                "(concept :o/c :the mx.o/c :as {{:at any}})
                      (assert (?x :o/c {{:at ({pick} ?v)}}) (?x :k/r* ?v))"
             ),
             "(select (?x :o/c {:at ?v}))",

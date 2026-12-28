@@ -14,8 +14,8 @@ use support::session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const SETUP: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :c/w :the xyz.c/w :as natural) \
-    (claim :o/r :the xyz.o/r :as any) (claim :o/m :the xyz.o/m :as natural) (assert (c:1 :c/v 3)) (assert (c:1 :c/w 4))";
+const SETUP: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :c/w :the xyz.c/w :as natural) \
+    (concept :o/r :the xyz.o/r :as any) (concept :o/m :the xyz.o/m :as natural) (assert (c:1 :c/v 3)) (assert (c:1 :c/w 4))";
 
 /// Rules, and the values each concludes of `c:1`.
 const RULES: [(&str, &[&str]); 12] = [

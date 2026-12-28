@@ -118,7 +118,7 @@
     "(assert (?x :app/known true) (app/total (app/price ?x)))": [
       "(deduce {:when #{(app/total (app/cost ?x 1))} :assert #{(?x :app/known true)}})"
     ],
-    "(effect (?todo :todo/toggle! {}) :name :app.todo/flip (app/open ?todo) (assert (?todo :todo/done true)))": [
+    "(rule (?todo :todo/toggle! {}) :name :app.todo/flip (app/open ?todo) (assert (?todo :todo/done true)))": [
       "(induce {:when #{(?todo :todo/toggle! {}) (?todo :todo/done false)} :assert #{(?todo :todo/done true)} :name :app.todo/flip :on :todo/toggle!})"
     ]
   }

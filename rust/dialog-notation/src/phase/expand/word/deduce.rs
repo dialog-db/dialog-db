@@ -46,7 +46,7 @@ pub(crate) fn headed(form: &Syntax) -> Option<Error> {
     } = parts(operand)?;
     let short = match word {
         "deduce" if is_fact(head) => "(deduce HEAD premise…)",
-        "deduce*" => "(deduce* [HEAD…] premise…)",
+        "deduce*" => "(deduce {:when #{premise…} :assert #{HEAD…}})",
         _ => return None,
     };
     let heads = match head {

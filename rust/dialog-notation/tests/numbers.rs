@@ -39,18 +39,18 @@ use session::Notebook;
 
 /// A relation and a command of each kind and size of number.
 const NUMBERS: &str = r#"
-(claim :app/title :the demo.app/title :as text)
-(claim :app/page :the demo.app/page :as {:html any})
-(claim :board/num :the demo.board/num :as natural)
-(claim :board/int :the demo.board/int :as integer)
-(claim :board/flt :the demo.board/flt :as float)
-(claim :board/n8 :the demo.board/n8 :as natural8)
-(claim :board/score :the demo.board/score :as text)
-(claim :app/n :the demo.app/n :as {:n natural})
-(claim :app/n8 :the demo.app/n8 :as {:n natural8})
-(claim :app/i :the demo.app/i :as {:n integer})
-(claim :app/f :the demo.app/f :as {:n float})
-(claim :got/v :the demo.got/v :as any)"#;
+(concept :app/title :the demo.app/title :as text)
+(concept :app/page :the demo.app/page :as {:html any})
+(concept :board/num :the demo.board/num :as natural)
+(concept :board/int :the demo.board/int :as integer)
+(concept :board/flt :the demo.board/flt :as float)
+(concept :board/n8 :the demo.board/n8 :as natural8)
+(concept :board/score :the demo.board/score :as text)
+(concept :app/n :the demo.app/n :as {:n natural})
+(concept :app/n8 :the demo.app/n8 :as {:n natural8})
+(concept :app/i :the demo.app/i :as {:n integer})
+(concept :app/f :the demo.app/f :as {:n float})
+(concept :got/v :the demo.got/v :as any)"#;
 
 /// The refusals of `document` checked whole after [`NUMBERS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -445,7 +445,7 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     );
     for (rule, data, read, expected) in [
         (
-            "(claim :board/less :the demo.board/less :as integer)
+            "(concept :board/less :the demo.board/less :as integer)
 (assert (?p :board/less ?r) (?p :board/int ?x) ({:of ?x :with -2.0} math-sum ?r))",
             "(assert (x:1 :board/int 3))",
             "(select (?p :board/less ?v))",
@@ -458,7 +458,7 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
             "(x:1 :board/flt 3.0)",
         ),
         (
-            "(claim :board/more :the demo.board/more :as float)
+            "(concept :board/more :the demo.board/more :as float)
 (assert (?p :board/more ?r) (?p :board/flt ?x) ({:of ?x :with 9007199254740993} math-sum ?r))",
             "(assert (x:1 :board/flt 0.0))",
             "(select (?p :board/more ?v))",
@@ -581,12 +581,12 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
 #[dialog_common::test]
 fn it_types_what_a_formula_makes_whatever_its_operands_are() {
     const MORE: &str = r#"
-(claim :any/v :the demo.any/v :as any)
-(claim :any/out :the demo.any/out :as any)
-(claim :dst/t :the demo.dst/t :as text)
-(claim :dst/e :the demo.dst/e :as entity)
-(claim :app/t :the demo.app/t :as {:t text})
-(claim :app/b :the demo.app/b :as {:b boolean})"#;
+(concept :any/v :the demo.any/v :as any)
+(concept :any/out :the demo.any/out :as any)
+(concept :dst/t :the demo.dst/t :as text)
+(concept :dst/e :the demo.dst/e :as entity)
+(concept :app/t :the demo.app/t :as {:t text})
+(concept :app/b :the demo.app/b :as {:b boolean})"#;
     for (formula, send, declared, bound) in [
         (
             "({:of ?x :subtract 1} math-difference ?r)",

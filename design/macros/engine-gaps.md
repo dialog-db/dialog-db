@@ -135,7 +135,7 @@ the inversion. Where a section above that one speaks of a read that asks
 
 A rule about syntax is an ordinary rule: a `deduce` that reads a form by
 ``(?f :syntax-form `PATTERN)`` and concludes `:syntax-expansion`,
-`:syntax-induction*`, `:syntax-deduction*`, `:syntax-claim*`,
+`:syntax-induction*`, `:syntax-deduction*`, `:syntax-concept*`,
 `:syntax-error*`, `:syntax-warning*` or a relation of its author's own.
 What it means is what the engine gives for it. Matching the form before
 the engine is asked (the inversion) is a way to get the same answer
@@ -428,7 +428,7 @@ matcher's, for the maintainer.
 
 ### 3. What named members of a set leave, written as parts in order (0 entries, was 1)
 
-- Smallest: ``(deduce (?f :syntax-expansion `(app/list ... ?others)) (?f :syntax-form `(app/pick #{(first ?m) ... ?others})))``.
+- Smallest: ``(assert (?f :syntax-expansion `(app/list ... ?others)) (?f :syntax-form `(app/pick #{(first ?m) ... ?others})))``.
 - Filled in the fourth piece: what `collection-partition` leaves is read
   by a list pattern over the set's entries, and both ways agree.
 
@@ -1836,8 +1836,8 @@ wrote sets one aside instead, which is the business of the store of rules.
   :app/s* 7 :in :session))` and
 
   ```clj
-  (deduce (?f :app/k* ?t) (?f :app/s* ?t :in :session))
-  (deduce (?f :app/w* ?n) (?f :app/k* _) (?f :app/k* (count ?n)))
+  (assert (?f :app/k* ?t) (?f :app/s* ?t :in :session))
+  (assert (?f :app/w* ?n) (?f :app/k* _) (?f :app/k* (count ?n)))
   ```
 
   a read of `:app/w*` naming no layer, or `:in _`, gives 1; `:in :session` and
@@ -2077,10 +2077,10 @@ nothing. A member is a form, and is taken apart after a backtick.
 ### A key a macro may leave out
 
 ```clj
-(claim (:app/name text) :demo.app/name)
-(claim (:app/nick (option text)) :demo.app/nick)
-(concept (?f :syntax-expansion* `(assert (?p :app/name ?name
-                                             :app/nick (option ?nick))))
+(concept :app/name :the demo.app/name :as text)
+(concept :app/nick :the demo.app/nick :as (option text))
+(assert (?f :syntax-expansion* `(assert (?p :app/name ?name
+                                            :app/nick (option ?nick))))
   (?f :syntax-form `(app/person ?p {:name ?name :nick (option ?nick)})))
 ```
 

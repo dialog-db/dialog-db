@@ -20,19 +20,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/d :the xyz.src/d :as natural)
-(claim :src/f :the xyz.src/f :as float)
-(claim :src/f2 :the xyz.src/f2 :as float)
-(claim :src/any :the xyz.src/any :as any)
-(claim :src/t :the xyz.src/t :as text)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :dst/i :the xyz.dst/i :as integer)
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/m :the xyz.app/m :as {:m natural :t text})"#;
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/d :the xyz.src/d :as natural)
+(concept :src/f :the xyz.src/f :as float)
+(concept :src/f2 :the xyz.src/f2 :as float)
+(concept :src/any :the xyz.src/any :as any)
+(concept :src/t :the xyz.src/t :as text)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/n :the xyz.dst/n :as natural)
+(concept :dst/i :the xyz.dst/i :as integer)
+(concept :dst/any :the xyz.dst/any :as any)
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/m :the xyz.app/m :as {:m natural :t text})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.

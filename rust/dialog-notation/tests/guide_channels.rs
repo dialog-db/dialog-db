@@ -21,14 +21,14 @@ use session::Notebook;
 
 /// The list and its commands.
 const LIST: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
 
 (assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
   (?item :grocery/name ?name :grocery/shop ?shop)
@@ -36,12 +36,12 @@ const LIST: &str = r#"
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
 
 (assert (shop:market :shop/name "Market"))
@@ -50,16 +50,16 @@ const LIST: &str = r#"
 "#;
 
 const PRICES: &str = r#"
-(claim :shop/quote :the demo.shop/quote :as {:item entity :name text})
-(claim :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
-(claim :grocery/price :the demo.grocery/price :as natural)
+(concept :shop/quote :the demo.shop/quote :as {:item entity :name text})
+(concept :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
+(concept :grocery/price :the demo.grocery/price :as natural)
 
 ; Adding an item also asks what it costs.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (:shop/quote {:item ?item :name ?name} :in channel:prices)))
 
 ; A price that comes back is kept with the item.
-(effect (_ :grocery/priced! {:item ?item :cents ?cents})
+(rule (_ :grocery/priced! {:item ?item :cents ?cents})
   (?item :grocery/name _)
   (assert (?item :grocery/price ?cents)))
 "#;

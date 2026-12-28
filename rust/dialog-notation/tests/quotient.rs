@@ -18,19 +18,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/i :the xyz.src/i :as integer)
-(claim :src/f :the xyz.src/f :as float)
-(claim :src/any :the xyz.src/any :as any)
-(claim :src/t :the xyz.src/t :as text)
-(claim :src/e :the xyz.src/e :as entity)
-(claim :src/m :the xyz.src/m :as natural)
-(claim :dst/fs :the xyz.dst/fs :as float)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :dst/i :the xyz.dst/i :as integer)
-(claim :dst/f :the xyz.dst/f :as float)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/any :the xyz.dst/any :as any)"#;
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/i :the xyz.src/i :as integer)
+(concept :src/f :the xyz.src/f :as float)
+(concept :src/any :the xyz.src/any :as any)
+(concept :src/t :the xyz.src/t :as text)
+(concept :src/e :the xyz.src/e :as entity)
+(concept :src/m :the xyz.src/m :as natural)
+(concept :dst/fs :the xyz.dst/fs :as float)
+(concept :dst/n :the xyz.dst/n :as natural)
+(concept :dst/i :the xyz.dst/i :as integer)
+(concept :dst/f :the xyz.dst/f :as float)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/any :the xyz.dst/any :as any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -188,7 +188,7 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
     let mut notebook = notebook(&[
-        "(claim :wide/f :the xyz.dst/f2 :as float)",
+        "(concept :wide/f :the xyz.dst/f2 :as float)",
         "(assert (?p :dst/f2 ?r) (?p :src/n ?x) ({:of ?x :by 3} math-quotient ?r))",
         "(assert (e:1 :src/n 1))",
     ])

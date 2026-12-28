@@ -19,13 +19,13 @@ use session::Notebook;
 
 /// What the claims of every row's document declare.
 const CLAIMS: &str = r#"
-(claim :app/title :the demo.app/title :as text)
-(claim :app/tag :the demo.app/tag :as text)
-(claim :app/source :the demo.app/source :as text)
-(claim :app/label :the demo.app/label :as {:name text})
-(claim :app/score :the demo.app/score :as integer)
-(claim :app/local-card :the demo.app/local-card :as {:state [:draft :published] :title text})
-(claim :app/page :the demo.app/page :as {:html any})"#;
+(concept :app/title :the demo.app/title :as text)
+(concept :app/tag :the demo.app/tag :as text)
+(concept :app/source :the demo.app/source :as text)
+(concept :app/label :the demo.app/label :as {:name text})
+(concept :app/score :the demo.app/score :as integer)
+(concept :app/local-card :the demo.app/local-card :as {:state [:draft :published] :title text})
+(concept :app/page :the demo.app/page :as {:html any})"#;
 
 /// What a row's document does at the check.
 enum Then {
@@ -99,7 +99,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
-            r#"(claim :app/tags :the demo.app/tags :as {:all any})
+            r#"(concept :app/tags :the demo.app/tags :as {:all any})
                (assert (?p :app/tags {:all [... (distinct ?t)]}) (?p :app/title _) (?p :app/tag* ?t))
                (assert (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
@@ -129,7 +129,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "election table: a ranked sentinel in a concept head (A2, not built)",
-            r#"(claim :app/card :the demo.app/card :as {:state any :title text})
+            r#"(concept :app/card :the demo.app/card :as {:state any :title text})
                (assert (?d :app/card {:state ([:draft :published] ?state) :title ?t})
                  (?d :app/local-card {:state ?state :title ?t}))"#,
             Then::Refused(
@@ -152,8 +152,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a positional relation used without a star: a position holds every member \
              written at it, as the engine keeps a sequence",
-            r#"(claim :app/item :the demo.app.item :as {position entity})
-               (claim :app/first :the demo.app/first :as {:item entity})
+            r#"(concept :app/item :the demo.app.item :as {position entity})
+               (concept :app/first :the demo.app/first :as {:item entity})
                (assert (?p :app/first {:item ?t}) (?p :app/item {?at ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::UnstarredPosition(_, starred) if starred == ":app/item*"),
@@ -161,7 +161,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a view with a starred head: a view holds one page a subject",
-            r#"(claim :app/pages :the demo.app/pages :as {:html any})
+            r#"(concept :app/pages :the demo.app/pages :as {:html any})
                (view/html (?p :app/pages* [:p ?t]) (?p :app/title ?t))"#,
             Then::Refused(
                 |error| matches!(error, Error::StarredView(relation) if relation.contains("app/pages*")),
@@ -292,12 +292,12 @@ fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()
 #[dialog_common::test]
 async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()> {
     const TYPES: &str = r#"
-(claim :message/t :the app.message/t :as text)
-(claim :message/n :the app.message/n :as integer)
-(claim :message/k :the app.message/k :as text)
-(claim :message/any :the app.message/any :as any)
-(claim :message/at :the app.message.at :as {text text})
-(claim :message/score :the app.message/score :as float)"#;
+(concept :message/t :the app.message/t :as text)
+(concept :message/n :the app.message/n :as integer)
+(concept :message/k :the app.message/k :as text)
+(concept :message/any :the app.message/any :as any)
+(concept :message/at :the app.message.at :as {text text})
+(concept :message/score :the app.message/score :as float)"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(TYPES).await?;
     for rule in [
@@ -403,8 +403,8 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
         ("integer", "natural", "-3", Err(("natural", "integer"))),
     ] {
         let program = format!(
-            "(claim :a/n :the x.a/n :as {from})\n(claim :b/n :the x.b/n :as {to})\n\
-             (claim :c/t :the x.c/t :as text)"
+            "(concept :a/n :the x.a/n :as {from})\n(concept :b/n :the x.b/n :as {to})\n\
+             (concept :c/t :the x.c/t :as text)"
         );
         let rule = "(assert (?x :b/n ?n) (?x :a/n ?n))";
         let mut notebook = Notebook::open().await?;
@@ -448,7 +448,7 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
         assert_eq!(rows, expected, "{from} into {to}, {value}");
     }
     let (refusal, _) = checked(
-        "(claim :a/n :the x.a/n :as integer)\n(claim :c/t :the x.c/t :as text)\n\
+        "(concept :a/n :the x.a/n :as integer)\n(concept :c/t :the x.c/t :as text)\n\
          (induce {:when    #{(?x :a/n ?n)}
                   :retract #{(?x :c/t ?n)}})",
     )?;

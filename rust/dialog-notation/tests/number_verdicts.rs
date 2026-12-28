@@ -15,14 +15,14 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const FACTS: &str = r#"
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/n8 :the xyz.a/n8 :as natural8)
-(claim :a/i8 :the xyz.a/i8 :as integer8)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/t :the xyz.a/t :as text)
-(claim :o/v :the xyz.o/v :as any)
-(claim :o/k :the xyz.o/k :as {:x any})
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/i8 :the xyz.a/i8 :as integer8)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/t :the xyz.a/t :as text)
+(concept :o/v :the xyz.o/v :as any)
+(concept :o/k :the xyz.o/k :as {:x any})
 (assert (x:1 :a/n 3))
 (assert (x:1 :a/i 3))
 (assert (x:1 :a/n8 255))
@@ -494,9 +494,9 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
 /// `least`.
 fn sized(word: &str, most: &str, least: &str) -> String {
     format!(
-        "(claim :s/v :the xyz.s/v :as {word})
-         (claim :o/v :the xyz.o/v :as any)
-         (claim :o/k :the xyz.o/k :as {{:x any}})
+        "(concept :s/v :the xyz.s/v :as {word})
+         (concept :o/v :the xyz.o/v :as any)
+         (concept :o/k :the xyz.o/k :as {{:x any}})
          (assert (x:1 :s/v {most}))
          (assert (x:2 :s/v {least}))"
     )

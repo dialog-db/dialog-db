@@ -23,15 +23,15 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The claims the A5 probes read and write.
-const CLAIMS: &str = r#"(claim :t/rec :the xyz.t/rec :as {:b text :a integer :c (option text)})
-    (claim :t/text :the xyz.t/text :as text)
-    (claim :t/num :the xyz.t/num :as integer)
-    (claim :t/real :the xyz.t/real :as float)
-    (claim :t/ref :the xyz.t/ref :as entity)
-    (claim :t/nest :the xyz.t/nest :as {:inner any})
-    (claim :t/at :the xyz.t.at :as {text entity})
-    (claim :t/name :the xyz.t/name :as text)
-    (claim :u/name :the xyz.u/name :as text)"#;
+const CLAIMS: &str = r#"(concept :t/rec :the xyz.t/rec :as {:b text :a integer :c (option text)})
+    (concept :t/text :the xyz.t/text :as text)
+    (concept :t/num :the xyz.t/num :as integer)
+    (concept :t/real :the xyz.t/real :as float)
+    (concept :t/ref :the xyz.t/ref :as entity)
+    (concept :t/nest :the xyz.t/nest :as {:inner any})
+    (concept :t/at :the xyz.t.at :as {text entity})
+    (concept :t/name :the xyz.t/name :as text)
+    (concept :u/name :the xyz.u/name :as text)"#;
 
 /// The rows `text` answers on `notebook`'s branch, as trees, checked by
 /// a fresh analyzer (so `text` carries its claims).
@@ -184,12 +184,12 @@ async fn it_takes_every_spelling_of_where_a_deduction_concludes_but_a_channel() 
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :doc/title :the xyz.doc/title :as text)
-        (claim :doc/layer :the xyz.doc/layer :as entity)
-        (claim :mail/body :the xyz.mail/body :as text)
-        (claim :mail/kept :the xyz.mail/kept :as text)
-        (claim :mail/mem :the xyz.mail/mem :as text)
-        (claim :mail/card :the xyz.mail/card :as {:text text})
+            r#"(concept :doc/title :the xyz.doc/title :as text)
+        (concept :doc/layer :the xyz.doc/layer :as entity)
+        (concept :mail/body :the xyz.mail/body :as text)
+        (concept :mail/kept :the xyz.mail/kept :as text)
+        (concept :mail/mem :the xyz.mail/mem :as text)
+        (concept :mail/card :the xyz.mail/card :as {:text text})
         (assert (doc:1 :doc/title "hello"))"#,
         )
         .await?;

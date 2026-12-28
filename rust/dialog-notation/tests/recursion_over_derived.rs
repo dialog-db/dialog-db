@@ -141,18 +141,18 @@ impl Random {
     }
 }
 
-const CLAIMS: &str = "(claim :n/w :the app.n/w :as natural)
-(claim :n/u :the app.n/u :as natural)
-(claim :n/v :the app.n/v :as natural)
-(claim :n/s :the app.n/s :as text)
-(claim :n/next :the app.n/next :as entity)
-(claim :n/to :the app.n/to :as entity)
-(claim :h/i :the demo.h/i :as natural)
-(claim :h/j :the demo.h/j :as natural)
-(claim :h/t :the demo.h/t :as text)
-(claim :h/one :the demo.h/one :as natural)
-(claim :h/r :the demo.h/r :as natural)
-(claim :h/k :the demo.h/k :as natural)";
+const CLAIMS: &str = "(concept :n/w :the app.n/w :as natural)
+(concept :n/u :the app.n/u :as natural)
+(concept :n/v :the app.n/v :as natural)
+(concept :n/s :the app.n/s :as text)
+(concept :n/next :the app.n/next :as entity)
+(concept :n/to :the app.n/to :as entity)
+(concept :h/i :the demo.h/i :as natural)
+(concept :h/j :the demo.h/j :as natural)
+(concept :h/t :the demo.h/t :as text)
+(concept :h/one :the demo.h/one :as natural)
+(concept :h/r :the demo.h/r :as natural)
+(concept :h/k :the demo.h/k :as natural)";
 
 const READ: &str = "(select (?t :h/r* ?x))";
 
@@ -206,9 +206,9 @@ async fn it_holds_a_row_a_derived_member_brings() -> Result<()> {
 /// the recursion that reads its own conclusion.
 #[dialog_common::test]
 async fn it_drops_a_row_that_only_its_own_rule_would_keep() -> Result<()> {
-    let rules = "(claim :n/f :the app.n/f :as entity)
-(claim :h/q :the demo.h/q :as entity)
-(claim :h/p :the demo.h/p :as entity)
+    let rules = "(concept :n/f :the app.n/f :as entity)
+(concept :h/q :the demo.h/q :as entity)
+(concept :h/p :the demo.h/p :as entity)
 (assert (?z :h/q* ?z) (t:a :n/f* ?z))
 (assert (?y :h/p* ?y) (?z :h/q* ?y))
 (assert (?w :h/p* ?w) (?w :h/p* ?w))";
@@ -326,10 +326,10 @@ async fn it_replaces_the_row_of_a_member_of_one_value() -> Result<()> {
     Ok(())
 }
 
-const INHERITED: &str = "(claim :n/lo :the app.n/lo :as natural)
-(claim :n/up :the app.n/up :as entity)
-(claim :h/a :the demo.h/a :as natural)
-(claim :rule/error :the dialog.rule/error :as text)";
+const INHERITED: &str = "(concept :n/lo :the app.n/lo :as natural)
+(concept :n/up :the app.n/up :as entity)
+(concept :h/a :the demo.h/a :as natural)
+(concept :rule/error :the dialog.rule/error :as text)";
 
 const OWN: &str = "(assert (?a :h/a ?x) (?a :n/lo ?x))";
 
@@ -420,9 +420,9 @@ async fn a_standing_recursion_over_numbers_of_several_types_holds_what_is_read_a
 {
     let mut claims = format!(
         "{CLAIMS}
-(claim :raw/w :the app.n/w :as any)
-(claim :raw/u :the app.n/u :as any)
-(claim :raw/v :the app.n/v :as any)"
+(concept :raw/w :the app.n/w :as any)
+(concept :raw/u :the app.n/u :as any)
+(concept :raw/v :the app.n/v :as any)"
     );
     for name in ["h/i", "h/r", "h/one"] {
         let as_type = |kind: &str| format!(":{name} :the demo.{name} :as {kind})");
@@ -536,11 +536,11 @@ const PROGRAMS: usize = 400;
 /// either order of the writes, whichever value is the greater.
 #[dialog_common::test]
 async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
-    let base = "(claim :n/m :the app.n/m :as text)
-(claim :n/s :the app.n/s :as natural)
-(claim :h/m :the demo.h/m :as text)
-(claim :h/v :the demo.h/v :as natural)
-(claim :c/k :the demo.c/k :as {:mark text :value natural})
+    let base = "(concept :n/m :the app.n/m :as text)
+(concept :n/s :the app.n/s :as natural)
+(concept :h/m :the demo.h/m :as text)
+(concept :h/v :the demo.h/v :as natural)
+(concept :c/k :the demo.c/k :as {:mark text :value natural})
 (assert (?t :c/k* {:mark ?m :value ?v}) (?t :h/m ?m) (?t :h/v ?v))
 (assert (?t :c/k* {:mark ?m :value ?v}) (?t :c/k* {:mark ?m :value ?v}))";
     let read = "(select (?t :c/k* {:mark ?m :value ?v}))";
@@ -571,10 +571,10 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
 
 /// The rules of a link of one value that a derived member and the
 /// recursion both follow.
-const ELECTING: &str = "(claim :n/w :the app.n/w :as natural)
-(claim :n/up :the app.n/up :as entity)
-(claim :h/e :the demo.h/e :as entity)
-(claim :h/r :the demo.h/r :as natural)
+const ELECTING: &str = "(concept :n/w :the app.n/w :as natural)
+(concept :n/up :the app.n/up :as entity)
+(concept :h/e :the demo.h/e :as entity)
+(concept :h/r :the demo.h/r :as natural)
 (assert (?a :h/e* ?b) (?a :n/up ?b))
 (assert (?a :h/r* ?x) (?a :h/e* ?b) (?b :h/r* ?x))
 (assert (?a :h/r* ?x) (?a :n/w* ?x))
@@ -683,7 +683,7 @@ async fn a_standing_recursion_over_contested_cells_holds_what_is_read_anew() -> 
         }
         rules.dedup();
         let text = format!(
-            "{CLAIMS}\n(claim :n/up :the app.n/up :as entity)\n(claim :n/one :the app.n/one :as natural)\n(claim :h/e :the demo.h/e :as entity)\n{}",
+            "{CLAIMS}\n(concept :n/up :the app.n/up :as entity)\n(concept :n/one :the app.n/one :as natural)\n(concept :h/e :the demo.h/e :as entity)\n{}",
             rules.join("\n")
         );
         let mut ours = Replica::open(&text).await?;

@@ -9,10 +9,10 @@ Both apps keep their facts in the repository, and a fact does not belong to the 
 The recipe app has a vocabulary of its own, in a domain of its own:
 
 ```clj
-(claim :recipe/title :the app.recipe/title :as text)
-(claim :recipe/needs :the app.recipe/needs :as entity)
-(claim :food/name :the app.food/name :as text)
-(claim :dinner/cook :the app.dinner/cook :as entity)
+(concept :recipe/title :the app.recipe/title :as text)
+(concept :recipe/needs :the app.recipe/needs :as entity)
+(concept :food/name :the app.food/name :as text)
+(concept :dinner/cook :the app.dinner/cook :as entity)
 
 (assert (recipe:pancakes :recipe/title "Pancakes"))
 (assert (recipe:pancakes :recipe/needs* food:flour))
@@ -122,7 +122,7 @@ A tick is not about flour. It is about *this dinner's* flour.
 So the item should be an entity that stands for one dinner's need of one food. [Adding an item](./commands.md#adding-an-item) had the same need, and got its entity from the command. A rule can make one the same way, with the formula `entity-from`:
 
 ```clj
-(claim :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
+(concept :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
 
 ; One dinner's need of one food, as a thing of its own.
 (assert (?item :grocery/need {:dinner ?dinner :food ?food})
@@ -161,10 +161,10 @@ One effect of the list does not carry over. [Clear](./commands.md#one-command-ma
 What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one effect](./channels.md#an-effect-that-asks-for-more), so Bob adds one to the clear. He also replaces the first of his rules with one that has a condition more, taking the old one back by its name:
 
 ```clj
-(claim :grocery/got :the demo.grocery/got :as boolean)
+(concept :grocery/got :the demo.grocery/got :as boolean)
 
 ; Clearing the basket marks a dinner's need as got.
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/need _)
   (?item :grocery/shop ?shop :grocery/done true)
   (assert (?item :grocery/got true)))

@@ -37,12 +37,12 @@ async fn written(
     let mut notebook = Notebook::open().await?;
     for line in [
         format!(
-            "(claim :a/n :the eg.a/n :as {claim}) (claim :a/raw :the eg.a/n :as any)
-             (claim :a/one :the eg.a/one :as {claim}) (claim :a/rawone :the eg.a/one :as any)
-             (claim :b/n :the eg.b/n :as {claim}) (claim :b/any :the eg.b/n :as any)
-             (claim :b/one :the eg.b/one :as {claim}) (claim :b/rawone :the eg.b/one :as any)
-             (claim :o/rule :the eg.o/rule :as any) (claim :o/effect :the eg.o/effect :as any)
-             (claim :o/induce :the eg.o/induce :as any)"
+            "(concept :a/n :the eg.a/n :as {claim}) (concept :a/raw :the eg.a/n :as any)
+             (concept :a/one :the eg.a/one :as {claim}) (concept :a/rawone :the eg.a/one :as any)
+             (concept :b/n :the eg.b/n :as {claim}) (concept :b/any :the eg.b/n :as any)
+             (concept :b/one :the eg.b/one :as {claim}) (concept :b/rawone :the eg.b/one :as any)
+             (concept :o/rule :the eg.o/rule :as any) (concept :o/effect :the eg.o/effect :as any)
+             (concept :o/induce :the eg.o/induce :as any)"
         ),
         format!("(assert (?x :o/rule* {value}) {head} {rest})"),
         format!(

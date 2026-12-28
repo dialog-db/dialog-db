@@ -24,13 +24,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What every case is written against, in the agreed spelling.
 const CLAIMS: &str = r#"
-(claim :todo/title :the xyz.todo/title :as text)
-(claim :todo/list :the xyz.todo/list :as entity)
-(claim :todo/count :the xyz.todo/count :as natural)
-(claim :todo/at :the xyz.todo/at :as text)
-(claim :todo/rows :the xyz.todo/rows :as {:html any})
-(claim :todo/add :the xyz.todo/add :as {:title text})
-(claim :todo/item :the xyz.todo/item :as {:title text})
+(concept :todo/title :the xyz.todo/title :as text)
+(concept :todo/list :the xyz.todo/list :as entity)
+(concept :todo/count :the xyz.todo/count :as natural)
+(concept :todo/at :the xyz.todo/at :as text)
+(concept :todo/rows :the xyz.todo/rows :as {:html any})
+(concept :todo/add :the xyz.todo/add :as {:title text})
+(concept :todo/item :the xyz.todo/item :as {:title text})
 (assert (?t :todo/item {:title ?x}) (?t :todo/title ?x))
 "#;
 
@@ -381,7 +381,7 @@ async fn it_refuses_the_older_words_and_names() -> Result<()> {
     );
     // An attribute is a dotted domain and a name, whatever it is named.
     for attribute in ["todo", "todox"] {
-        let case = format!("(claim :todo/x :the {attribute} :as text)");
+        let case = format!("(concept :todo/x :the {attribute} :as text)");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
@@ -411,7 +411,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     // `top` in a head is a call where a value stands, as `frob` is.
     for word in ["top", "frob"] {
         let case = format!(
-            "(claim :todo/top :the xyz.todo/top :as {{:x any}})
+            "(concept :todo/top :the xyz.todo/top :as {{:x any}})
                             (assert (?t :todo/top {{:x ({word} ?x)}}) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, TITLES).await?;
@@ -437,7 +437,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     // `collect` is no fold, as `sum` is not.
     for word in ["collect", "sum"] {
         let case = format!(
-            "(claim :todo/c :the xyz.todo/c :as {{:x any}})
+            "(concept :todo/c :the xyz.todo/c :as {{:x any}})
                             (assert (?t :todo/c {{:x ({word} ?x)}}) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, TITLES).await?;

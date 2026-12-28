@@ -23,9 +23,9 @@ mod spellings;
 use spellings::orders;
 
 const CLAIMS: &str = "
-    (claim :look/open* :the xyz.look/open :as entity)
-    (claim :node/child* :the xyz.node/child :as {:of entity :kind text})
-    (claim :fill/v :the xyz.fill/v :as text)";
+    (concept :look/open :the xyz.look/open :as entity)
+    (concept :node/child :the xyz.node/child :as {:of entity :kind text})
+    (concept :fill/v :the xyz.fill/v :as text)";
 
 /// A replica opens the root of a branch it does not follow, whose blocks only
 /// the remote has, in a rule with its premises in each order. The node is

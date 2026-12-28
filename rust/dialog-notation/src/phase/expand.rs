@@ -8,8 +8,8 @@
 //!
 //! | written | expands to | step |
 //! |---|---|---|
-//! | `(effect head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger; no head or no write, refused | `effect` |
-//! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | refused, with the `assert` or the `deduce` of a map that says it | `deduce`, `deduce*` |
+//! | `(rule head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger; no head or no write, refused | `effect` |
+//! | `(deduce head attribute… premise…)`, `(deduce {:when #{…} :assert #{head…}})` | refused, with the `assert` or the `deduce` of a map that says it | `deduce`, `deduce*` |
 //! | `(assert (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(assert (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(assert (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` or `(min ?var)` | `(deduce {… :assert #{(?s :rel (max {:rank ?rank …} :by ?rank))}})`, the whole record of the greatest or the least rank among the rows of this rule | `assert` |
 //! | `(assert head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `assert` |
@@ -50,7 +50,7 @@
 //! - What a rule about syntax holds, its pattern and its templates, is
 //!   syntax, and so is what is quoted: no form in it is expanded where
 //!   it stands. Nor is a form inside what is no core form, which the
-//!   notation reads itself: `(retract (effect :todo/toggle! :name
+//!   notation reads itself: `(retract (rule :todo/toggle! :name
 //!   :app.todo/flip))` names an effect.
 //! - A member of the core form that a word made of a form inside is
 //!   said where that form was written ([`Member::made`]).
@@ -1323,7 +1323,7 @@ impl Words {
     /// built-in macro, at any depth of a core form: among its premises,
     /// under `unless`, in its head, in markup. A form that is no core
     /// form is the notation's own to read, and nothing inside it is
-    /// expanded: `(retract (effect :todo/toggle! :name :app.todo/flip))`
+    /// expanded: `(retract (rule :todo/toggle! :name :app.todo/flip))`
     /// names an effect and writes none. Neither is what a rule about
     /// syntax holds, its pattern and its templates, nor what is quoted.
     ///

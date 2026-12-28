@@ -12,13 +12,13 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim :x/vi :the xyz.x/v :as integer)
-    (claim :x/vf :the xyz.x/v :as float)
-    (claim :x/f :the xyz.x/f :as float)
-    (claim :y/w :the xyz.y/w :as integer)
-    (claim :z/copy :the xyz.z/copy :as integer)
-    (claim :z/none :the xyz.z/none :as text)
-    (claim :z/total :the xyz.z/total :as integer)";
+    (concept :x/vi :the xyz.x/v :as integer)
+    (concept :x/vf :the xyz.x/v :as float)
+    (concept :x/f :the xyz.x/f :as float)
+    (concept :y/w :the xyz.y/w :as integer)
+    (concept :z/copy :the xyz.z/copy :as integer)
+    (concept :z/none :the xyz.z/none :as text)
+    (concept :z/total :the xyz.z/total :as integer)";
 
 /// The cycle, and the rule beside it that starts it from a float.
 const RULES: [&str; 3] = [

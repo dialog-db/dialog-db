@@ -13,12 +13,12 @@ mod session;
 use session::Notebook;
 
 /// What the rules read, and the relations they conclude.
-const CLAIMS: &str = "(claim :n/z :the app.n/z :as integer)
-    (claim :n/v :the app.n/v :as integer)
-    (claim :h/i :the demo.h/i :as integer)
-    (claim :h/f :the demo.h/f :as float)
-    (claim :h/a :the demo.h/a :as any)
-    (claim :h/r :the demo.h/r :as {:n integer})";
+const CLAIMS: &str = "(concept :n/z :the app.n/z :as integer)
+    (concept :n/v :the app.n/v :as integer)
+    (concept :h/i :the demo.h/i :as integer)
+    (concept :h/f :the demo.h/f :as float)
+    (concept :h/a :the demo.h/a :as any)
+    (concept :h/r :the demo.h/r :as {:n integer})";
 
 /// A fact each of the two rules reads.
 const FACTS: &str = "(assert (n:3 :n/z* 7)) (assert (n:3 :n/v* 4))";
@@ -155,9 +155,9 @@ async fn it_elects_among_numbers_of_either_sign() -> Result<()> {
             FACTS,
             &rules[0],
             &rules[1],
-            "(claim :h/least :the demo.h/least :as {:n any})
+            "(concept :h/least :the demo.h/least :as {:n any})
              (assert (?t :h/least {:n (min ?x)}) (?t :n/z* _) (?t :h/i* ?x))
-             (claim :h/most :the demo.h/most :as {:n any})
+             (concept :h/most :the demo.h/most :as {:n any})
              (assert (?t :h/most {:n (max ?x)}) (?t :n/z* _) (?t :h/i* ?x))",
         ] {
             notebook.submit(document).await?;

@@ -19,54 +19,54 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/n8 :the xyz.a/n8 :as natural8)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/f2 :the xyz.a/f2 :as float)
-(claim :a/any :the xyz.a/any :as any)
-(claim :r/n :the xyz.r/n :as natural)
-(claim :r/n8 :the xyz.r/n8 :as natural8)
-(claim :r/i :the xyz.r/i :as integer)
-(claim :r/f :the xyz.r/f :as float)
-(claim :r/f2 :the xyz.r/f2 :as float)
-(claim :a/n16 :the xyz.a/n16 :as natural16)
-(claim :a/i8 :the xyz.a/i8 :as integer8)
-(claim :b/f2 :the xyz.b/f2 :as float)
-(claim :c/n8 :the xyz.c/n8 :as natural8)
-(claim :c/n16 :the xyz.c/n16 :as natural16)
-(claim :c/n :the xyz.c/n :as natural)
-(claim :c/i :the xyz.c/i :as integer)
-(claim :c/i8 :the xyz.c/i8 :as integer8)
-(claim :c/f :the xyz.c/f :as float)
-(claim :c/f2 :the xyz.c/f2 :as float)
-(claim :c/n8-any :the xyz.c/n8 :as any)
-(claim :a/n32 :the xyz.a/n32 :as natural32)
-(claim :a/n64 :the xyz.a/n64 :as natural64)
-(claim :a/i16 :the xyz.a/i16 :as integer16)
-(claim :a/i32 :the xyz.a/i32 :as integer32)
-(claim :a/i64 :the xyz.a/i64 :as integer64)
-(claim :c/n32 :the xyz.c/n32 :as natural32)
-(claim :c/n64 :the xyz.c/n64 :as natural64)
-(claim :c/i16 :the xyz.c/i16 :as integer16)
-(claim :c/i32 :the xyz.c/i32 :as integer32)
-(claim :c/i64 :the xyz.c/i64 :as integer64)
-(claim :any/n16 :the xyz.c/n16 :as any)
-(claim :any/n32 :the xyz.c/n32 :as any)
-(claim :any/n64 :the xyz.c/n64 :as any)
-(claim :any/i8 :the xyz.c/i8 :as any)
-(claim :any/i16 :the xyz.c/i16 :as any)
-(claim :any/i32 :the xyz.c/i32 :as any)
-(claim :any/i64 :the xyz.c/i64 :as any)
-(claim :c/rec :the xyz.c/rec :as {:v natural8})
-(claim :c/recn :the xyz.c/recn :as {:v natural})
-(claim :c/k :the xyz.c/k :as {:v natural})
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/n :the xyz.app/n :as {:n natural})
-(claim :app/n8 :the xyz.app/n8 :as {:n natural8})
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :item/page :the xyz.item/page :as {:html any})"#;
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/any :the xyz.a/any :as any)
+(concept :r/n :the xyz.r/n :as natural)
+(concept :r/n8 :the xyz.r/n8 :as natural8)
+(concept :r/i :the xyz.r/i :as integer)
+(concept :r/f :the xyz.r/f :as float)
+(concept :r/f2 :the xyz.r/f2 :as float)
+(concept :a/n16 :the xyz.a/n16 :as natural16)
+(concept :a/i8 :the xyz.a/i8 :as integer8)
+(concept :b/f2 :the xyz.b/f2 :as float)
+(concept :c/n8 :the xyz.c/n8 :as natural8)
+(concept :c/n16 :the xyz.c/n16 :as natural16)
+(concept :c/n :the xyz.c/n :as natural)
+(concept :c/i :the xyz.c/i :as integer)
+(concept :c/i8 :the xyz.c/i8 :as integer8)
+(concept :c/f :the xyz.c/f :as float)
+(concept :c/f2 :the xyz.c/f2 :as float)
+(concept :c/n8-any :the xyz.c/n8 :as any)
+(concept :a/n32 :the xyz.a/n32 :as natural32)
+(concept :a/n64 :the xyz.a/n64 :as natural64)
+(concept :a/i16 :the xyz.a/i16 :as integer16)
+(concept :a/i32 :the xyz.a/i32 :as integer32)
+(concept :a/i64 :the xyz.a/i64 :as integer64)
+(concept :c/n32 :the xyz.c/n32 :as natural32)
+(concept :c/n64 :the xyz.c/n64 :as natural64)
+(concept :c/i16 :the xyz.c/i16 :as integer16)
+(concept :c/i32 :the xyz.c/i32 :as integer32)
+(concept :c/i64 :the xyz.c/i64 :as integer64)
+(concept :any/n16 :the xyz.c/n16 :as any)
+(concept :any/n32 :the xyz.c/n32 :as any)
+(concept :any/n64 :the xyz.c/n64 :as any)
+(concept :any/i8 :the xyz.c/i8 :as any)
+(concept :any/i16 :the xyz.c/i16 :as any)
+(concept :any/i32 :the xyz.c/i32 :as any)
+(concept :any/i64 :the xyz.c/i64 :as any)
+(concept :c/rec :the xyz.c/rec :as {:v natural8})
+(concept :c/recn :the xyz.c/recn :as {:v natural})
+(concept :c/k :the xyz.c/k :as {:v natural})
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/n :the xyz.app/n :as {:n natural})
+(concept :app/n8 :the xyz.app/n8 :as {:n natural8})
+(concept :dst/any :the xyz.dst/any :as any)
+(concept :item/page :the xyz.item/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -458,11 +458,11 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
 async fn it_concludes_a_sized_operands_sum_whole_in_a_field_of_any() -> Result<()> {
     for (claim, expected) in [
         (
-            "(claim :c/z :the xyz.c/z :as {:v any})",
+            "(concept :c/z :the xyz.c/z :as {:v any})",
             vec!["(x:1 :c/z {:v 300})", "(x:2 :c/z {:v 106})"],
         ),
         (
-            "(claim :c/z :the xyz.c/z :as {:v natural8})",
+            "(concept :c/z :the xyz.c/z :as {:v natural8})",
             vec!["(x:2 :c/z {:v 106})"],
         ),
     ] {

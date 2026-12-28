@@ -64,8 +64,8 @@ const NARROWED_RESPELLED: &str = r#"(assert (?form :syntax-expansion* `(?todo :t
 /// The claims of the relations the rules with a set and a rest reach
 /// their result through.
 const DO_CLAIMS: &str = r#"
-(claim :app-do/assert :the app.do.form/assert :as any)
-(claim :app-do/retract :the app.do.form/retract :as any)
+(concept :app-do/assert :the app.do.form/assert :as any)
+(concept :app-do/retract :the app.do.form/retract :as any)
 "#;
 
 /// What a rule with a set and a rest reads: each fact an effect asserts
@@ -582,7 +582,7 @@ async fn a_rule_one_way_alone_can_run_is_one_entity_however_it_is_written() -> R
 fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
     let rule = |name: &str, the: &str, set: &str| {
         format!(
-            "(claim :{name} :the {the} :as any)
+            "(concept :{name} :the {the} :as any)
 (assert (?f :syntax-expansion* `(app/parted #{{... ?t}} #{{... ?x}}))
   (?f :syntax-form `(app/part {set}))
   (?f :{name} (distinct ?z)) (?z = '(a 1)))"
@@ -626,7 +626,7 @@ async fn a_rule_about_syntax_may_be_written_as_an_assert() -> Result<()> {
     }
     let (operator, _profile) = test_session_with_peer().await;
     let text = format!(
-        "(claim :todo/overdue :the demo.todo/overdue :as boolean)
+        "(concept :todo/overdue :the demo.todo/overdue :as boolean)
 {concept}
 (assert (?t :demo.todo/late {{:overdue ?o}}) (?t :todo/overdue ?o))
 (app/overdue todo:1)"
@@ -671,8 +671,8 @@ fn a_concept_about_syntax_gives_no_name() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_over_data_that_holds_a_backtick_is_not_passed_over() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let data = "(claim :todo/form :the demo.todo/form :as any)
-(claim :todo/done :the demo.todo/done :as any)
+    let data = "(concept :todo/form :the demo.todo/form :as any)
+(concept :todo/done :the demo.todo/done :as any)
 (assert (?t :todo/form* `(a ?d)) (?t :todo/done ?d))";
     let alone = check(&Analyzer::new()?, data);
     let rule = "(assert (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t)))";

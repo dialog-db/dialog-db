@@ -24,24 +24,24 @@ use session::Notebook;
 
 /// A relation of each type word, `any` among them.
 const CLAIMS: &str = r#"
-(claim :a/any :the xyz.a/any :as any)
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/t :the xyz.a/t :as text)
-(claim :a/b :the xyz.a/b :as boolean)
-(claim :a/e :the xyz.a/e :as entity)
-(claim :a/s :the xyz.a/s :as symbol)
-(claim :a/y :the xyz.a/y :as bytes)
-(claim :a/n8 :the xyz.a/n8 :as natural8)
-(claim :a/n64 :the xyz.a/n64 :as natural64)
-(claim :c/w :the xyz.c/w :as {:v any})
-(claim :a/i8 :the xyz.a/i8 :as integer8)
-(claim :a/f2 :the xyz.a/f2 :as float)
-(claim :a/n16 :the xyz.a/n16 :as natural16)
-(claim :a/rec :the xyz.a/rec :as {:k natural :w text})
-(claim :a/opt :the xyz.a/opt :as {:k natural :c (option natural)})
-(claim :a/k :the xyz.a/k :as keyword)"#;
+(concept :a/any :the xyz.a/any :as any)
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/t :the xyz.a/t :as text)
+(concept :a/b :the xyz.a/b :as boolean)
+(concept :a/e :the xyz.a/e :as entity)
+(concept :a/s :the xyz.a/s :as symbol)
+(concept :a/y :the xyz.a/y :as bytes)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/n64 :the xyz.a/n64 :as natural64)
+(concept :c/w :the xyz.c/w :as {:v any})
+(concept :a/i8 :the xyz.a/i8 :as integer8)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/n16 :the xyz.a/n16 :as natural16)
+(concept :a/rec :the xyz.a/rec :as {:k natural :w text})
+(concept :a/opt :the xyz.a/opt :as {:k natural :c (option natural)})
+(concept :a/k :the xyz.a/k :as keyword)"#;
 
 /// The relations of [`CLAIMS`], each with what its type reads: a base
 /// type its own kind of value, a sized number every number, `any`
@@ -320,8 +320,8 @@ async fn records() -> Result<Notebook> {
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
-        "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
-        "(claim :c/d :the demo.c/d :as {:v float}) (assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
+        "(concept :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
+        "(concept :c/d :the demo.c/d :as {:v float}) (assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
     ] {
         let (_, said) = notebook.submit(concept).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");

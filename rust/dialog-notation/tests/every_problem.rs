@@ -16,24 +16,24 @@ use spellings::orders;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-    (claim :c/n :the xyz.c/n :as integer)
-    (claim :c/m :the xyz.c/m :as integer)
-    (claim :c/f :the xyz.c/f :as float)
-    (claim :c/t :the xyz.c/t :as text)
-    (claim :c/tag :the xyz.c/tag :as entity)
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/score :the xyz.c/score :as integer)
-    (claim :out/n :the xyz.out/n :as integer)
-    (claim :out/t :the xyz.out/t :as text)
-    (claim :c/nick :the xyz.c/nick :as (option text))
-    (claim :c/pal :the xyz.c/pal :as (option entity))
-    (claim :c/alias :the xyz.c/alias :as (option text))
-    (claim :c/card :the xyz.c/card :as {:name text :nick (option text) :age (option integer)})
-    (claim :app/page :the xyz.app/page :as {:html any})
-    (claim :app/save :the xyz.app/save :as {:t text :n integer})
-    (claim :it/is :the xyz.it/is :as {:n integer})
-    (claim :it/text :the xyz.it/text :as {:t text})
-    (claim :it/counts :the xyz.it/counts :as {:n any :all any})"#;
+    (concept :c/n :the xyz.c/n :as integer)
+    (concept :c/m :the xyz.c/m :as integer)
+    (concept :c/f :the xyz.c/f :as float)
+    (concept :c/t :the xyz.c/t :as text)
+    (concept :c/tag :the xyz.c/tag :as entity)
+    (concept :c/any :the xyz.c/any :as any)
+    (concept :c/score :the xyz.c/score :as integer)
+    (concept :out/n :the xyz.out/n :as integer)
+    (concept :out/t :the xyz.out/t :as text)
+    (concept :c/nick :the xyz.c/nick :as (option text))
+    (concept :c/pal :the xyz.c/pal :as (option entity))
+    (concept :c/alias :the xyz.c/alias :as (option text))
+    (concept :c/card :the xyz.c/card :as {:name text :nick (option text) :age (option integer)})
+    (concept :app/page :the xyz.app/page :as {:html any})
+    (concept :app/save :the xyz.app/save :as {:t text :n integer})
+    (concept :it/is :the xyz.it/is :as {:n integer})
+    (concept :it/text :the xyz.it/text :as {:t text})
+    (concept :it/counts :the xyz.it/counts :as {:n any :all any})"#;
 
 /// What `document` is refused with: each refusal, and the part of the
 /// document it is said of, as it is written there.
@@ -391,7 +391,7 @@ fn it_says_every_value_that_may_be_missing() -> Result<()> {
     assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
     assert_refused("(assert (?c :out/n ?n) (?c :c/n ?n) %)", &premises, &parts)?;
     assert_refused(
-        "(effect (?c :c/n ?n) @name :app/e % (assert (?c :out/n (option ?n))))",
+        "(rule (?c :c/n ?n) @name :app/e % (assert (?c :out/n (option ?n))))",
         &premises,
         &[&parts[..], &["(option ?n)"]].concat(),
     )

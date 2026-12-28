@@ -22,13 +22,13 @@ use host::Host;
 #[path = "support/filesystem.rs"]
 mod filesystem;
 
-const CLAIMS: &str = "(claim :task/name :the app.task/name :as text)
-(claim :task/done :the app.task/done :as boolean)
-(claim :task/flag :the app.task/flag :as boolean)
-(claim :task/view :the app.task/view :as any)
-(claim :task/busy :the app.task/busy :as boolean)
-(claim :sub/task :the app.sub/task :as entity)
-(claim :sub/name :the app.sub/name :as text)";
+const CLAIMS: &str = "(concept :task/name :the app.task/name :as text)
+(concept :task/done :the app.task/done :as boolean)
+(concept :task/flag :the app.task/flag :as boolean)
+(concept :task/view :the app.task/view :as any)
+(concept :task/busy :the app.task/busy :as boolean)
+(concept :sub/task :the app.sub/task :as entity)
+(concept :sub/name :the app.sub/name :as text)";
 
 const TASK: &str = r#"(assert (t:1 :task/name "a" :task/done false))"#;
 
@@ -65,7 +65,7 @@ const USES: [(&str, &str, &str, &[&str]); 4] = [
         &[],
     ),
     (
-        "(effect (?t :app.task/open _) @name :app.task/mark (assert (?t :task/flag true)))",
+        "(rule (?t :app.task/open _) @name :app.task/mark (assert (?t :task/flag true)))",
         r#"(assert (t:2 :task/name "b" :task/done false))"#,
         "(select (?t :task/flag ?n))",
         &["(t:1 :task/flag true)", "(t:2 :task/flag true)"],
@@ -218,7 +218,7 @@ async fn it_refuses_a_use_of_what_never_landed() -> Result<()> {
 /// warned of once the retraction lands.
 #[dialog_common::test]
 async fn it_forgets_a_rule_once_its_retraction_lands() -> Result<()> {
-    const CLOSES: &str = "(claim :task/close :the app.task/close :as {:task entity})
+    const CLOSES: &str = "(concept :task/close :the app.task/close :as {:task entity})
 (induce {:when   #{(_ :task/close! {:task ?t})}
          :assert #{(?t :task/done true)}})";
     const SENDS: &str = "(:task/close! {:task t:1})";
@@ -257,14 +257,14 @@ async fn it_forgets_a_rule_once_its_retraction_lands() -> Result<()> {
 async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()> {
     let first = format!(
         "{OPEN}
-(claim :task/own :the app.first/own :as text)
-(claim :task/both :the app.first/both :as text)
+(concept :task/own :the app.first/own :as text)
+(concept :task/both :the app.first/both :as text)
 (assert (?t :app.task/pair ?n) (?t :task/name ?n))"
     );
     let second = "(assert (?t :app.task/closed ?n) (?t :task/name ?n) (?t :task/done true))
 (assert (?t :app.task/open ?n) (?t :task/name ?n) (?t :task/done true))
-(claim :task/other :the app.second/other :as text)
-(claim :task/both :the app.second/both :as text)
+(concept :task/other :the app.second/other :as text)
+(concept :task/both :the app.second/both :as text)
 (assert (?t :task/flag true) (?t :app.task/closed _))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
@@ -345,7 +345,7 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
                 "{order:?}: {both:?}"
             );
         }
-        kept.write("(claim :task/mine :the app.first/both :as text)")
+        kept.write("(concept :task/mine :the app.first/both :as text)")
             .await?;
         kept.write(r#"(assert (t:1 :task/mine "chosen"))"#).await?;
         assert_eq!(
@@ -586,7 +586,7 @@ async fn it_defines_nothing_in_the_example_host_until_a_send_lands() -> Result<(
     let branch = repo.branch("main").open().perform(&env).await?;
     let document = format!(
         "{CLAIMS}
-(claim :task/page :the app.task/page :as {{:html any}})
+(concept :task/page :the app.task/page :as {{:html any}})
 {TASK}
 (view/html (?t :task/page ?h) (?t :task/name ?n) (?h = [:p ?n]))
 (select (t:1 :task/page ?v))"

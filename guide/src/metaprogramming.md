@@ -15,19 +15,19 @@ At the start, nothing can compile it. By the end it is an effect on Bob's phone,
 Some things Alice and Bob buy every week. Bob wants a second checkbox on each item, to mark those. That takes a flag, and a command that asks for it to be flipped:
 
 ```clj
-(claim :grocery/weekly :the demo.grocery/weekly :as boolean)
-(claim :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
+(concept :grocery/weekly :the demo.grocery/weekly :as boolean)
+(concept :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
 ```
 
 It also takes an effect. The toggle of [Commands and Effects](./commands.md#an-effect) reads whether an item is done from its line, and a line has no weekly flag in it. So Bob writes the toggle to read its flag directly, and takes the first one back by its name, as he took back a rule in [Joining Two Apps](./adapting.md#an-item-that-is-the-right-thing), so that one tap is not received twice. Then he copies the new one and changes two names:
 
 ```clj
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
-(effect (_ :grocery/toggle-weekly! {:item ?item})
+(rule (_ :grocery/toggle-weekly! {:item ?item})
   (?item :grocery/weekly ?weekly)
   (?weekly boolean-not ?flipped)
   (assert (?item :grocery/weekly ?flipped)))
@@ -50,7 +50,7 @@ Dialog refuses this. *Nothing says what `(app/toggle :grocery/toggle-weekly! :gr
 Normally Dialog carries a form out. A backtick before it says to leave it alone and take it as the value it is. So a form can be the value of a fact, like a text or a number. Bob tries it with a relation made up for the purpose:
 
 ```clj
-(claim :note/form :the demo.note/form :as any)
+(concept :note/form :the demo.note/form :as any)
 
 (assert (note:1 :note/form `(app/toggle :grocery/toggle-weekly! :grocery/weekly)))
 ```
@@ -70,7 +70,7 @@ The answer is written with a quote, `'`. After a quote nothing is filled in or t
 Since a rule's premises are patterns, a rule can take a form apart. And since a rule's conclusion is a fact, it can put the parts into another form:
 
 ```clj
-(claim :note/meaning :the demo.note/meaning :as any)
+(concept :note/meaning :the demo.note/meaning :as any)
 
 (assert (?note :note/meaning `(flip ?flag on ?command))
   (?note :note/form `(app/toggle ?command ?flag)))
@@ -103,7 +103,7 @@ Those two relations are all it takes to give a form a meaning. `:syntax-form` is
 Bob writes his rule again, with those two relations in place of his notes. For the form it concludes, he takes the effect he copied and puts a variable where each copy differed:
 
 ```clj
-(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
                                      (?item ?flag ?value)
                                      (?value boolean-not ?flipped)
                                      (assert (?item ?flag ?flipped))))
@@ -141,7 +141,7 @@ A pattern has to account for every part. A line with one part after the word, or
 **4. The rule concludes.** With `?form`, `?command` and `?flag` filled, the conclusion is a fact about the same form:
 
 ```clj
-(form:… :syntax-expansion* `(effect (_ :grocery/toggle-weekly! {:item ?item-73f9…})
+(form:… :syntax-expansion* `(rule (_ :grocery/toggle-weekly! {:item ?item-73f9…})
                               (?item-73f9… :grocery/weekly ?value-73f9…)
                               (?value-73f9… boolean-not ?flipped-73f9…)
                               (assert (?item-73f9… :grocery/weekly ?flipped-73f9…))))
@@ -149,9 +149,9 @@ A pattern has to account for every part. A line with one part after the word, or
 
 No premise filled `?item`, `?value` and `?flipped`. They are the effect's own variables, so they stay variables. Each gets a tag that is new for this use of the rule, so that a variable of an expansion can never be taken for one in the text around it.
 
-**5. The compiler takes the expansion.** The form has one, so Dialog goes on with the `effect` in place of Bob's line.
+**5. The compiler takes the expansion.** The form has one, so Dialog goes on with the `rule` in place of Bob's line.
 
-**6. Round again.** The `effect` is a form too. It is Dialog's own word, and Dialog [expands it to an `induce`](./definitions.md#expanding). Nothing expands an `induce`, so expanding is done. Resolving and compiling follow, as for the effect Bob wrote by hand.
+**6. Round again.** The `rule` is a form too. It is Dialog's own word, and Dialog [expands it to an `induce`](./definitions.md#expanding). Nothing expands an `induce`, so expanding is done. Resolving and compiling follow, as for the effect Bob wrote by hand.
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 730 170" width="730" height="170" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A form of the text is given to the rules as a syntax-form fact; a rule concludes a syntax-expansion fact; the compiler takes the expansion as a form and gives it to the rules again, until a form has no expansion and is resolved and compiled">
@@ -196,7 +196,7 @@ Bob's rule is a rule, so it is stored as one. This is what his branch holds:
    :when    #{(_ dialog/claim-one  {:the :dialog.syntax/form :of ?1
                                     :is `(app/toggle ?2 ?5)})}
    :assert  #{(_ dialog/claim-many {:the :dialog.syntax/expansion :of ?1
-                                    :is `(effect (_ ?2 {:item ?4})
+                                    :is `(rule (_ ?2 {:item ?4})
                                            (?4 ?5 ?0)
                                            (?0 boolean-not ?3)
                                            (assert (?4 ?5 ?3)))})}})
@@ -207,8 +207,8 @@ It is the [canonical form](./definitions.md#compiling) every rule ends as: the v
 Alice pulls. She has had an idea of her own, a flag for what they are running low on:
 
 ```clj
-(claim :grocery/low :the demo.grocery/low :as boolean)
-(claim :grocery/toggle-low :the demo.grocery/toggle-low :as {:item entity})
+(concept :grocery/low :the demo.grocery/low :as boolean)
+(concept :grocery/toggle-low :the demo.grocery/toggle-low :as {:item entity})
 
 (app/toggle :grocery/toggle-low! :grocery/low)
 ```
@@ -264,7 +264,7 @@ The eggs were on the list before there was a weekly flag. They have no `:grocery
 Alice mends it there. A flag that is missing should count as false. `(option ?value)` reads the flag whether or not there is one, and `coalesce` gives its `:source` where that has a value and its `:fallback` where it has none:
 
 ```clj
-(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
                                      (?item ?flag (option ?value))
                                      ({:source ?value :fallback false} coalesce ?now)
                                      (?now boolean-not ?flipped)
@@ -301,10 +301,10 @@ Alice opens the list and finds the eggs changed, and not by her. The list should
 Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 
 ```clj
-(claim :grocery/user :the demo.grocery/user :as entity)
-(claim :grocery/by :the demo.grocery/by :as entity)
+(concept :grocery/user :the demo.grocery/user :as entity)
+(concept :grocery/by :the demo.grocery/by :as entity)
 
-(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+(assert (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
                                      (_ :grocery/user ?who :in :session)
                                      (assert (?item :grocery/by ?who))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
@@ -328,7 +328,7 @@ There is a third way out, when two rules are each meant for some uses. One of th
 
 ## Whose word it is
 
-Anyone who can write to the space can add a rule for `app/toggle`. That is true of every word with a namespace. A word without one, such as `effect`, is Dialog's, and so is one under `dialog/`. A rule for such a word is refused where it is written. The relations follow the same line: `:syntax-form` and its kin have no namespace and are Dialog's, and yours have one.
+Anyone who can write to the space can add a rule for `app/toggle`. That is true of every word with a namespace. A word without one, such as `rule`, is Dialog's, and so is one under `dialog/`. A rule for such a word is refused where it is written. The relations follow the same line: `:syntax-form` and its kin have no namespace and are Dialog's, and yours have one.
 
 ## Patterns
 

@@ -21,11 +21,11 @@ use dialog_query::ConceptConclusion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 
 const CLAIMS: &str = r#"
-(claim :e/up* :the app.edge/up :as entity)
-(claim :e/off* :the app.edge/off :as text)
-(claim :r/a* :the app.reach/a :as entity)
-(claim :r/b* :the app.reach/b :as entity)
-(claim :r/c :the app.reach/c :as entity)
+(concept :e/up :the app.edge/up :as entity)
+(concept :e/off :the app.edge/off :as text)
+(concept :r/a :the app.reach/a :as entity)
+(concept :r/b :the app.reach/b :as entity)
+(concept :r/c :the app.reach/c :as entity)
 "#;
 
 /// Where a fact is written.

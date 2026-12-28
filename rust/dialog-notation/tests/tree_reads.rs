@@ -27,14 +27,14 @@ use spellings::orders;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-    (claim :look/open* :the xyz.look/open :as entity)
-    (claim :node/kind :the xyz.node/kind :as text)
-    (claim :node/count :the xyz.node/count :as natural)
-    (claim :node/child* :the xyz.node/child :as entity)
-    (claim :entry/state :the xyz.entry/state :as text)
-    (claim :entry/part* :the xyz.entry/part :as text)
-    (claim :span/part* :the xyz.span/part :as text)
-    (claim :fill/v :the xyz.fill/v :as text)";
+    (concept :look/open :the xyz.look/open :as entity)
+    (concept :node/kind :the xyz.node/kind :as text)
+    (concept :node/count :the xyz.node/count :as natural)
+    (concept :node/child :the xyz.node/child :as entity)
+    (concept :entry/state :the xyz.entry/state :as text)
+    (concept :entry/part :the xyz.entry/part :as text)
+    (concept :span/part :the xyz.span/part :as text)
+    (concept :fill/v :the xyz.fill/v :as text)";
 
 /// The rules a tree is looked at through, each of the nodes open.
 const RULES: &str = "
@@ -477,7 +477,7 @@ async fn it_reads_a_spilled_value_by_its_entry() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(claim :entry/spill :the xyz.entry/spill :as entity)
+            "(concept :entry/spill :the xyz.entry/spill :as entity)
              (assert (?e :entry/spill ?asset)
                (_ :look/open* ?n) (?n tree-entry {:entry ?e :spill ?asset}))
              (assert (?asset :node/child* ?asset)
