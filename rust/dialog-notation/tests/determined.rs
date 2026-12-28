@@ -87,7 +87,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
     let shaped = shaped(
         &format!(
             "{SCORES}
-(assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -104,7 +104,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
 async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
     let notebook_text = format!(
         "{SCORES}
-(assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -152,7 +152,7 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
 (claim :list/todo :the app.list/todo :as entity)
 (claim :list/view :the app.list/view :as any)
 (claim :list/name :the app.list/name :as text)
-(assert (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
+(assert (?l :list/view {{:titles [... (distinct {{:title ?title}})]}})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?title :in ?layer))"
@@ -190,7 +190,7 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 (claim :list/todo :the app.list/todo :as entity)
 (claim :list/name :the app.list/name :as text)
 (claim :list/view :the app.list/view :as any)
-(assert (?l :list/view {:titles [... #{{:title ?b}}]})
+(assert (?l :list/view {:titles [... (distinct {:title ?b})]})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?a)
@@ -427,9 +427,9 @@ impl Keyed {
 /// that one goes. In a set it was the greatest (#1561).
 #[dialog_common::test]
 async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
-    let set = "... #{{:of ?t :key ?k}}]}) (?l :list/item {?k ?t}";
+    let set = "... (distinct {:of ?t :key ?k})]}) (?l :list/item {?k ?t}";
     let keyed = "... {?k {:of ?t :key ?k}}]}) (?l :list/item {?k ?t}";
-    let inside = "... #{{:name ?n :in [... #{{:of ?t :key ?k}}]}}]})
+    let inside = "... (distinct {:name ?n :in [... (distinct {:of ?t :key ?k})]})]})
         (?l :list/item {?k ?t}) (?t :todo/title ?n";
     for [first, second] in [["a", "b"], ["b", "a"]] {
         let mut opened = Notebook::open_branches(&["here", "there"])

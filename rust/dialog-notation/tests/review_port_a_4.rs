@@ -119,7 +119,7 @@ const BLOCKS: &str = r#"
 (view/html (app:main :app/blocks ?h)
   (app:main :app/name _)
   (?b :blk/name ?l)
-  (?h = [:ul ... #{[:li ?l]}]))"#;
+  (?h = [:ul ... (distinct [:li ?l])]))"#;
 
 /// A view drawn on a page, kept live: a peer's facts under the select's
 /// report, the view layer's rows and `Live`'s own relations, of the
