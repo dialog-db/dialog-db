@@ -854,9 +854,8 @@ does this:
 
 **Decided by the maintainer, 2026-12-16** (on #1066, R65): `... {?at
 ROW}` for rows in the order of `?at`, `... (distinct ROW)` for a set of
-them. `... (distinct ROW)`, his leaning of 2026-12-13, is not a spelling: it is
-read as the set until the documents that hold it are rewritten (#1505,
-`scripts/respell-spreads.py`), and refused after. A value holds rows as a **spread**, aligned with the
+them. `... #{ROW}`, his leaning of 2026-12-13, is not a spelling and is
+refused (#1505; `scripts/respell-spreads.py` rewrites it). A value holds rows as a **spread**, aligned with the
 spreads the notation already has: a map spreads its entries, `{...
 ?entries}`; a set its members, `#{... ?effect}`; a read the rest of a
 sequence, `?first ... ?more`. The explicit repeat `(... ROW)` is

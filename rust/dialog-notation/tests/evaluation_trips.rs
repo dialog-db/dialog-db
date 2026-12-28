@@ -1209,7 +1209,7 @@ async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
     for value in [
         "{:v ?v :x ?x}",
         "{:v ?v :many (count ?x)}",
-        "{:v ?v :rows [... #{?x}]}",
+        "{:v ?v :rows [... (distinct ?x)]}",
     ] {
         let text = text(value);
         waited.push(

@@ -235,57 +235,32 @@ async fn it_leaves_out_a_row_of_a_missing_value_and_not_its_list() -> Result<()>
     Ok(())
 }
 
-/// `... #{ROW}` and `... (distinct ROW)` are checked to the same: the same
-/// value and parts, stored as the same rules beside the same form. So a branch
-/// holds nothing of how a view is spelled, and one stored in the older
-/// spelling is drawn once that is refused in a document.
+/// `... #{ROW}`, the older spelling, is no spread of rows: it is refused, and
+/// what is written of a set of rows says `distinct`.
 #[dialog_common::test]
-fn it_keeps_a_view_the_same_in_either_spelling() -> Result<()> {
-    let kept = |view: &str| -> Result<Vec<String>> {
-        let steps = steps(view)?.into_iter().filter_map(|step| match step {
-            Step::Shaped(shaped) => {
-                let rules: Vec<_> = shaped.stored.iter().map(|rule| rule.this()).collect();
-                assert!(!rules.is_empty() && shaped.source.is_some(), "{view}");
-                let is = (&shaped.value, &shaped.premises, &shaped.parts);
-                Some(format!("{is:?} {rules:?} {:?}", shaped.source))
-            }
-            _ => None,
-        });
-        Ok(steps.collect())
-    };
-    for view in [
-        "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... SET[:li ?g]END])",
-        "(?p :t/a ?a) (?p :t/log {?k ?m}) (?m :t/tag* ?g)
-         (?v = [:ul {:title ?a} ... {?k [:li ... SET[:b ?g]END]}])",
-        "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/tag* ?g)
-         (?v = [:main [:p (count ?m)] [:ul ... SET[:li {:of ?m} ... SET[:b ?g]END]END]])",
-    ] {
-        let spelled = |set: &str, end: &str| view.replace("SET", set).replace("END", end);
-        let old = kept(&spelled("#{", "}"))?;
-        assert_eq!(old.len(), 1, "{view}");
-        assert_eq!(old, kept(&spelled("(distinct ", ")"))?, "{view}");
-    }
-    Ok(())
-}
-
-/// What a view's definition comes to is written with `distinct`, in either
-/// spelling, so it is one that will still be read when `#{ROW}` is not.
-#[dialog_common::test]
-fn it_writes_a_set_of_rows_with_distinct() -> Result<()> {
+fn it_refuses_a_set_after_the_dots() -> Result<()> {
     for row in ["[:li ?g]", "{:tag ?g :of ?p}", "?g"] {
-        for spread in [format!("#{{{row}}}"), format!("(distinct {row})")] {
-            let view = format!(
-                "(view/html (?p :t/view ?v) (?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... {spread}]))"
+        for around in ["[:ul SPREAD]", "[:main [:ul ... {?k [:li SPREAD]}]]"] {
+            let set = around.replace("SPREAD", &format!("... #{{{row}}}"));
+            let view = format!("(?p :t/a _) (?p :t/log* {{?k _}}) (?p :t/tag* ?g) (?v = {set})");
+            let refused = steps(&view).err();
+            assert!(
+                matches!(&refused, Some(Error::Shape(ShapeError::Malformed(said)))
+                    if said.contains("#{")),
+                "{set}: {refused:?}"
             );
-            let read = dialog_notation::parse(&view)?.remove(0);
-            let core = expand_all(&read).map_err(|(_, error)| error)?;
-            let written = core[0].form().to_string();
-            let spelled = format!("... (distinct {row})");
-            assert!(written.contains(&spelled), "{written}");
-            let again = dialog_notation::parse(&written)?.remove(0);
-            let again = again.form().to_string();
-            assert!(again.contains(&spelled), "{again}");
         }
+        let spelled = format!("... (distinct {row})");
+        let view = format!(
+            "(view/html (?p :t/view ?v) (?p :t/a _) (?p :t/tag* ?g) (?v = [:ul {spelled}]))"
+        );
+        let read = dialog_notation::parse(&view)?.remove(0);
+        let core = expand_all(&read).map_err(|(_, error)| error)?;
+        let written = core[0].form().to_string();
+        assert!(written.contains(&spelled), "{written}");
+        let again = dialog_notation::parse(&written)?.remove(0);
+        let again = again.form().to_string();
+        assert!(again.contains(&spelled), "{again}");
     }
     Ok(())
 }
@@ -405,7 +380,6 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
         let fold = format!("({word} ?g)");
         for rows in [
             format!("... (distinct {fold})"),
-            format!("... #{{{fold}}}"),
             format!("... {{?k {fold}}}"),
             format!("... (distinct [?g {fold} [{fold}]])"),
         ] {

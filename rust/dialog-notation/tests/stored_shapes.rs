@@ -68,18 +68,18 @@ fn shapes() -> Vec<String> {
     vec![
         of("{:name ?n :many (count ?i)}", ITEMS),
         of("{:name ?n :titles (distinct ?t)}", ITEMS),
-        of("{:name ?n :items [... #{?t}]}", ITEMS),
-        of("{:name ?n :items [... #{{:title ?t}}]}", ITEMS),
+        of("{:name ?n :items [... (distinct ?t)]}", ITEMS),
+        of("{:name ?n :items [... (distinct {:title ?t})]}", ITEMS),
         of(
-            "{:name ?n :items [... #{{:title ?t :tags (count ?g)}}]}",
+            "{:name ?n :items [... (distinct {:title ?t :tags (count ?g)})]}",
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
         of(
-            "{:name ?n :items [... #{{:title ?t :tags [... #{?g}]}}]}",
+            "{:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]}",
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
         of(
-            "{:name ?n :items [... #{?t}] :tags (distinct ?g)}",
+            "{:name ?n :items [... (distinct ?t)] :tags (distinct ?g)}",
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
         // Rows in the order of a value: texts as texts stand, of any length,
@@ -94,12 +94,15 @@ fn shapes() -> Vec<String> {
             "(?l :list/name _) (?i :item/list ?l) (?i :item/rank ?r)",
         ),
         // Rows that share nothing with what they stand under.
-        of("{:all [... #{?a}]}", "(?l :list/name _) (?m :list/name ?a)"),
+        of(
+            "{:all [... (distinct ?a)]}",
+            "(?l :list/name _) (?m :list/name ?a)",
+        ),
         "(assert (all:lists :list/shape {:many (count ?l)}) (?l :list/name _))".into(),
-        "(assert (all:lists :list/shape {:names [... #{?n}]}) (?l :list/name ?n))".into(),
+        "(assert (all:lists :list/shape {:names [... (distinct ?n)]}) (?l :list/name ?n))".into(),
         // A count and rows of every item, beside rows of those with a note.
         of(
-            "{:many (count ?i) :all [... #{?t}] :noted [... #{[?i ?o]}]}",
+            "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct [?i ?o])]}",
             &format!("{ITEMS} (?i :item/note (option ?o))"),
         ),
     ]
@@ -395,9 +398,13 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
     .into_iter()
     .enumerate()
     {
-        for (nth, rows) in ["[... #{[?o]}]", "[... #{[?i ?o]}]", "[... #{[?t ?o]}]"]
-            .into_iter()
-            .enumerate()
+        for (nth, rows) in [
+            "[... (distinct [?o])]",
+            "[... (distinct [?i ?o])]",
+            "[... (distinct [?t ?o])]",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let branch = repo.branch(format!("noted{at}-{nth}")).open();
             let branch = branch.perform(&env).await?;
