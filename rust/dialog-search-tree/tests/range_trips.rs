@@ -291,6 +291,26 @@ async fn it_waits_for_no_second_leaf_to_answer_from_the_first() -> Result<()> {
     Ok(())
 }
 
+/// What has come of the second leaf by the time the first answers is kept,
+/// though the reader stops there: whoever reads on asks for no block again.
+#[dialog_common::test]
+async fn it_keeps_what_a_reader_that_stops_was_sent() -> Result<()> {
+    let blocks = Blocks::new();
+    let (tree, leaves) = tree_of(400, 5, &blocks).await?;
+    for pair in leaves.windows(2) {
+        let range = pair[0].keys[0]..=pair[1].keys[0];
+        let far = Far::new(&blocks);
+        let held = Holding::new(&far);
+        let first = tree.stream_range(range.clone(), &held).take(1);
+        far.drive(first.try_collect::<Vec<_>>()).0?;
+        let rest = tree.stream_range(range, &held);
+        let (rows, cost) = far.drive(rest.try_collect::<Vec<_>>());
+        assert_eq!(rows?.len(), pair[0].keys.len() + 1);
+        assert_eq!(cost.blocks, on_the_way(pair));
+    }
+    Ok(())
+}
+
 /// Whether a range holds more than two leaves is known on the way down, so a
 /// reader that stops at its first row may have asked for index nodes further on
 /// in the range, and for no leaf but the first. One that reads to the end asks

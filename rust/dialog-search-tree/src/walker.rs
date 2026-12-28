@@ -7,7 +7,7 @@ use std::{
     ops::{Bound, RangeBounds},
     pin::Pin,
     sync::atomic::{AtomicBool, Ordering},
-    task::Poll,
+    task::{Context, Poll},
 };
 
 use async_stream::try_stream;
@@ -1047,7 +1047,7 @@ where
 
         let mut path: IndexedPath<Key, Value> = Vec::new();
         let mut node: PersistentNode<Key, Value> = reading.node(env, root).await?;
-        let mut beside = None;
+        let mut beside: Option<Box<Beside<_>>> = None;
         // Whether an ancestor's children told already how far the range goes.
         let mut parted = false;
 
@@ -1059,6 +1059,17 @@ where
             }
             let index = match node.body() {
                 NodeBody::Segment(_) => {
+                    // A reader that stops in this leaf drops the way, and
+                    // what has come by now would be asked for again.
+                    if let Some(beside) = &mut beside
+                        && beside.started
+                    {
+                        std::future::poll_fn(|context| {
+                            beside.advance(context);
+                            Poll::Ready(())
+                        })
+                        .await;
+                    }
                     path.push((node, None));
                     return Ok(Some((path, beside)));
                 }
@@ -1102,16 +1113,26 @@ where
                             way: Box::pin(second_way(
                                 after, end, env, reading, narrow, sought, above,
                             )),
+                            started: false,
                             read: None,
                         }));
                     }
                 }
             }
 
-            let next = match &mut beside {
-                None => reading.node(env, &hash).await?,
-                Some(beside) => beside.drive(reading.node(env, &hash)).await?,
-            };
+            // Pinned here and not moved into what awaits it, which would keep
+            // room for it twice in every scan.
+            let mut read = std::pin::pin!(reading.node(env, &hash));
+            let next = std::future::poll_fn(|context| {
+                let next = read.as_mut().poll(context);
+                if next.is_pending()
+                    && let Some(beside) = &mut beside
+                {
+                    beside.advance(context);
+                }
+                next
+            })
+            .await?;
             path.push((node, Some(child)));
             node = next;
         }
@@ -1527,26 +1548,21 @@ struct Beside<Way: Future> {
     /// the way ends with the node it is reading.
     narrow: Arc<AtomicBool>,
     way: Pin<Box<Way>>,
+    /// Whether the way has asked for anything.
+    started: bool,
     /// What the way read, once it is at its end.
     read: Option<Way::Output>,
 }
 
 impl<Way: Future> Beside<Way> {
-    /// Awaits `first`, and drives the way for as long as it takes.
-    async fn drive<First: Future>(&mut self, first: First) -> First::Output {
-        let mut first = std::pin::pin!(first);
-        std::future::poll_fn(|context| {
-            if let Poll::Ready(output) = first.as_mut().poll(context) {
-                return Poll::Ready(output);
-            }
-            if self.read.is_none()
-                && let Poll::Ready(read) = self.way.as_mut().poll(context)
-            {
-                self.read = Some(read);
-            }
-            Poll::Pending
-        })
-        .await
+    /// Goes on with the way as far as it gets without waiting.
+    fn advance(&mut self, context: &mut Context<'_>) {
+        self.started = true;
+        if self.read.is_none()
+            && let Poll::Ready(read) = self.way.as_mut().poll(context)
+        {
+            self.read = Some(read);
+        }
     }
 
     /// What the way reads, awaited to its end.
