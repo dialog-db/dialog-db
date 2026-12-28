@@ -19,7 +19,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A ping, a claim in no layer, and a rule hearing it through `!`.
 const PING: &str = r#"(claim :demo/ping :the demo.ping/ping :as {:n text})
-(claim :demo/heard* :the demo.heard/heard :as text)
+(claim :demo/heard :the demo.heard/heard :as text)
 (induce {:when   #{(?task :demo/ping! {:n ?n})}
          :assert #{(?task :demo/heard* ?n)}})"#;
 
@@ -187,8 +187,8 @@ async fn on_a_stack(documents: &[&str], reads: &[&str]) -> Result<Vec<Vec<String
 async fn it_places_a_fact_with_no_subject_in_the_layer_it_names() -> Result<()> {
     const CLAIMS: &str = "(claim :demo/ping :the demo.ping/ping :as {:n text})
         (claim :demo/note :the demo.ping/note :as text)
-        (claim :demo/heard* :the demo.ping/heard :as entity)
-        (claim :demo/said* :the demo.ping/said :as text)
+        (claim :demo/heard :the demo.ping/heard :as entity)
+        (claim :demo/said :the demo.ping/said :as text)
         (effect (?i :demo/ping! {:n ?n}) @name :demo.ping/hear
           (assert (x:1 :demo/heard* ?i)))
         (effect (:demo/ping {:n ?n} :in channel:outbox) @name :demo.ping/out
@@ -302,7 +302,7 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     let document = "(claim :demo/go! :the demo.go/go :as {:n text})
-         (claim :demo/seen* :the demo.seen/seen :as text)
+         (claim :demo/seen :the demo.seen/seen :as text)
          (assert (x:1 :demo/seen* \"beside\"))";
     let checked = check(&Analyzer::new()?, document);
     let errors: Vec<Error> = checked
@@ -326,7 +326,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     assert!(
         rows(
             &mut notebook,
-            "(claim :demo/seen* :the demo.seen/seen :as text) (select (?t :demo/seen* ?n :in _))"
+            "(claim :demo/seen :the demo.seen/seen :as text) (select (?t :demo/seen* ?n :in _))"
         )
         .await?
         .is_empty(),
@@ -349,7 +349,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     let checked = check(
         &Analyzer::new()?,
         "(claim :demo/go :the demo.go/plain :as {:n text})
-         (claim :demo/seen* :the demo.seen/seen :as text)
+         (claim :demo/seen :the demo.seen/seen :as text)
          (induce {:when   #{(?t :demo/go! {:n ?n} :in channel:outbox)}
                   :assert #{(?t :demo/seen* ?n)}})",
     );
@@ -368,7 +368,7 @@ fn it_reads_no_bang_of_a_concept() -> Result<()> {
         &Analyzer::new()?,
         "(claim :demo/n :the demo.n/n :as text)
          (assert (?t :app.demo/named {:n ?n}) (?t :demo/n ?n))
-         (claim :demo/seen* :the demo.seen/seen :as text)
+         (claim :demo/seen :the demo.seen/seen :as text)
          (induce {:when   #{(?t :app.demo/named! {:n ?n})}
                   :assert #{(?t :demo/seen* ?n)}})",
     );
@@ -430,7 +430,7 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
 /// written, and the claim's command is still sent and heard.
 #[dialog_common::test]
 async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> {
-    const HEARD: &str = "(claim :demo/heard* :the demo.ping/heard :as text)
+    const HEARD: &str = "(claim :demo/heard :the demo.ping/heard :as text)
         (induce {:when   #{(?t :demo/ping! {:n ?n})}
                  :assert #{(?t :demo/heard* ?n)}})";
     const CLAIM: &str = "(claim :demo/ping :the demo.ping/ping :as {:n text})";
@@ -485,8 +485,8 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
 /// other order, `:demo/tag!*`, is refused as misnamed, naming `*!`.
 #[dialog_common::test]
 async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
-    let tags = "(claim :demo/tag* :the demo.tag/tag :as text)
-                (claim :demo/seen* :the demo.seen/seen :as text)";
+    let tags = "(claim :demo/tag :the demo.tag/tag :as text)
+                (claim :demo/seen :the demo.seen/seen :as text)";
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(

@@ -208,6 +208,8 @@ mod last_across_layers_tests;
 #[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
+mod live_recursion_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
@@ -231,6 +233,8 @@ mod one_relation_twice_tests;
 mod optional_field_tests;
 #[cfg(test)]
 mod optional_layer_tests;
+#[cfg(test)]
+mod other_attribute_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]

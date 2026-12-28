@@ -16,9 +16,9 @@ const CLAIMS: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
     (claim :todo/loud :the xyz.todo.loud/title :as text)
     (claim :todo/seen :the xyz.todo.seen/title :as text)
-    (claim :my/tag* :the xyz.my/tag :as entity)
+    (claim :my/tag :the xyz.my/tag :as entity)
     (claim :my/rank :the xyz.my/rank :as natural)
-    (claim :said/name* :the dialog.meta/name :as any)"#;
+    (claim :said/name :the dialog.meta/name :as any)"#;
 
 const DEDUCE: &str = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/loud ?x)}}";
 
@@ -220,7 +220,9 @@ async fn it_reads_the_name_a_peer_gave_the_same_rule_beside_its_own() -> Result<
         "(claim :said/one :the dialog.meta/name :as any) (select (?d :said/one ?n))",
     )
     .await?;
-    assert_eq!(one.len(), 1, "{one:?}");
+    // The claim the document reads through has a name too: its own.
+    let of_the_rule = one.iter().filter(|row| row.starts_with("(rule:"));
+    assert_eq!(of_the_rule.count(), 1, "{one:?}");
     Ok(())
 }
 

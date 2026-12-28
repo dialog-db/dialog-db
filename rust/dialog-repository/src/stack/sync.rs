@@ -7,7 +7,7 @@ use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
 use dialog_network::Served;
-use futures_util::future::try_join_all;
+use futures_util::{StreamExt as _, stream};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -20,6 +20,10 @@ use crate::{
     CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
     ResolveUpstreamsError, Revision, Stack, StackEnv, Upstream,
 };
+
+/// How many layers a sync merges at once. A peer may declare any number of
+/// them, and each merge holds what it reads until it ends.
+const MERGED_TOGETHER: usize = 32;
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
 /// dispatch needs, and what a pull and a push need.
@@ -147,7 +151,18 @@ impl SyncStack<'_> {
         let mut pass = Pass::begin(self.stack, env).await?;
         pass.pull(self.download, None, true, env).await?;
         pass.merge(env).await?;
-        push(self.stack, pass.served().as_ref(), true, env).await?;
+        let served = pass.served();
+        // The pull asked where each upstream it pulls from stands, so the
+        // push does not ask those again. One that moved meanwhile refuses the
+        // head, as it does whenever one moves after it was asked.
+        let primary = self.stack.primary();
+        let pulls = primary.pulls();
+        let known = |upstream: &Upstream| {
+            let pulled = pulls.iter().any(|from| from.target() == upstream.target());
+            served.is_some() && pulled
+        };
+        let confirm = !primary.pushes().iter().all(known);
+        push(self.stack, served.as_ref(), confirm, env).await?;
         record(self.stack, env).await?;
         Ok(())
     }
@@ -299,11 +314,26 @@ impl<'a> Pass<'a> {
         }
         let mut reruns = 0;
         loop {
-            // No layer's merge reads another's, so what they wait for is
-            // asked for together.
-            let merges = self.layers.iter().enumerate().filter_map(|(index, layer)| {
-                let claims = after.contested.get(index).map(Vec::as_slice)?;
-                let unread = after.unread.get(index).map(Vec::as_slice)?;
+            let mut merging = Vec::new();
+            for (index, layer) in self.layers.iter().enumerate() {
+                let claims = after
+                    .contested
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let unread = after
+                    .unread
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                // Where this replica read the layer before the pull, unless
+                // that tree is one found not to read through.
+                let ours = before
+                    .revisions
+                    .get(index)
+                    .cloned()
+                    .flatten()
+                    .filter(|ours| durables.faulted(&ours.tree).is_none());
                 // A layer with one claim, which reads, has nothing to merge.
                 // One whose newest claim does not read stands at that claim,
                 // and nothing is pointed beside it: a merge of the older
@@ -311,17 +341,20 @@ impl<'a> Pass<'a> {
                 // again, would stand above it, a fallback to an older claim.
                 let blocked = after.blocked.get(index).is_some_and(Option::is_some);
                 if claims.is_empty() || blocked {
-                    return None;
+                    continue;
                 }
-                // Where this replica read the layer before the pull, unless
-                // that tree is one found not to read through.
-                let ours = before.revisions.get(index)?.as_ref();
-                let ours = ours.filter(|ours| durables.faulted(&ours.tree).is_none());
-                Some(Box::pin(merge(durables, layer, claims, unread, ours, env)))
-            });
+                merging.push(Box::pin(async move {
+                    merge(durables, layer, claims, unread, ours.as_ref(), env).await
+                }));
+            }
+            // Each layer is merged beside the others: none reads what
+            // another writes, and one that waits for a block would keep the
+            // rest waiting. All are waited for, and the first of the layers
+            // that fails is the failure, whichever answers first.
             let mut merged = Changes::new();
-            for pointers in try_join_all(merges).await? {
-                merged.merge(pointers);
+            let merging = stream::iter(merging).buffered(MERGED_TOGETHER);
+            for pointers in merging.collect::<Vec<_>>().await {
+                merged.merge(pointers?);
             }
             stack.repoint(env).await?;
             // One dispatch writes the merged pointers and records, in

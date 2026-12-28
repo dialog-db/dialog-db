@@ -206,19 +206,13 @@ const SHAPES: &[Shape] = &[
         "a concept of the greatest",
         &["(assert (?t :xyz.n/best {:x ?x :rank (max ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &[
-            "deduce rule:9aMzQ1WtPxJCY25CwLQMJpKCJq7s8WpkqKz9V3doDJSQ",
-            "deduce rule:4P8dQhpioa4ccy2w3xMdRp8oYyCSKiJXfhJPddk6CMGn",
-        ],
+        &["deduce rule:FhLLzuMHTTXZ8XcKDhsMAQY44ShYaWKLxyKFTenphUdu"],
     ),
     (
         "a concept of the least",
         &["(assert (?t :xyz.n/best {:x ?x :rank (min ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &[
-            "deduce rule:G39wR1ewCtgzy2xJhx3TvCFXVWtMHgTf6a7GVY74pZqE",
-            "deduce rule:8UBUCjmu8qiJ8nhpG6SexewNXktvmUQXcuwYk37XpKdT",
-        ],
+        &["deduce rule:4fypqUnMqU9bZqZQoG13LjTHgohvAcKgdUiJMtePUWAU"],
     ),
 ];
 
@@ -398,7 +392,7 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
     // Written again by this build, each is the rule that is stored.
     let stored = "(select (?rule :rule/source* ?body))";
     notebook
-        .submit("(claim :rule/source* :the dialog.rule/source :as any)")
+        .submit("(claim :rule/source :the dialog.rule/source :as any)")
         .await?;
     let before = notebook.submit(stored).await?.0;
     assert_eq!(before.len(), STORED.len());

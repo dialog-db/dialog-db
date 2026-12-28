@@ -14,7 +14,8 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::primitive::QUOTE;
+use crate::phase::claim::respelled;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
@@ -57,6 +58,15 @@ pub struct Checked {
     pub(crate) declaration_forms: Vec<usize>,
     /// What the trees of the document leave out of its text.
     pub(crate) written: Written,
+    /// The claims the document took from a database, by the name it uses
+    /// each by.
+    pub(crate) taken: Vec<crate::claimed::Taken>,
+    /// What a database held under a name the document uses, set aside.
+    pub(crate) set_aside: Vec<crate::claimed::SetAside>,
+    /// The forms rules about syntax made of the document's, each name its
+    /// rule's author claims marked with what it means there.
+    #[cfg(feature = "repository")]
+    pub(crate) made: Vec<Syntax>,
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -125,6 +135,39 @@ impl Checked {
         &self.declaration_forms
     }
 
+    /// Whether claims, and what it says of them, are all the document
+    /// writes: it may ask beside them. Where the commit of such a document
+    /// cannot read a block of a remote that does not answer
+    /// ([`CommitError::unfetched`](dialog_repository::CommitError::unfetched)),
+    /// the document can be used all the same, with its claims saved later
+    /// ([`Analyzer::applied_unsaved`]).
+    #[cfg(feature = "repository")]
+    pub fn only_claims(&self) -> bool {
+        let claims = |declaration: &Declaration| matches!(declaration, Declaration::Claim(_));
+        self.refusals().next().is_none()
+            && self.declarations.iter().any(claims)
+            && self.steps.iter().all(|step| match step {
+                Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) => true,
+                Step::Relate(said) => crate::claimed::of_claim(said).is_some(),
+                _ => false,
+            })
+    }
+
+    /// The claims the document took from the database it was checked
+    /// against ([`check_on`](crate::check_on)), for the names it uses and
+    /// neither claims nor was given by an earlier document: which claim
+    /// each name was.
+    pub fn taken(&self) -> &[crate::claimed::Taken] {
+        &self.taken
+    }
+
+    /// What that database held under a name the document uses and could not
+    /// be used, each also said as a warning at the first form using the
+    /// name.
+    pub fn set_aside(&self) -> &[crate::claimed::SetAside] {
+        &self.set_aside
+    }
+
     /// Everything there is to say about the document, each with where in
     /// the text it is.
     pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -166,6 +209,10 @@ impl Checked {
                 declarations: Vec::new(),
                 declaration_forms: Vec::new(),
                 written: parsed.written,
+                taken: Vec::new(),
+                set_aside: Vec::new(),
+                #[cfg(feature = "repository")]
+                made: Vec::new(),
                 diagnostics: parsed.diagnostics,
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),
@@ -190,7 +237,7 @@ impl Checked {
             let entities = defined.entry(*at).or_default();
             match declaration {
                 Declaration::Claim(claim) => {
-                    entities.extend(claim.descriptor.to_uri().parse::<dialog_corpus::Entity>());
+                    entities.insert(claim.stored.this.clone());
                 }
                 Declaration::Concept(concept) => {
                     entities.extend(concept.descriptors.iter().map(|concept| concept.this()));
@@ -202,6 +249,17 @@ impl Checked {
             defined.entry(*at).or_default().extend(same);
         }
         defined
+    }
+
+    /// The claims declared, by the entity each is, as they are stored.
+    fn claims(&self) -> BTreeMap<dialog_corpus::Entity, dialog_corpus::Value> {
+        let claims = self.declarations.iter().filter_map(|given| match given {
+            Declaration::Claim(claim) => Some(&claim.stored),
+            Declaration::Concept(_) => None,
+        });
+        claims
+            .map(|stored| (stored.this.clone(), stored.value.clone()))
+            .collect()
     }
 
     /// The declarations of the forms `trees` analyzed to, a form in
@@ -562,8 +620,13 @@ fn checked_without(
     // What is said of a form is judged once the forms themselves stand.
     if !relations.is_empty() && checked.refusals().next().is_none() {
         let defined = checked.defined(rules, &analysis.repeats);
-        let (facts, refused) =
-            crate::relate::relate(&relations, &defined, &BTreeSet::new(), &trial);
+        let (facts, refused) = crate::relate::relate(
+            &relations,
+            &defined,
+            &checked.claims(),
+            &BTreeSet::new(),
+            &trial,
+        );
         checked.diagnostics.extend(refused);
         crate::relate::place(&mut steps, &mut forms, facts);
     }
@@ -585,7 +648,10 @@ fn checked_without(
         for (step, origin) in steps.iter().zip(&forms) {
             match step {
                 Step::Relate(said) => trial.keep_name(said),
-                Step::Unrule(rule) => trial.unname(rule),
+                Step::Unrule(rule) => {
+                    trial.unname(rule);
+                    trial.unclaim(rule, *origin);
+                }
                 _ => {}
             }
             if !matches!(step, Step::Revoke { .. }) {
@@ -787,8 +853,8 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// A warning on each form that writes a rule with the older word
-/// ([`older_word`]).
+/// A warning on each form that writes a rule with the older word, or a claim
+/// in an older way ([`older_word`]).
 fn older(checked: &mut Checked, trees: &[Syntax]) {
     for (at, tree) in trees.iter().enumerate() {
         let Some(mut diagnostic) = older_word(tree, at) else {
@@ -800,9 +866,20 @@ fn older(checked: &mut Checked, trees: &[Syntax]) {
 }
 
 /// The warning on `tree`, the form at `at`, where it writes a rule with the
-/// older word, `concept`, itself or in the template of a macro it defines: it is read as `(assert HEAD premise…)`, the same rule.
+/// older word, `concept`, or a claim in an older way, itself or in the
+/// template of a macro it defines: it is read as `(assert HEAD premise…)`, the
+/// same rule, or as the claim that names its parts.
 pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
-    let form = find(tree, |part| part.applies() == Some(CONCEPT))?;
+    let Some(form) = find(tree, |part| part.applies() == Some(CONCEPT)) else {
+        let now = older_claim(tree)?;
+        return Some(Diagnostic::warned(
+            Some(tree.clone()),
+            vec![Segment::Item(at)],
+            format!(
+                "this is an older way to write a claim: write `{now}`, which is the same claim"
+            ),
+        ));
+    };
     let premised = form.operand().is_some_and(Parameters::premised);
     let message = match premised {
         true => {
@@ -819,6 +896,45 @@ pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
         vec![Segment::Item(at)],
         message.to_string(),
     ))
+}
+
+/// How the first claim `tree` writes in an older way is written now
+/// ([`respelled`]). A form that is a value, after a quote or a backtick, is
+/// that value as it is written, and so is a pattern a rule about syntax reads
+/// a form by: only the template of such a rule makes a claim.
+fn older_claim(tree: &Syntax) -> Option<Syntax> {
+    let reads = |part: &Syntax| {
+        part.as_label().map(|name| name.trim_end_matches('*')) == Some("syntax-form")
+    };
+    let templates = find(tree, reads).is_some();
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        if let Some(now) = respelled(part) {
+            return Some(now);
+        }
+        match part {
+            _ if part.applies() == Some(QUOTE) => {}
+            _ if part.applies() == Some(QUASIQUOTE) && !templates => {}
+            Syntax::Said(form, _) => open.push(form),
+            Syntax::Application(_, operand) => {
+                open.extend(operand.terms.values());
+                let items = operand.items.iter().enumerate();
+                let pattern = |at: usize| at > 0 && reads(&operand.items[at - 1]);
+                open.extend(
+                    items
+                        .rev()
+                        .filter(|(at, _)| !pattern(*at))
+                        .map(|(_, part)| part),
+                );
+            }
+            Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Map(entries) => {
+                open.extend(entries.iter().rev().flat_map(|(key, value)| [value, key]));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A warning on each rule that needs a command, `(assert (?item
@@ -1482,7 +1598,8 @@ fn read_forms(
             of.extend(crate::relate::rules(steps));
         }
         let defined = checked.defined(rules, &analysis.repeats);
-        let (said, diagnostics) = crate::relate::relate(&relations, &defined, &refused, analyzer);
+        let (said, diagnostics) =
+            crate::relate::relate(&relations, &defined, &checked.claims(), &refused, analyzer);
         late.extend(diagnostics);
         facts = said;
     }
@@ -1555,6 +1672,7 @@ fn read_forms(
         for step in steps.iter() {
             if let Step::Unrule(rule) = step {
                 analyzer.unname(rule);
+                analyzer.unclaim(rule, *origin);
             }
             analyzer.revoke(step, |rule| {
                 kept[at + 1..]
@@ -2073,6 +2191,8 @@ mod tests {
             Error::FormLayer(..) => "form-layer",
             Error::InNoLayer(..) => "in-no-layer",
             Error::BangClaim(..) => "bang-claim",
+            Error::Unspelled(..) => "unspelled",
+            Error::Contested(..) => "contested",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
@@ -2183,9 +2303,9 @@ mod tests {
         let checked = check(
             &Analyzer::new()?,
             r#"(claim :todo/text :the xyz.todo/text :as text)
-               (claim :todo/state* :the xyz.todo/state :as [:open :done])
+               (claim :todo/state :the xyz.todo/state :as [:open :done])
                (claim :todo/list :the xyz.todo/list :as entity)
-               (claim :todo/card* :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
+               (claim :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
                (assert (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
@@ -2442,8 +2562,8 @@ mod tests {
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
-(claim :list/items* :the xyz.list :as {position entity})
-(claim :list/entry* :the demo.list/entry :as {:item entity :key text})
+(claim :list/items :the xyz.list :as {position entity})
+(claim :list/entry :the demo.list/entry :as {:item entity :key text})
 (assert (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
@@ -2750,7 +2870,7 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let claims = check(
             &analyzer,
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :out/m :the xyz.out/m :as integer)",
         );
         assert!(

@@ -111,7 +111,7 @@ fn unknown(rules: &SyntaxRules) -> BTreeSet<String> {
 
 /// Look up the rules of every operator that the templates of `rules` write, and
 /// of those that theirs do. Whether all were, and are not too many.
-async fn reached<E: Reader>(rules: &mut SyntaxRules, env: &E) -> bool {
+pub(super) async fn reached<E: Reader>(rules: &mut SyntaxRules, env: &E) -> bool {
     loop {
         if rules.rules().count() > RULES {
             return false;

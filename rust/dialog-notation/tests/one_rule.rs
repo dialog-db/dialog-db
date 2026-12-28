@@ -41,7 +41,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
-    (claim :c/other* :the xyz.c/other :as any)
+    (claim :c/other :the xyz.c/other :as any)
     (claim :c/s :the xyz.c/s :as text)
     (claim :c/k :the xyz.c/k :as keyword)
     (claim :c/n :the xyz.c/n :as integer)
@@ -49,11 +49,11 @@ const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
     (claim :c/r :the xyz.c/r :as {:x text})
     (claim :c/card :the xyz.c/card :as {:name text :nick (option text)})
     (claim :c/page :the xyz.c/page :as {:html any})
-    (claim :k/v* :the xyz.k/v :as {:v text})
-    (claim :k/any* :the xyz.k/any :as {:v any})
+    (claim :k/v :the xyz.k/v :as {:v text})
+    (claim :k/any :the xyz.k/any :as {:v any})
     (claim :k/last :the xyz.k/last :as {:at any :item any})
     (claim :k/all :the xyz.k/all :as {:k text :all any})
-    (claim :out/v* :the xyz.out/v :as any)";
+    (claim :out/v :the xyz.out/v :as any)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
 /// premises at `%`.
@@ -214,7 +214,6 @@ fn rule(text: &str) -> Result<String> {
             _ => None,
         })
         .collect();
-    // A concept that elects a value is stored as several.
     match rules.is_empty() {
         true => Err(anyhow!("{text}: no rule")),
         false => Ok(rules.into_iter().collect::<Vec<_>>().join(" ")),
@@ -226,6 +225,87 @@ fn rule(text: &str) -> Result<String> {
 /// premises at `%`. The row and the map of a rule are among them, and so are
 /// a `concept` and an `effect` with the primitive form each stands for.
 const WHOLE: &[Case] = &[
+    (
+        "a record picked by a field",
+        &[
+            (
+                "(assert (?t :k/last {:at (max ?o) :item ?b}) %)",
+                &[B, "(?t :c/other* ?o)"],
+            ),
+            (
+                "(concept (?t :k/last {:at (max ?o) :item ?b}) %)",
+                &[B, "(?t :c/other* ?o)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :k/last (max {:at ?o :item ?b} :by ?o))}})",
+                &[B, "(?t :c/other* ?o)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :k/last (max ?r :by ?o))}})",
+                &[B, "(?t :c/other* ?o)", "(?r = {:at ?o :item ?b})"],
+            ),
+        ],
+    ),
+    (
+        "a record picked with a constant in it",
+        &[
+            (
+                "(assert (?t :k/last {:at (max ?o) :item \"b\"}) %)",
+                &["(?t :c/b \"b\")", "(?t :c/other* ?o)"],
+            ),
+            (
+                "(assert (?t :k/last {:at (max ?o) :item ?b}) %)",
+                &[B, "(?t :c/other* ?o)", "(?b = \"b\")"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :k/last (max {:at ?o :item ?b} :by ?o))}})",
+                &[B, "(?t :c/other* ?o)", "(?b = \"b\")"],
+            ),
+        ],
+    ),
+    (
+        "a value picked by itself",
+        &[
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (min ?o))}})",
+                &["(?t :c/other* ?o)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (min ?o :by ?o))}})",
+                &["(?t :c/other* ?o)"],
+            ),
+        ],
+    ),
+    (
+        "a constant beside a count",
+        &[
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o)) (?t :c/k :red)}})",
+                &["(?t :c/other* ?o)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o)) (?t :c/k ?k)}})",
+                &["(?t :c/other* ?o)", "(?k = :red)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o)) (?t :c/k ?k)}})",
+                &["(?t :c/other* ?o)", "(:red = ?k)"],
+            ),
+        ],
+    ),
+    (
+        "a count about one thing",
+        &[
+            (
+                "(deduce {:when #{%} :assert #{(cfg:1 :out/v* (count ?t))}})",
+                &[B],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?c :out/v* (count ?t))}})",
+                &[B, "(?c = cfg:1)"],
+            ),
+        ],
+    ),
     (
         "a layer read",
         &[
@@ -593,14 +673,15 @@ const MACROS: &[(&str, &[&str])] = &[
 
 /// A head that folds keeps two of its variables that are tied: a value is
 /// gathered from the rows of the variable it is, and every other fact beside
-/// a count holds a variable of its own. A constant tied to what a count is of,
-/// to a value beside it or to one a spread repeats is kept so too.
+/// a count holds a variable of its own. A constant tied to what a count is of
+/// or to one a spread repeats is kept so too, and every rule here answers alike
+/// with a constant beside the count, or about it, tied or not.
 #[dialog_common::test]
 async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
     let claims = "(claim :o/a :the xyz.o/a :as any) (claim :o/b :the xyz.o/b :as any) (claim :o/n :the xyz.o/n :as any) (claim :o/page :the xyz.o/page :as any)
-        (claim :c/item* :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
+        (claim :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
         (assert (t:1 :c/item* {\"two\" \"y\"}))";
     let gathered =
         "(assert (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";

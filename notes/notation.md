@@ -890,16 +890,25 @@ either present in `reduce` or it isn't. In this example `dept` groups because
 
 | `apply` | folds to |
 | --- | --- |
-| `count` | number of present bindings |
+| `count` | number of distinct combinations of what the head names, whose folded value is present |
 | `count-distinct` | number of distinct present values |
 | `sum` | sum of the group's values; identity `0` |
 | `min` | least present value |
 | `max` | greatest present value |
 | `avg` | mean of the present numeric values |
 
+**A fold is over what the head names.** The rows of a group are the distinct
+combinations of the variables of the head, those inside its folds included, as
+in Datomic. Every other variable is dropped first, and so is a blank: what else
+the body reads says whether a combination is there, and never how often. A page
+of three items counts 3 beside a relation it holds two values of, whether they
+are read by `_`, by a variable of their own or by one that two premises share.
+Two folds in one head are over the combinations of both. A `count` alone in its
+head so gives what `count-distinct` gives, and the entries of a log that hold
+one item twice count it once.
+
 **Absent inputs are skipped**, SQL-NULL style: a fold consumes only present
-bindings, and `count` counts present bindings. Coalesce first if you want
-other behaviour.
+bindings. Coalesce first if you want other behaviour.
 
 Whether a reduced field may be required depends on its fold having an
 identity. `count` and `sum` always produce a value, so their head field can be
