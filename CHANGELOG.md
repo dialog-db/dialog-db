@@ -53,12 +53,16 @@ What this changes for you:
   new one.
 - What a peer stored that is no definition or no claim is given as
   `(refusal "why")`, and the others are given as before.
+- A definition that fits a pattern in more ways than a search goes through is
+  left out, and the select's report names it. The others are answered.
 - `:syntax` in a rule, an effect or a write is refused, and so is a layer on it.
 - A `select` that asks `syntax-read`, `syntax-expand` or `:syntax` reports each
   row once. It gave one for each way its premises held.
 - New in `dialog_query::supplied`: `STORED`, the trait `SyntaxStored`,
   `supply_stored` and `SyntaxStoredQuery`; `ResolverQuery` has the variant
-  `SyntaxStored`. An embedder that applies documents with
+  `SyntaxStored`. `Facts` has the method `pass_over`, `Entry` the variant
+  `PassedOver`, and an environment of a query provides
+  `dialog_query::source::PassedOver`. An embedder that applies documents with
   `dialog_notation::apply` or reads with `live` supplies nothing.
 
 Why: a definition is stored under a name made from its content, which says

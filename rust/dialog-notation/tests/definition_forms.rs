@@ -5,10 +5,10 @@
 //! [`definition_syntax`]: super::definition_syntax
 
 use anyhow::{Context as _, Result, anyhow};
-use dialog_corpus::{Cardinality, Changes, Entity, Relation, Update as _};
+use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _};
 use dialog_notation::apply::Writer;
 use dialog_notation::syntax_rules::stored;
-use dialog_notation::{Analyzer, Step, apply, check_on};
+use dialog_notation::{Analyzer, LeftOut, Step, apply, check_on};
 use dialog_repository::{Branch, helpers};
 
 #[cfg(target_arch = "wasm32")]
@@ -65,6 +65,10 @@ const DEFINITIONS: &[&str] = &[
     "(assert (?t :task/kept* {\"title\" ?x}) (?t :task/title ?x))",
     "(assert (?t :task/at* {?x ?o}) (?t :task/next ?o) (?o :task/title ?x))",
     "(assert (?t :task/pair [?x #{?p \"y\"}]) (?t :task/title ?x) (?t :task/place ?p))",
+    "(assert (?t :task/any {:a {\"two words\" ?x \"Bad\" {\"x y\" ?t}}}) (?t :task/title ?x))",
+    "(assert (?t :task/title ?x) (?t :task/any {\"two words\" ?x ... _}))",
+    "(assert (?t :task/title ?x) (?t :task/any {\"Bad\" {\"two words\" ?x}}))",
+    "(assert (?t :task/any {\"text\" ?x \"\" ?t}) (?t :task/title ?x))",
     "(assert (?t :task/mark* '(text \"a\")) (?t :task/title \"a\"))",
     "(assert (?t :task/mark* '_) (?t :task/title \"b\"))",
     "(assert (?t :task/any ?x) (?t :task/title ?x :in :session))",
@@ -279,5 +283,59 @@ async fn it_gives_what_is_named_as_no_document_may_as_a_refusal() -> Result<()> 
         "{found:?}"
     );
     assert_eq!(desk.found("?form").await?.len(), 2);
+    Ok(())
+}
+
+/// A definition that fits in more ways than a search goes through is a peer's
+/// to write as well: the others are answered, and the report names it.
+#[dialog_common::test]
+async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    let plain = "(assert (?t :task/place \"small\") (?t :task/groups* #{1 2 3}))";
+    desk.submit(&format!("{CLAIMS} {plain}")).await?;
+    let numbers: Vec<String> = (1..100).map(|number| number.to_string()).collect();
+    let large = format!(
+        "(assert (?t :task/place \"large\") (?t :task/groups* #{{{}}}))",
+        numbers.join(" ")
+    );
+    let checked = check_on(&Analyzer::new()?, desk.branch, &large, desk.operator).await?;
+    let [Step::Deduce(rule)] = checked.steps() else {
+        panic!("{:?}", checked.steps());
+    };
+    let mut changes = Changes::new();
+    rule.clone().assert(&mut changes);
+    helpers::arrive(desk.branch, desk.operator, changes).await?;
+
+    let select = "(select (?def :found/two {:one ?x :other ?y})
+        (?def :syntax `(assert _ (_ :task/groups* #{?x ?y ... _}))))";
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, desk.branch, select, desk.operator).await?;
+    let applied = apply(&mut analyzer, desk.branch, &checked, desk.operator).await?;
+    let [form] = &applied.answers.forms[..] else {
+        panic!("one select");
+    };
+    let rows = form.answered.as_ref().map_err(|error| anyhow!("{error}"))?;
+    let small = desk.entity(plain).await?.to_string();
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert!(rows.iter().all(|row| row.to_string().contains(&small)));
+    let named = |said: &LeftOut| matches!(said, LeftOut::Other(why) if why.contains(&rule.this().to_string()));
+    assert!(
+        matches!(form.left_out.as_slice(), [said] if named(said)),
+        "{:?}",
+        form.left_out
+    );
+    // Asked for less, it is among the answers.
+    let found = desk.found("`(assert _ (_ :task/groups* _))").await?;
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        desk.found("?form").await?.len(),
+        desk.found("`(claim ... _)").await?.len() + 2
+    );
     Ok(())
 }

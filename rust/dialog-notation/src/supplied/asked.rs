@@ -13,13 +13,13 @@ use dialog_corpus::Value;
 use dialog_query::formula::name::short;
 
 use crate::Error;
-use crate::compile::{ENGINE_FORMULAS, label};
+use crate::compile::ENGINE_FORMULAS;
 use crate::pattern::{REST, parts, rest, rest_of};
 use crate::phase::claim::{bare, respelled};
 use crate::phase::expand::SHAPES;
 use crate::phase::primitive::{CONSTRAINTS, RESOLVERS, Selector};
 use crate::phase::{
-    apply, is_type_word, member, members, option, relation_name, wrapped, written_type,
+    apply, member, member_key, members, option, relation_name, wrapped, written_type,
 };
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::select::is_set;
@@ -80,6 +80,16 @@ pub(crate) fn read(pattern: &Syntax) -> Result<Vec<Asked>, Error> {
     let found = readings(&written);
     let mut mentioned = Vec::new();
     written.mentioned(&mut mentioned);
+    let mut entries = Vec::new();
+    of_entries(&written, &mut entries);
+    let uses = |of: &[String], name: &String| of.iter().filter(|held| *held == name).count();
+    if let Some(name) = (entries.iter()).find(|name| uses(&entries, name) != uses(&mentioned, name))
+    {
+        return Err(Error::Unsupported(format!(
+            "{pattern}: `?{name}` is the entries `{{... ?{name}}}` takes in one place and one \
+             thing in another; give the two a name each"
+        )));
+    }
     let once = |name: &String| mentioned.iter().filter(|held| *held == name).count() == 1;
     let literal = in_form(&written, &once);
     if literal == written {
@@ -135,6 +145,28 @@ fn keyed(pattern: &Syntax, tree: &Syntax) -> Result<(), Error> {
     }
 }
 
+/// The variables of `tree` that take entries of a record, `{... ?x}`, once for
+/// each place.
+fn of_entries(tree: &Syntax, names: &mut Vec<String>) {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            of_entries(operator, names);
+            operand
+                .items
+                .iter()
+                .for_each(|item| of_entries(item, names));
+        }
+        Syntax::Tuple(items) => items.iter().for_each(|item| of_entries(item, names)),
+        Syntax::Map(entries) => entries.iter().for_each(|entry| match entry {
+            (Syntax::Reference(key), Syntax::Variable(name)) if key == REST => {
+                names.push(name.clone());
+            }
+            (_, value) => of_entries(value, names),
+        }),
+        _ => {}
+    }
+}
+
 /// What a `...` and an `(option x)` that a definition holds are kept as while
 /// it is matched, each of which a pattern reads as more than what it is.
 pub(crate) const KEPT_REST: &str = "~...";
@@ -167,8 +199,8 @@ pub(crate) fn within(tree: &Syntax, each: &dyn Fn(&Syntax) -> Syntax) -> Syntax 
     }
 }
 
-/// `tree`, a structured one, as it is matched: a key that is text and reads as
-/// a name is the name, and an `(option x)` under a key is what it is. So is a
+/// `tree`, a structured one, as it is matched: a key that is text is the name it
+/// is, and an `(option x)` under a key is what it is. So is a
 /// `... x` of a definition `given`; a pattern says that one as `'... x`.
 /// `stored::kept::said` takes it back.
 pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
@@ -185,11 +217,9 @@ pub(crate) fn kept(tree: &Syntax, given: bool) -> Syntax {
             (entries.iter())
                 .map(|(key, value)| {
                     let key = match key {
-                        Syntax::Constant(Value::String(name))
-                            if label(name) && !is_type_word(name) =>
-                        {
-                            Syntax::Reference(name.clone())
-                        }
+                        // Any text is a name of its own, `"two words"` too:
+                        // so a pattern has it, which comes as a value.
+                        Syntax::Constant(Value::String(name)) if name != REST => member_key(name),
                         Syntax::Reference(name) if given && name == REST => {
                             Syntax::Reference(KEPT_REST.into())
                         }
@@ -611,6 +641,12 @@ fn sets(pattern: &Syntax, word: Syntax, items: &[Syntax]) -> Result<Of, Error> {
             continue;
         }
         let name = match member(key) {
+            Some("names") => {
+                return Err(Error::Unsupported(format!(
+                    "{pattern}: a search does not ask which claims a macro says of its own; write \
+                     `... _` for `:names`"
+                )));
+            }
             Some(name @ ("when" | "assert")) => name,
             Some(name @ ("retract" | "on")) if writes => name,
             _ => {

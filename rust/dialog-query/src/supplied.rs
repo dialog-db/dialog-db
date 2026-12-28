@@ -73,6 +73,7 @@ use crate::formula::query::{FormulaQuery, PARAM_COST};
 use crate::resolver::rows;
 use crate::scope::Scope;
 use crate::selection::{Match, Selection};
+use crate::source::PassedOver;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -113,6 +114,13 @@ pub type Matched<'s> = BoxFuture<'s, Result<Vec<Fact>, EvaluationError>>;
 #[cfg(target_arch = "wasm32")]
 pub type Matched<'s> = LocalBoxFuture<'s, Result<Vec<Fact>, EvaluationError>>;
 
+/// What [`Facts::pass_over`] gives. `Send` where the target has threads.
+#[cfg(not(target_arch = "wasm32"))]
+pub type Passed<'s> = BoxFuture<'s, ()>;
+/// What [`Facts::pass_over`] gives.
+#[cfg(target_arch = "wasm32")]
+pub type Passed<'s> = LocalBoxFuture<'s, ()>;
+
 /// The facts of the revision a query reads, as an implementation reads
 /// them: through the query's own environment, so what it reads is the
 /// query's demand, as a scan's is, and a subscription is evaluated again
@@ -120,6 +128,10 @@ pub type Matched<'s> = LocalBoxFuture<'s, Result<Vec<Fact>, EvaluationError>>;
 pub trait Facts: ConditionalSync {
     /// The facts `selector` matches.
     fn select(&self, selector: Selector<Constrained>) -> Matched<'_>;
+
+    /// Says that the stored definition `of` is left out of the answer, and
+    /// why.
+    fn pass_over(&self, of: Entity, why: String) -> Passed<'_>;
 }
 
 /// The implementation of `syntax/read`: the rows for a text, one a
@@ -818,6 +830,13 @@ impl From<SyntaxStoredQuery> for Parameters {
 struct Through<'a, Env>(&'a Env);
 
 impl<'a, Env: Scope<'a>> Facts for Through<'a, Env> {
+    fn pass_over(&self, of: Entity, why: String) -> Passed<'_> {
+        Box::pin(Provider::<PassedOver>::execute(
+            self.0,
+            PassedOver { of, why },
+        ))
+    }
+
     fn select(&self, selector: Selector<Constrained>) -> Matched<'_> {
         let env = self.0;
         Box::pin(async move {

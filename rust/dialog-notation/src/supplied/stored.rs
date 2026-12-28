@@ -117,13 +117,19 @@ impl SyntaxStored for Definitions {
             for body in bodies {
                 // One definition kept in two layers is one.
                 if read.insert((body.of.clone(), body.is.reference())) {
-                    rows.extend(claims.rows(&body, wanted.as_ref())?);
+                    match claims.rows(&body, wanted.as_ref()) {
+                        Ok(found) => rows.extend(found),
+                        // A peer may have stored it, and the others answer.
+                        Err(why) => facts.pass_over(body.of.clone(), why).await,
+                    }
                 }
             }
             for (this, form) in claims.forms() {
                 if of.is_none_or(|of| *of == this) {
-                    let found = Wanted::found(wanted.as_ref(), &this, &form, &[], &claims)?;
-                    rows.extend(given(&this, &form, found));
+                    match Wanted::found(wanted.as_ref(), &form, &[], &claims) {
+                        Ok(found) => rows.extend(given(&this, &form, found)),
+                        Err(why) => facts.pass_over(this, why).await,
+                    }
                 }
             }
             Ok(rows)
@@ -168,15 +174,15 @@ impl Wanted {
         read().map_err(|error: Error| EvaluationError::Store(error.to_string()))
     }
 
-    /// What the pattern has a variable for in the definition `of`, for each
-    /// way it fits: where none is asked for, nothing, once.
+    /// What the pattern has a variable for in the definition given as `form`,
+    /// for each way it fits: where none is asked for, nothing, once. Fails with
+    /// why where there are too many.
     fn found(
         wanted: Option<&Wanted>,
-        of: &Entity,
         form: &Syntax,
         rules: &[Rule],
         claims: &Claims,
-    ) -> Result<Vec<Value>, EvaluationError> {
+    ) -> Result<Vec<Value>, String> {
         let Some(wanted) = wanted else {
             return Ok(Vec::from_iter(
                 data::map(Vec::<(String, Value)>::new()).ok(),
@@ -184,10 +190,10 @@ impl Wanted {
         };
         let run = || ways(form, rules, &wanted.readings, &wanted.names, claims);
         bounded(FORM_WORK, run).0.map_err(|()| {
-            EvaluationError::Store(format!(
-                "{of} fits `{} in more ways than a search goes through; say more of its parts",
+            format!(
+                "it fits {} in more ways than a search goes through; say more of its parts",
                 wanted.pattern
-            ))
+            )
         })
     }
 }
@@ -312,11 +318,7 @@ impl Claims {
 
     /// The rows of the definition whose body `stored` is. Its form is worked
     /// out where it is asked for alone.
-    fn rows(
-        &self,
-        stored: &Stored,
-        wanted: Option<&Wanted>,
-    ) -> Result<Vec<Output>, EvaluationError> {
+    fn rows(&self, stored: &Stored, wanted: Option<&Wanted>) -> Result<Vec<Output>, String> {
         let of = &stored.of;
         let refused = |error: Error| (refusal(error.to_string(), None), Vec::new());
         let (form, rules) = match &stored.is {
@@ -335,7 +337,7 @@ impl Claims {
                     // What it is given as is asked for only where it fits.
                     let blank = Syntax::Blank;
                     let whole = wanted.is_none_or(Wanted::of_the_form);
-                    if !whole && Wanted::found(wanted, of, &blank, &rules, self)?.is_empty() {
+                    if !whole && Wanted::found(wanted, &blank, &rules, self)?.is_empty() {
                         return Ok(Vec::new());
                     }
                     (self.form(of, &spelled), rules)
@@ -347,7 +349,7 @@ impl Claims {
                 Err(error) => refused(error),
             },
         };
-        let found = Wanted::found(wanted, of, &form, &rules, self)?;
+        let found = Wanted::found(wanted, &form, &rules, self)?;
         Ok(given(of, &form, found))
     }
 

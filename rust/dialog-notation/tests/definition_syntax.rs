@@ -479,6 +479,8 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?def :syntax `(effect _ ... (assert _) ... _)))",
         "(select (?def :syntax `(effect (_ :grocery/toggle! {?key _ ... _}) ... _)))",
         "(select (?def :syntax `(assert _ (retract _) ... _)))",
+        "(select (?def :syntax `(deduce {:names _ ... _})))",
+        "(select (?def :syntax `(assert _ (_ :syntax-form `(_ {... ?x} ?x)) ... _)))",
     ] {
         let refused = desk.refused(text).await?;
         assert!(
