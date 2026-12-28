@@ -13,7 +13,7 @@
 - [Sync](./sync.md)
 - [The Data Model](./model.md)
 - [Queries](./queries.md)
-- [Commands and Effects](./commands.md)
+- [Commands](./commands.md)
 - [The View](./view.md)
 - [Sharing the List](./sharing.md)
 - [Layers](./layers.md)
