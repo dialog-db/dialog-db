@@ -167,8 +167,9 @@ pub struct Demand {
     /// source maps: what of them a durable layer can hold. The others are of
     /// facts that say where a layer stands and what its name means, which are
     /// read of the primary, `session:` and the stack's own layer, and never
-    /// of a durable layer.
-    rules: Arc<Mutex<Arc<Ranges>>>,
+    /// of a durable layer. Only a read through a stack has such layers, so
+    /// any other keeps none ([`layered`](Self::layered)).
+    rules: Option<Arc<Mutex<Arc<Ranges>>>>,
     /// Whether a fact among those ranges is of an attribute that no note in
     /// the primary speaks of ([`is_noted_attribute`]), so that the notes
     /// alone cannot say that what decided the read stands.
@@ -285,6 +286,16 @@ fn record_range(ranges: &Mutex<Arc<Ranges>>, range: RangeInclusive<Key>) {
     Arc::make_mut(&mut ranges).insert(range);
 }
 
+/// Record `range` into a cover as [`record_range`] does, copying it only where
+/// the cover does not hold it yet: an evaluation looks for the same rules
+/// again and again, and all but the first find them recorded.
+fn record_copy(ranges: &Mutex<Arc<Ranges>>, range: &RangeInclusive<Key>) {
+    if ranges.lock().expect("demand lock").contains_range(range) {
+        return;
+    }
+    record_range(ranges, range.clone());
+}
+
 fn covers_key(ranges: &Mutex<Arc<Ranges>>, key: &Key) -> bool {
     ranges.lock().expect("demand lock").contains(key.as_ref())
 }
@@ -320,6 +331,13 @@ impl Demand {
     /// replaces, so that the count goes on across evaluations.
     fn counting_on(mut self, earlier: &Demand) -> Self {
         self.rows = earlier.rows.clone();
+        self
+    }
+
+    /// A cover of a read through a stack, if `layered`: one that keeps the
+    /// ranges a durable layer can hold on their own ([`rules`](Self::rules)).
+    fn layered(mut self, layered: bool) -> Self {
+        self.rules = layered.then(Arc::default);
         self
     }
 
@@ -383,10 +401,17 @@ impl Demand {
         if !selector.attribute().is_some_and(is_noted_attribute) {
             self.record_unnoted();
         }
-        let range = selector_range(selector, manifest);
-        record_range(&self.all, range.clone());
-        record_range(&self.rules, range.clone());
-        record_range(&self.decided, range);
+        self.record_deciding(&selector_range(selector, manifest));
+    }
+
+    /// Record `range`, of facts that decide what is read and that a durable
+    /// layer can hold.
+    fn record_deciding(&self, range: &RangeInclusive<Key>) {
+        record_copy(&self.all, range);
+        record_copy(&self.decided, range);
+        if let Some(rules) = &self.rules {
+            record_copy(rules, range);
+        }
     }
 
     /// Record that a fact no note speaks of decided the read.
@@ -408,16 +433,16 @@ impl Demand {
     ) {
         self.keyed_under(manifest);
         for range in ranges {
-            record_range(&self.all, range.clone());
-            record_range(&self.rules, range.clone());
-            record_range(&self.decided, range.clone());
+            self.record_deciding(range);
         }
     }
 
     /// The ranges of the facts that decided what was read and that a durable
-    /// layer can hold ([`rules`](Self::rules)).
-    fn rule_ranges(&self) -> Arc<Ranges> {
-        self.rules.lock().expect("demand lock").clone()
+    /// layer can hold ([`rules`](Self::rules)); `None` for a read through no
+    /// stack.
+    fn rule_ranges(&self) -> Option<Arc<Ranges>> {
+        let rules = self.rules.as_ref()?;
+        Some(rules.lock().expect("demand lock").clone())
     }
 
     /// Record that the evaluation read the durable layer `layer`, read
@@ -1561,7 +1586,9 @@ where
             .await?;
         let placed = placed(&reading.durables);
         let noted = self.noted(env, current.as_ref()).await?;
-        let demand = Demand::new().counting_on(&self.demand);
+        let demand = Demand::new()
+            .layered(self.stack.is_some())
+            .counting_on(&self.demand);
         // A full evaluation says afresh what it leaves out. One that fails, or
         // is dropped before it ends, leaves the rows as they were, and so what
         // is said of them: the next poll finds by it that a layer reads since.
@@ -1793,7 +1820,7 @@ where
             branch: Arc::clone(&self.branch),
             head: head.cloned(),
             before: self.placed.clone(),
-            rules: self.demand.rule_ranges(),
+            rules: self.demand.rule_ranges()?,
             manifest: self.demand.manifest()?,
         })
     }
