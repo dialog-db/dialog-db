@@ -1007,6 +1007,53 @@ the app reads in place cannot be told from one that failed.
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
 
+### Breaking: a peer whose directory was moved or copied opens its own spaces
+
+[#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).
+
+A peer records each of its spaces with the full path it is stored at. It now
+looks for a recorded space in its own base directory first, takes it from there
+when it is the repository recorded, and looks in the recorded place otherwise.
+
+What this changes for you:
+
+- A peer whose directory was moved, or restored elsewhere, opens its spaces
+  with the identity and the facts they had. They were not found.
+- A copy of a peer's directory opens the spaces in the copy. It opened those of
+  the original while that was there, and wrote into them.
+- A copy's space that lacks its key file, as a backup that skips keys leaves
+  it, is refused, `StorageError::Missing`, and so is anything else under that
+  name in the base directory that names no repository. It was taken for absent,
+  and the original opened in its stead.
+- A copy and its original have one key, so they are one replica. Where both
+  write and sync, the pull or push of the second is refused,
+  `WriterRacedItself` or `NonFastForward`, and what each wrote stays where it
+  is ([#2006](https://github.com/dialog-db/dialog-db/pull/2006)). To work on in
+  two places, make a second replica that syncs with the first.
+- `open` on a name creates a space only when nothing is known of the name. When
+  the repository recorded under it is nowhere, it answers the new
+  `StorageError::Missing`, and when its identity does not read, the error of
+  that. It created an empty space under the name where it could. The error says
+  where the space is recorded: look there first, and where something else stands
+  in the base directory under its name, move that away. To replace a space that
+  is lost, call `create`, which gives its name to a new one.
+- Code that takes `StorageError::NotFound` from loading a space by its name or
+  its DID to mean "not on this device" has to take `Missing` as well: a space
+  this peer has a record of, and whose storage was deleted, now answers that.
+  The compiler points it out only where a `match` names every variant. Loading
+  from a `Location` answers `NotFound` as before.
+
+Why: a space's identity is what its remotes and its grants are bound to. A new
+one in its place answers from the device and never syncs with the others again.
+
+#### Compatibility and migration
+
+- Nothing stored changes its form, and there is nothing to run. The record of a
+  space found in the base directory is written anew with the path it has there.
+- 0.5.0 gives each space of a moved directory a new identity when it opens it.
+  Such a replica is not repaired: open a moved directory with this release
+  first.
+
 ### Breaking: a relation of syntax is written `:syntax-form`
 
 For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
