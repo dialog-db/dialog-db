@@ -1017,7 +1017,7 @@ What this changes for you:
 - A select of a relation that only a rule derives, by a name that is looked up,
   waits for one round trip less.
 - A write by a name that is looked up takes one round trip less too.
-- Over a stack of three layers a document makes up to four requests more, beside
+- Over a stack of three layers a document makes up to six requests more, beside
   the others.
 
 Why: on a cold replica each round trip is a wait for the network.
