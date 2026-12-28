@@ -361,9 +361,9 @@ async fn it_takes_no_place_from_a_query_under_way() -> Result<()> {
     let rules = r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a")) (rule (deduce (?p :a/e "b")) (?p :a/e "a"))"#;
     let (one, other) = ("(select (?p :n/e ?v))", "(select (?p :a/e ?v))");
     let runs: [&[&str]; 2] = [&[one, other], &[other, one]];
-    for (ahead, before) in [(false, [[4, 3], [3, 4]]), (true, [[3, 4], [3, 4]])] {
+    for (ahead, before) in [(false, [[5, 4], [4, 5]]), (true, [[4, 5], [4, 5]])] {
         // So many that the two want more blocks at once than the site carries.
-        let costs = costs_together(5000, rules, &runs, 1, ahead).await?;
+        let costs = costs_together(8000, rules, &runs, 1, ahead).await?;
         let trips: Vec<_> = costs.iter().map(|cost| cost.trips.clone()).collect();
         // Seen with `--nocapture`.
         println!("ahead {ahead}: {trips:?}");
