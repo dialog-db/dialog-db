@@ -2073,20 +2073,6 @@ impl Analyzer {
             .any(|(_, tree)| !read_values(tree, attribute).is_empty())
     }
 
-    /// Whether a rule kept on a branch reads or writes the relation of
-    /// `shaped`. None does for a document already on the branch: its view
-    /// stands, whatever rule another replica wrote over the relation, and
-    /// that rule's form is the one refused.
-    pub(crate) fn stored_reading(&self, shaped: &crate::view::shape::Shaped) -> bool {
-        if self.aside.is_some() {
-            return false;
-        }
-        let only = std::collections::BTreeMap::from([(shaped.name.clone(), shaped.clone())]);
-        self.stored
-            .iter()
-            .any(|(_, tree)| crate::view::shape::reads(tree, &only).is_some())
-    }
-
     /// What each attribute a rule kept concludes is concluded from: the
     /// attributes those rules read, by the attribute.
     pub(crate) fn concluded_from(&self) -> BTreeMap<String, BTreeSet<String>> {

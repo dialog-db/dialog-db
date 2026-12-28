@@ -4403,8 +4403,9 @@ What this changes for you:
   calling `applied` for each, and for documents that arrive with a pull.
   `applied` stays for a document you commit.
 - No document is refused for what another defines, and the order of the
-  texts tells nothing, but for a view's shape that two documents define: the
-  later in `texts` stands.
+  texts tells nothing, but where two authors each wrote a view of one relation
+  and the branch holds both: a page is drawn by the later in `texts`. Of a view
+  one author wrote again, the one the branch holds is in force.
 - A form of a rule about syntax means what the rules the branch holds make of
   it, whether or not the document that defines the rule is told, as `check`
   reads it. So a rule a peer stores of a word, one that refuses the form for
@@ -4413,7 +4414,7 @@ What this changes for you:
   else today that is in force, and a document told still has the old rule, what
   the form defined by it is warned of at the form.
 - Nothing is said, as nothing on the branch tells of it, where no document told
-  has the old rule and the form makes a fact, a view or a concept that another
+  has the old rule and the form makes a fact, or a concept that another
   form comes to as well. Tell the documents that define a word with those that
   use it.
 - The rules of the words in all the documents are looked up together, and
@@ -4463,10 +4464,10 @@ What this changes for you:
 - What a peer claims takes no form of yours out of force, however many claims
   it writes and of however many names: a form is read by the claims that rules
   on the branch stand on, and a claim no rule stands on is not tried. This does
-  not hold of a form the branch keeps no rule of, a view or a concept whose
-  record folds a member: where a peer claims a name it reads, it is set aside
-  and reported, unless its own document claims the name. Nor of a form whose
-  rule this release cannot decode, over many names a peer claims again.
+  not hold of a form that counts what it reads, or shows it in the rows of a
+  list, nor of one whose rule this release cannot decode: where the claims of
+  the names it reads come to more than 64 combinations, it is set aside and
+  reported, unless its own document claims the names.
 - Tell the documents that claim a name with those that use it. A form that uses
   a name no document told claims is set aside with the reason, though the
   branch holds a claim of it: `landed` does not look claims up, as `check_on`

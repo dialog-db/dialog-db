@@ -1456,8 +1456,11 @@ fn compiled_under(
         // A rule of a relation an earlier document keeps as a shape
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
-        // rule again is the one kept.
-        if let Some(kept) = prior.get(&shaped.name)
+        // rule again is the one kept. A document already on the branch
+        // supersedes nothing more: which of the rules stand is what the
+        // branch holds.
+        if !analyzer.reads_landed()
+            && let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
             shaped.warnings.push(format!(

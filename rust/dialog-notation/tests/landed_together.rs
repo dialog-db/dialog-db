@@ -668,10 +668,10 @@ async fn it_asks_for_the_names_of_effects_beside_their_rules() -> Result<()> {
     Ok(())
 }
 
-/// One document reads a relation as stored and another keeps it as a view.
-/// The view stands, so no rule of a peer takes a page from a host that opens
-/// the branch again; the rule, which reads what is not stored, is set aside,
-/// the same in every order, and the rest of its document is in force.
+/// One document reads a relation whole and another keeps it as a view. Both
+/// stand, in every order: the view, so no rule of a peer takes a page from a
+/// host that opens the branch again, and the rule, which reads the value the
+/// view is stored as.
 #[dialog_common::test]
 async fn it_keeps_a_view_another_document_reads_as_stored() -> Result<()> {
     let claims = "(claim :task/name :the app.task/name :as text)
@@ -699,16 +699,13 @@ async fn it_keeps_a_view_another_document_reads_as_stored() -> Result<()> {
         let documents = landed(&mut analyzer, &branch, &order, &env).await?;
         for (text, document) in order.iter().zip(&documents) {
             let said = refusals(document);
-            match *text == reads {
-                true => assert!(
-                    matches!(said.as_slice(), [Error::Unsupported(why)]
-                        if why.contains("app.task/page")),
-                    "{order:?}: {said:?}"
-                ),
-                false => assert!(said.is_empty(), "{order:?}: {said:?}"),
-            }
+            assert!(said.is_empty(), "{order:?}: {text}: {said:?}");
         }
-        for select in ["(select (?t :task/one ?n))", "(select (?t :task/two ?n))"] {
+        for select in [
+            "(select (?t :task/one ?n))",
+            "(select (?t :task/two ?n))",
+            "(select (?t :task/flag ?f))",
+        ] {
             taken(check(&analyzer, select))?;
         }
         let page = taken(check(&analyzer, "(select (?t :task/page ?v))"))?;
@@ -717,6 +714,58 @@ async fn it_keeps_a_view_another_document_reads_as_stored() -> Result<()> {
             "{order:?}: kept as the view: {:?}",
             page.steps()
         );
+    }
+    Ok(())
+}
+
+/// A view written again takes the place of the one before, whose rule is
+/// taken back. So in whatever order the two documents are told, the first is
+/// set aside, as any rule the branch holds no more, and the page is the
+/// second's.
+#[dialog_common::test]
+async fn it_keeps_the_view_the_branch_holds_of_two_in_any_order() -> Result<()> {
+    let claims = "(claim :task/name :the app.task/name :as text)
+(claim :task/page :the app.task/page :as {:html any}) (claim :task/one :the app.task/one :as text)";
+    let first = "(view/html (?t :task/page [:p ?n]) (?t :task/name ?n))
+(assert (?t :task/one ?n) (?t :task/name ?n))";
+    let second = "(view/html (?t :task/page [:h1 ?n]) (?t :task/name ?n))";
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Analyzer::new()?.with_policies(dialog_html::policies());
+    let mut meant = Vec::new();
+    for text in [claims, first, second] {
+        let checked = taken(check(&author, text))?;
+        meant = rules(&checked);
+        apply(&mut author, &branch, &checked, &env).await?;
+    }
+    const ASKED: &str = "(select (?t :task/page ?v))";
+    let drawn = |analyzer: &Analyzer| -> Result<String> {
+        match taken(check(analyzer, ASKED))?.steps() {
+            [Step::Subscribed(page)] => Ok(page.shaped.value.to_string()),
+            steps => bail!("no view is drawn: {steps:?}"),
+        }
+    };
+    let page = drawn(&author)?;
+    assert!(page.contains(":h1"), "{page}");
+    for order in orders(&[claims, first, second]) {
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let documents = landed(&mut analyzer, &branch, &order, &env).await?;
+        for (text, document) in order.iter().zip(&documents) {
+            let said = refusals(document);
+            match *text == first {
+                true => assert!(
+                    matches!(&said[..], [Error::Unheld(..)]),
+                    "{order:?}: {said:?}"
+                ),
+                false => assert!(said.is_empty(), "{order:?}: {said:?}"),
+            }
+            if *text == second {
+                assert_eq!(rules(document), meant, "{order:?}");
+            }
+        }
+        assert_eq!(drawn(&analyzer)?, page, "{order:?}");
+        taken(check(&analyzer, "(select (?t :task/one ?n))"))?;
     }
     Ok(())
 }
@@ -1397,38 +1446,45 @@ async fn it_keeps_a_form_however_often_a_peer_claims_its_names() -> Result<()> {
     Ok(())
 }
 
-/// A view keeps nothing on the branch that says which claims its author knew.
-/// So where a peer claims the name it reads, it is set aside and said, and
-/// never read as the peer's, whichever name sorts first; and the concept
-/// beside it stands. Where the document claims the name itself, or a rule of
-/// the document says which claim was meant, the view stands too.
+/// The rule a view is stored as says which claims its author knew, also where
+/// the view reads the name for the rows of a list, in a rule of its own. So
+/// where a peer claims the name, the view stands as its author's and is never
+/// read as the peer's, whichever name sorts first. So does a record that
+/// counts.
 #[dialog_common::test]
-async fn it_never_reads_a_view_by_a_claim_its_author_may_not_have_known() -> Result<()> {
-    const VIEW: &str = "(claim :v/r :the app.v/r :as {:html any})
-(view/html (?t :v/r [:p ?p]) (?t :n/a ?p))
-(claim :v/other :the app.v/other :as text)
+async fn it_reads_a_view_by_the_claim_its_author_knew() -> Result<()> {
+    const VIEWS: [&str; 3] = [
+        "(assert (?t :v/sum {:sum (count ?p)}) (?t :v/name ?n) (?t :n/a ?p))",
+        "(view/html (?t :v/r [:p ?p]) (?t :n/a ?p))",
+        "(view/html (?t :v/r [:ul ... (distinct [:li ?p])]) (?t :v/name ?n) (?t :n/a ?p))",
+    ];
+    const BESIDE: &str = "(claim :v/r :the app.v/r :as {:html any})
+(claim :v/sum :the app.v/sum :as {:sum natural})
+(claim :v/name :the app.v/name :as text) (claim :v/other :the app.v/other :as text)
 (assert (?t :v/other ?p) (?t :n/b ?p))";
     let mut wrong = Vec::new();
     for mine in ["zz.mine", "aa.mine"] {
-        for peers in [1, 2, 5] {
-            for (case, beside, stands) in [
-                ("alone", String::new(), false),
+        for (peers, view) in [1, 2, 5]
+            .into_iter()
+            .flat_map(|at| VIEWS.map(|view| (at, view)))
+        {
+            for (case, beside) in [
+                ("alone", String::new()),
                 (
                     "beside its claim",
                     format!("(claim :n/a :the {mine}/a :as text)"),
-                    true,
                 ),
                 (
                     "beside a concept that reads it",
                     "(claim :v/too :the app.v/too :as text) (assert (?t :v/too ?p) (?t :n/a ?p))"
                         .to_string(),
-                    true,
                 ),
             ] {
                 let (env, peer) = test_session_with_peer().await;
                 let repo = test_repo(&env, &peer).await;
                 let branch = repo.branch("main").open().perform(&env).await?;
-                let view = format!("{VIEW} {beside}");
+                let form = view;
+                let view = format!("{BESIDE} {view} {beside}");
                 let claims = format!(
                     "(claim :n/a :the {mine}/a :as text) (claim :n/b :the {mine}/b :as text)"
                 );
@@ -1438,8 +1494,10 @@ async fn it_never_reads_a_view_by_a_claim_its_author_may_not_have_known() -> Res
                     })
                     .collect();
                 let mut author = Analyzer::new()?.with_policies(dialog_html::policies());
+                let mut meant = Vec::new();
                 for text in [&claims, &view] {
                     let checked = taken(check(&author, text))?;
+                    meant = rules(&checked);
                     apply(&mut author, &branch, &checked, &env).await?;
                 }
                 for text in &theirs {
@@ -1459,20 +1517,11 @@ async fn it_never_reads_a_view_by_a_claim_its_author_may_not_have_known() -> Res
                         .flat_map(|document| document.refusals())
                         .map(|said| said.message.clone())
                         .collect();
-                    let steps = format!("{:?}", documents[at].steps());
-                    let shaped = documents[at].steps().iter();
-                    let shaped = shaped
-                        .filter(|step| matches!(step, Step::Shaped(_)))
-                        .count();
-                    let right = match stands {
-                        true => said.is_empty() && shaped == 1,
-                        false => {
-                            shaped == 0
-                                && matches!(&said[..], [one] if one.contains("more than one definition"))
-                        }
-                    };
-                    if !right || steps.contains("app.p") || rules(&documents[at]).is_empty() {
-                        wrong.push(format!("{mine}, {peers}, {case}: {shaped} views, {said:?}"));
+                    let kept = rules(&documents[at]);
+                    if !said.is_empty() || kept != meant || meant.len() < 2 {
+                        wrong.push(format!(
+                            "{mine}, {peers}, {case}, {form}: {kept:?} of {meant:?}, {said:?}"
+                        ));
                     }
                 }
             }
@@ -1483,9 +1532,10 @@ async fn it_never_reads_a_view_by_a_claim_its_author_may_not_have_known() -> Res
 }
 
 /// Over three names that nine documents claim there are more readings than are
-/// tried. A form the branch holds a rule of is told by it, and stands. One it
-/// holds none of, a view or a record that counts, is set aside with the claims
-/// its names fit, and nothing of it is read as another rule, unless its own
+/// tried. A form whose rule reads the names is told by it, and stands. One that
+/// counts what it reads, or shows it in the rows of a list, reads them in a rule
+/// beside its own, which says nothing of the names: it is set aside with the
+/// claims they fit, and nothing of it is read as another rule, unless its own
 /// document claims the names.
 #[dialog_common::test]
 async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
@@ -1508,7 +1558,17 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
                 "(effect (?t :n/a ?a) @name :app.e/one READS (assert (?t :n/d true)))",
                 true,
             ),
-            ("view", "(view/html (?t :v/r [:p ?a ?b ?c]) READS)", false),
+            ("view", "(view/html (?t :v/r [:p ?a ?b ?c]) READS)", true),
+            (
+                "view of a list",
+                "(view/html (?t :v/r [:ul ... (distinct [:li ?a ?b ?c])]) (?t :v/n _) READS)",
+                false,
+            ),
+            (
+                "view of a list beside its claims",
+                "CLAIMS (view/html (?t :v/r [:ul ... (distinct [:li ?a ?b ?c])]) (?t :v/n _) READS)",
+                true,
+            ),
             (
                 "count",
                 "(assert (?t :o/r {:sum (count ?a) :b ?b}) READS)",
@@ -1530,6 +1590,7 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
             let branch = repo.branch("main").open().perform(&env).await?;
             let claims = format!(
                 "{} (claim :n/d :the app.n/d :as boolean) (claim :v/r :the app.v/r :as {{:html any}}) \
+                 (claim :v/n :the app.v/n :as text) \
                  (claim :o/r :the app.o/r :as {})",
                 names(mine),
                 match form.contains("count") {
@@ -1556,7 +1617,7 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
             let said = refusals(&documents[0]);
             let kept = rules(&documents[0]);
             let right = match stands {
-                true => said.is_empty() && kept == meant,
+                true => said.is_empty() && kept == meant && !meant.is_empty(),
                 false => {
                     kept.is_empty()
                         && documents[0].steps().is_empty()
@@ -1782,6 +1843,7 @@ fn rules(checked: &Checked) -> Vec<String> {
         .filter_map(|step| match step {
             Step::Deduce(rule) => Some(rule.this().to_string()),
             Step::Induce(rule) => Some(rule.this().to_string()),
+            Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this().to_string()),
             _ => None,
         })
         .collect();

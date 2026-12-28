@@ -155,17 +155,21 @@ const ANEW: usize = 4;
 /// of which type. So of the claims of a name the one its author knew is told by
 /// itself, however many others a peer wrote, of that name or of the others. A
 /// form that comes to a rule whose body this release does not read is read by
-/// the claims of one attribute in up to 64 combinations over its names.
+/// the claims of one attribute in up to 64 combinations over its names. So is
+/// one that counts what it reads, or shows it in the rows of a list: such a name
+/// is read in a rule stored beside the form's own, which is not looked up.
 ///
 /// A name is looked for among the claims of `texts` and of `analyzer`. Those the
 /// branch holds are not looked up, as [`check_on`](crate::check_on) does: tell
 /// the documents that claim a name with those that use it.
 ///
-/// A form the branch keeps no rule of is told by nothing there: a view, and a
-/// concept whose record folds a member, as `{:sum (count ?n)}` does. Where a
-/// document claims a name it reads otherwise, and the ways to read it differ
-/// or are more than are tried, it is set aside too, and never read as one of
-/// them. A document that claims the names itself has it in force.
+/// Where the ways to read a form differ and are more than are tried, it is set
+/// aside too, and never read as one of them. A document that claims the names
+/// itself has it in force.
+///
+/// A view is a rule of the branch as any other. One written again has taken the
+/// place of the one before, so of those two the one the branch holds is in
+/// force, and the other is [`Error::Unheld`].
 ///
 /// What a document says of a rule is not taken from its text: a rule may
 /// have been retracted since, or retracted and written again. A form whose
@@ -191,8 +195,9 @@ const ANEW: usize = 4;
 /// where what is found changes how others read.
 ///
 /// The documents are read together, whatever their order. It decides one
-/// thing alone: of a view's shape that two documents define, the later in
-/// `texts` stands, as the branch keeps none and cannot say which came last.
+/// thing alone: where two authors each wrote a view of one relation, neither
+/// knowing the other's, the branch holds both, and a page is drawn by the later
+/// in `texts`.
 ///
 /// What a word expands to is said by the rules about syntax the branch holds,
 /// those `check` expands a document by, whichever documents are told: a word
@@ -212,8 +217,8 @@ const ANEW: usize = 4;
 /// that is in force, and one of the documents defines a rule of the word the
 /// branch holds no more by which it defined something it does not today, that
 /// is warned of. It is not known, and nothing is said, where no document told
-/// has the old rule, of a form that makes a fact, a view, or a concept another
-/// form comes to as well.
+/// has the old rule, of a form that makes a fact, or a concept another form comes
+/// to as well.
 ///
 /// Documents told later are read by what is in force then, and those told
 /// before are not read again: a form in force stays so where a document
@@ -2536,7 +2541,7 @@ impl<'a> Readings<'a> {
     /// meant, each with its forms in force: the ones with the most, more than
     /// `now`, one for each set of rules the branch `held` that they come to.
     ///
-    /// A form that keeps no rule, a view, is told by nothing on the branch.
+    /// A form that keeps no rule is told by nothing on the branch.
     /// So it is meant as the ways say only where all of them say the same.
     fn meant(
         &self,
