@@ -88,7 +88,8 @@ came back stays until it is retracted again.
   two replicas write into can lose facts for good when one takes changes with
   a plain pull, or when a sync gives up or fails halfway (#2207). Where three
   or more write into it, a fact committed while a sync runs can be lost too
-  (#2284): in 31 of 2,500 random runs, where 0.5.0 lost one in 401.
+  (#2284). That happened in 31 of 2,500 random runs; with 0.5.0 it was 401 of
+  the same 2,500.
 - When one commit wrote two values of an attribute, and a later write replaces
   one of them, a merge can still take out both (#1419). Written in two
   commits, both are safe.
