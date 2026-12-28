@@ -42,3 +42,23 @@ impl Command for AtHand {
     type Input = Selector<Constrained>;
     type Output = bool;
 }
+
+/// Command for asking which of several reads finds fewest facts: its place
+/// among them, the first of those that find alike, or `None` where nothing
+/// is known of them.
+///
+/// Answered from the nodes a scan of each reads first, over every line that
+/// is read, and only as far as it takes to tell them apart. A scan of the
+/// one answered then waits for nothing longer than if nobody had asked
+/// ([`Extents::narrowest`](dialog_search_tree::Extents::narrowest)), where
+/// [`Estimate`] reads the leaves at both ends of a range before a scan would
+/// ask for those between them.
+///
+/// A planner asks where several reads may begin a query and what each costs
+/// follows from how many facts there are.
+pub struct Narrowest;
+
+impl Command for Narrowest {
+    type Input = Vec<Selector<Constrained>>;
+    type Output = Result<Option<usize>, DialogCorpusError>;
+}

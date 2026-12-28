@@ -18,6 +18,7 @@ use super::{Waits, awaits_relative_bound, enabled_filters};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
 use crate::rule::canonical;
+use crate::types::Any;
 use crate::{Cardinality, Environment, Premise, Proposition, Term, Value};
 use dialog_corpus::Relation;
 
@@ -34,6 +35,11 @@ const ALTOGETHER: usize = 4 * AHEAD;
 /// How many premises may tie before they are told apart by structure, to
 /// go on from one of each that are alike and not from every one.
 const FEW: usize = 4;
+
+/// How many other beginnings of a body are planned beside its own. A body
+/// that ties more reads by a written value than this is still begun with the
+/// smallest of those that sort first.
+const RIVALS: usize = 7;
 
 /// What a premise that can run costs is read from.
 pub(super) struct Costs<'a> {
@@ -119,6 +125,15 @@ pub(super) struct Taken {
     pub cost: usize,
     pub scope: Environment,
     pub binds: Environment,
+}
+
+/// The premises of a body in the order a plan takes them.
+pub(super) struct Ordered {
+    pub order: Vec<Taken>,
+    /// What is bound after them.
+    pub bound: Environment,
+    /// The reads the plan could as well have begun with ([`Order::rivals`]).
+    pub rivals: Vec<usize>,
 }
 
 /// What is known of a premise at one point of a plan.
@@ -230,7 +245,16 @@ impl<'a> Order<'a> {
 
     /// Every premise, in the order the plan takes them, and what is bound
     /// after them; the error a body fails with where some can never run.
-    pub fn plan(self) -> Result<(Vec<Taken>, Environment), TypeError> {
+    pub fn plan(&self) -> Result<Ordered, TypeError> {
+        self.plan_from(None)
+    }
+
+    /// [`plan`](Self::plan), its first read the one at `start` where there is
+    /// one, which has to be among the [`rivals`](Ordered::rivals) of the
+    /// plan without.
+    pub fn plan_from(&self, start: Option<usize>) -> Result<Ordered, TypeError> {
+        // A plan goes on from its ties as far as any other of the body does.
+        self.left.set(ALTOGETHER);
         let mut way = Way {
             offers: vec![
                 Offered {
@@ -244,7 +268,12 @@ impl<'a> Order<'a> {
         };
         self.ask(&mut way, |_| true);
         let mut order = Vec::with_capacity(self.needs.len());
-        while let Some((index, price)) = self.next(&way) {
+        let mut rivals = None;
+        while let Some((mut index, price)) = self.next(&way) {
+            if rivals.is_none() && self.reads(index) {
+                rivals = Some(self.rivals(&way, index, price));
+                index = start.unwrap_or(index);
+            }
             let scope = way.bound.clone();
             let binds = self.take(&mut way, index);
             order.push(Taken {
@@ -255,7 +284,11 @@ impl<'a> Order<'a> {
             });
         }
         if order.len() == self.needs.len() {
-            return Ok((order, way.bound));
+            return Ok(Ordered {
+                order,
+                bound: way.bound,
+                rivals: rivals.unwrap_or_default(),
+            });
         }
         let remaining: Vec<Premise> = self
             .costs
@@ -318,6 +351,65 @@ impl<'a> Order<'a> {
             }
         }
         Some((self.first(way, tied.into_iter())?, cost))
+    }
+
+    /// Whether the premise at `index` reads facts.
+    fn reads(&self, index: usize) -> bool {
+        matches!(
+            &self.costs.premises[index],
+            Premise::Assert(
+                Proposition::Attribute(_)
+                    | Proposition::OptionalAttribute(_)
+                    | Proposition::Concept(_)
+            )
+        )
+    }
+
+    /// The reads that `way`, which takes the one at `index` for `price`, has
+    /// no reason not to take first: each finds the entities of one relation by
+    /// a value, as that one does, and costs what it does. They are told apart
+    /// by their shape alone, which says nothing of how many facts either
+    /// finds. That is known where the plan runs
+    /// ([`Conjunction::others`](super::Conjunction::others)).
+    ///
+    /// The [`RIVALS`] that sort first, and none where a range moves what the
+    /// premises cost: such a read waits for what bounds it.
+    fn rivals(&self, way: &Way, index: usize, price: Price) -> Vec<usize> {
+        if self.ranging() || !self.finds_by_value(way, index) {
+            return Vec::new();
+        }
+        let alike = |at: usize| {
+            self.any_relation(at) == self.any_relation(index)
+                && self.several(way, at) == self.several(way, index)
+                && self.written(at) == self.written(index)
+                && self.latest(way, at) == self.latest(way, index)
+        };
+        let mut rivals: Vec<usize> = way
+            .tied(price)
+            .filter(|at| *at != index && self.finds_by_value(way, *at) && alike(*at))
+            .collect();
+        rivals.sort_by(|one, other| self.compare(way, *one, *other));
+        rivals.truncate(RIVALS);
+        rivals
+    }
+
+    /// Whether the premise at `index` reads one relation by a value that is
+    /// known, and finds which entities have it.
+    fn finds_by_value(&self, way: &Way, index: usize) -> bool {
+        let known = |term: Option<&Term<Any>>| term.is_some_and(|term| term.is_bound(&way.bound));
+        match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => {
+                query.the().as_constant().is_some()
+                    && query.is().is_bound(&way.bound)
+                    && !query.of().is_bound(&way.bound)
+            }
+            Premise::Assert(Proposition::Concept(query)) => {
+                let field = query.predicate.attribute_field();
+                field.is_some_and(|(name, _)| known(query.terms.get(name)))
+                    && !known(query.terms.get("this"))
+            }
+            _ => false,
+        }
     }
 
     /// The first of `tied` ([`compare`](Self::compare)).

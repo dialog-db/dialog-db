@@ -365,6 +365,17 @@ pub(crate) mod test {
         }
     }
 
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Narrowest> for TestEnv<'_> {
+        async fn execute(
+            &self,
+            input: Vec<Selector<Constrained>>,
+        ) -> Result<Option<usize>, DialogCorpusError> {
+            let claims = self.branch.claims();
+            claims.narrowest(input, self.operator).await
+        }
+    }
+
     /// A test environment has no remote: all it reads is at hand, unless it
     /// is told to say otherwise.
     #[dialog_capability::provider]

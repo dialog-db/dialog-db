@@ -15,8 +15,9 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{CorpusNode, selector_range};
 use dialog_corpus::{
     AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
-    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
-    PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
+    LayerIndex, Layered, Likelihood, Lookahead, Narrowest, Outlook, Overlaid, Preload,
+    PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
+    sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -39,7 +40,7 @@ use dialog_query::source::{
 use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
-use dialog_search_tree::{KeyRanges, Manifest};
+use dialog_search_tree::{Extents, KeyRanges, Manifest};
 use futures_util::future::{join, join_all, try_join, try_join_all};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, poll, stream};
 use std::future::Future;
@@ -2843,6 +2844,26 @@ impl Provider<Estimate> for QueryEnv<'_> {
             }
         }
         Ok(total)
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Narrowest> for QueryEnv<'_> {
+    async fn execute(
+        &self,
+        input: Vec<Selector<Constrained>>,
+    ) -> Result<Option<usize>, DialogCorpusError> {
+        let env: &dyn TreeEnv = self.env;
+        let reads = input.iter().map(|selector| async move {
+            let extents = of_each(&self.sources, |_, source| {
+                crate::Select::from_view(source.as_view(), selector.clone()).extent(env)
+            });
+            // A line with no tree has none for any of the reads.
+            let extents = extents.await.into_iter().filter_map(Result::transpose);
+            extents.collect::<Result<Vec<_>, _>>()
+        });
+        let extents = Extents::new(try_join_all(reads).await?);
+        Ok(extents.narrowest(&env).await?)
     }
 }
 

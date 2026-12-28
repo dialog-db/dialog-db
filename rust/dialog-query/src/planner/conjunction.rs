@@ -17,7 +17,7 @@ use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
+    AtHand, Estimate, Likelihood, Narrowest, Preload, PreloadRequest, Select, Selector, Value,
 };
 use futures_util::future::{self, join_all, try_join, try_join_all};
 use futures_util::{StreamExt, stream};
@@ -120,9 +120,24 @@ pub struct Conjunction {
     /// once for each value a blank meets, and so multiply each other's rows. Said by the plan, which is evaluated far more
     /// often than it is made.
     pub repeats: bool,
+    /// The plans that begin with each of the other reads this one might as
+    /// well have begun with: reads by a value of what no more than how many
+    /// facts hold it tells apart. `None` for most plans. Which one runs is
+    /// chosen where it runs ([`begun_narrowest`](Self::begun_narrowest)), by
+    /// what is stored then; the plan and the rule stay what they are.
+    pub others: Option<Arc<Vec<Conjunction>>>,
 }
 
 impl Conjunction {
+    /// What `change` makes of this plan, and of each of the
+    /// [`others`](Self::others) of it that may run in its place.
+    fn with_others(mut self, change: impl Fn(&Self) -> Self) -> Self {
+        if let Some(others) = &self.others {
+            self.others = Some(Arc::new(others.iter().map(change).collect()));
+        }
+        self
+    }
+
     /// This plan with the kind of each named value narrowed on its scans:
     /// `bounds` names a scan's value variable and the kind a caller proved
     /// of it. A range reaches the scan through the kind, as in an attribute
@@ -169,7 +184,7 @@ impl Conjunction {
                 **query = (**query).clone().with_type(kind).ranged();
             }
         }
-        bounded
+        bounded.with_others(|other| other.bounded(bounds))
     }
 
     /// This plan of a concept's own rule, which copies its stored facts, with
@@ -189,7 +204,7 @@ impl Conjunction {
                 _ => {}
             }
         }
-        plan
+        plan.with_others(Self::reading_stored)
     }
 
     /// This plan with each named variable narrowed on its scans and nested
@@ -250,7 +265,7 @@ impl Conjunction {
                 _ => {}
             }
         }
-        plan
+        plan.with_others(|other| other.narrowed(narrowed))
     }
 
     /// Evaluate this conjunction by executing all steps in order.
@@ -293,6 +308,9 @@ impl Conjunction {
             Some(_) => descent.root(),
             None => descent,
         };
+        if self.others.is_some() {
+            return self.begun_narrowest(Box::pin(selection), env, descent);
+        }
 
         // A conjunction whose every step is an attribute scan sorted on the
         // same free variable is an equi-join on that variable (the shape a
@@ -314,6 +332,85 @@ impl Conjunction {
             None => self.fold_within(selection, env, descent),
         };
         concluding(fitting(rows, conclusion), conclusions)
+    }
+
+    /// The rows of this plan, or of the one of its [`others`](Self::others)
+    /// whose first read finds fewest facts for the first row of `selection`.
+    /// Every one of them finds the same rows. They differ in how many facts
+    /// the first read gives, for each of which the others are looked up.
+    ///
+    /// It is asked anew each time a plan runs: a live query that runs again
+    /// reads the nodes that tell it from what is held.
+    fn begun_narrowest<'a, Env>(
+        mut self,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let others = self.others.take().unwrap_or_default();
+        Box::pin(crate::try_stream! {
+            let mut selection = selection;
+            let Some(first) = selection.next().await else {
+                return;
+            };
+            let first = first?;
+            let begun = Box::pin(self.narrowest_of(&others, &first, env)).await;
+            let plan = begun.and_then(|at| others.get(at)).unwrap_or(&self).clone();
+            let rows = stream::iter([Ok(first)]).chain(selection);
+            for await row in plan.evaluate_within(rows, env, descent) {
+                yield row?;
+            }
+        })
+    }
+
+    /// Which of `others` begins with the read that finds fewest facts for
+    /// `row`, or `None` where this plan does, or where that is not known.
+    async fn narrowest_of<'a, Env>(
+        &self,
+        others: &[Self],
+        row: &Match,
+        env: &'a Env,
+    ) -> Option<usize>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let plans = [self].into_iter().chain(others);
+        let ranges = join_all(plans.map(|plan| plan.first_range(row, env))).await;
+        let ranges: Option<Vec<_>> = ranges.into_iter().collect();
+        // One that fails to be read is met again, and reported, by the plan.
+        let narrowest = Provider::<Narrowest>::execute(env, ranges?).await.ok()??;
+        narrowest.checked_sub(1)
+    }
+
+    /// What the first read of this plan reads of what is stored for `row`,
+    /// or `None` where something else answers it too, as a rule may.
+    async fn first_range<'a, Env>(&self, row: &Match, env: &'a Env) -> Option<Selector<Constrained>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let at = self.steps.iter().position(Plan::reads)?;
+        // What stands before it only computes, and may bind its value.
+        let mut row = row.clone();
+        for step in &self.steps[..at] {
+            let rows = stream::iter([Ok(row)]);
+            let mut rows =
+                step.clone()
+                    .evaluate_boxed_within(Box::pin(rows), env, Descent::default());
+            row = rows.next().await?.ok()?;
+        }
+        match &self.steps[at] {
+            Plan::Scan(_, query) => query.resolved_selector(&row).ok(),
+            Plan::Concept(header, query) => {
+                let narrowing = header.narrowing.as_deref();
+                query
+                    .stored_range(&row, header.ranges.as_deref(), narrowing, env)
+                    .await
+            }
+            _ => None,
+        }
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
