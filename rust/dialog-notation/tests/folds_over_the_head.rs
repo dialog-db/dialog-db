@@ -15,12 +15,12 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = r#"
-    (claim :z/item* :the app.z/item :as entity)
-    (claim :z/a* :the app.z/a :as text)
-    (claim :z/b* :the app.z/b :as text)
-    (claim :z/tag* :the app.z/tag :as text)
-    (claim :z/shared* :the app.z/shared :as entity)
-    (claim :z/friend* :the app.z/friend :as text)
+    (claim :z/item :the app.z/item :as entity)
+    (claim :z/a :the app.z/a :as text)
+    (claim :z/b :the app.z/b :as text)
+    (claim :z/tag :the app.z/tag :as text)
+    (claim :z/shared :the app.z/shared :as entity)
+    (claim :z/friend :the app.z/friend :as text)
     (claim :z/log :the app.z.log :as {text entity})"#;
 
 /// `page:1` holds three items, two of one item in its log, and two of each
@@ -232,7 +232,7 @@ async fn it_counts_the_combinations_of_two_folds_in_one_head() -> Result<()> {
 async fn it_counts_a_claim_two_replicas_wrote_once() -> Result<()> {
     const SELECT: &str = "(select (firm:1 :s/{} ?n))";
     let claims = r#"
-        (claim :s/works* :the app.s/works :as entity) (claim :s/pay :the app.s/pay :as natural)
+        (claim :s/works :the app.s/works :as entity) (claim :s/pay :the app.s/pay :as natural)
         (claim :s/count :the app.s/count :as natural) (claim :s/pays :the app.s/pays :as natural)
         (claim :s/paid :the app.s/paid :as natural) (claim :s/heads :the app.s/heads :as natural)
         (assert (?f :s/count (count ?w)) (?f :s/works* ?w))

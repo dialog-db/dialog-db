@@ -546,3 +546,12 @@ revision typed in the order their premises are written (#1718):
 Each was compiled there from its JSON, and its facts are the instructions
 `Statement::assert` made of it. `../../stored_premise_order_tests.rs` lands
 both as a peer's facts.
+
+# A file of the exporter of 0.5.0
+
+`v0.5.0-export.csv` is what `Branch::export` of `v0.5.0` (`875cc7f15`) wrote
+through its `CsvExporter`, with a `cause` column, run by a test added to a
+checkout of it. The branch held one commit: a deductive rule concluding `doc/label` from `doc/title`, and 14
+facts under `doc/`, one or two of every type 0.5.0 had, among them a text with
+quotes and line ends, an empty text, the greatest natural number, an infinity and
+1,000 bytes. `../../import_tests.rs` imports it and lists the facts.

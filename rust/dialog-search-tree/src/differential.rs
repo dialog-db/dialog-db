@@ -51,7 +51,7 @@ use crate::{
 
 /// How many frontier blocks a comparison pass fetches concurrently in the
 /// loading sweep (see `compute_scoped`).
-const LOAD_CONCURRENCY: usize = 16;
+const LOAD_CONCURRENCY: usize = 64;
 
 /// How many unread nodes of one side the loading sweep reads although a
 /// single unread node of the other side covers them all (see
@@ -59,6 +59,10 @@ const LOAD_CONCURRENCY: usize = 16;
 /// and reading them beside it saves a round trip; the children of the node
 /// itself are as many as its fan-out.
 const COVERED_READS: usize = 4;
+
+/// How many entries the nodes under a root hold on average, at most, where
+/// they are taken for leaves (see [`SparseTree::in_one_sweep`]).
+const LEAF_ENTRIES: u64 = 1024;
 
 /// One read of the loading sweep: fetches and parses a node, reporting it
 /// back tagged with the frontier slot it was collected for. Absence and
@@ -239,6 +243,26 @@ pub enum Prefetch {
     Lazy,
     /// Load surviving frontier blocks concurrently, one sweep per pass.
     Eager,
+}
+
+/// Which changes of a comparison its caller wants
+/// ([`PersistentTree::compare_within`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wanted {
+    /// All of them: what turns the source into the target.
+    #[default]
+    Difference,
+    /// The entries the target holds and the source does not, or holds with
+    /// another value, as [`Change::Add`]s.
+    ///
+    /// No block of the source is fetched for it: where one is not in the
+    /// local archive, the entries of the target it could have been compared
+    /// with are all reported, those both trees hold among them. So this costs
+    /// no block more than reading the target whole, and what a caller gets is
+    /// a superset of what differs, which suits one that applies the entries to
+    /// the source or screens them against it. What the source alone holds is
+    /// not reported.
+    Additions,
 }
 
 /// How [`TreeDifference`]'s comparison acquires the blocks it reads: the
@@ -753,6 +777,32 @@ where
             }
         }
         held
+    }
+
+    /// The nodes of this side, where they are leaves and so few that one
+    /// sweep can read them all; none otherwise. For the pass that finds the
+    /// root open and nothing pruned yet.
+    ///
+    /// A caller that applies what a comparison finds may need a leaf the
+    /// comparison never reads, and learn which only from what it finds: a
+    /// fact that replaces another has the replaced one removed from the leaf
+    /// that files it by its value. That is a round trip after the sweep, and
+    /// a caller that reads all of the tree does not wait for it. So where at
+    /// least half of these nodes differ, the sweep reads the others beside
+    /// them: never more than twice what the comparison needs, however large
+    /// the tree.
+    ///
+    /// Whether they are leaves is a guess from the sizes links carry. Wrong,
+    /// it costs that round trip, or those reads.
+    fn in_one_sweep(&self) -> Vec<Blake3Hash> {
+        let links: Vec<&Link> = self.nodes.iter().filter_map(|node| node.unread()).collect();
+        let size = links.iter().fold(0u64, |size, link| {
+            size.saturating_add(link.scale.estimate())
+        });
+        if links.len() > LOAD_CONCURRENCY || size > links.len() as u64 * LEAF_ENTRIES {
+            return Vec::new();
+        }
+        links.iter().map(|link| link.node.clone()).collect()
     }
 
     /// Reads a node from storage by hash.
@@ -2419,6 +2469,39 @@ where
         .await
     }
 
+    /// [`compute_within_with`](Self::compute_within_with) for a caller that
+    /// wants what `wanted` says. For [`Wanted::Additions`] the source is read
+    /// as far as the local archive holds it ([`MissingBlocks::Boundary`]) and
+    /// none of it is fetched.
+    pub(crate) async fn compute_wanted<D>(
+        source_tree: &PersistentTree<Key, Value, D>,
+        target_tree: &PersistentTree<Key, Value, D>,
+        (source_storage, target_storage): (&'a Env, &'a Env),
+        scope: &[core::ops::RangeInclusive<Key>],
+        prefetch: Prefetch,
+        wanted: Wanted,
+    ) -> Result<TreeDifference<'a, Key, Value, Env>, DialogSearchTreeError>
+    where
+        D: Distribution,
+    {
+        Self::compute_scoped(
+            source_tree,
+            target_tree,
+            source_storage,
+            target_storage,
+            Some(Scope::new(scope)),
+            MissingPolicy {
+                source: match wanted {
+                    Wanted::Difference => MissingBlocks::Deny,
+                    Wanted::Additions => MissingBlocks::Boundary,
+                },
+                target: MissingBlocks::Deny,
+            },
+            prefetch.into(),
+        )
+        .await
+    }
+
     async fn compute_scoped<D>(
         source_tree: &PersistentTree<Key, Value, D>,
         target_tree: &PersistentTree<Key, Value, D>,
@@ -2491,6 +2574,17 @@ where
         // fixed point: only differing leaf segments (and unique-range
         // subtrees) remain.
         let mut attempted: HashSet<Blake3Hash> = HashSet::new();
+        // The same of the target's blocks, where what the source finds of a
+        // block says nothing of what the target would.
+        let shared = missing.source == MissingBlocks::Deny && missing.target == MissingBlocks::Deny;
+        let mut attempted_target: HashSet<Blake3Hash> = HashSet::new();
+        // For a caller that wants the target's additions, the nodes of a
+        // target that the first sweep may read beside those that differ:
+        // `None` until its root is open.
+        let additions = reads == Reads::Eager
+            && missing.source == MissingBlocks::Boundary
+            && missing.target == MissingBlocks::Deny;
+        let mut beside: Option<Vec<Blake3Hash>> = (!additions).then(Vec::new);
         // How far the walk has got: below this bound the frontier is as the
         // walk last left it. A walk that stops to expand and restart sets it;
         // every change lowers it, including those of a pass that restarts
@@ -2500,6 +2594,9 @@ where
             if let Some(scope) = scope {
                 source.retain_scope(scope);
                 target.retain_scope(scope);
+            }
+            if beside.is_none() && !target.nodes.iter().any(SparseTreeNode::is_loaded_index) {
+                beside = Some(target.in_one_sweep());
             }
             let diverging = source.prune(&mut target);
 
@@ -2640,15 +2737,18 @@ where
                     continue;
                 }
 
-                let held_source = source.held_back(&target, &attempted);
+                let of_target = match shared {
+                    true => &attempted,
+                    false => &attempted_target,
+                };
+                let held_source = source.held_back(&target, of_target);
                 let held_target = target.held_back(&source, &attempted);
                 // The slots waiting on each block: usually one, and one a
                 // side for a pair whose routed ops differ. A block means the
                 // same bytes on both sides, but absence may not, so a read
                 // serves both sides only where absence is an error on both.
-                let shared =
-                    missing.source == MissingBlocks::Deny && missing.target == MissingBlocks::Deny;
-                let mut slots: HashMap<Blake3Hash, Vec<(bool, usize)>> = HashMap::new();
+                // Elsewhere each side reads for itself.
+                let mut slots: HashMap<(bool, Blake3Hash), Vec<(bool, usize)>> = HashMap::new();
                 let mut pending: Vec<PendingRead<'_, '_, Env>> = Vec::new();
                 for (is_target, offset, env, reading, hash) in source
                     .unloaded()
@@ -2663,11 +2763,31 @@ where
                             }),
                     )
                 {
-                    if attempted.insert(hash.clone()) {
-                        slots.insert(hash.clone(), vec![(is_target, offset)]);
+                    let apart = is_target && !shared;
+                    let tried = match apart {
+                        true => &mut attempted_target,
+                        false => &mut attempted,
+                    };
+                    if tried.insert(hash.clone()) {
+                        slots.insert((apart, hash.clone()), vec![(is_target, offset)]);
                         pending.push((is_target, offset, env, reading, hash.clone()));
-                    } else if shared && let Some(waiting) = slots.get_mut(hash) {
+                    } else if shared && let Some(waiting) = slots.get_mut(&(false, hash.clone())) {
                         waiting.push((is_target, offset));
+                    }
+                }
+                if !pending.is_empty() {
+                    // What the reads beside them find is left in the
+                    // environment.
+                    let mut beside = beside.as_mut().map(core::mem::take).unwrap_or_default();
+                    let differing = pending.iter().filter(|(is_target, ..)| *is_target).count();
+                    if beside.len() > differing * 2 {
+                        beside.clear();
+                    }
+                    for hash in &beside {
+                        if attempted_target.insert(hash.clone()) {
+                            let (env, reading) = (target_storage, target_reading);
+                            pending.push((true, 0, env, reading, hash.clone()));
+                        }
                     }
                 }
                 let mut loaded = false;
@@ -2687,13 +2807,14 @@ where
                             env, reading, missing, is_target, offset, hash,
                         ));
                     }
-                    let Some((_, _, node)) = sweep.next().await else {
+                    let Some((is_target, _, node)) = sweep.next().await else {
                         break;
                     };
                     let Some(node) = node else {
                         continue;
                     };
-                    for (is_target, offset) in slots.remove(node.hash()).unwrap_or_default() {
+                    let read_for = (is_target && !shared, node.hash().clone());
+                    for (is_target, offset) in slots.remove(&read_for).unwrap_or_default() {
                         loaded = true;
                         if is_target {
                             target.install(offset, node.clone());
@@ -8483,6 +8604,71 @@ mod tests {
                     partial.store(block.clone());
                 }
             }
+            // What the target adds to a source held whole, by half, or not at
+            // all: every entry the source lacks or holds with another value,
+            // and none the target does not hold. A block of the source that is
+            // not held is not asked for elsewhere, which would fail, and no
+            // more of the target is read than for a source that holds nothing.
+            let target_blocks = reachable(target.root(), &storage)?;
+            let empty = TestTree::empty_in(crate::helpers::test_subject());
+            let mut whole = Vec::new();
+            let everything = [[0u8; 4]..=[0xFF; 4]];
+            for (source, held, how) in [
+                (&empty, &storage, "empty"),
+                (&source, &storage, "whole"),
+                (&source, &partial, "by half"),
+                (&source, &CountingBackend::new(), "not at all"),
+            ] {
+                let theirs = CountingBackend::new();
+                for block in &target_blocks {
+                    theirs.store(block.clone());
+                }
+                let additions: Vec<_> = source
+                    .compare_within(
+                        &target,
+                        &everything,
+                        held,
+                        &theirs,
+                        Prefetch::Eager,
+                        crate::Wanted::Additions,
+                    )
+                    .try_collect()
+                    .await?;
+                let read = theirs.take_journal();
+                if how == "empty" {
+                    whole = read;
+                } else {
+                    assert!(
+                        read.len() <= whole.len() && read.iter().all(|at| whole.contains(at)),
+                        "seed {seed}: a source held {how} reads no more of the target"
+                    );
+                }
+                let mut added = BTreeMap::new();
+                for change in additions {
+                    let Change::Add(entry) = change else {
+                        panic!("seed {seed}: a source held {how} reports additions alone");
+                    };
+                    added.insert(entry.key, entry.value);
+                }
+                for (at, value) in &target_values {
+                    let must = expected
+                        .contains_key(at)
+                        .then_some(value.as_ref())
+                        .flatten();
+                    assert!(
+                        added
+                            .get(at)
+                            .is_none_or(|found| Some(found) == value.as_ref())
+                            && must.is_none_or(|value| added.get(at) == Some(value)),
+                        "seed {seed}: a source held {how} reports what the target adds"
+                    );
+                    assert!(
+                        how != "whole" || must.is_some() || !added.contains_key(at),
+                        "seed {seed}: and nothing else, where the source is held whole"
+                    );
+                }
+            }
+
             let remote = CountingBackend::new();
             for block in &source_blocks {
                 remote.store(block.clone());

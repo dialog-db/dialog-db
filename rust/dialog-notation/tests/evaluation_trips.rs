@@ -49,7 +49,7 @@ const SAY: &str = "(deduce {:when #{(?f :syntax-form `(app/say ?t ?x))}
 /// A document that uses four names.
 const RULE_AND_EFFECT: &str = "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
      (claim :k400/loud :the app.k400/loud :as text)
-     (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
+     (induce {:on :k99/v :when #{(?t :k99/v ?x) (?t :k200/v ?y)} :assert #{(?t :k300/v ?x)}})
      (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))";
 
 /// Where a document's names come from.

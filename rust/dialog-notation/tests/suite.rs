@@ -34,6 +34,8 @@ mod any_as_stored;
 mod apply;
 #[path = "assert_rule.rs"]
 mod assert_rule;
+#[path = "attribute_named_of.rs"]
+mod attribute_named_of;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -78,6 +80,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "declared_names.rs"]
+mod declared_names;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -106,6 +110,8 @@ mod display_macro;
 mod effect;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_shapes.rs"]
+mod elected_shapes;
 #[path = "election.rs"]
 mod election;
 #[path = "engine_rules.rs"]
@@ -256,6 +262,8 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "live_recursion_in_layers.rs"]
+mod live_recursion_in_layers;
 #[path = "lone_of_member.rs"]
 mod lone_of_member;
 #[path = "lower.rs"]
@@ -266,6 +274,8 @@ mod made_numbers;
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "member_election.rs"]
+mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
 #[path = "model.rs"]
@@ -290,6 +300,8 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+#[path = "number_verdicts.rs"]
+mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
 #[path = "older_reports.rs"]
@@ -460,10 +472,16 @@ mod syntax_value_cost;
 mod tied_constants;
 #[path = "tied_number_types.rs"]
 mod tied_number_types;
+#[path = "tied_shapes.rs"]
+mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
 #[path = "type_hole.rs"]
 mod type_hole;
 #[path = "typed_blanks.rs"]

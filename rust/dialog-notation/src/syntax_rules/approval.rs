@@ -25,7 +25,7 @@ use futures_util::future::try_join_all;
 use super::checked::relations;
 use super::spelling::Kept;
 use crate::live::Reader;
-use crate::phase::claim::Relations;
+use crate::phase::claim::{Claim, Relations};
 use crate::phase::core::Kind;
 use crate::{Analyzer, Error, Syntax, phase};
 
@@ -172,12 +172,62 @@ fn approves(form: &Syntax, kept: &Kept) -> Vec<((Entity, Entity), bool)> {
         .collect()
 }
 
+/// The parts of `form`, its operator and what is said of it among them.
+fn parts_of(form: &Syntax) -> Vec<&Syntax> {
+    match form {
+        Syntax::Application(operator, operand) => std::iter::once(&**operator)
+            .chain(&operand.items)
+            .chain(operand.terms.values())
+            .collect(),
+        Syntax::Map(entries) => entries.iter().flat_map(|(key, of)| [key, of]).collect(),
+        Syntax::Tuple(items) => items.iter().collect(),
+        Syntax::Said(form, said) => std::iter::once(&**form)
+            .chain(said.iter().flat_map(|said| &said.values))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The claims anywhere in `form` that keep a relation as approvals are kept,
+/// however they are written. One in a template may have variables.
+pub(super) fn claims(form: &Syntax) -> Vec<&Syntax> {
+    fn names(part: &Syntax) -> bool {
+        match part {
+            Syntax::Reference(name) => name == APPROVED_WITH,
+            part => part.as_label() == Some(APPROVED_WITH) || parts_of(part).into_iter().any(names),
+        }
+    }
+    let mut found = Vec::new();
+    let mut open = vec![form];
+    while let Some(part) = open.pop() {
+        let is_claim = part.applies() == Some("claim");
+        if is_claim && (names(part) || Claim::read(part).is_ok_and(|of| of.the == APPROVED_WITH)) {
+            found.push(part);
+        }
+        open.extend(parts_of(part));
+    }
+    found
+}
+
+/// The names the claims in `form` give the relation of approvals.
+pub(super) fn named(form: &Syntax) -> impl Iterator<Item = String> {
+    let read = claims(form)
+        .into_iter()
+        .filter_map(|of| Claim::read(of).ok());
+    read.flat_map(|claim| claim.names()).map(|claim| claim.name)
+}
+
 /// Whether `made`, what rules made of `written`, says something of an
-/// approval that its author did not: a fact that names one of `names`, the
+/// approval that its author did not: a claim of the relation, by whose name
+/// any form beside it could write one, or a fact that names one of `names`, the
 /// names of the relation, and does not stand in `written` whole, under the
 /// same word. An author's `select` or `retract` of an approval is not their
 /// `assert` of it, nor is their approval of two rules one of two others.
 pub(super) fn unwritten(made: &Syntax, written: &Syntax, names: &BTreeSet<String>) -> bool {
+    let wrote = claims(written);
+    if claims(made).iter().any(|claim| !wrote.contains(claim)) {
+        return true;
+    }
     let mut said = Vec::new();
     saying(made, names, &mut said);
     if said.is_empty() {
