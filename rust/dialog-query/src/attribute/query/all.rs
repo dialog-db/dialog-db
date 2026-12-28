@@ -1615,9 +1615,7 @@ pub(crate) fn asked<'a>(
 /// is no claim it reads, and takes no part in the election (#1308).
 pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
     match is {
-        Term::Constant(value) if value.data_type().is_number() => {
-            Some(Kind::Primitive(Primitive::NUMBERS))
-        }
+        Term::Constant(value) => Some(Kind::of_equal(value)),
         term => term.kind(),
     }
 }

@@ -83,6 +83,9 @@ pub const UNREAD: &str = "no rule reads this command";
 /// name (`check.rs`, `unrevocable`).
 pub const UNREVOCABLE: &str = "is written with no `:on`, so no revoke finds it by its name";
 
+/// How the warning on an effect that asserts what fires it says so.
+pub const REFIRES: &str = "its own write fires it again";
+
 /// How the warning on a rule that asserts one value of a subject and another
 /// beside it (`:x` and `:x*` of one entity) says why neither is the last.
 pub const UNORDERED: &str = "at once, so neither is written last";

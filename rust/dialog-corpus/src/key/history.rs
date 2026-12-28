@@ -48,10 +48,13 @@
 
 use dialog_search_tree::Manifest;
 use std::iter::repeat_n;
+use std::str::{FromStr as _, from_utf8};
 
 use crate::history::{EDITION_LENGTH, ORIGIN_LENGTH, VERSION_LENGTH, Version};
 use crate::key::value_payload;
-use crate::key::varkey::{KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref};
+use crate::key::varkey::{
+    KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref, record_cell,
+};
 use crate::model::encode_bytes;
 use crate::{ENTITY_KEY_TAG, Entity, Key, Relation, ValueDataType, decode_value};
 
@@ -329,6 +332,17 @@ pub fn history_key_version(key: &Key) -> Result<Version, crate::DialogCorpusErro
         Origin::from(origin),
         Edition::from_key_bytes(edition),
     ))
+}
+
+/// What the key of a record says, in the history region or the coverage one:
+/// the revision that wrote it, its cell, and the hash of its value. `None`
+/// when the key does not parse.
+pub fn record_claim(key: &Key) -> Option<(Version, Entity, Relation, [u8; 32])> {
+    let (of, the) = record_cell(key.as_ref())?;
+    let of = Entity::from_str(from_utf8(&of).ok()?).ok()?;
+    let the = Relation::from_str(from_utf8(&the).ok()?).ok()?;
+    let version = history_key_version(key).ok()?;
+    Some((version, of, the, value_reference(key)?))
 }
 
 #[cfg(test)]

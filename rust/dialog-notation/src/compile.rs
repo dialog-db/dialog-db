@@ -1826,6 +1826,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     let kept = steps.iter().find_map(|step| match step {
         Step::Deduce(rule) => Some(rule.this()),
         Step::Induce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         _ => None,
     });
     if let (Some(description), Some(entity)) = (&rule.description, kept) {
@@ -2897,7 +2898,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 23] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -2919,6 +2920,8 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("layer-memory", &["name"]),
     ("position", &["member", "after", "before"]),
     ("collection-member", &["of"]),
+    ("collection-concatenate", &["first", "second"]),
+    ("collection-firsts", &["of"]),
 ];
 
 /// The engine's partition of a list or a set by a pattern, as a rule
@@ -4646,7 +4649,10 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         // A key the body binds to a value of no text type: the key's
         // operand, `block/key`, is named by what was written for it.
         TypeError::HeadField {
-            field, inferred, ..
+            field,
+            variable,
+            inferred,
+            ..
         } if field.ends_with("/key") => {
             let inferred = inferred
                 .primitive_part()
@@ -4654,12 +4660,22 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                 .map(type_word)
                 .collect::<Vec<_>>()
                 .join(" or ");
+            // A head of facts names the operand by the entry's value, `?r/key`.
+            let holds = |cell: &Field| match &cell.term {
+                Term::Variable(name) => format!("?{}/key", name.trim_start_matches('?')) == field,
+                _ => false,
+            };
             let written = read.fields.iter().find_map(|cell| match &cell.key {
-                Some((term, _)) if format!("{}/key", cell.label) == field => Some(term),
+                Some((term, _)) if format!("{}/key", cell.label) == field || holds(cell) => {
+                    Some(term)
+                }
                 _ => None,
             });
             let written = match written {
                 Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+                None if variable != field && !crate::syntax::unwritten(&variable) => {
+                    format!("?{variable}")
+                }
                 _ => "the key".to_string(),
             };
             Error::Refused(format!(
