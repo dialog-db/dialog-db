@@ -23,6 +23,19 @@ enum Slot<Ready, Fetching> {
     Fetching(Pin<Box<Fetching>>),
 }
 
+impl<Ready, Fetching: Future<Output = Row<Ready>>> Slot<Ready, Fetching> {
+    /// This row, finished if it is or if its fetch is through now.
+    fn polled(self, context: &mut Context<'_>) -> Self {
+        match self {
+            Self::Fetching(mut fetching) => match fetching.as_mut().poll(context) {
+                Poll::Ready(row) => Self::Done(row),
+                Poll::Pending => Self::Fetching(fetching),
+            },
+            done => done,
+        }
+    }
+}
+
 /// The rows of `Staged`, in its order, reading up to `ahead` entries of it
 /// past the row that is due. Created by [`fetched_ahead`].
 pub(super) struct FetchedAhead<Entries, Ready, Fetch, Fetching> {
@@ -83,22 +96,22 @@ where
             };
             this.line.push_back(slot);
         }
-        for slot in &mut this.line {
+        // The row that is due goes first. Where it is finished nothing behind it
+        // is begun, so a reader that stops here has asked for nothing more.
+        match this.line.pop_front().map(|due| due.polled(context)) {
+            Some(Slot::Done(row)) => return Poll::Ready(Some(row)),
+            Some(waiting) => this.line.push_front(waiting),
+            None if this.ended => return Poll::Ready(None),
+            None => return Poll::Pending,
+        }
+        for slot in this.line.iter_mut().skip(1) {
             if let Slot::Fetching(fetching) = slot
                 && let Poll::Ready(row) = fetching.as_mut().poll(context)
             {
                 *slot = Slot::Done(row);
             }
         }
-        match this.line.pop_front() {
-            Some(Slot::Done(row)) => Poll::Ready(Some(row)),
-            Some(waiting) => {
-                this.line.push_front(waiting);
-                Poll::Pending
-            }
-            None if this.ended => Poll::Ready(None),
-            None => Poll::Pending,
-        }
+        Poll::Pending
     }
 }
 
@@ -154,33 +167,47 @@ mod tests {
         })
     }
 
-    /// Answers `at` at the poll after `polls` that did not.
-    fn fetch((at, polls): (usize, usize)) -> impl Future<Output = Row<usize>> {
-        let mut left = polls;
+    /// Answers `at` at the poll after `polls` that did not, and counts itself
+    /// among the `begun` at the first.
+    fn fetch(
+        (at, polls): (usize, usize),
+        begun: Rc<Cell<usize>>,
+    ) -> impl Future<Output = Row<usize>> {
+        let mut polled = 0;
         poll_fn(move |context| {
-            if left == 0 {
+            if polled == 0 {
+                begun.set(begun.get() + 1);
+            }
+            if polled == polls {
                 return Poll::Ready(Ok(Some(at)));
             }
-            left -= 1;
+            polled += 1;
             context.waker().wake_by_ref();
             Poll::Pending
         })
     }
 
-    /// What `rows` answers, each with how many entries had been read by then.
+    /// What `rows` answers, each with how many entries had been read and how
+    /// many fetches begun by then: what a reader that stops there asked for.
     async fn answers(
         rows: impl Stream<Item = Row<usize>>,
         read: &Cell<usize>,
-    ) -> Vec<(Result<Option<usize>, String>, usize)> {
+        begun: &Cell<usize>,
+    ) -> Vec<(Result<Option<usize>, String>, usize, usize)> {
         let mut rows = pin!(rows);
         let mut answers = Vec::new();
         while let Some(row) = rows.next().await {
-            answers.push((row.map_err(|error| error.to_string()), read.get()));
+            answers.push((
+                row.map_err(|error| error.to_string()),
+                read.get(),
+                begun.get(),
+            ));
         }
         answers
     }
 
-    /// Reads the entries, answers the rows and goes ahead as `buffered` does.
+    /// Reads the entries, begins the fetches and answers the rows as `buffered`
+    /// does, for a reader that stops at any row too.
     #[dialog_common::test]
     async fn it_answers_as_buffered_does() -> Result<()> {
         let entries: Vec<Entry> = (0..200)
@@ -195,6 +222,7 @@ mod tests {
             for ahead in [1, 2, 16] {
                 let entries = &entries[..length];
                 let read = Rc::new(Cell::new(0));
+                let begun = Rc::new(Cell::new(0));
                 let source = |read: &Rc<Cell<usize>>| {
                     let read = Rc::clone(read);
                     stream::iter(entries.to_vec()).map(move |entry| {
@@ -202,19 +230,26 @@ mod tests {
                         staged(entry)
                     })
                 };
-                let ours = fetched_ahead(source(&read), ahead, |row| fetch(row.raw));
-                let ours = answers(ours, &read).await;
+                let ours = fetched_ahead(source(&read), ahead, |row| {
+                    fetch(row.raw, Rc::clone(&begun))
+                });
+                let ours = answers(ours, &read, &begun).await;
                 read.set(0);
+                begun.set(0);
                 let theirs = source(&read)
-                    .map(|entry| async move {
-                        match entry? {
-                            Staged::Ready(row) => ready(Ok(Some(row))).await,
-                            Staged::Skip => Ok(None),
-                            Staged::Spilled(row) => fetch(row.raw).await,
+                    .map(|entry| {
+                        let begun = Rc::clone(&begun);
+                        async move {
+                            match entry? {
+                                Staged::Ready(row) => ready(Ok(Some(row))).await,
+                                Staged::Skip => Ok(None),
+                                Staged::Spilled(row) => fetch(row.raw, begun).await,
+                            }
                         }
                     })
                     .buffered(ahead);
-                assert_eq!(ours, answers(theirs, &read).await, "{length}, {ahead}");
+                let theirs = answers(theirs, &read, &begun).await;
+                assert_eq!(ours, theirs, "{length}, {ahead}");
                 assert_eq!(ours.len(), length);
             }
         }
