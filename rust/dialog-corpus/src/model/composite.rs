@@ -69,10 +69,12 @@
 //! composite's identity.
 
 mod check;
+mod draft;
 mod encode;
 mod layout;
 mod walk;
 
+pub use self::draft::{CompositeDraft, CompositePart};
 #[cfg(any(test, feature = "helpers"))]
 pub(crate) use self::encode::{scalar_bytes, steps};
 

@@ -130,9 +130,16 @@ and repeatable.
   in the primary or in each of three layers, on demand and ahead, over four
   trees. What the commit fetches follows what changed and not how many labels
   there are, but for the hub, which is read whole.
+- **syncs** (`src/syncs.rs`): a replica that holds part of a stack syncs it
+  three times in a row, the pushes included. The primary holds a title for
+  each of 2,000 documents and each of two layers a note of 200 bytes.
+  Before each sync another replica writes one note into the first layer
+  (`theirs-k`), or one into each layer while this one writes one into the
+  second (`both-k`), or 20 notes for each one (`both-20-k`). On demand and
+  ahead, over four trees. `layers` counts one sync of small trees alone.
 
-`merge`, `layers`, `commit`, `documents`, `numbers` and `react` run on `none` alone: they exist
-for the chain, which no link model changes.
+`merge`, `layers`, `commit`, `documents`, `numbers`, `syncs` and
+`react` run on `none` alone: they exist for the chain, which no link model changes.
 
 Each module's docs state what its phases read and write against the
 code paths that serve them.
@@ -156,8 +163,8 @@ DIALOG_TREE_FANOUT_N=5 cargo run -p dialog-soak --release -- run --network mobil
 
 The join, catch-up and writer scenarios seed the same space
 (`--entities`, `--commits`, `--members`) before their measured phases;
-`merge`, `layers`, `commit`, `documents`, `numbers` and `react` make spaces of their own and take
-none of the three.
+`merge`, `layers`, `commit`, `documents`, `numbers`, `syncs` and `react`
+make spaces of their own and take none of the three.
 
 Network presets: `none` (counts only), `localhost`, `broadband`, `mobile`
 (a 4G-ish link: 80 ms RTT, 120 ms redeem, 20 Mbit/s), `browser` (the
@@ -177,8 +184,9 @@ cargo run -p dialog-soak --release -- sweep --out-dir target/soak-new --fanouts 
 cargo run -p dialog-soak --release -- compare soak/baseline target/soak-new
 ```
 
-The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents,numbers,react`)
-over every profile (`merge`, `layers`, `commit`, `documents`, `numbers` and `react` over `none` alone), each
+The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents,numbers,syncs,react`)
+over every profile (`merge`, `layers`, `commit`, `documents`, `numbers`,
+`syncs` and `react` over `none` alone), each
 configuration three times, and keeps the median run. Under the default fixed seed the repeats must agree (the same seeded root,
 and on `none` the same requests, bytes, duplicates, blob opens and chain in
 every phase) or the sweep fails: something the seed does not reach moved the

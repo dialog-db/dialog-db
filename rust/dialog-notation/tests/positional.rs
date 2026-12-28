@@ -2,7 +2,7 @@
 //! differential-subscriptions.md`, §3.1): declared `(claim
 //! (:list/item* {position entity}) :app.list.item)`, read `(?l
 //! :list/item* {?at ?t})` with any of its parts bound, and written at a
-//! position the engine's `dialog/position` formula makes, so that one
+//! position the engine's `position` formula makes, so that one
 //! member inserted between the same neighbours on two replicas lands at
 //! the same position. Starred, it is an ordered bag: several members may
 //! stand at one position, and none overrides another; it is always
@@ -12,10 +12,11 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -24,43 +25,44 @@ use session::Notebook;
 /// A list of todos in a positional relation, the commands that place
 /// them, and a rule keeping the list as a shape.
 ///
-/// An author obtains a position from `dialog/position`: between two
+/// An author obtains a position from `position`: between two
 /// neighbours' positions, `""` an open end. The first is between `""`
 /// and `""`; the last after the greatest, `:list/last`; one between A
 /// and B between their positions. A move is a retract of the member at
 /// its old position and an assert at its new one.
 pub const LIST: &str = r#"
-(claim (:list/name text) :app.list/name)
-(claim (:list/item* {position entity}) :app.list.item)
-(claim (:todo/title text) :app.todo/title)
-(claim (:list/view any) :app.list/view)
-(claim (:list/insert {:list entity :item entity :after text :before text}) :app.list/insert)
-(claim (:list/append {:list entity :item entity}) :app.list/append)
-(claim (:list/move {:list entity :item entity :after text :before text}) :app.list/move)
+(claim :list/name :the app.list/name :as text)
+(claim :list/item :the app.list.item :as {position entity})
+(claim :todo/title :the app.todo/title :as text)
+(claim :list/view :the app.list/view :as any)
+(claim :list/insert :the app.list/insert :as {:list entity :item entity :after text :before text})
+(claim :list/append :the app.list/append :as {:list entity :item entity})
+(claim :list/move :the app.list/move :as {:list entity :item entity :after text :before text})
 
 ; The greatest position of a list.
-(concept (?l :list/last {:at (max ?at)})
+(claim :list/last :the app.list/last :as {:at any})
+(assert (?l :list/last {:at (max ?at)})
   (?l :list/item* {?at _}))
 
 (induce {:when   #{(_ :list/insert! {:list ?l :item ?t :after ?lo :before ?hi})
-                   ({:member ?t :after ?lo :before ?hi} dialog/position ?at)}
+                   ({:member ?t :after ?lo :before ?hi} position ?at)}
          :assert #{(?l :list/item* {?at ?t})}})
 (induce {:when   #{(_ :list/append! {:list ?l :item ?t})
                    (?l :list/last {:at ?lo})
-                   ({:member ?t :after ?lo :before ""} dialog/position ?at)}
+                   ({:member ?t :after ?lo :before ""} position ?at)}
          :assert #{(?l :list/item* {?at ?t})}})
 (induce {:when   #{(_ :list/append! {:list ?l :item ?t})
                    (unless (?l :list/last _))
-                   ({:member ?t :after "" :before ""} dialog/position ?at)}
+                   ({:member ?t :after "" :before ""} position ?at)}
          :assert #{(?l :list/item* {?at ?t})}})
 (induce {:when   #{(_ :list/move! {:list ?l :item ?t :after ?lo :before ?hi})
-                   ({:member ?t :after ?lo :before ?hi} dialog/position ?at)}
+                   ({:member ?t :after ?lo :before ?hi} position ?at)}
          :assert #{(?l :list/item* {?at ?t})}})
 (induce {:when    #{(_ :list/move! {:list ?l :item ?t})
                     (?l :list/item* {?was ?t})}
          :retract #{(?l :list/item* {?was ?t})}})
 
-(deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
+(assert (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -320,13 +322,14 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
     let mut notebook = listed().await?;
     notebook
         .submit(
-            "(claim (:list/first-member* entity) :app.list/first-member)
-             (claim (:list/last-member* entity) :app.list/last-member)
-             (concept (?l :list/first {:at (min ?at)})
+            "(claim :list/first-member :the app.list/first-member :as entity)
+             (claim :list/last-member :the app.list/last-member :as entity)
+             (claim :list/first :the app.list/first :as {:at any})
+             (assert (?l :list/first {:at (min ?at)})
                (?l :list/item* {?at _}))
-             (deduce (?l :list/first-member* ?t)
+             (assert (?l :list/first-member* ?t)
                (?l :list/first {:at ?at}) (?l :list/item* {?at ?t}))
-             (deduce (?l :list/last-member* ?t)
+             (assert (?l :list/last-member* ?t)
                (?l :list/last {:at ?at}) (?l :list/item* {?at ?t}))",
         )
         .await?;
@@ -379,36 +382,40 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
 }
 
 /// A position holds every member written at it, as the engine keeps a
-/// sequence, so a positional relation without `*` is refused where it is
-/// declared, `Error::UnstarredPosition`, naming the starred name, and
-/// nothing is declared: a write through the unstarred name is refused
-/// after it.
+/// sequence, so a positional relation is used with `*`, whether its claim has
+/// one: a read, an assertion and a retraction without it are refused,
+/// `Error::UnstarredPosition`, naming the starred name, and nothing is
+/// written.
 #[dialog_common::test]
 async fn it_refuses_a_positional_relation_without_a_star() -> Result<()> {
     let mut notebook = listed().await?;
-    for claim in [
-        "(claim (:list/slot {position entity}) :app.list.slot)",
-        "(claim (:list/slot {position entity}) {:the :app.list.slot :cardinality :one})",
-        "(claim (:list/slot {position entity}) {:the :app.list.slot :cardinality :many})",
+    notebook
+        .submit("(claim :list/slot :the app.list.slot :as {position entity})")
+        .await?;
+    for used in [
+        "(assert (list:1 :list/slot {\"N\" todo:a}))",
+        "(retract (list:1 :list/slot {\"N\" todo:a}))",
+        "(select (?l :list/slot {?at ?t}))",
+        "(assert (list:1 :list/item {\"N\" todo:a}))",
     ] {
-        let error = refused(&mut notebook, claim).await;
+        let error = refused(&mut notebook, used).await;
         assert!(
-            matches!(&error, Error::UnstarredPosition(_, starred) if starred == ":list/slot*"),
-            "{claim}: {error:?}"
+            matches!(&error, Error::UnstarredPosition(name, starred) if *starred == format!("{name}*")),
+            "{used}: {error:?}"
         );
     }
-    let error = refused(&mut notebook, "(assert (list:1 :list/slot {\"N\" todo:a}))").await;
-    assert!(!matches!(&error, Error::UnstarredPosition(..)), "{error:?}");
-    let (every, _) = notebook
-        .submit("(select (?l :list/item* {?at ?t}))")
-        .await?;
-    assert!(every.is_empty(), "nothing was written: {every:?}");
+    for name in [":list/item*", ":list/slot*"] {
+        let (every, _) = notebook
+            .submit(&format!("(select (?l {name} {{?at ?t}}))"))
+            .await?;
+        assert!(every.is_empty(), "nothing was written: {every:?}");
+    }
     Ok(())
 }
 
 /// A key that is no position is refused where it is written, with
 /// `Error::Unpositioned`, and nothing is written: a keyword, and text no
-/// `dialog/position` makes.
+/// `position` makes.
 #[dialog_common::test]
 async fn it_refuses_a_member_keyed_by_what_is_no_position() -> Result<()> {
     let mut notebook = listed().await?;
@@ -430,7 +437,7 @@ async fn it_refuses_a_member_keyed_by_what_is_no_position() -> Result<()> {
 }
 
 /// A peer's member at a position this replica would never make, text of
-/// a position's shape that no `dialog/position` gives, written through
+/// a position's shape that no `position` gives, written through
 /// the engine's own spelling rather than the checked claim, breaks no
 /// read: it stands where its text sorts, and the rest read as before.
 #[dialog_common::test]
@@ -440,7 +447,7 @@ async fn it_orders_a_peers_member_at_a_malformed_position_by_its_text() -> Resul
         .submit("(:list/append! {:list list:1 :item todo:b})")
         .await?;
     // `Zz` has a position's shape, an uppercase major, and is no
-    // fractional position `dialog/position` would make.
+    // fractional position `position` would make.
     let statement = dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
             "app.list.item/Zz".to_string(),
@@ -474,12 +481,12 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
     for (path, rules, reads) in [
         (
             "a concept",
-            "(concept (?t :c/pl {:at ?p}) BODY)",
+            "(assert (?t :c/pl {:at ?p}) BODY)",
             "(?t :c/pl {:at ?k})",
         ),
         (
             "a deduced text",
-            "(deduce (?t :c/text ?p) BODY)",
+            "(assert (?t :c/text ?p) BODY)",
             "(?t :c/text ?k)",
         ),
         (
@@ -489,21 +496,21 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
         ),
         (
             "a text put together",
-            "(concept (?t :c/pl {:at ?p}) BODY)",
-            r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text/concatenate ?k)"#,
+            "(assert (?t :c/pl {:at ?p}) BODY)",
+            r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text-concatenate ?k)"#,
         ),
     ] {
         for (after, before) in [("zzz", ""), ("", "0"), ("a", "b"), ("N0!", ""), ("日", "")] {
             let mut notebook = Notebook::open().await?;
             let body = "(?t :w/a {:l ?l :lo ?lo :hi ?hi}) \
-                        ({:member ?t :after ?lo :before ?hi} dialog/position ?p)";
+                        ({:member ?t :after ?lo :before ?hi} position ?p)";
             let program = format!(
-                r#"(claim (:l/i* {{position entity}}) :pz.l.i)
-                   (claim (:w/a {{:l entity :lo text :hi text}}) :pz.w/a)
-                   (claim (:e/add {{:item entity}}) :pz.e/add)
-                   (claim (:e/keep {{:item entity}}) :pz.e/keep)
-                   (claim (:c/pl {{:at text}}) :pz.c/pl)
-                   (claim (:c/text text) :pz.c/text)
+                r#"(claim :l/i :the pz.l.i :as {{position entity}})
+                   (claim :w/a :the pz.w/a :as {{:l entity :lo text :hi text}})
+                   (claim :e/add :the pz.e/add :as {{:item entity}})
+                   (claim :e/keep :the pz.e/keep :as {{:item entity}})
+                   (claim :c/pl :the pz.c/pl :as {{:at text}})
+                   (claim :c/text :the pz.c/text :as text)
                    {}
                    (induce {{:when #{{(_ :e/add! {{:item ?t}}) (?t :w/a {{:l ?l}}) {reads}}}
                             :assert #{{(?l :l/i* {{?k ?t}})}}}})"#,
@@ -537,10 +544,10 @@ async fn it_places_a_member_before_small_letters_and_after_positions() -> Result
     for (last, after) in [("c", false), ("C", true)] {
         let mut notebook = Notebook::open().await?;
         for submitted in [
-            r#"(claim (:row/at text) :app.row/at)
-               (claim (:row/add {:row entity :after text}) :app.row/add)
+            r#"(claim :row/at :the app.row/at :as text)
+               (claim :row/add :the app.row/add :as {:row entity :after text})
                (induce {:when   #{(_ :row/add! {:row ?r :after ?last})
-                                  ({:member ?r :after ?last :before ""} dialog/position ?at)}
+                                  ({:member ?r :after ?last :before ""} position ?at)}
                         :assert #{(?r :row/at ?at)}})"#
                 .to_string(),
             format!(r#"(:row/add! {{:row row:4 :after "{last}"}})"#),

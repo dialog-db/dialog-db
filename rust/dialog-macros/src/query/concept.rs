@@ -152,6 +152,8 @@ pub fn derive(input: TokenStream) -> TokenStream {
     let mut terms_methods = Vec::new();
     let mut descriptor_pair_pushes = Vec::new();
     let mut statement_emits = Vec::new();
+    let mut associations = Vec::new();
+    let mut dissociations = Vec::new();
 
     let terms_name = syn::Ident::new(&format!("{}Terms", struct_name), struct_name.span());
 
@@ -297,6 +299,22 @@ pub fn derive(input: TokenStream) -> TokenStream {
             );
         });
 
+        associations.push(quote! {
+            <#field_type as dialog_query::ConceptField>::associate(
+                &self.#field_name,
+                self.this.clone(),
+                update,
+            );
+        });
+
+        dissociations.push(quote! {
+            <#field_type as dialog_query::ConceptField>::dissociate(
+                &self.#field_name,
+                self.this.clone(),
+                update,
+            );
+        });
+
         field_names.push(field_name);
         field_name_lits.push(field_name_lit);
         field_types.push(field_type);
@@ -432,6 +450,11 @@ pub fn derive(input: TokenStream) -> TokenStream {
                     )?,
                     #(#realize_fields,)*
                 })
+            }
+
+            fn binds(&self) -> std::option::Option<std::vec::Vec<&str>> {
+                let names = [self.this.name(), #( self.#field_names.name() ),*];
+                std::option::Option::Some(names.into_iter().flatten().collect())
             }
 
             // Restriction to one subject entity: the goal-directed
@@ -644,19 +667,11 @@ pub fn derive(input: TokenStream) -> TokenStream {
         // Implement Statement trait
         impl dialog_query::Statement for #struct_name {
             fn assert(self, update: &mut impl dialog_query::Update) {
-                let mut __statements: Vec<dialog_query::AttributeStatement> = Vec::new();
-                #(#statement_emits)*
-                for __s in __statements {
-                    dialog_query::Statement::assert(__s, update);
-                }
+                #(#associations)*
             }
 
             fn retract(self, update: &mut impl dialog_query::Update) {
-                let mut __statements: Vec<dialog_query::AttributeStatement> = Vec::new();
-                #(#statement_emits)*
-                for __s in __statements {
-                    dialog_query::Statement::retract(__s, update);
-                }
+                #(#dissociations)*
             }
         }
 

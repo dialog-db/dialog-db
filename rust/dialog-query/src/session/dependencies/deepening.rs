@@ -7,9 +7,9 @@
 //! a value and another takes it out again brings back the value it began
 //! with.
 //!
-//! Only maps and lists that rules build and take apart are followed. A value
+//! Only maps, lists and sets that rules build and take apart are followed. A value
 //! a formula computes is not, as nothing says whether it goes on for ever.
-//! What is bound to the rest of a map or a list is not either: it holds less
+//! What is bound to the rest of a map, a list or a set is not either: it holds less
 //! than the whole, so a rule that wraps it again may come to an end. Which
 //! keys a map is put together and taken apart under is not compared, so a
 //! cycle found here may come to an end after a round.
@@ -56,7 +56,9 @@ fn depths(pattern: &Pattern) -> Vec<(&str, isize)> {
             kind.primitive_part().iter().any(|kind| {
                 matches!(
                     kind,
-                    ValueType::Map
+                    ValueType::Composite
+                        | ValueType::Map
+                        | ValueType::Tuple
                         | ValueType::List
                         | ValueType::Record
                         | ValueType::CompositeRecord
@@ -78,6 +80,17 @@ fn depths(pattern: &Pattern) -> Vec<(&str, isize)> {
             Pattern::List(list) => {
                 for inner in list.items() {
                     collect(inner, depth + 1, found);
+                }
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    match (part.is_run(), part.pattern()) {
+                        (true, Pattern::Term(_)) => {}
+                        // A variable of a run holds the set of what the
+                        // members hold there: one level is its own.
+                        (true, every) => collect(every, depth, found),
+                        (false, one) => collect(one, depth + 1, found),
+                    }
                 }
             }
         }
@@ -310,6 +323,20 @@ mod tests {
         }
     }
 
+    /// `value` alone in a tuple, as a part of a pattern.
+    fn tuple(value: Json) -> Json {
+        json!({ "tuple": [value] })
+    }
+
+    /// A set with `value` in it, or, for a `run`, with every member that
+    /// fits it.
+    fn set(value: Json, run: bool) -> Json {
+        json!({ "match": match run {
+            true => json!({ "set": [], "runs": [value] }),
+            false => json!({ "members": [value] }),
+        } })
+    }
+
     /// A map of `value` under `left`, and of `?rest` beside it.
     fn with_rest(value: Json) -> Json {
         json!({ "match": { "map": [[{ "text:": "left" }, value]], "...": var("rest") } })
@@ -361,6 +388,8 @@ mod tests {
             (left(1, value()), value()),
             (list, value()),
             (left(3, value()), left(2, value())),
+            (set(value(), false), value()),
+            (set(tuple(value()), true), value()),
         ] {
             assert_eq!(deepens(is.clone(), from.clone())?, relation, "{is} {from}");
         }
@@ -370,6 +399,8 @@ mod tests {
             (left(2, value()), left(2, value())),
             (with_rest(value()), with_rest(value())),
             (left(1, var("rest")), with_rest(value())),
+            (set(value(), false), left(1, value())),
+            (set(value(), true), set(tuple(value()), true)),
         ] {
             assert_eq!(
                 deepens(is.clone(), from.clone())?,

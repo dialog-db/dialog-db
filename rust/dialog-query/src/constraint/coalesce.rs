@@ -409,7 +409,9 @@ mod tests {
     async fn it_gives_one_row_whichever_binds_the_output_first() -> Result<(), EvaluationError> {
         let natural = Value::UnsignedInt;
         let float = Value::Float;
-        let nearest = float(f64::from(0.1_f32));
+        // One past 2^53, which no float is, and the float nearest it.
+        let past = 9_007_199_254_740_993;
+        let nearest = float(9_007_199_254_740_992.0);
         let of = |kind: ValueType| Term::<Any>::typed_var("out", kind.into());
         let untyped = Term::<Any>::var("out");
         for (is, given, read, bound, expected) in [
@@ -424,21 +426,27 @@ mod tests {
                 Some(natural(3)),
             ),
             (
-                &of(ValueType::F32),
-                float(0.1),
-                &of(ValueType::F32),
-                float(0.1),
+                &of(ValueType::Float),
+                natural(past),
+                &of(ValueType::Float),
+                natural(past),
                 Some(nearest.clone()),
             ),
             (
-                &of(ValueType::F32),
-                float(0.1),
+                &of(ValueType::Float),
+                natural(past),
                 &untyped,
                 nearest.clone(),
                 Some(nearest.clone()),
             ),
-            // The number stored is not the one read as a `float32`.
-            (&of(ValueType::F32), float(0.1), &untyped, float(0.1), None),
+            // The number stored is not the one read as a `float`.
+            (
+                &of(ValueType::Float),
+                natural(past),
+                &untyped,
+                natural(past),
+                None,
+            ),
             (
                 &of(ValueType::UnsignedInt),
                 float(4.3),

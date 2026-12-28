@@ -247,16 +247,17 @@ impl Parameters {
     /// Every leaf these parameters hold, each under an address: a leaf
     /// parameter under its name, and a leaf inside a map
     /// or a list under the parameter's name and its place in the pattern as
-    /// written. Renaming variables moves no address.
+    /// written ([`Pattern::places`]). Renaming variables moves no address,
+    /// and two leaves share one only inside the set of what its parts are,
+    /// where nothing but their names tells their parts apart.
     pub fn addressed(&self) -> Vec<(String, &Term<Any>)> {
         let mut leaves = Vec::with_capacity(self.0.terms.len());
         for (name, term) in self.0.terms.iter() {
             match self.shape(name) {
                 Some(shape) => leaves.extend(
                     shape
-                        .terms()
+                        .places()
                         .into_iter()
-                        .enumerate()
                         .map(|(place, term)| (format!("{name}.{place}"), term)),
                 ),
                 None => leaves.push((name.clone(), term)),

@@ -16,7 +16,7 @@ type Stored = (&'static str, Option<&'static str>);
 
 /// Each sized type of a few, with what is stored and what a fact's own value
 /// is read as: nothing where the type does not hold it.
-const READ: [(&str, [Stored; 4]); 5] = [
+const READ: [(&str, [Stored; 4]); 4] = [
     (
         "natural8",
         [
@@ -45,16 +45,7 @@ const READ: [(&str, [Stored; 4]); 5] = [
         ],
     ),
     (
-        "float32",
-        [
-            ("0.5", Some("0.5")),
-            ("0.1", Some("0.10000000149011612")),
-            ("1e300", None),
-            ("\"a\"", None),
-        ],
-    ),
-    (
-        "float64",
+        "float",
         [
             ("0.5", Some("0.5")),
             ("0.1", Some("0.1")),
@@ -69,9 +60,9 @@ const READ: [(&str, [Stored; 4]); 5] = [
 /// record with no `:m`.
 async fn holding(kind: &str, stored: &[&str]) -> Result<Notebook> {
     let mut text = format!(
-        "(claim (:w/n any) :xyz.c/n) (claim (:c/n {kind}) :xyz.c/n)
-         (claim (:w/r any) :xyz.c/r) (claim (:c/p {{:m {kind}}}) :xyz.c/r)
-         (claim (:c/r {{:m (option {kind})}}) :xyz.c/r) (claim (:c/out any) :xyz.c/out)
+        "(claim :w/n :the xyz.c/n :as any) (claim :c/n :the xyz.c/n :as {kind})
+         (claim :w/r :the xyz.c/r :as any) (claim :c/p :the xyz.c/r :as {{:m {kind}}})
+         (claim :c/r :the xyz.c/r :as {{:m (option {kind})}}) (claim :c/out :the xyz.c/out :as any)
          (assert (t:9 :w/r {{:k 1}}))"
     );
     for (at, value) in stored.iter().enumerate() {
@@ -85,7 +76,7 @@ async fn holding(kind: &str, stored: &[&str]) -> Result<Notebook> {
 /// What a rule concludes of `body`, `out`.
 async fn concluded(notebook: &mut Notebook, out: &str, body: &str) -> Result<Vec<String>> {
     notebook
-        .submit(&format!("(deduce (?p :c/out {out}) {body})"))
+        .submit(&format!("(assert (?p :c/out {out}) {body})"))
         .await?;
     Ok(notebook.submit("(select (?p :c/out ?v))").await?.0)
 }
@@ -144,7 +135,7 @@ async fn it_keeps_under_unless_what_a_sized_type_does_not_hold() -> Result<()> {
             &["1", "2", "3"][..],
         ),
         ("integer8", ["2", "300", "-3", "\"a\""], &["1", "3"]),
-        ("float32", ["2", "0.5", "1e300", "\"a\""], &["2", "3"]),
+        ("float", ["2", "0.5", "1e300", "\"a\""], &["3"]),
     ] {
         let mut notebook = holding(kind, &stored).await?;
         let body = format!("(?p :w/n ?v) (unless ({kind} ?v))");

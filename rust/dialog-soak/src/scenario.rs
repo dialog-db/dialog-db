@@ -56,6 +56,9 @@ pub enum Kind {
     /// A cold replica asks for the entities that hold one number
     /// ([`crate::numbers`]).
     Numbers,
+    /// A replica that holds part of a stack syncs it several times in a row
+    /// ([`crate::syncs`]).
+    Syncs,
     /// An effect reacts to what a pull brought, in the commit after it
     /// ([`crate::react`]).
     React,
@@ -63,7 +66,7 @@ pub enum Kind {
 
 impl Kind {
     /// Every scenario, in sweep order.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Join,
         Kind::CatchUp,
         Kind::Writer,
@@ -72,13 +75,14 @@ impl Kind {
         Kind::Commit,
         Kind::Documents,
         Kind::Numbers,
+        Kind::Syncs,
         Kind::React,
     ];
 
     /// Whether the scenario runs over shaped links too. The merge, the
-    /// layers, the commit, the documents, the numbers and the effect exist for
-    /// their exact chains, which the unshaped profile counts; a sweep over a shaped
-    /// one would have no baseline to gate.
+    /// layers, the commit, the documents, the numbers, the syncs and the
+    /// effect exist for their exact chains, which the unshaped profile counts; a
+    /// sweep over a shaped one would have no baseline to gate.
     pub fn shaped(&self) -> bool {
         match self {
             Kind::Join | Kind::CatchUp | Kind::Writer => true,
@@ -87,6 +91,7 @@ impl Kind {
             | Kind::Commit
             | Kind::Documents
             | Kind::Numbers
+            | Kind::Syncs
             | Kind::React => false,
         }
     }
@@ -103,6 +108,7 @@ impl Kind {
             Kind::Documents => "documents",
             Kind::Numbers => "numbers",
             Kind::React => "react",
+            Kind::Syncs => "syncs",
         }
     }
 }
@@ -116,7 +122,7 @@ impl FromStr for Kind {
             .find(|kind| kind.label() == name)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit, documents, numbers or react)"
+                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit, documents, numbers, syncs or react)"
                 )
             })
     }
@@ -615,6 +621,7 @@ pub async fn run(scenario: Scenario) -> Result<Report> {
         Kind::Documents => crate::documents::phases(&scenario, &mut phases).await,
         Kind::Numbers => crate::numbers::phases(&scenario, &mut phases).await,
         Kind::React => crate::react::phases(&scenario, &mut phases).await,
+        Kind::Syncs => crate::syncs::phases(&scenario, &mut phases).await,
     };
     unlink();
     let space = outcome?;

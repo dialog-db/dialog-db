@@ -1,5 +1,5 @@
 //! A recursion follows a chain of facts however long it is, and one that
-//! makes values without end is refused (#1307).
+//! makes values without end is stopped (#1307).
 //!
 //! A chain takes a round of the recursion for each of its facts, and a peer
 //! writes as many facts as it likes. In each case the rules and the facts
@@ -15,9 +15,10 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::concept::query::growth::MAX_MADE_OF_ONE;
 use dialog_query::query::Output as _;
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
-use dialog_query::{ConceptConclusion, ConceptQuery, EvaluationError, Parameters, Term};
+use dialog_query::{ConceptConclusion, ConceptQuery, Parameters, Term};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 
@@ -259,8 +260,8 @@ async fn chain_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
 }
 
 /// A recursion a peer wrote that counts without end, by itself or by going
-/// round a cycle of facts, is refused, and every other read answers and a
-/// commit lands as before.
+/// round a cycle of facts, is answered without the rule that counts, and
+/// every other read answers and a commit lands as before.
 async fn endless_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let length = 1_200;
     let repo = test_repo(session, peer).await;
@@ -275,17 +276,15 @@ async fn endless_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     arrive(&branch, session, arrived).await?;
     branch.refresh(session).await?;
 
+    let started = BTreeSet::from([(link(0).to_string(), 0)]);
     for the in ["l/count", "l/far"] {
         let selected = branch
             .query()
             .select(asking(the)?)
             .perform(session)
             .try_vec()
-            .await;
-        assert!(
-            matches!(selected, Err(EvaluationError::FixpointDivergence { .. })),
-            "{the}"
-        );
+            .await?;
+        assert_eq!(rows(&selected), started, "{the}");
     }
 
     let mut subscription = branch.subscribe(asking("l/to")?);
@@ -309,9 +308,9 @@ async fn endless_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
 }
 
 /// A count kept live, whose most a commit raises past where it is stopped,
-/// is refused as one read afresh is, and not followed on: working out which
-/// rows lost the most they were counted under stays among the rows held. It
-/// answers again once the most is lowered.
+/// is answered as one read afresh is, without the rule that counts, and not
+/// followed on: working out which rows lost the most they were counted under
+/// stays among the rows held. It counts again once the most is lowered.
 async fn raised_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
@@ -342,22 +341,15 @@ async fn raised_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
             .select(asking("l/count")?)
             .perform(session)
             .try_vec()
-            .await;
-        let live = subscription.poll(session).await;
-        if after == 20 {
-            assert_eq!(rows(&selected?).len(), 21);
-            assert_eq!(rows(&live?.expect("an answer").asserted).len(), 10);
-        } else {
-            assert!(matches!(
-                selected,
-                Err(EvaluationError::FixpointDivergence { .. })
-            ));
-            assert!(
-                live.as_ref()
-                    .is_err_and(|error| error.to_string().contains("did not converge")),
-                "a live read is refused as a fresh one"
-            );
-        }
+            .await?;
+        let live = subscription.poll(session).await?.expect("an answer");
+        let (counted, asserted, retracted) = match after {
+            20 => (21, 20, 0),
+            _ => (1, 0, 10),
+        };
+        assert_eq!(rows(&selected).len(), counted, "{after}");
+        assert_eq!(rows(&live.asserted).len(), asserted, "{after}");
+        assert_eq!(rows(&live.retracted).len(), retracted, "{after}");
     }
     Ok(())
 }
@@ -467,10 +459,11 @@ async fn threshold_scenario<S: PeerSpace>(
 }
 
 /// The most a count about one thing answers for is the same whichever order
-/// its rules and facts arrive in.
+/// its rules and facts arrive in. Over it the rule that counts is left out.
 async fn most_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let limit = MAX_MADE_OF_ONE as u128;
     for backwards in [false, true] {
-        for (most, answers) in [(999, true), (1_999, true), (2_000, false)] {
+        for (most, last) in [(999, 999), (limit, limit), (limit + 1, 0)] {
             let repo = test_repo(session, peer).await;
             let branch = repo.branch("main").open().perform(session).await?;
             let mut bound = Changes::new();
@@ -498,16 +491,9 @@ async fn most_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
                 .select(asking("l/count")?)
                 .perform(session)
                 .try_vec()
-                .await;
-            if answers {
-                let expected = (0..=most).map(|at| (link(0).to_string(), at)).collect();
-                assert!(rows(&selected?) == expected, "{most} {backwards}");
-            } else {
-                assert!(
-                    matches!(selected, Err(EvaluationError::FixpointDivergence { .. })),
-                    "{most} {backwards}"
-                );
-            }
+                .await?;
+            let expected: BTreeSet<_> = (0..=last).map(|at| (link(0).to_string(), at)).collect();
+            assert!(rows(&selected) == expected, "{most} {backwards}");
         }
     }
     Ok(())
@@ -565,34 +551,34 @@ async fn it_follows_a_chain_of_any_length_on_a_filesystem_branch() -> Result<()>
 }
 
 #[dialog_common::test]
-async fn it_refuses_a_recursion_without_end_on_a_volatile_branch() -> Result<()> {
+async fn it_stops_a_recursion_without_end_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     endless_scenario(&session, &peer).await
 }
 
 /// Native only: the web has no filesystem. The web run of
-/// `it_refuses_a_recursion_without_end_on_a_volatile_branch` pins the same
+/// `it_stops_a_recursion_without_end_on_a_volatile_branch` pins the same
 /// scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_a_recursion_without_end_on_a_filesystem_branch() -> Result<()> {
+async fn it_stops_a_recursion_without_end_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     endless_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
-async fn it_refuses_a_live_count_raised_past_its_end_on_a_volatile_branch() -> Result<()> {
+async fn it_stops_a_live_count_raised_past_its_end_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     raised_scenario(&session, &peer).await
 }
 
 /// Native only: the web has no filesystem. The web run of
-/// `it_refuses_a_live_count_raised_past_its_end_on_a_volatile_branch` pins
+/// `it_stops_a_live_count_raised_past_its_end_on_a_volatile_branch` pins
 /// the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_a_live_count_raised_past_its_end_on_a_filesystem_branch() -> Result<()> {
+async fn it_stops_a_live_count_raised_past_its_end_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     raised_scenario(&session, &peer).await

@@ -9,7 +9,7 @@
 //!   @name :grocery/flip
 //!   :description "Toggling an item flips whether it is done."
 //!   (?item :grocery/item {:done ?done})
-//!   (?done boolean/not ?flipped)
+//!   (?done boolean-not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
 //! ```
 //!
@@ -39,7 +39,7 @@ use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Path, Segment};
 
-use super::{Member, Refusal, is_fact, keyword, set, subjectless};
+use super::{Member, Refusal, is_data, is_fact, keyword, set, subjectless};
 
 /// The facts of one relation `fact` says, where it is a fact written
 /// with several, `(?t :todo/title ?x :todo/status :todo)`, each with its
@@ -75,34 +75,109 @@ pub(crate) fn several(fact: &Syntax) -> Option<Vec<Syntax>> {
 
 /// `form` with every fact of several relations in it read as the set of
 /// its facts, one a relation, in place: in a run of parts, a list and a
-/// set, and as the value of a map or a named part. What is quoted is
+/// set, and as the value of a map or a field. What is quoted is
 /// data, and is not read so.
 pub fn facts(form: &Syntax) -> Syntax {
+    apart(form, says_values(form))
+}
+
+/// Whether a backtick in `form` holds a value ([`Syntax::value`]), whose
+/// parts are as written, and not what a rule about syntax matches or makes,
+/// which is read as any other form is.
+fn says_values(form: &Syntax) -> bool {
+    fn about_syntax(node: &Syntax) -> bool {
+        let Syntax::Application(_, operand) = node else {
+            return super::expand::children(node)
+                .into_iter()
+                .any(|(_, part)| about_syntax(part));
+        };
+        if is_data(node) {
+            return false;
+        }
+        let relation = |item: &Syntax| {
+            item.as_label().is_some_and(|name| {
+                name.strip_prefix("dialog/")
+                    .unwrap_or(name)
+                    .starts_with("syntax-")
+            })
+        };
+        operand.items.iter().any(relation)
+            || super::expand::children(node)
+                .into_iter()
+                .any(|(_, part)| about_syntax(part))
+    }
+    !about_syntax(form)
+}
+
+/// [`facts`], where what a backtick holds is as written if `values`.
+fn apart(form: &Syntax, values: bool) -> Syntax {
     if let Some(each) = several(form) {
         return set(each);
     }
     match form {
         Syntax::Application(..) if form.applies() == Some(crate::primitive::QUOTE) => form.clone(),
+        Syntax::Application(..) if values && is_data(form) => form.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
             operator.clone(),
             Parameters {
-                items: operand.items.iter().map(facts).collect(),
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| apart(item, values))
+                    .collect(),
                 terms: operand
                     .terms
                     .iter()
-                    .map(|(label, term)| (label.clone(), facts(term)))
+                    .map(|(label, term)| (label.clone(), apart(term, values)))
                     .collect(),
             },
         ),
-        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(facts).collect()),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| apart(item, values)).collect())
+        }
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| (key.clone(), facts(value)))
+                .map(|(key, value)| (key.clone(), apart(value, values)))
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// The one fact of several relations the set `form` was read from
+/// ([`facts`]), its relations in the order of the set: `None` where `form`
+/// is no set of facts of one relation about one subject.
+#[cfg(feature = "repository")]
+pub(crate) fn one_fact(form: &Syntax) -> Option<Syntax> {
+    let Syntax::Map(members) = form else {
+        return None;
+    };
+    if members.len() < 2 || !crate::select::is_set(form) {
+        return None;
+    }
+    let mut about = None;
+    let mut items = Vec::with_capacity(2 * members.len());
+    for (_, fact) in members {
+        if !is_fact(fact) || subjectless(fact) || super::applied_layer(fact).is_some() {
+            return None;
+        }
+        let Syntax::Application(subject, operand) = fact else {
+            return None;
+        };
+        if operand.items.len() != 2
+            || !operand.terms.is_empty()
+            || *about.get_or_insert(subject) != subject
+        {
+            return None;
+        }
+        items.extend(operand.items.iter().cloned());
+    }
+    let operand = Parameters {
+        items,
+        terms: Default::default(),
+    };
+    Some(Syntax::Application(about?.clone(), operand))
 }
 
 /// Where a part of what [`facts`] made of `written` was written: the way
@@ -112,7 +187,12 @@ pub fn facts(form: &Syntax) -> Syntax {
 /// fact. Every other way is the same in both.
 pub fn origin(written: &Syntax, path: &[Segment]) -> (Path, Option<usize>, Path) {
     let mut node = written;
+    let mut data = None;
     for (at, segment) in path.iter().enumerate() {
+        // What a value holds after a backtick is as written.
+        if is_data(node) && *data.get_or_insert_with(|| says_values(written)) {
+            return (path.to_vec(), None, Vec::new());
+        }
         if several(node).is_some()
             && let Segment::Value(pair) = segment
         {

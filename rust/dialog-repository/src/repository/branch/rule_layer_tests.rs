@@ -1059,15 +1059,11 @@ async fn hinted_in<S: PeerSpace>(
     Ok(things)
 }
 
-/// [`hinted`], each way, compiles and is no rule here: a deduced fact is
-/// in no layer (the maintainer's decision of 2026-12-14), so a head in a
-/// layer its body binds says where a deduction's conclusion goes, which
-/// no deduction may. Laid over a read by its caller it fails the read,
-/// `EvaluationError::RefusedRule` (`placed`); its commit is refused,
-/// `CommitError::InvalidRule` with `RuleError::Placed`, and nothing is
-/// written: no body is stored and nothing is derived. An inductive head
-/// writes into the layer its body binds
-/// (`transaction/induce/retract_assert_tests.rs`).
+/// [`hinted`], each way, concludes in the layer its body binds: what is
+/// hinted in the session is found by a read naming no layer and by one
+/// naming the session, and by none naming the primary. A hint naming a
+/// channel concludes nothing, since no deduction concludes in one. The rule
+/// answers alike laid over the read by its caller and committed.
 async fn hinted_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1091,59 +1087,42 @@ async fn hinted_scenario<S: PeerSpace>(
             .assert(ping("cmd/mark", thing, &marked));
     }
     transaction.commit().publish().perform(session).await?;
-    let layer = match hint {
-        Hint::Bound => "?w",
-        Hint::Itself => "?hint",
-    };
-
+    let memory: Entity = "memory:".parse()?;
+    let expected = [
+        (None, vec![here.clone()]),
+        (Some(&own), vec![here.clone()]),
+        (Some(&memory), Vec::new()),
+        (Some(&channel), Vec::new()),
+    ];
     let stack = branch.stack().perform(session).await?;
-    let laid = hinted_in(&stack, session, None, Some(&rule)).await;
-    let refused = laid
-        .as_ref()
-        .map_err(|error| error.downcast_ref::<EvaluationError>());
-    assert!(
-        matches!(
-            &refused,
-            Err(Some(EvaluationError::RefusedRule { rule: refused, reason }))
-                if *refused == rule.this().to_string() && reason.starts_with("placed:")
-        ),
-        "{hint:?} laid over: {laid:?}"
-    );
+    for (layer, rows) in &expected {
+        assert_eq!(
+            hinted_in(&stack, session, *layer, Some(&rule)).await?,
+            *rows,
+            "{hint:?} laid over, read in {layer:?}"
+        );
+    }
 
-    let before = branch.revision();
-    let committed = branch
+    branch
         .transaction()
         .assert(&rule)
         .commit()
         .publish()
         .perform(session)
-        .await;
-    assert!(
-        matches!(
-            &committed,
-            Err(crate::CommitError::InvalidRule {
-                reason: crate::RuleError::Placed { layer: said },
-                ..
-            }) if said.starts_with('?')
-        ),
-        "{hint:?} ({layer}) committed: {committed:?}"
-    );
-    assert_eq!(branch.revision(), before, "{hint:?}: nothing is written");
-    assert!(
-        sources(&repo, session, &rule.this()).await?.is_empty(),
-        "{hint:?}: no body is stored"
-    );
+        .await?;
     let stack = branch.stack().perform(session).await?;
-    assert_eq!(
-        hinted_in(&stack, session, None, None).await?,
-        Vec::<Entity>::new(),
-        "{hint:?}: nothing derived"
-    );
+    for (layer, rows) in &expected {
+        assert_eq!(
+            hinted_in(&stack, session, *layer, None).await?,
+            *rows,
+            "{hint:?} committed, read in {layer:?}"
+        );
+    }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_refuses_a_head_in_a_layer_its_body_binds_on_a_volatile_branch() -> Result<()> {
+async fn it_concludes_in_a_layer_its_body_binds_on_a_volatile_branch() -> Result<()> {
     for hint in [Hint::Bound, Hint::Itself] {
         let (session, peer) = test_session_with_peer().await;
         hinted_scenario(&session, &peer, hint).await?;
@@ -1152,11 +1131,11 @@ async fn it_refuses_a_head_in_a_layer_its_body_binds_on_a_volatile_branch() -> R
 }
 
 /// Native only, as below; the web run of
-/// `it_refuses_a_head_in_a_layer_its_body_binds_on_a_volatile_branch`
+/// `it_concludes_in_a_layer_its_body_binds_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_a_head_in_a_layer_its_body_binds_on_a_filesystem_branch() -> Result<()> {
+async fn it_concludes_in_a_layer_its_body_binds_on_a_filesystem_branch() -> Result<()> {
     for hint in [Hint::Bound, Hint::Itself] {
         let root = tempfile::tempdir()?;
         let (session, peer) = filesystem_session_with_peer(root.path()).await?;
@@ -1225,14 +1204,10 @@ async fn concluded<S: PeerSpace>(
 /// it to read; one `main` stored, in the format before writes, reads back
 /// refused (`BodyError::IllTyped`), and nothing derives from it.
 ///
-/// Two fields in different layers name at least one layer, which makes
-/// the rule no rule here (a deduced fact is in no layer, the maintainer's
-/// decision of 2026-12-14): laid over the query by its caller it is
-/// refused, `EvaluationError::RefusedRule`, `channel-conclusion` for a
-/// channel and `placed` for any other layer, before the read is asked.
-/// `main` read such a head and refused the read of its conclusion
-/// (`covering rule … does not bind variable`); no spelling reaches that
-/// read now.
+/// Two fields in different layers are two cells, and the rule answers each
+/// from its own. One of them in a channel makes the rule no rule: laid over
+/// the query by its caller it is refused, `EvaluationError::RefusedRule`
+/// (`channel-conclusion`), before the read is asked.
 async fn twice_headed_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1287,38 +1262,22 @@ async fn twice_headed_scenario<S: PeerSpace>(
             let rule = descriptor.compile()?;
             let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
             for (read, rule) in [("written", &rule), ("stored", &stored)] {
-                let refused = concluded(&stack, session, rule).await;
-                // A field concluded into a channel makes the rule no rule
-                // here, a deduced fact being in no layer: laid over the
-                // query by its caller, it is refused, where a peer's is
-                // set aside.
+                let answered = concluded(&stack, session, rule).await;
                 if layers.contains(&Some("channel:")) {
                     assert!(
                         matches!(
-                            &refused,
+                            &answered,
                             Err(EvaluationError::RefusedRule { rule: refused, reason })
                                 if *refused == rule.this().to_string()
                                     && reason == "channel-conclusion: the rule concludes a fact in channel:, a channel"
                         ),
-                        "{layers:?} {names:?} {read}: {refused:?}"
+                        "{layers:?} {names:?} {read}: {answered:?}"
                     );
                     continue;
                 }
-                // Fields in different layers name one: no spelling
-                // reaches the read of the conclusion, which `main` refused
-                // as binding no variable for one of them.
                 assert!(
-                    layers.iter().any(Option::is_some),
-                    "{layers:?} {names:?} {read}: a head of two fields in different layers names a layer"
-                );
-                assert!(
-                    matches!(
-                        &refused,
-                        Err(EvaluationError::RefusedRule { rule: refused, reason })
-                            if *refused == rule.this().to_string()
-                                && reason == "placed: the rule concludes a fact in session:, and a deduced fact is in no layer"
-                    ),
-                    "{layers:?} {names:?} {read}: {refused:?}"
+                    matches!(&answered, Ok(1)),
+                    "{layers:?} {names:?} {read}: {answered:?}"
                 );
             }
         }

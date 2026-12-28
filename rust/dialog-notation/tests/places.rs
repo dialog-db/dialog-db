@@ -5,10 +5,11 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::view::mount::{Chain, Mount};
 use dialog_notation::view::places::{Lands, PlaceError, Places, Repeat};
 use dialog_notation::view::shape::Shaped;
-use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Step, Syntax, check, parse};
+use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Step, Syntax, parse};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -18,9 +19,9 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 
 /// Two places under one `li` each hold the author: two sibling repeats.
 const APART: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/author* text) :xyz.todo/author)
-    (claim (:todo/apart {:html any}) :xyz.todo/apart)
+    (claim :todo/title :the xyz.todo/title :as text)
+    (claim :todo/author :the xyz.todo/author :as text)
+    (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)

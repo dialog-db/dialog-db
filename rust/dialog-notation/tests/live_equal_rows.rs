@@ -7,27 +7,29 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
 
 const CLAIMED: &str = "
-    (claim (:z/title text) :app.z/title)
-    (claim (:z/log {text entity}) :app.z.log)
-    (claim (:z/n integer) :app.z/n)
-    (claim (:z/measure* any) :app.z/measure)
-    (claim (:z/on entity) :app.z/on)
-    (claim (:z/entries natural) :app.z/entries)
-    (claim (:z/view {:html any}) :app.z/view)
-    (deduce (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
-    (concept (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
+    (claim :z/title :the app.z/title :as text)
+    (claim :z/log :the app.z.log :as {text entity})
+    (claim :z/n :the app.z/n :as integer)
+    (claim :z/measure :the app.z/measure :as any)
+    (claim :z/on :the app.z/on :as entity)
+    (claim :z/entries :the app.z/entries :as natural)
+    (claim :z/view :the app.z/view :as {:html any})
+    (assert (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
+    (claim :z/top :the app.z/top :as {:n any})
+    (assert (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.
 const VIEWS: [&str; 7] = [

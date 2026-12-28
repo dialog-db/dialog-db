@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem::swap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::layout::{LIST, MAP, Parts, SET, Slot, TABLE, TUPLE, head, seq, varint};
 use super::walk::Table;
@@ -19,18 +20,27 @@ pub(super) const TOKEN_REF: u8 = ValueDataType::ATOM_REFERENCE;
 /// A scalar in the bytes a slot holds it in: its type byte and its
 /// order-preserving encoding.
 #[derive(Clone, Debug)]
-pub(crate) struct Atom(Vec<u8>);
+pub(crate) enum Atom {
+    /// Encoded on its own.
+    Made(Vec<u8>),
+    /// As the buffer of a composite holds it, and where in it. Each name of one
+    /// scalar of a composite is the one place there, so it is looked at once.
+    Held(Arc<[u8]>, Range<usize>),
+}
 
 impl Atom {
     /// Its bytes.
     pub(super) fn bytes(&self) -> &[u8] {
-        &self.0
+        match self {
+            Atom::Made(bytes) => bytes,
+            Atom::Held(buffer, range) => &buffer[range.clone()],
+        }
     }
 }
 
 impl From<Vec<u8>> for Atom {
     fn from(bytes: Vec<u8>) -> Self {
-        Atom(bytes)
+        Atom::Made(bytes)
     }
 }
 
@@ -119,6 +129,68 @@ impl Node {
             _ => true,
         }
     }
+
+    /// How deep it nests, a scalar not at all. No scalar is decoded.
+    pub(super) fn depth(&self) -> usize {
+        let deepest = |items: &[Node]| items.iter().map(Node::depth).max().unwrap_or(0);
+        match self {
+            Node::Slot(_) => 0,
+            Node::Map(entries) => 1 + entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0),
+            Node::Tuple(items) | Node::List(items) | Node::Set(items) => 1 + deepest(items),
+            Node::Held(composite) => depth(composite, composite.body),
+            Node::Joined(own, taken) => {
+                let nested = taken.parts().map(|(_, slot)| match slot {
+                    Slot::Atom(_) => 1,
+                    Slot::Nested(at) => 1 + depth(&taken.of, at),
+                });
+                nested.fold(own.depth(), usize::max)
+            }
+        }
+    }
+
+    /// This with the parts of its outermost composite made, so that more can
+    /// stand beside them: a composite written already is taken apart one level
+    /// down, and its scalars and what is nested in it stay in its buffer. No
+    /// scalar is decoded.
+    pub(super) fn opened(self) -> Node {
+        let Node::Held(composite) = self else {
+            return self;
+        };
+        let (kind, _, parts) = parts(&composite, composite.body);
+        let table = Table::of(&composite);
+        let atom = |index: usize| {
+            let range = table.range(index);
+            let range = range.expect("a table holds what its composite names");
+            Atom::Held(composite.buffer.clone(), range)
+        };
+        let made = |slot: Slot| match slot {
+            Slot::Atom(index) => Node::Slot(atom(index)),
+            Slot::Nested(body) => Node::Held(Composite {
+                buffer: composite.buffer.clone(),
+                body,
+            }),
+        };
+        if kind == MAP {
+            let entries = parts.filter_map(|(key, slot)| Some((atom(key?), made(slot))));
+            return Node::Map(entries.collect());
+        }
+        let items = parts.map(|(_, slot)| made(slot)).collect();
+        match kind {
+            TUPLE => Node::Tuple(items),
+            LIST => Node::List(items),
+            _ => Node::Set(items),
+        }
+    }
+}
+
+/// How deep what is at `at` of the buffer of `composite` nests.
+fn depth(composite: &Composite, at: usize) -> usize {
+    let (_, _, parts) = parts(composite, at);
+    let nested = parts.map(|(_, slot)| match slot {
+        Slot::Atom(_) => 0,
+        Slot::Nested(at) => depth(composite, at),
+    });
+    1 + nested.max().unwrap_or(0)
 }
 
 /// The canonical bytes of `node`, a map, a tuple, a list or a set, refusing one nested
