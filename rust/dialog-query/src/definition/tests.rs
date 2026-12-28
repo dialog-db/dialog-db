@@ -184,7 +184,9 @@ fn it_reads_the_effect_of_the_guide() {
     );
     assert_eq!(
         rule.on,
-        ["demo.grocery/toggle".parse().expect("a relation")]
+        ["demo.grocery/toggle"
+            .parse::<dialog_corpus::Relation>()
+            .expect("a relation")]
     );
     assert_eq!(definition.write().expect("a value"), form);
 }
