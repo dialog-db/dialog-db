@@ -401,8 +401,22 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
         format!("(claim :t/rows :the app.t/rows :as any) (assert (?p :t/rows {value}) {read})")
     };
     let view = |markup: &str| format!("(view/html (?p :t/view {markup}) {read})");
-    for word in ["count", "sum", "min", "max", "list", "distinct"] {
-        let fold = format!("({word} ?g)");
+    for (word, fold, advised) in [
+        ("count", "(count ?g)", true),
+        ("min", "(min ?g)", true),
+        ("max", "(max ?g)", true),
+        ("distinct", "(distinct ?g)", true),
+        ("list", "(list ?g :by ?k)", true),
+        ("list", "(list ?g)", false),
+        ("sum", "(sum ?g)", false),
+        ("avg", "(avg ?g)", false),
+    ] {
+        // The rule the error says to write is accepted, and is not said of a
+        // fold that no rule takes.
+        let alone = refused(&format!(
+            "(claim :my/{word} :the app.my/{word} :as any) (assert (?p :my/{word} {fold}) {read})"
+        ))?;
+        assert_eq!(alone.is_none(), advised, "{fold}: {alone:?}");
         for rows in [
             format!("... (distinct {fold})"),
             format!("... #{{{fold}}}"),
@@ -416,8 +430,8 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
                 rule(&format!("{{:in {{:r [{rows}]}}}}")),
             ] {
                 let refused = refused(&text)?;
-                let folded = matches!(&refused, Some(Error::Shape(ShapeError::Folded(said, by)))
-                    if *said == fold && by == word);
+                let folded = matches!(&refused, Some(Error::Shape(ShapeError::Folded { fold: said, concluded, .. }))
+                    if said == fold && *concluded == advised);
                 assert_eq!(folded, !gathers, "{text}: {refused:?}");
             }
             for text in [
@@ -437,7 +451,7 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
     assert!(matches!(field, Some(Error::Unfolded(_))), "{field:?}");
     let member = refused(&rule("{:r [... (distinct {:n (max ?g)})]}"))?;
     assert!(
-        matches!(member, Some(Error::Shape(ShapeError::Folded(..)))),
+        matches!(member, Some(Error::Shape(ShapeError::Folded { .. }))),
         "{member:?}"
     );
     // What is gathered, and a form that is quoted, are no such fold.

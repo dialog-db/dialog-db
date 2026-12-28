@@ -28,8 +28,9 @@ The same went for `sum`, `min`, `max`, `list` and `distinct`, for `... {?k (coun
 
 What this changes for you:
 
-- **Refused**: each of these at the check, with `ShapeError::Folded`. Conclude the
-  number by a rule of its own and show what is read of that.
+- **Refused**: each of these at the check, with `ShapeError::Folded`. Conclude a
+  count, a set, a greatest, a least or a list in an order by a rule of its own,
+  and show what is read of that. No rule folds by `sum` or `avg`.
 - `{:n (count ?t)}` and `{:all (distinct ?t)}` gather as before, in a row too, and
   a quoted form, `'(count ?t)`, stays the form that is written.
 

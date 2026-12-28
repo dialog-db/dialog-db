@@ -166,13 +166,16 @@ pub enum ShapeError {
     Malformed(String),
     /// A fold where nothing works it out: as a row, `[... (distinct
     /// (count ?t))]`, or where a member holds a fold it does not gather
-    /// ([`spread::Gather`]), `{:n (sum ?t)}`. The fold as written, and its
-    /// word.
-    #[error(
-        "{0} is not worked out in this place: conclude it by a rule of its own, `(assert (?s \
-         :my/{1} {0}) …)`, and show what is read of `:my/{1}`"
-    )]
-    Folded(String, String),
+    /// ([`spread::Gather`]).
+    #[error("{fold} is not worked out in this place: {}", worked_out(fold, word, *concluded))]
+    Folded {
+        /// The fold, as it is written.
+        fold: String,
+        /// Its word.
+        word: String,
+        /// Whether a rule of its own concludes it.
+        concluded: bool,
+    },
     /// A value the root shows that its subject does not determine: one
     /// subject would have several. The message names only what a head
     /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
@@ -395,13 +398,36 @@ fn sent(variable: &str, member: &Option<String>) -> String {
     }
 }
 
+/// What to write in the place of `fold`, a fold by `word` that nothing works
+/// out where it stands ([`ShapeError::Folded`]).
+fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
+    match concluded {
+        true => format!(
+            "conclude it by a rule of its own, `(assert (?s :my/{word} {fold}) …)`, and show \
+             what is read of `:my/{word}`"
+        ),
+        false => "a rule of its own folds by `(count ?x)`, `(distinct ?x)`, `(max ?x)`, `(min \
+                  ?x)` or, in an order, `(list ?x :by ?at)`, and by no other fold: conclude one \
+                  of these, and show what is read of it"
+            .into(),
+    }
+}
+
 impl ShapeError {
     /// The same refusal with every form it quotes passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
         match self {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
-            ShapeError::Folded(fold, word) => ShapeError::Folded(say(&fold), word),
+            ShapeError::Folded {
+                fold,
+                word,
+                concluded,
+            } => ShapeError::Folded {
+                fold: say(&fold),
+                word,
+                concluded,
+            },
             ShapeError::Unelemented(repeat) => ShapeError::Unelemented(say(&repeat)),
             ShapeError::Unspread(gathered) => ShapeError::Unspread(say(&gathered)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
@@ -1422,7 +1448,18 @@ impl Shaped {
             _ => String::new(),
         };
         if let Some((fold, word)) = folded(value) {
-            return Err(ShapeError::Folded(fold.to_string(), word.into()));
+            // A rule folds by these, and lists in the order it is given.
+            let concluded = match word {
+                "count" | "max" | "min" | DISTINCT => true,
+                LIST => matches!(fold, Syntax::Application(_, operand)
+                    if operand.items.len() + operand.terms.len() > 1),
+                _ => false,
+            };
+            return Err(ShapeError::Folded {
+                fold: fold.to_string(),
+                word: word.into(),
+                concluded,
+            });
         }
         let mut reading = Reading {
             parts: vec![Part {
