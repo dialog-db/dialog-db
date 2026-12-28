@@ -12,6 +12,7 @@ use std::iter::repeat_with;
 
 use crate::compile::Step;
 use crate::declare::{self, Declaration};
+use crate::diagnostic::REFIRES;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::phase::claim::respelled;
@@ -147,7 +148,7 @@ impl Checked {
         self.refusals().next().is_none()
             && self.declarations.iter().any(claims)
             && self.steps.iter().all(|step| match step {
-                Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) => true,
+                Step::Query(_) | Step::Subscribed(_) => true,
                 Step::Relate(said) => crate::claimed::of_claim(said).is_some(),
                 _ => false,
             })
@@ -597,9 +598,13 @@ fn checked_without(
             Err(_) if failed.contains(origin) => {}
             Err(error) => {
                 failed.insert(*origin);
-                checked
-                    .diagnostics
-                    .extend(compile_refusals(error, &tree, &trees, *origin));
+                checked.diagnostics.extend(compile_refusals(
+                    error,
+                    &tree,
+                    &trees,
+                    *origin,
+                    trial.relations(),
+                ));
             }
         }
     }
@@ -652,6 +657,11 @@ fn checked_without(
                     trial.unname(rule);
                     trial.unclaim(rule, *origin);
                 }
+                Step::Shaped(shaped) => {
+                    if let Some(superseded) = &shaped.replaced {
+                        trial.supersede(&superseded.this());
+                    }
+                }
                 _ => {}
             }
             if !matches!(step, Step::Revoke { .. }) {
@@ -681,6 +691,7 @@ fn checked_without(
         checked.steps = steps;
         checked.step_forms = forms;
         checked.analyzed_forms = analysis.origin.clone();
+        refiring(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
         checked.landing = trial.landing(before, &BTreeSet::new());
@@ -808,14 +819,7 @@ fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
 
 /// The entities of the rules `steps` install on a branch.
 fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
-    steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this()),
-            Step::Induce(rule) => Some(rule.this()),
-            _ => None,
-        })
-        .collect()
+    steps.iter().filter_map(installs).collect()
 }
 
 /// A warning on each send the document makes of a command no rule kept
@@ -901,35 +905,41 @@ pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
 /// How the first claim `tree` writes in an older way is written now
 /// ([`respelled`]). A form that is a value, after a quote or a backtick, is
 /// that value as it is written, and so is a pattern a rule about syntax reads
-/// a form by: only the template of such a rule makes a claim.
+/// a form by: only the template of such a rule makes a claim, and what the
+/// template itself holds after a backtick is a value again.
 fn older_claim(tree: &Syntax) -> Option<Syntax> {
     let reads = |part: &Syntax| {
         part.as_label().map(|name| name.trim_end_matches('*')) == Some("syntax-form")
     };
     let templates = find(tree, reads).is_some();
-    let mut open = vec![tree];
-    while let Some(part) = open.pop() {
+    let mut open = vec![(tree, templates)];
+    while let Some((part, template)) = open.pop() {
         if let Some(now) = respelled(part) {
             return Some(now);
         }
         match part {
             _ if part.applies() == Some(QUOTE) => {}
-            _ if part.applies() == Some(QUASIQUOTE) && !templates => {}
-            Syntax::Said(form, _) => open.push(form),
+            _ if part.applies() == Some(QUASIQUOTE) && !template => {}
+            Syntax::Said(form, _) => open.push((form, template)),
             Syntax::Application(_, operand) => {
-                open.extend(operand.terms.values());
+                // A backtick inside the template's own writes a value.
+                let template = template && part.applies() != Some(QUASIQUOTE);
+                open.extend(operand.terms.values().map(|part| (part, template)));
                 let items = operand.items.iter().enumerate();
                 let pattern = |at: usize| at > 0 && reads(&operand.items[at - 1]);
                 open.extend(
                     items
                         .rev()
                         .filter(|(at, _)| !pattern(*at))
-                        .map(|(_, part)| part),
+                        .map(|(_, part)| (part, template)),
                 );
             }
-            Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Tuple(items) => {
+                open.extend(items.iter().rev().map(|part| (part, template)));
+            }
             Syntax::Map(entries) => {
-                open.extend(entries.iter().rev().flat_map(|(key, value)| [value, key]));
+                let parts = entries.iter().rev().flat_map(|(key, value)| [value, key]);
+                open.extend(parts.map(|part| (part, template)));
             }
             _ => {}
         }
@@ -969,6 +979,78 @@ fn momentary(checked: &mut Checked, trees: &[Syntax]) {
             Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
         diagnostic.span = diagnostic.place(&checked.written);
         checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// A warning on each effect that reads no command and asserts what fires it,
+/// `(effect (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
+/// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
+/// comes to rest works, so it is not refused; one that does not fails the
+/// commit that installs it over facts, and is set aside where they arrive
+/// later. Two effects that fire each other are not told of.
+///
+/// What it reads through a rule counts too. A retraction of what it reads
+/// takes away what it fired on, and is not told of.
+fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
+    use crate::phase::primitive::Definition;
+    let mut found = Vec::new();
+    let concluded = std::cell::LazyCell::new(|| analyzer.concluded_from());
+    // An attribute, and every one it is concluded from, one through another.
+    let rests_on = |attribute: &str| {
+        let mut rests = BTreeSet::new();
+        let mut open = vec![attribute.to_string()];
+        while let Some(attribute) = open.pop() {
+            let from = concluded.get(&attribute).into_iter().flatten();
+            open.extend(from.filter(|read| !rests.contains(*read)).cloned());
+            rests.insert(attribute);
+        }
+        rests
+    };
+    for (tree, at) in checked.analyzed.iter().zip(&checked.analyzed_forms) {
+        if tree.applies() != Some("induce") {
+            continue;
+        }
+        let Some(asserted) = Definition::read(tree)
+            .ok()
+            .and_then(|definition| Some(definition.refires(rests_on)?.to_string()))
+        else {
+            continue;
+        };
+        let written = trees.get(*at).and_then(|form| {
+            find(form, |part| {
+                part.applies() == Some("assert") && {
+                    let fact = part.operand().and_then(|operand| operand.items.first());
+                    let relation = fact.and_then(|fact| crate::phase::fact_parts(fact));
+                    relation.is_some_and(|(_, relation, _)| {
+                        relation.as_label().is_some_and(|name| {
+                            let claims = analyzer.relations().claims(name);
+                            name == asserted || claims.iter().any(|claim| claim.the == asserted)
+                        })
+                    })
+                }
+            })
+        });
+        let written = match written {
+            Some(form) => form.to_string(),
+            None => format!("a write of `:{asserted}`"),
+        };
+        let message = format!(
+            "this effect reads no command, and {written} is what it reads: {REFIRES}. Unless it \
+             comes to rest by itself it does not run: where there are facts for it as it is \
+             defined the commit fails, and where they come later the effect is left out and \
+             writes nothing. To write once, read a command, `(_ :todo/toggle! {{:todo ?todo}})`"
+        );
+        found.push(Diagnostic::warned(
+            trees.get(*at).cloned(),
+            vec![Segment::Item(*at)],
+            message,
+        ));
+    }
+    for mut diagnostic in found {
+        diagnostic.span = diagnostic.place(&checked.written);
+        if !checked.diagnostics.contains(&diagnostic) {
+            checked.diagnostics.push(diagnostic);
+        }
     }
 }
 
@@ -1070,6 +1152,7 @@ fn concluded(step: &Step) -> String {
     let concluded = match step {
         Step::Deduce(rule) => rule.conclusion(),
         Step::Induce(rule) => rule.conclusion(),
+        Step::Shaped(shaped) => return shaped.name.clone(),
         _ => return String::new(),
     };
     concluded
@@ -1080,10 +1163,12 @@ fn concluded(step: &Step) -> String {
         .unwrap_or_default()
 }
 
-/// The rule `step` installs, if it installs one.
+/// The rule `step` installs, if it installs one: of a shape, the one its
+/// author wrote.
 fn installs(step: &Step) -> Option<Entity> {
     match step {
         Step::Deduce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         Step::Induce(rule) => Some(rule.this()),
         _ => None,
     }
@@ -1304,7 +1389,6 @@ fn foresee<'t>(
             for step in steps.iter().flatten() {
                 if let Step::Shaped(shaped) = step
                     && defined.insert(shaped.name.clone())
-                    && !analyzer.stored_reading(shaped)
                 {
                     analyzer.keep_shape(shaped);
                 }
@@ -1337,11 +1421,10 @@ struct Foreseen {
 }
 
 /// The steps `tree` compiles to under `analyzer`. A select of a shaped
-/// rule's value is its subscription, and any other read or write of one
-/// is refused: nothing of a shaped rule is stored for it to read. A
-/// shaped rule is kept by `analyzer`, for the selects after it; one of
-/// a relation a rule kept on the branch reads or writes as stored is
-/// refused ([`ShapeError::Stored`](crate::view::shape::ShapeError)).
+/// rule's value is its subscription, and any other read of one reads what
+/// it is stored as, as it would any relation; a write of one is refused,
+/// since the rule is what it holds. A shaped rule is kept by `analyzer`,
+/// for the selects after it.
 /// `prior` holds the shapes kept before the document began, which a
 /// rule of it supersedes where it differs, and `foreseen` what `tree`
 /// compiles to where [`foresee`] found that already.
@@ -1359,13 +1442,10 @@ fn compiled_under(
         None => crate::compile::compiled_with(tree, analyzer.shapes())?,
     };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
-    if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
-        let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
+    if !shaped && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
-            "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and a rule whose head is a \
-             record reads it, `(assert (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
-            instead.unwrap_or_default()
+            "{relation} is kept as a shape: the rule that defines it is what it holds, and \
+             nothing else writes it. Write what that rule reads, or define it again"
         )));
     }
     for step in &mut steps {
@@ -1377,12 +1457,6 @@ fn compiled_under(
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
         // rule again is the one kept.
-        if analyzer.stored_reading(shaped) {
-            return Err(crate::view::shape::ShapeError::Stored {
-                relation: shaped.name.clone(),
-            }
-            .into());
-        }
         if let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
@@ -1390,7 +1464,12 @@ fn compiled_under(
                 "this rule of {} supersedes the one kept as its shape before it",
                 shaped.name
             ));
+            shaped.replaced = kept
+                .rule()
+                .filter(|rule| !shaped.stored.contains(rule))
+                .map(|rule| Box::new(rule.clone()));
         }
+        shaped.source = crate::view::synced::source(tree, shaped);
         analyzer.keep_shape(shaped);
     }
     Ok(steps)
@@ -1409,6 +1488,7 @@ fn compile_refusals(
     tree: &Syntax,
     trees: &[Syntax],
     origin: usize,
+    relations: &crate::phase::Relations,
 ) -> Vec<Diagnostic> {
     let written = trees.get(origin).cloned();
     let blank = written.iter().flat_map(crate::phase::blank::premises);
@@ -1432,6 +1512,13 @@ fn compile_refusals(
     if !said.is_empty() {
         return said;
     }
+    let error = match (&error, &written) {
+        (Error::Shape(_), Some(written)) => {
+            let written = written.to_string();
+            error.said(&|premise| called(premise, &written, relations))
+        }
+        _ => error,
+    };
     let shown = &tree.to_string();
     let error = match &written {
         Some(written) => {
@@ -1445,6 +1532,31 @@ fn compile_refusals(
         vec![Segment::Item(origin)],
         error,
     )]
+}
+
+/// `premise`, a read a rule kept as a shape is refused for, `(?t
+/// :app.todo/card ?card)`, with its relation called as `written`, the
+/// author's form, calls it, `:todo/card`, by what `relations` say is kept
+/// under the attribute. One under `unless` is called as the read it negates.
+fn called(premise: &str, written: &str, relations: &crate::phase::Relations) -> String {
+    let negated = premise.strip_prefix("(unless ");
+    if let Some(negated) = negated.and_then(|negated| negated.strip_suffix(')')) {
+        return format!("(unless {})", called(negated, written, relations));
+    }
+    let mut parts = premise.splitn(3, ' ');
+    let (Some(subject), Some(attribute), Some(rest)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return premise.to_string();
+    };
+    let kept = relations.kept_under(attribute.trim_start_matches(':'));
+    let name = kept
+        .iter()
+        .find(|claim| written.contains(&format!(":{} ", claim.name)))
+        .or(kept.first());
+    match name {
+        Some(claim) => format!("{subject} :{} {rest}", claim.name),
+        None => premise.to_string(),
+    }
 }
 
 /// Parse, analyze and compile `text` form by form, by the definitions in
@@ -1586,7 +1698,13 @@ fn read_forms(
             }
             Err(error) => {
                 refused.insert(*origin);
-                late.extend(compile_refusals(error, &tree, &trees, *origin));
+                late.extend(compile_refusals(
+                    error,
+                    &tree,
+                    &trees,
+                    *origin,
+                    analyzer.relations(),
+                ));
             }
         }
     }
@@ -1645,9 +1763,8 @@ fn read_forms(
             let rules = steps
                 .iter()
                 .filter_map(|step| match step {
-                    Step::Deduce(rule) if !asking.contains(origin) => Some(rule.this()),
-                    Step::Induce(rule) => Some(rule.this()),
-                    _ => None,
+                    Step::Deduce(_) if asking.contains(origin) => None,
+                    step => installs(step),
                 })
                 .collect();
             (*origin, tree, steps, rules)
@@ -1663,6 +1780,13 @@ fn read_forms(
         })
         .peekable();
     for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
+        for step in steps.iter() {
+            if let Step::Shaped(shaped) = step
+                && let Some(superseded) = &shaped.replaced
+            {
+                analyzer.supersede(&superseded.this());
+            }
+        }
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
@@ -1757,6 +1881,7 @@ fn read_forms(
         spell(diagnostic, &names(&analysis.analyzed));
     }
     unread(&mut checked, &trees, analyzer, &refused);
+    refiring(&mut checked, &trees, analyzer);
     let before = retracted.as_ref().unwrap_or(before);
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
@@ -2212,6 +2337,7 @@ mod tests {
             Error::Inert(_) => "inert",
             Error::DialogOwned(_) => "dialog-owned",
             Error::Approves => "approves",
+            Error::Unkept(..) => "unkept",
             Error::Derived(_) => "derived",
             Error::InvalidRelation(_) => "invalid-relation",
             Error::Unlisted(_) => "unlisted",
@@ -2224,6 +2350,7 @@ mod tests {
             Error::BlankInput(..) => "blank-input",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
+            Error::SeveralTriggers(_) => "several-triggers",
             Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
@@ -2776,6 +2903,14 @@ mod tests {
             let of = steps.filter(|(_, form)| **form == at);
             of.map(|(step, _)| match step {
                 Step::Deduce(rule) => rule.this().to_string(),
+                // What it is stored as is told by entity: a compiled rule
+                // numbers its variables anew each time.
+                Step::Shaped(shaped) => {
+                    let stored = shaped.stored.iter().map(|rule| rule.this().to_string());
+                    let stored: Vec<_> = stored.collect();
+                    let written = (&shaped.subject, &shaped.value, &shaped.premises);
+                    format!("{written:?} {:?} {stored:?}", shaped.parts)
+                }
                 step => format!("{step:?}"),
             })
             .collect()
