@@ -1,6 +1,6 @@
 //! A positional relation in the notation (`design/views/
-//! differential-subscriptions.md`, §3.1): declared `(claim
-//! (:list/item* {position entity}) :app.list.item)`, read `(?l
+//! differential-subscriptions.md`, §3.1): declared `(concept
+//! :list/item :the app.list/item :as {position entity})`, read `(?l
 //! :list/item* {?at ?t})` with any of its parts bound, and written at a
 //! position the engine's `position` formula makes, so that one
 //! member inserted between the same neighbours on two replicas lands at
