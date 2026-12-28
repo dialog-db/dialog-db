@@ -2185,6 +2185,9 @@ enum Beside<'a> {
     Fixed(&'a str),
 }
 
+/// An atom of a branch: its shape, and what each of its slots holds.
+type AtomWithin<'a> = (&'a [u8], Vec<(&'a str, Beside<'a>)>);
+
 /// The atoms at `indexes`, those of one branch, whatever its variables are
 /// called and in whatever order they stand. Two branches that swap have the
 /// same.
@@ -2193,7 +2196,7 @@ fn within<'a>(
     indexes: &[usize],
     colours: &'a [Colour],
     alone: &[bool],
-) -> Vec<(&'a [u8], Vec<(&'a str, Beside<'a>)>)> {
+) -> Vec<AtomWithin<'a>> {
     let mut atoms: Vec<_> = indexes
         .iter()
         .map(|&index| {

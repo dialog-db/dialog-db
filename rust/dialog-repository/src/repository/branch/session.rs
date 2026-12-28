@@ -7479,7 +7479,7 @@ mod rule_tests {
     use super::*;
     use crate::helpers::{Counting, arrive, connect, test_repo};
     use crate::{Branch, Repository, Transaction};
-    use dialog_corpus::{Statement as _, Update as _};
+    use dialog_corpus::Update as _;
     use dialog_credentials::Credential;
     use dialog_peer::helpers::test_session_with_peer;
     use dialog_peer::{Peer, Session};
@@ -8760,11 +8760,16 @@ mod rule_tests {
             let mut terms = Parameters::new();
             terms.insert("this".into(), Term::var("this"));
             terms.insert("name".into(), Term::var("name"));
-            let query = branch.query().with(own.clone()).select(ConceptQuery {
-                predicate: employee_descriptor(),
-                terms,
-            });
-            let rows: Vec<ConceptConclusion> = query.perform(&operator).try_vec().await?;
+            let rows: Vec<ConceptConclusion> = branch
+                .query()
+                .with(own.clone())
+                .select(ConceptQuery {
+                    predicate: employee_descriptor(),
+                    terms,
+                })
+                .perform(&operator)
+                .try_vec()
+                .await?;
             assert_eq!(rows.len(), 3);
         }
         assert_eq!(judged::take(), 1, "the session's rule, compiled once");
