@@ -70,7 +70,10 @@ came back stays until it is retracted again.
 
 #### Also
 
-- A signing key on disk can no longer be read by other users of the machine.
+- A signing key on disk can no longer be read by other users of the machine,
+  except where its directory is shared. **If you run dialog as a service** and
+  root made its key, the service gets "Permission denied" once root has opened
+  the key with this release: give the file to the service's user (`chown`).
 - In a browser, large values left unread no longer stop the sync.
 - A space that has moved to 0.6 is refused with `NewerFormat` on pull and on
   push. The device goes on reading and writing what it has, and its edits
@@ -128,6 +131,8 @@ own, nor #1843, unless it stores rules.
 - A storage provider of your own has to answer the new effect
   `credential::Create`, whose error is `CreateError`.
 - `DeductiveRule::covering` returns an `Option`.
+- `dialog_repository::Cache::apply` is no longer public (#1387). `Cache`, and
+  `dialog_query`'s `Exact`, each have a new public field.
 
 ### A delegation this replica cannot read costs itself and no other
 
