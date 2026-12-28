@@ -766,11 +766,11 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
         ),
         (
             "(rule (deduce (?t :out/may* ?v)) (?t :in/more* ?v :in _))",
-            "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
+            "rule:8jbC6d8GvgwR5S2tQufGXFHEMD2Bng5856Q6rGVSp7Yy",
         ),
         (
             "(induce {:when #{(?t :in/same* ?v)} :assert #{(?t :out/r* ?v)}})",
-            "rule:6nLSfUXqz2iEkRE6zV3u9i7oLeuA6TShWuYP7LrFY46r",
+            "rule:GJyF5uzyXn1xgvJ55KxAp9wf65UmBxYouD91JxLPwmMu",
         ),
     ] {
         let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {rule}"));

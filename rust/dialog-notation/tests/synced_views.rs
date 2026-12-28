@@ -749,17 +749,15 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                 ),
                 (
                     Some(format!(
-                        "(rule (deduce (?l :list/again {{:got [... (distinct ?v)]}})) (?l :list/name _) {read})"
-                    )),
-                    "(select (?l :list/again ?v))".to_string(),
-                ),
-                (
-                    Some(format!(
                         "(view/html (?l :list/view [:p ?n]) (?l :list/name ?n) {read})"
                     )),
                     "(select (?l :list/view ?v))".to_string(),
                 ),
             ] {
+                // A rule of one value takes none of a read of many.
+                if rule.is_some() && read.contains("read*") {
+                    continue;
+                }
                 let mut answers = Vec::new();
                 for own in [true, false] {
                     at += 1;

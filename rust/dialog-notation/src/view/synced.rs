@@ -238,9 +238,9 @@ mod from_branch {
         };
         for (tree, at) in checked.analyzed().iter().zip(&checked.analyzed_forms) {
             let reads: Vec<(String, bool)> = match selected(tree) {
-                Some((relation, _, value, _)) => {
-                    selects.insert(relation.clone());
-                    vec![(relation, says_html(value))]
+                Some(read) => {
+                    selects.insert(read.relation.clone());
+                    vec![(read.relation, says_html(read.term))]
                 }
                 None => read_attributes(tree)
                     .into_iter()

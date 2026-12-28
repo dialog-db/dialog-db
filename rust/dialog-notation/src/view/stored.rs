@@ -53,12 +53,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
 use dialog_query::notation::fold;
+use dialog_query::rule::TypeEnv;
 
 use crate::Error;
-use crate::compile::{Kind, Step, Written, rule_of};
+use crate::compile::{Kind, Step, Written, kind_of, rule_of};
+use crate::phase::claim::Type;
 use crate::phase::compile::{engine_absent, engine_premise, engine_read};
 use crate::phase::primitive::{Fact, Premise, Selector, The};
-use crate::phase::{self, apply, keyword};
+use crate::phase::{self, apply, keyword, member};
 use crate::primitive::{self, LIST, QUASIQUOTE};
 use crate::syntax::{Syntax, tagged};
 
@@ -662,6 +664,55 @@ fn several(premise: &Syntax) -> bool {
         }
     }
     shape::read_parts(premise).is_some_and(|(_, _, term)| apart(term))
+}
+
+/// Whether every value `shaped` comes to is known to be the record `said`, a
+/// type as a claim writes one, by what the engine infers of the variables of
+/// the rule it is stored as.
+///
+/// A read says the record of the concept it is written through, or one its
+/// author wrote, and neither is always the one the rule was judged by. A
+/// program that keeps the shape may answer such a read from it only where the
+/// engine, which every other program asks, would leave out nothing. `false`
+/// says that this is not known, not that a value does not fit.
+pub(crate) fn fits(shaped: &Shaped, said: &Syntax) -> bool {
+    let (Ok(Type::Record(members)), Syntax::Map(held)) = (Type::read(said), &shaped.value) else {
+        return false;
+    };
+    // A member that may be missing can stand in a repeat, under no key.
+    let plain = held.iter().all(|(key, _)| member(key).is_some());
+    let inferred = shaped.rule().and_then(|rule| {
+        let analysis = rule.analysis();
+        let premises = match &analysis.authored {
+            Some(authored) => &authored.premises,
+            None => &analysis.premises,
+        };
+        TypeEnv::infer(premises).ok()
+    });
+    members.iter().all(|(name, field)| {
+        let any = field.kind == Type::Any;
+        let held = held.iter().find(|(key, _)| member(key) == Some(name));
+        let Some((_, held)) = held else {
+            return field.optional && (plain || any);
+        };
+        match held {
+            Syntax::Variable(variable) => {
+                let missing = optional(&shaped.premises, variable);
+                let (Ok(kind), true) = (kind_of(&field.kind), field.optional || !missing) else {
+                    return false;
+                };
+                any || inferred
+                    .as_ref()
+                    .and_then(|inferred| inferred.get(variable))
+                    .is_some_and(|held| kind.includes(&held.clone().required()))
+            }
+            Syntax::Constant(value) => {
+                any || kind_of(&field.kind).is_ok_and(|kind| kind.admits(value))
+            }
+            Syntax::Blank => false,
+            _ => any,
+        }
+    })
 }
 
 /// Whether a read among `premises` may find nothing for `name`.
