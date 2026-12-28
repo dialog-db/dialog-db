@@ -326,7 +326,12 @@ async fn bounded(sizes: &[usize], shapes: &[Shape]) -> Result<()> {
                     let [pulled, written] = cost(at as u64, case).await?;
                     println!("{case:?}: {pulled:?}, then {written:?}");
                     // Each layer is read at the one title that came into it.
-                    let blocks = 5 * layers as u64 + 2;
+                    // Beside that, a layer is asked who wrote into it, so that
+                    // an effect that fires for a fact held there long before is
+                    // told an edit newer than it (#2262): a small block, asked
+                    // with the difference, so the round trips stay the same.
+                    let asked = u64::from(layered && shape == Shape::Linked);
+                    let blocks = 5 * layers as u64 + 2 + asked;
                     for (cost, trips, blocks) in [(pulled, trips, blocks), (written, 2, 5)] {
                         if cost.trips > trips || cost.blocks > blocks {
                             over.push(format!("{case:?}: {cost:?}, at most {trips}, {blocks}"));
