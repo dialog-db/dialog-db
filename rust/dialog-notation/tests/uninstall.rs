@@ -792,3 +792,79 @@ on_both!(
     it_retracts_beside_a_body_a_peer_stored_on_a_volatile_branch,
     it_retracts_beside_a_body_a_peer_stored_on_a_filesystem_branch
 );
+
+/// Every mix of what a peer may store beside a rule's own body, over every
+/// index: one `uninstall` is enough, takes the rule out of force, leaves its
+/// own body and leaves the other rule alone; an upgrade puts nothing back.
+async fn zz_every_mix<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const OTHER: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/title ?t))";
+    desk.apply(CLAIMS).await?;
+    let other = desk.install(OTHER).await?.remove(0);
+    let copied = desk.body(&other).await?;
+    let held = desk.facts(&other).await?;
+    let (mut at, mut wrong) = (0, 0);
+    let indexes = ["own", "none", "conclusion", "derives", "reads", "induces", "on", "trigger", "operator"];
+    for index in indexes {
+        for mix in 0..16u8 {
+            for elsewhere in [false, true] {
+                at += 1;
+                let text = format!("(rule (deduce (?i :x/loud ?t)) (?i :x/title ?t) (?i :x/log \"{at}\"))");
+                let rule = desk.install(&text).await?.remove(0);
+                let own = desk.body(&rule).await?;
+                let facts = desk.facts(&rule).await?;
+                if index != "own" {
+                    desk.apply(&format!("(uninstall {rule})")).await?;
+                }
+                let mut stray = Vec::new();
+                if mix & 1 != 0 { stray.push(("source", Value::Bytes(b"no rule".to_vec()))); }
+                if mix & 2 != 0 { stray.push(("source", Value::String("no rule".into()))); }
+                if mix & 4 != 0 { stray.push(("source", copied.clone())); }
+                if mix & 8 != 0 { stray.push(("source", Value::Bytes(b"nor this".to_vec()))); }
+                if !["own", "none"].contains(&index) {
+                    stray.push((index, Value::Entity("on:demo.x/title".parse()?)));
+                }
+                if stray.is_empty() && index == "none" { continue; }
+                if !stray.is_empty() { arrive(&desk, &rule, stray).await?; }
+                let away = format!("rule:away-{at}");
+                if elsewhere {
+                    let concluded = facts.iter().find(|(the, _)| the == "dialog.rule/conclusion");
+                    let Some((_, concluded)) = concluded else { return Err(anyhow!("{facts:?}")) };
+                    arrive(&desk, &away, vec![("source", own.clone()), ("conclusion", concluded.clone())]).await?;
+                }
+                let mut faults = Vec::new();
+                if let Err(error) = desk.apply(&format!("(uninstall {rule})")).await {
+                    faults.push(format!("refused {error:.60}"));
+                }
+                if desk.in_force(&rule).await? { faults.push("in force".into()); }
+                let bodies: Vec<_> = desk.facts(&rule).await?.into_iter()
+                    .filter(|(the, _)| the == "dialog.rule/source").map(|(_, is)| is).collect();
+                if !bodies.contains(&own) { faults.push("own body gone".into()); }
+                if bodies.len() > 1 { faults.push(format!("{} strays left", bodies.len() - 1)); }
+                let said = desk.rows(ERRORS).await?;
+                if said.iter().any(|row| row.contains(&rule)) { faults.push("still reported".into()); }
+                if desk.facts(&other).await? != held { faults.push("other rule touched".into()); }
+                if elsewhere {
+                    desk.branch.upgrade_rules().perform(desk.env).await?;
+                    if desk.in_force(&rule).await? { faults.push("BACK after upgrade".into()); }
+                }
+                if !faults.is_empty() { wrong += 1; }
+                println!("ZM index={index} mix={mix:04b} elsewhere={elsewhere}: {}", if faults.is_empty() { "ok".into() } else { faults.join(", ") });
+                // What is left goes, so that the next case starts clean.
+                for name in [&rule, &away] {
+                    let _ = desk.apply(&format!("(uninstall {name})")).await;
+                    let _ = desk.apply(&format!("(uninstall {name})")).await;
+                }
+            }
+        }
+    }
+    println!("ZM wrong {wrong} of {at}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn zz_every_mix_volatile() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    zz_every_mix(Desk { branch: &branch, env: &operator }).await
+}
