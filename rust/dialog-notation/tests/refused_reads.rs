@@ -24,8 +24,8 @@ const CLAIMS: &str = r#"
     (claim :w/a :the app.w/a :as entity)
     (claim :w/any :the app.w/any :as any)
     (claim :w/r :the app.w/r :as {:n natural :t text})
-    (claim :w/ns* :the app.w/ns :as natural)
-    (claim :w/fs* :the app.w/fs :as float)
+    (claim :w/ns :the app.w/ns :as natural)
+    (claim :w/fs :the app.w/fs :as float)
     (claim :out/x :the app.out/x :as entity)"#;
 
 /// What `document` is refused with.
