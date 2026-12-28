@@ -8862,3 +8862,174 @@ mod races;
 #[cfg(not(feature = "web-integration-tests"))]
 mod spawned;
 mod undecodable;
+
+/// A way to the remote that can be cut: a proxy before `endpoint`, and the
+/// address it answers at.
+#[cfg(not(feature = "web-integration-tests"))]
+struct Cable {
+    address: String,
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    open: std::sync::Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+}
+
+#[cfg(not(feature = "web-integration-tests"))]
+impl Cable {
+    fn to(endpoint: &str) -> Result<Self> {
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        use std::sync::atomic::Ordering::SeqCst;
+        let target = endpoint.trim_start_matches("http://").trim_end_matches('/').to_string();
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = format!("http://{}", listener.local_addr()?);
+        let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let open = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (cutting, opened) = (cut.clone(), open.clone());
+        std::thread::spawn(move || {
+            for from in listener.incoming().flatten() {
+                if cutting.load(SeqCst) {
+                    let _ = from.shutdown(Shutdown::Both);
+                    continue;
+                }
+                let Ok(to) = TcpStream::connect(&target) else { continue };
+                let mut held = opened.lock().unwrap();
+                for (a, b) in [(&from, &to), (&to, &from)] {
+                    let (mut a, mut b) = (a.try_clone().unwrap(), b.try_clone().unwrap());
+                    held.push(a.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut a, &mut b);
+                        let _ = b.shutdown(Shutdown::Both);
+                    });
+                }
+            }
+        });
+        Ok(Self { address, cut, open })
+    }
+
+    fn cut(&self, cut: bool) {
+        self.cut.store(cut, std::sync::atomic::Ordering::SeqCst);
+        if cut {
+            for stream in self.open.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "web-integration-tests"))]
+fn zz_effect(reads: &str) -> dialog_query::InductiveRule {
+    let concept = |the: &str| serde_json::json!({ "with": { "v": { "the": the, "as": "text:" } } });
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    serde_json::from_value(serde_json::json!({
+        "assert!": concept("doc/seen"),
+        "when": [{ "assert": concept(reads), "where": { "this": var("this"), "v": var("v") } }]
+    }))
+    .expect("the effect compiles")
+}
+
+/// What a save does with the remote away, after a pull with each `Download`.
+#[cfg(not(feature = "web-integration-tests"))]
+#[dialog_common::test]
+async fn zz_saves_with_the_remote_away(s3: S3Address) -> Result<()> {
+    use crate::Download;
+    macro_rules! save {
+        ($branch:expr, $env:expr, $the:expr, $of:expr, $is:expr) => {{
+            let the: dialog_corpus::Relation = $the.parse()?;
+            let _ = &the;
+            let mut changes = Changes::new();
+            changes.associate($the.parse()?, $of.parse()?, Value::String($is.to_string()), dialog_corpus::Cardinality::Many);
+            $branch.transaction().assert(changes).commit().publish().perform($env).await
+        }};
+    }
+    let mut at = 0;
+    for (size, run) in [(4, 0), (40, 0), (40, 1), (40, 2), (40, 100), (40, 101)] {
+    for pulls in ["none", "minimal", "queried", "operational", "everything"] {
+        if size > 4 && !["minimal", "queried"].contains(&pulls) { continue; }
+        for reads in [None, Some("user/name"), Some("other/name")] {
+            for (same, ahead) in [(false, false), (true, false), (false, true)] {
+                at += 1;
+                let download = || match pulls {
+                    "queried" => Download::QueriedRanges,
+                    "operational" => Download::Operational,
+                    "everything" => Download::Everything,
+                    _ => Download::MinimalRanges,
+                };
+                let (operator, profile) = test_session_with_peer().await;
+                let (alice_repo, alice) =
+                    setup_repo_with_s3_remote(&operator, &profile, &s3, &format!("cut-a{at}")).await?;
+                if let Some(reads) = reads {
+                    alice.transaction().assert(zz_effect(reads)).commit().publish().perform(&operator).await?;
+                }
+                for batch in 0..size {
+                    alice.commit(stream::iter(residents(batch))).perform(&operator).await?;
+                }
+                save!(alice, &operator, "user/name", "user:0-0", "alice")?;
+                alice.push().perform(&operator).await?;
+
+                let cable = Cable::to(&s3.endpoint)?;
+                let site = S3SiteAddress::builder(&cable.address).region("us-east-1").bucket(&s3.bucket).build().unwrap();
+                let authorization = S3Credential::new(&s3.access_key_id, &s3.secret_access_key);
+                profile.secrets().site(&site).save(authorization).perform(&profile).await?;
+                let env = Counting::new(operator.clone());
+                let bob_repo = profile.space(unique_name(&format!("cut-b{at}"))).open().perform(&env).await?;
+                let origin = connect("cable", site, alice_repo.did(), &env).await?;
+                let bob = bob_repo.branch("main").open().perform(&env).await?;
+                let remote = origin.branch("main").open().perform(&env).await?;
+                bob.set_upstream(remote).perform(&env).await?;
+                bob.pull(download()).perform(&env).await?;
+                // Bob works where it will work later.
+                save!(bob, &env, "user/name", "user:0-0", "first")?;
+                save!(bob, &env, "user/name", "user:0-0", "second")?;
+                bob.push().perform(&env).await?;
+
+                if pulls != "none" {
+                    alice.pull(Download::MinimalRanges).perform(&operator).await?;
+                    if same {
+                        save!(alice, &operator, "user/name", "user:0-0", "renamed")?;
+                    }
+                    for batch in size..size + 8 {
+                        alice.commit(stream::iter(residents(batch))).perform(&operator).await?;
+                    }
+                    // Facts that change where Bob never was.
+                    save!(alice, &operator, "user/name", "user:2-40", "far")?;
+                    alice.push().perform(&operator).await?;
+                    if ahead {
+                        save!(bob, &env, "user/name", "user:0-0", "ahead")?;
+                    }
+                    bob.pull(download()).perform(&env).await?;
+                }
+                let line = run >= 100;
+                cable.cut(!line);
+                crate::HeldCaches::of(&env).clear();
+                env.reset();
+                let waited;
+                let saved = if line {
+                    let (saved, rounds) = env.rounds(crate::helpers::Order::Together, async { save!(bob, &env, "user/name", "user:0-0", "offline") }).await;
+                    waited = rounds.len();
+                    saved
+                } else {
+                    waited = 0;
+                    save!(bob, &env, "user/name", "user:0-0", "offline")
+                };
+                let asked = env.count("Hydrate");
+                let raw = match &saved {
+                    Ok(_) => "-".to_string(),
+                    Err(_) => {
+                        let raw = bob.commit(stream::iter(vec![named("user:0-0", "raw")])).perform(&env).await;
+                        match raw { Ok(_) => "lands".into(), Err(error) => format!("refused: {error}") }
+                    }
+                };
+                let told = |error: &CommitError| format!("{error:?}").chars().take(150).collect::<String>();
+                cable.cut(false);
+                let back = save!(bob, &env, "user/name", "user:0-0", "back");
+                println!(
+                    "ZZ size={size} run={run} pull={pulls} line={line} waited={waited} effect={} same={same} ahead={ahead}: {} asked={asked} without-rules={} back={}",
+                    reads.unwrap_or("none"),
+                    match &saved { Ok(_) => "LANDS".to_string(), Err(error) => format!("REFUSED {}", told(error)) },
+                    raw.chars().take(120).collect::<String>(),
+                    back.is_ok(),
+                );
+            }
+        }
+    }
+    }
+    Ok(())
+}
