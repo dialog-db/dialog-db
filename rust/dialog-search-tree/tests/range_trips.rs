@@ -1,0 +1,272 @@
+//! The round trips of a range read, by where in the tree its range ends.
+#![cfg(feature = "helpers")]
+#![allow(unexpected_cfgs)]
+
+use std::collections::HashSet;
+use std::future::{Future, poll_fn};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use anyhow::Result;
+use dialog_capability::Provider;
+use dialog_common::{Blake3Hash, Buffer, Held, Holds};
+use dialog_effects::archive::{ArchiveError, Load};
+use dialog_search_tree::helpers::{Blocks, Holding, test_subject};
+use dialog_search_tree::{Delta, Manifest, NodeBody, PersistentNode, PersistentTree};
+use futures_util::{StreamExt as _, TryStreamExt as _};
+use parking_lot::Mutex;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+type Key = [u8; 4];
+type Tree = PersistentTree<Key, Vec<u8>>;
+type Node = PersistentNode<Key, Vec<u8>>;
+
+/// Blocks that are far away: all that is asked for is answered together, once
+/// the reader can do nothing more without an answer.
+#[derive(Clone)]
+struct Far {
+    blocks: Blocks,
+    round: Arc<AtomicU64>,
+    waiting: Arc<Mutex<Vec<Waker>>>,
+    /// The round each block was asked for in.
+    asked: Arc<Mutex<Vec<u64>>>,
+}
+
+impl Holds for Far {
+    fn held(&self, _key: &str) -> Option<Held> {
+        None
+    }
+
+    fn hold(&self, _key: String, _handle: Held) {}
+}
+
+#[dialog_capability::provider]
+impl Provider<Load> for Far {
+    async fn execute(&self, load: Load) -> Result<Option<Buffer>, ArchiveError> {
+        let asked = self.round.load(Ordering::SeqCst);
+        self.asked.lock().push(asked);
+        poll_fn(|context| {
+            if self.round.load(Ordering::SeqCst) > asked {
+                return Poll::Ready(());
+            }
+            self.waiting.lock().push(context.waker().clone());
+            Poll::Pending
+        })
+        .await;
+        Provider::<Load>::execute(&self.blocks, load).await
+    }
+}
+
+dialog_search_tree::reads_nodes_through_blocks!(Far);
+
+/// What a read cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cost {
+    trips: usize,
+    blocks: usize,
+}
+
+impl Far {
+    fn new(blocks: &Blocks) -> Self {
+        Self {
+            blocks: blocks.clone(),
+            round: Arc::default(),
+            waiting: Arc::default(),
+            asked: Arc::default(),
+        }
+    }
+
+    /// Runs `work`, answering a round only when it is stuck.
+    fn drive<T>(&self, work: impl Future<Output = T>) -> (T, Cost) {
+        let mut work = std::pin::pin!(work);
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            // A set of futures may stop after a few that wake themselves, so
+            // one poll is not all it can do.
+            for _ in 0..3 {
+                if let Poll::Ready(output) = work.as_mut().poll(&mut context) {
+                    let asked = self.asked.lock();
+                    let trips = asked.iter().collect::<HashSet<_>>().len();
+                    return (
+                        output,
+                        Cost {
+                            trips,
+                            blocks: asked.len(),
+                        },
+                    );
+                }
+            }
+            self.round.fetch_add(1, Ordering::SeqCst);
+            for waker in std::mem::take(&mut *self.waiting.lock()) {
+                waker.wake();
+            }
+        }
+    }
+}
+
+/// A leaf: the position of the child taken at each level, and its keys.
+struct Leaf {
+    path: Vec<usize>,
+    keys: Vec<Key>,
+}
+
+fn leaves(
+    blocks: &Blocks,
+    hash: &Blake3Hash,
+    path: Vec<usize>,
+    found: &mut Vec<Leaf>,
+) -> Result<()> {
+    let node = Node::try_from(blocks.get(hash).expect("the node is stored"))?;
+    match node.body() {
+        NodeBody::Index(index) => {
+            for at in 0..index.len() {
+                let mut path = path.clone();
+                path.push(at);
+                leaves(blocks, index.hash_at(at)?, path, found)?;
+            }
+        }
+        NodeBody::Segment(segment) => {
+            let mut stored = segment.keys::<Key>()?;
+            let mut keys = Vec::new();
+            while let Some((_, key)) = stored.next_key()? {
+                keys.push(key.try_into()?);
+            }
+            found.push(Leaf { path, keys });
+        }
+    }
+    Ok(())
+}
+
+/// A tree of `entries` keys drawn by `seed`, with small blocks, and its leaves.
+async fn tree_of(entries: usize, seed: u32, blocks: &Blocks) -> Result<(Tree, Vec<Leaf>)> {
+    let manifest = Manifest {
+        max_segment: 256,
+        frame_ceiling_factor: 0,
+        ..Manifest::default()
+    };
+    let mut edit = Tree::empty_with_manifest(test_subject(), manifest).edit();
+    let mut key = seed.wrapping_mul(2_654_435_761).wrapping_add(12_345);
+    for _ in 0..entries {
+        key ^= key << 13;
+        key ^= key >> 17;
+        key ^= key << 5;
+        edit = edit
+            .insert(key.to_be_bytes(), key.to_be_bytes().to_vec(), blocks)
+            .await?;
+    }
+    let mut delta = Delta::zero();
+    let tree = edit.persist(&mut delta)?;
+    blocks.flush(&mut delta);
+    let mut found = Vec::new();
+    leaves(blocks, tree.root(), Vec::new(), &mut found)?;
+    Ok((Tree::at(test_subject(), tree.root().clone()), found))
+}
+
+fn before(key: Key) -> Key {
+    (u32::from_be_bytes(key) - 1).to_be_bytes()
+}
+
+/// A range that holds rows on both sides of a block's end takes as many trips
+/// as one within a block, wherever the next block hangs and whether or not
+/// anything is kept that is read ahead: one for each level, and one for the
+/// leaves. It asks for no block twice, and for none out of its range.
+#[dialog_common::test]
+async fn it_reads_over_the_end_of_a_block_in_as_many_trips_as_within_one() -> Result<()> {
+    let mut levels_seen = HashSet::new();
+    let mut parents_apart = 0;
+    for (entries, seeds) in [(12, 12), (100, 6), (1_500, 2)] {
+        for seed in 0..seeds {
+            let blocks = Blocks::new();
+            let (tree, leaves) = tree_of(entries, seed, &blocks).await?;
+            for pair in leaves.windows(2) {
+                let (this, next) = (&pair[0], &pair[1]);
+                let levels = this.path.len();
+                let parted = (0..levels)
+                    .find(|&at| this.path[at] != next.path[at])
+                    .expect("two leaves are at two places");
+                levels_seen.insert(levels);
+                parents_apart += usize::from(parted + 1 < levels);
+                let start = this.keys[0];
+                let last = this.keys[this.keys.len() - 1];
+                let first = next.keys[0];
+
+                for (end, over) in [(last, false), (before(first), true), (first, true)] {
+                    let expected: Vec<Key> = this
+                        .keys
+                        .iter()
+                        .chain(&next.keys)
+                        .filter(|key| **key <= end)
+                        .copied()
+                        .collect();
+                    // The gap before `first` may lie before the next block's
+                    // separator, and then the range does not reach into it.
+                    let within = Cost {
+                        trips: levels + 1,
+                        blocks: levels + 1,
+                    };
+                    let across = Cost {
+                        trips: levels + 1,
+                        blocks: levels + 1 + (levels - parted),
+                    };
+                    for ahead in [false, true] {
+                        let far = Far::new(&blocks);
+                        let (rows, cost) = if ahead {
+                            let held = Holding::new(&far);
+                            far.drive(
+                                tree.stream_range(start..=end, &held)
+                                    .try_collect::<Vec<_>>(),
+                            )
+                        } else {
+                            far.drive(tree.stream_range(start..=end, &far).try_collect::<Vec<_>>())
+                        };
+                        let keys: Vec<Key> = rows?.into_iter().map(|row| row.key).collect();
+                        assert_eq!(keys, expected);
+                        let reached = over && (end == first || cost != within);
+                        assert_eq!(
+                            cost,
+                            if reached { across } else { within },
+                            "{entries} entries, seed {seed}, from {:?} to {:?}, ahead: {ahead}",
+                            this.path,
+                            next.path,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(levels_seen.len() >= 3, "{levels_seen:?}");
+    assert!(parents_apart > 50, "{parents_apart}");
+    Ok(())
+}
+
+/// A reader that stops at its first row pays for the leaf after only where the
+/// range ends in it. In a range of more leaves it still asks for the way to
+/// the first alone.
+#[dialog_common::test]
+async fn it_reads_the_first_leaf_alone_where_the_range_holds_more_than_two() -> Result<()> {
+    let blocks = Blocks::new();
+    let (tree, leaves) = tree_of(400, 7, &blocks).await?;
+    for three in leaves.windows(3) {
+        let levels = three[0].path.len();
+        let start = three[0].keys[0];
+        let far = Far::new(&blocks);
+        let held = Holding::new(&far);
+        let rows = tree.stream_range(start..=three[2].keys[0], &held).take(1);
+        let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
+        assert_eq!(rows?.len(), 1);
+        assert_eq!(cost.trips, levels + 1);
+        // No second leaf: at most the index nodes on the way to one.
+        assert!(cost.blocks <= 2 * levels, "{cost:?} at {levels} levels");
+
+        let far = Far::new(&blocks);
+        let held = Holding::new(&far);
+        let rows = tree.stream_range(start.., &held).take(1);
+        let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
+        assert_eq!(rows?.len(), 1);
+        assert!(cost.blocks <= 2 * levels, "{cost:?} at {levels} levels");
+    }
+    Ok(())
+}
