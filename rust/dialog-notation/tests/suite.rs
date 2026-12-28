@@ -262,6 +262,8 @@ mod lists;
 mod live;
 #[path = "live_equal_rows.rs"]
 mod live_equal_rows;
+#[path = "live_fold_lookup.rs"]
+mod live_fold_lookup;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
 #[path = "live_recursion_in_layers.rs"]

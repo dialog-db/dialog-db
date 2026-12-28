@@ -18,7 +18,9 @@
 //! derivation through a fact that stopped being readable held
 //! *before* the change, one through a fact that became readable
 //! holds *after* it, and a negated premise swaps the two, since the
-//! derivation holds where the fact is absent. So the sideways join
+//! derivation holds where the fact is absent. A rule that folds holds on both:
+//! one fact more gives its row another value and takes the one it had.
+//! So the sideways join
 //! runs against the state the derivation exists in. Joining every
 //! change against the new state alone misses a derivation two
 //! retracted facts supported, since each is bound into its premise
@@ -800,18 +802,24 @@ where
             let mut heads = Heads::default();
             let (rules, keeps_one) = &rules_of[target];
             for (rule, derived) in rules {
+                let mut found = Heads::default();
                 if rule.analysis().is_entity_local() && derived.is_empty() {
-                    local_heads(&rule.analysis().premises, changes, &mut heads);
-                    continue;
-                }
-                let body = Body::of(rule);
-                match body_heads(body, derived, changes, &affected, states).await? {
-                    Some(found) => {
-                        heads.before.extend(found.before);
-                        heads.after.extend(found.after);
+                    local_heads(&rule.analysis().premises, changes, &mut found);
+                } else {
+                    let body = Body::of(rule);
+                    match body_heads(body, derived, changes, &affected, states).await? {
+                        Some(heads) => found = heads,
+                        None => return Ok(None),
                     }
-                    None => return Ok(None),
                 }
+                // A row more in what a rule folds gives the fold another
+                // value, and takes the one it had: a greater maximum, a
+                // count of one more.
+                if !rule.reduce().is_empty() {
+                    found = found.on_both();
+                }
+                heads.before.append(&mut found.before);
+                heads.after.append(&mut found.after);
             }
             if *keeps_one {
                 heads = heads.on_both();
