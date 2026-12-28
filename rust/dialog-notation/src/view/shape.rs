@@ -1946,6 +1946,7 @@ impl PartialEq for Shaped {
             subject,
             value,
             premises,
+            needed,
             parts,
             layers,
             chains,
@@ -1967,6 +1968,7 @@ impl PartialEq for Shaped {
             && subject == &other.subject
             && value == &other.value
             && premises == &other.premises
+            && needed == &other.needed
             && parts == &other.parts
             && layers == &other.layers
             && chains == &other.chains
@@ -1994,6 +1996,7 @@ impl Shaped {
             && self.subject == other.subject
             && self.value == other.value
             && self.premises == other.premises
+            && self.needed == other.needed
             && self.parts == other.parts
     }
 
