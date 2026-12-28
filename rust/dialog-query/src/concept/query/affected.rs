@@ -43,6 +43,7 @@
 //! sound.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::iter;
 use std::mem;
 use std::pin::pin;
 use std::slice;
@@ -50,7 +51,7 @@ use std::slice;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use futures_util::TryStreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::future::{try_join, try_join_all};
 
 use crate::attribute::LayersRead;
 use crate::attribute::{Cardinality, Relation};
@@ -379,10 +380,10 @@ where
         let Ok(plan) = Planner::with_types(vec![read], body.types().clone()).plan(&scope) else {
             return Ok(None);
         };
-        let mut joins = Vec::new();
-        for (side, entities) in moved_heads.sides() {
+        let read = async |side: Side, entities: &BTreeSet<Entity>| {
+            let mut rows = Vec::new();
             if entities.is_empty() {
-                continue;
+                return Ok(Some(rows));
             }
             let env = match side {
                 Side::Before => (self.before)(),
@@ -391,42 +392,48 @@ where
             let Some(env) = env else {
                 return Ok(None);
             };
-            let mut entities = entities.iter();
-            loop {
+            let mut entities = entities.iter().peekable();
+            while entities.peek().is_some() {
                 let mut asked = Vec::new();
                 for moved in entities.by_ref().take(TOGETHER) {
                     let mut matched = Match::new();
                     matched.bind(&entity, Value::Entity(moved.clone()))?;
-                    asked.push(
-                        plan.clone()
-                            .evaluate(matched.seed(), env)
-                            .try_collect::<Vec<_>>(),
-                    );
+                    let read = plan.clone().evaluate(matched.seed(), env);
+                    asked.push(read.try_collect::<Vec<_>>());
                 }
-                if asked.is_empty() {
-                    break;
-                }
-                let rows = match (side, try_join_all(asked).await) {
-                    (_, Ok(rows)) => rows,
+                match (side, try_join_all(asked).await) {
+                    (_, Ok(found)) => rows.extend(found.into_iter().flatten()),
                     (Side::Before, Err(_)) => return Ok(None),
                     (Side::After, Err(error)) => return Err(error),
-                };
-                for row in rows.iter().flatten() {
-                    let mut matched = Match::new();
-                    let mut scope = Environment::new();
-                    let fits = slots.iter().all(|slot| match row.lookup(slot) {
-                        Ok(Binding::Present(value)) if slot.name().is_some() => {
-                            bind_changed(&mut matched, &mut scope, slot, value)
-                        }
-                        _ => true,
-                    });
-                    if fits {
-                        joins.push(Join {
-                            side: side.opposite(),
-                            matched,
-                            scope,
-                        });
+                }
+            }
+            Ok(Some(rows))
+        };
+        let (before, after) = try_join(
+            read(Side::Before, &moved_heads.before),
+            read(Side::After, &moved_heads.after),
+        )
+        .await?;
+        let (Some(before), Some(after)) = (before, after) else {
+            return Ok(None);
+        };
+        let mut joins = Vec::new();
+        for (side, rows) in [(Side::After, before), (Side::Before, after)] {
+            for row in rows {
+                let mut matched = Match::new();
+                let mut scope = Environment::new();
+                let fits = slots.iter().all(|slot| match row.lookup(slot) {
+                    Ok(Binding::Present(value)) if slot.name().is_some() => {
+                        bind_changed(&mut matched, &mut scope, slot, value)
                     }
+                    _ => true,
+                });
+                if fits {
+                    joins.push(Join {
+                        side,
+                        matched,
+                        scope,
+                    });
                 }
             }
         }
@@ -1084,6 +1091,7 @@ where
     let premises = body.premises();
     let mut heads = Heads::default();
     let mut joins = Vec::new();
+    let mut denials = Vec::new();
 
     for (at, premise) in premises.iter().enumerate() {
         // Attribute premises (positive, optional, or negated) are
@@ -1146,10 +1154,7 @@ where
             };
             let this = query.terms.get("this");
             if negated && this.is_none_or(Term::is_blank) {
-                match states.denied(body, at, target_heads).await? {
-                    Some(found) => joins.extend(found),
-                    None => return Ok(None),
-                }
+                denials.push((at, target_heads));
                 continue;
             }
             let this = &entity_slot(this, at);
@@ -1191,10 +1196,7 @@ where
         };
         let of = &match bind {
             Bind::Exact { negated: true } if of.is_blank() => {
-                match states.denied(body, read.premise, target_heads).await? {
-                    Some(found) => joins.extend(found),
-                    None => return Ok(None),
-                }
+                denials.push((read.premise, target_heads));
                 continue;
             }
             Bind::Exact { .. } => entity_slot(Some(&of.into()), read.premise),
@@ -1220,12 +1222,23 @@ where
         }
     }
 
-    let found = states.joined(body, joins).await?;
-    Ok(found.map(|found| {
+    let denied = async |(at, moved_heads)| match states.denied(body, at, moved_heads).await? {
+        Some(joins) => states.joined(body, joins).await,
+        None => Ok(None),
+    };
+    let (joined, denied) = try_join(
+        states.joined(body, joins),
+        try_join_all(denials.into_iter().map(denied)),
+    )
+    .await?;
+    for found in iter::once(joined).chain(denied) {
+        let Some(found) = found else {
+            return Ok(None);
+        };
         heads.before.extend(found.before);
         heads.after.extend(found.after);
-        heads
-    }))
+    }
+    Ok(Some(heads))
 }
 
 /// The read of its relation's attribute concept an attribute premise
@@ -1646,6 +1659,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use crate::attribute::query::DynamicAttributeQuery;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::descriptor::ConceptFieldDescriptor;
     use crate::constraint::{Coalesce, Constraint, LessThan};
