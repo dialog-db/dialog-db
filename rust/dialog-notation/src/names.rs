@@ -446,8 +446,8 @@ pub(crate) struct Standing {
 /// nothing has those reads made too, whether its names were looked up or
 /// known. One that only reads has them made here where a name or a relation of
 /// it was looked up, so that the lookup is paid for, and as it is answered
-/// where it was known ([`begun`]). A claim the document also retracts is not asked for, nor
-/// is one held where the read fails: both are written.
+/// where it was known ([`begun`]). A claim the document also retracts is not
+/// asked for, nor is one held where the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
     store: &S,

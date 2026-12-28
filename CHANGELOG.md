@@ -553,36 +553,6 @@ What this changes for you:
 Why: a view is a rule, and a query follows the rules that answer it as they
 sync. The page read its view once, when it was opened.
 
-### An open page follows its view as it follows a fact
-
-[#2280](https://github.com/dialog-db/dialog-db/pull/2280), [#2148](https://github.com/dialog-db/dialog-db/issues/2148).
-
-`Live::follow(&analyzer, text, &env)` keeps a select of a view on a page by the
-view the branch holds now. One that another device stores is drawn when it syncs
-in, one defined again replaces what the page shows, and one uninstalled leaves it.
-The same holds for a view placed in another.
-
-What this changes for you:
-
-- A page calls `Live::follow` in place of `check` and `Live::watch`.
-  `Followed::poll` gives a `Shown`: `Unchanged`; `Changed`, a frame for the mount
-  the page has; `Drawn`, the places and the first frame of another view, which the
-  page mounts in place of what it shows; or `Rows`, the answers where no view is
-  drawn.
-- Of several views of one relation the page draws the one stored last, also where
-  its own program defines one. `Followed::said` gives the warnings: that several
-  stand, or that one is not drawn and why.
-- A program that applies its text again stores its view again, and that one is
-  the last from then on.
-- `Live::watch` keeps a select by the view it was checked with, as before.
-- A poll that fails for one list of a page, its blocks out of reach, keeps what
-  the other lists said, and the next poll that does not fail tells it. Before,
-  the page went without that change until the list changed again. This holds for
-  `Live::watch` too.
-
-Why: a view is a rule, and a query follows the rules that answer it as they
-sync. The page read its view once, when it was opened.
-
 ### A rule that rewrites the value it reads is kept
 
 [#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
@@ -1008,6 +978,28 @@ What this changes for you:
 - `dialog_corpus::base58btc` is what reads and writes them.
 
 Why: an export is a backup, and it held what no import could read.
+
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. None of the documents measured waits longer.
+- A write by a name that is looked up takes one round trip less too. A document
+  that only reads by such names waits and asks as before.
+- Over a stack of three layers a document makes up to six requests more, beside
+  the others.
+
+Why: on a cold replica each round trip is a wait for the network.
 
 ### A constant that several claims of one name hold is refused with advice that works
 
@@ -1617,28 +1609,6 @@ beside one was refused where beside the other it was accepted.
 
 - Nothing stored changes, and there is nothing to run. An older release reads
   such facts beside the concept as this one does, and refuses to write them.
-
-### A document whose names the analyzer knows is applied in fewer round trips
-
-[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
-
-What applying a document reads first is asked for together: the rules that
-watch what it reads and writes, the entities it writes, and what the commit
-reads. That was done only for a document that claims a name or had one looked
-up. A host that keeps one analyzer over many documents waited for these reads
-one after another.
-
-What this changes for you:
-
-- On a device that holds nothing yet, a write and a select by a known name wait
-  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
-  they waited for 13. None of the documents measured waits longer.
-- A write by a name that is looked up takes one round trip less too. A document
-  that only reads by such names waits and asks as before.
-- Over a stack of three layers a document makes up to six requests more, beside
-  the others.
-
-Why: on a cold replica each round trip is a wait for the network.
 
 ### Breaking: a derived value is as new as the newest fact that contributed to it
 
