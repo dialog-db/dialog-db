@@ -643,7 +643,7 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
 }
 
 /// `relations` as an `:on` names them: one alone, several as a set.
-fn firing(relations: BTreeSet<String>) -> Syntax {
+pub(crate) fn firing(relations: BTreeSet<String>) -> Syntax {
     let mut named: Vec<Syntax> = relations.iter().map(|the| keyword(the)).collect();
     match named.len() {
         1 => named.remove(0),

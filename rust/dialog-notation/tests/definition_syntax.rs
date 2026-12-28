@@ -447,6 +447,7 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
     desk.submit(
         "(claim :view/item :the demo.view/item :as {:html any})
          (claim :view/list :the demo.view/list :as {:html any})
+         (claim :view/button :the demo.view/button :as {:html any})
          (claim :card/list :the demo.card/list :as any)
          (claim :item/list :the demo.item/list :as entity)
          (claim :list/name :the demo.list/name :as text)",
@@ -455,11 +456,14 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
     desk.submit(CLAIMS).await?;
     let claims = desk.found("?form").await?.len();
     let views = [
-        "(assert (?i :view/item {:html [:li ?t]}) (?i :item/name ?t))",
+        "(view/html (?i :view/item [:li ?t]) (?i :item/name ?t))",
         "(assert (?l :view/list {:html [:ul ... (distinct ?row)]})
            (?l :list/name _) (?i :item/list ?l) (?i :view/item {:html ?row}))",
         "(assert (?l :card/list {:name ?n :many (count ?i)})
            (?l :list/name ?n) (?i :item/list ?l))",
+        "(view/html (?i :view/button [:button
+             {:onclick (:grocery/toggle! {:item ?i :by .target.value})} ?t])
+           (?i :item/name ?t))",
     ];
     // Every one is saved in one document, as each reads those before it.
     let policies = || Analyzer::new().map(|made| made.with_policies(dialog_html::policies()));
@@ -481,7 +485,12 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
     let mut forms = Vec::new();
     for of in &stored {
         let (_, form) = (all.iter().find(|(this, _)| this == of)).context("a view is given")?;
-        assert!(form.starts_with("(assert "), "{form}");
+        // One whose value is markup alone is a view.
+        let word = match *of == stored[2] {
+            true => "(assert ",
+            false => "(view/html ",
+        };
+        assert!(form.starts_with(word), "{form}");
         assert_eq!(
             desk.entities(&format!("`{form}")).await?,
             [of.clone()],
@@ -500,11 +509,17 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
     for (pattern, of) in [
         ("`(assert (_ :view/list _) ... _)", &stored[1]),
         ("`(assert _ (_ :view/item _) ... _)", &stored[1]),
-        ("`(assert _ (_ :item/name _))", &stored[0]),
+        ("`(assert (_ :view/item _) (_ :item/name _))", &stored[0]),
         (
             "`(assert (_ :card/list {:many (count _) ... _}) ... _)",
             &stored[2],
         ),
+        (
+            "`(view/html (_ :view/button [:button {:onclick (:grocery/toggle! _)} _]) ... _)",
+            &stored[3],
+        ),
+        ("`(view/html (_ _ [:li _]) ... _)", &stored[0]),
+        ("`(assert (_ _ {:html [:li _]}) ... _)", &stored[0]),
     ] {
         assert_eq!(desk.entities(pattern).await?, [of.clone()], "{pattern}");
     }

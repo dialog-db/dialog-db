@@ -47,7 +47,8 @@
 //! stands there: a stored variable and a `_` as well as a constant. `'_` and
 //! `'... _` take a `_` and a `...` of the form alone. Parts fit in any order
 //! ([`fit`]), without `... _` every one is said, and a relation is found by its
-//! short name or its full one.
+//! short name or its full one. A view is found by either word, `(view/html (_
+//! :app/list [:ul ... _]) ... _)` or `(assert (_ :app/list {:html _}) ... _)`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,6 +70,7 @@ use crate::pattern::{REST, bounded, replaced};
 use crate::phase::claim::{Claim, Field, Type, bare};
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::{Definition, Fact, Premise, Selector as Pick, The};
+use crate::phase::resolve::firing;
 use crate::phase::{
     self, Core, Kind, apply, is_data, keyword, listing, member, option, typed_number, wrapped,
     written_type,
@@ -78,11 +80,12 @@ use crate::supplied::{asked, parts};
 use crate::syntax::Syntax;
 use crate::syntax_rules;
 use crate::view::policy::{Policies, Policy, UI};
-use crate::view::synced;
 use crate::view::{Attribute, Namespace};
+use crate::view::{shape, synced};
 use crate::{Error, data, primitive};
 
 mod fit;
+pub(crate) mod html;
 mod kept;
 use fit::{Member, Rule, Said, Written, ways};
 
@@ -245,6 +248,16 @@ fn given(of: &Entity, form: &Syntax, found: Vec<Value>) -> Vec<Output> {
     found.into_iter().map(row).collect()
 }
 
+/// The form of a view as its author wrote it. As it is stored, a list in it, a
+/// count and a handler are marked for what they are.
+fn authored(form: &Syntax) -> Result<Syntax, Error> {
+    let text = shape::as_written(form).to_string();
+    match crate::read(&text)?.as_slice() {
+        [read] => Syntax::try_from(read),
+        _ => Err(Error::Refused(format!("{text} is not one form"))),
+    }
+}
+
 /// What `form` reads as where the value it is given as is printed, which has
 /// one spelling for each number.
 fn text(form: &Syntax) -> Option<String> {
@@ -376,7 +389,8 @@ impl Claims {
                     Step::Shaped(view) if view.rule()?.this() == **of => Some(view),
                     _ => None,
                 });
-                let (Some(view), Ok(written)) = (view, Definition::read(form)) else {
+                let written = authored(form).map(|form| Definition::read(&form));
+                let (Some(view), Ok(Ok(written))) = (view, written) else {
                     return true;
                 };
                 self.drawn.keep_shape(&view);
@@ -451,7 +465,13 @@ impl Claims {
         let written = (spelled.iter())
             .flat_map(|shown| [(shown, Types::Claimed), (shown, Types::Written)])
             .filter_map(|(shown, types)| self.rule(shown, types).form());
+        let viewed = |form: Syntax| match self.views.contains_key(of) {
+            true => [html::view(&form), Some(form)],
+            false => [None, Some(form)],
+        };
         (written.chain(spelled.iter().map(Definition::form)))
+            .flat_map(viewed)
+            .flatten()
             .find(|form| self.saves(form, of))
             .unwrap_or_else(|| unsaved(spelled.last().map(Definition::form)))
     }
@@ -499,14 +519,19 @@ impl Claims {
         }
     }
 
-    /// The relation `on`, which fires an effect, as `pattern` names it.
-    fn fired_by(&self, on: &str, pattern: &Syntax) -> Syntax {
+    /// Whether `pattern` names the relation `on`, which fires an effect.
+    fn is_named(&self, pattern: &Syntax, on: &str) -> bool {
         let name = pattern
             .as_label()
             .map(|name| name.trim_end_matches(['!', '*']));
-        match name.is_some_and(|name| self.means(name, on)) {
+        name.is_some_and(|name| self.means(name, on))
+    }
+
+    /// The relations `on`, which fire an effect, as `pattern` names them.
+    fn fired_by(&self, on: &BTreeSet<String>, pattern: &Syntax) -> Syntax {
+        match on.len() == 1 && on.iter().all(|on| self.is_named(pattern, on)) {
             true => pattern.clone(),
-            false => keyword(on),
+            false => firing(on.clone()),
         }
     }
 
@@ -581,9 +606,7 @@ impl Claims {
         let role = if writes { Role::Write } else { Role::Conclude };
         Rule {
             writes,
-            on: (shown.key("on"))
-                .and_then(Syntax::as_label)
-                .map(str::to_string),
+            on: shown.triggers().map(str::to_string).collect(),
             when: (shown.when.iter().map(premise))
                 .chain(shown.unless.iter().map(unless))
                 .collect(),
@@ -633,7 +656,7 @@ impl Claims {
         });
         Rule {
             writes: false,
-            on: None,
+            on: BTreeSet::new(),
             when: when.chain(unless).collect(),
             assert: core.assert.iter().map(|held| part(held, true)).collect(),
             retract: Vec::new(),
@@ -723,8 +746,8 @@ fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
                 &induce.retract,
             )?;
             if let Some(on) = &rule.label().trigger {
-                let on = keyword(&on.to_string());
-                shown.keys.push(("on".into(), on));
+                let on = on.relations().map(str::to_string).collect();
+                shown.keys.push(("on".into(), firing(on)));
             }
             Ok(shown)
         }

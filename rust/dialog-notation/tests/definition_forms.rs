@@ -56,6 +56,11 @@ const DEFINITIONS: &[&str] = &[
      :assert #{(?t :task/tag* :done)}})",
     "(induce {:on :task/title :when #{(?t :task/title ?x) (?t :task/done true)} \
      :assert #{(?t :task/place ?x)}})",
+    // One that fires on each of several relations, and one on two of three.
+    "(effect (?t :task/title ?x) (?t :task/done true) (assert (?t :task/note ?x)))",
+    "(induce {:on #{:task/title :task/done} \
+     :when #{(?t :task/title ?x) (?t :task/done true) (?t :task/rank 4)} \
+     :assert #{(?t :task/place ?x)}})",
     "(effect (?t :task/rank ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
      (assert (?t :task/total ?b)))",
     "(effect (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
@@ -114,7 +119,8 @@ const DEFINITIONS: &[&str] = &[
     // Rules that read the search tree.
     "(assert (?e :entry/text* ?text) (_ :look/open* ?n) (?n tree-entry {:entry ?e :key ?key}) \
      (?key key-part {:kind \"attribute\" :text ?text}))",
-    "(assert (?key :entry/text* ?kind) (_ :look/open* ?key) (?key separator-part {:kind ?kind}))",
+    "(assert (?s :entry/text* ?kind) (_ :look/open* ?n) (?n tree-span {:span ?s :separator ?from}) \
+     (?from separator-part {:kind ?kind}))",
     "(assert (?n :look/open* ?child) (_ :look/open* ?n) (?n tree-node {:kind \"index\"}) \
      (?n tree-span {:node ?child}))",
     // Macros.

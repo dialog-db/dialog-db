@@ -22,7 +22,8 @@ use crate::pattern::{
 };
 use crate::phase::claim::{Field, Type, bare};
 use crate::phase::primitive::Selector;
-use crate::phase::{apply, listing, member, option, typed_number, wrapped, written_type};
+use crate::phase::resolve::firing;
+use crate::phase::{apply, keyword, listing, member, option, typed_number, wrapped, written_type};
 use crate::primitive::{CHANNEL, MEMORY, QUOTE};
 use crate::supplied::asked::{Asked, Entry, Of, kept};
 use crate::supplied::part;
@@ -44,8 +45,9 @@ struct Alone<'p> {
 pub(super) struct Rule {
     /// Whether it is an effect.
     pub(super) writes: bool,
-    /// The relation in full that fires it.
-    pub(super) on: Option<String>,
+    /// Each relation in full that fires it; none of a rule, or of an effect
+    /// that does not say.
+    pub(super) on: BTreeSet<String>,
     /// Its premises, what must not hold among them.
     pub(super) when: Vec<Member>,
     /// What it concludes, or asserts.
@@ -737,7 +739,7 @@ impl Fitting<'_> {
                 let said = |key: &str| entries.iter().any(|(name, _)| name == key);
                 if !open
                     && (sets.iter().any(|(key, set)| !set.is_empty() && !said(key))
-                        || (rule.on.is_some() && !said("on")))
+                        || (!rule.on.is_empty() && !said("on")))
                 {
                     return;
                 }
@@ -747,13 +749,26 @@ impl Fitting<'_> {
                     let set = sets.iter().find(|(name, _)| name == key);
                     let set = set.map_or(&empty, |(_, set)| *set);
                     match entry {
+                        Entry::Set(parts) if key == "on" => {
+                            let named = |on: &String| {
+                                let named = |part: &&Syntax| self.claims.is_named(part, on);
+                                let part = parts.iter().find(named).cloned();
+                                Member::plain(part.unwrap_or_else(|| keyword(on)))
+                            };
+                            groups.push(Group {
+                                members: rule.on.iter().map(named).collect(),
+                                parts: parts.iter().collect(),
+                            });
+                        }
                         Entry::Set(parts) => groups.push(Group {
                             members: set.clone(),
                             parts: parts.iter().collect(),
                         }),
                         Entry::Whole(pattern) if key == "on" => {
-                            let Some(on) = &rule.on else { return };
-                            whole.push((self.claims.fired_by(on, pattern), pattern));
+                            if rule.on.is_empty() {
+                                return;
+                            }
+                            whole.push((self.claims.fired_by(&rule.on, pattern), pattern));
                         }
                         Entry::Whole(_) if set.is_empty() => return,
                         Entry::Whole(pattern) => {
@@ -960,8 +975,8 @@ impl Rule {
             };
             facts.iter().map(said).collect::<Vec<_>>()
         };
-        let fires = |member: &Member| match (&member.word, &member.written, &self.on) {
-            (None, Some(Written::Fact(said)), Some(on)) => said.the == *on,
+        let fires = |member: &Member| match (&member.word, &member.written) {
+            (None, Some(Written::Fact(said))) => self.on.contains(&said.the),
             _ => false,
         };
         let (mut parts, others): (Vec<_>, Vec<_>) = self.when.iter().cloned().partition(fires);
@@ -992,8 +1007,8 @@ impl Rule {
             let forms = forms.collect::<Option<Vec<_>>>()?;
             entries.push((Syntax::Reference(key.into()), crate::phase::set(forms)));
         }
-        if let Some(on) = &self.on {
-            entries.push((Syntax::Reference("on".into()), crate::phase::keyword(on)));
+        if !self.on.is_empty() {
+            entries.push((Syntax::Reference("on".into()), firing(self.on.clone())));
         }
         let word = if self.writes { "induce" } else { "deduce" };
         Some(apply(word, vec![Syntax::Map(entries)]))
@@ -1012,7 +1027,7 @@ impl Rule {
     /// it concludes several relations, or nothing says what fires it.
     pub(super) fn form(&self) -> Option<Syntax> {
         let (word, parts) = match (self.writes, self.assert.as_slice()) {
-            (true, _) if self.on.is_some() => ("effect", self.parts()),
+            (true, _) if !self.on.is_empty() => ("effect", self.parts()),
             (false, [head]) => {
                 let head = std::iter::once(head.clone());
                 ("assert", head.chain(self.when.iter().cloned()).collect())

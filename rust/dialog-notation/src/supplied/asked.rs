@@ -23,6 +23,7 @@ use crate::phase::{
 };
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::select::is_set;
+use crate::supplied::stored::html;
 use crate::syntax::{Parameters, Syntax, tagged};
 
 /// One reading of a pattern.
@@ -71,7 +72,7 @@ const TIES: usize = 6;
 /// where a pattern's takes whatever is there. So a pattern with one inside a
 /// fact is read both ways.
 pub(crate) fn read(pattern: &Syntax) -> Result<Vec<Asked>, Error> {
-    let written = made(&pattern.structured());
+    let written = made(&html::rule(pattern).structured());
     keyed(pattern, &written)?;
     let readings = |tree: &Syntax| {
         let mut of = of(tree)?;
@@ -358,7 +359,7 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
 fn no_form(pattern: &Syntax) -> Error {
     Error::Unsupported(format!(
         "{pattern}: no definition is given as such a form. One is `(effect premise… (assert \
-         FACT))`, `(assert HEAD premise…)` for a rule or a macro, or `(claim :todo/title :the \
+         FACT))`, `(assert HEAD premise…)` for a rule or a macro, `(view/html HEAD premise…)`, or `(claim :todo/title :the \
          app.todo/title :as text)`"
     ))
 }
@@ -660,7 +661,9 @@ fn sets(pattern: &Syntax, word: Syntax, items: &[Syntax]) -> Result<Of, Error> {
             }
         };
         let entry = match members(value) {
-            Some(written) if name != "on" => {
+            // The relations that fire it, by their names.
+            Some(written) if name == "on" => Entry::Set(written.into_iter().cloned().collect()),
+            Some(written) => {
                 let written: Vec<Syntax> = written.into_iter().cloned().collect();
                 let parts = all(&written, false)?;
                 // A set has no head.
