@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Another view's markup is refused as an attribute's value
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
+[#2218](https://github.com/dialog-db/dialog-db/pull/2218), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
 
 What this changes for you:
 
