@@ -514,6 +514,26 @@ impl Trigger {
             .collect()
     }
 
+    /// The relation the effect fires on.
+    pub(super) fn relation(&self) -> &Relation {
+        &self.relation
+    }
+
+    /// The relations `rule` replaces the value of at the entity a row of the
+    /// trigger is about.
+    pub(super) fn replaces(&self, rule: &InductiveRule) -> BTreeSet<Relation> {
+        let writes = rule.writes().assert.iter();
+        let replaced = writes.filter(|write| {
+            let of = write.of.name();
+            write.attribute.cardinality() == Cardinality::One
+                && of.is_some()
+                && self.reads.iter().any(|read| read.of.name() == of)
+        });
+        replaced
+            .filter_map(|write| write.the().attribute())
+            .collect()
+    }
+
     /// Every variable the body binds.
     #[cfg(test)]
     fn names(&self, rule: &InductiveRule) -> Vec<String> {

@@ -57,9 +57,9 @@ use dialog_query::{
     Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
     Match, Parameters, Standing, Term,
 };
-use futures_util::future::{Either, join, select, try_join, try_join_all};
+use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt, stream};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future::ready;
 use std::pin::pin;
@@ -310,6 +310,26 @@ pub(crate) fn cells_ahead<'v>(
             .buffer_unordered(AHEAD)
             .collect::<()>()
             .await;
+    })
+}
+
+/// Read the first row stored of each of `relations` once a block is asked of a
+/// remote, as [`cells_ahead`] reads cells: for work that reads the relation
+/// whole, which rules derive and few facts are stored of.
+pub(crate) fn relations_ahead<'v>(
+    view: &'v QueryEnv<'_>,
+    relations: BTreeSet<CorpusRelation>,
+) -> Resume<'v, ()> {
+    let asked = view.routes().asked();
+    Resume::later(async move {
+        asked.await;
+        join_all(relations.into_iter().map(|the| async move {
+            let selector = Selector::new().the(the);
+            if let Ok(mut rows) = Provider::<Select<'_>>::execute(view, selector).await {
+                let _ = rows.next().await;
+            }
+        }))
+        .await;
     })
 }
 
