@@ -17,7 +17,7 @@ use super::names::Meanings;
 use super::origin::Origins;
 use super::spelling::Kept;
 use super::stored::{
-    Evaluated, applied, evaluate, one_spelling, saying_names, stored_by, unclaimed,
+    Evaluated, applied, evaluate, misnamed, one_spelling, saying_names, stored_by,
 };
 use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
@@ -119,7 +119,7 @@ pub async fn check_written<E: Reader>(
     let mut said = left_out(analyzer, &trees, &about);
     said.extend((about.iter()).filter_map(|at| {
         let rule = one_spelling(&trees[*at]).ok()?;
-        Some((*at, unclaimed(&rule, &known)?))
+        Some((*at, misnamed(&rule, &known)?))
     }));
     if !said.is_empty() {
         let said = said.into_iter().map(|(at, error)| {
@@ -593,7 +593,7 @@ impl Own {
             .collect();
         let rules = (from.iter().zip(&theirs)).filter(|(at, _)| about.contains(at));
         for (&at, rule) in rules {
-            if let Some(error) = unclaimed(rule, &known) {
+            if let Some(error) = misnamed(rule, &known) {
                 own.refused.push(refusal(at, error));
                 continue;
             }
@@ -744,8 +744,9 @@ pub(super) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
     trees
         .iter()
         .filter(|tree| tree.applies() == Some("claim"))
-        .filter_map(|tree| Claim::read(tree).ok())
-        .for_each(|claim| relations.declare(claim));
+        // One misspelled is refused where it is read as the document's.
+        .filter_map(|tree| Claim::marked(tree).ok())
+        .for_each(|(claim, _)| relations.declare(claim));
     relations
 }
 

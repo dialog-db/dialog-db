@@ -493,7 +493,7 @@ async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()>
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
     let entity = stored(&tree(GREET)?, &[tree(GREETING)?])?.entity().clone();
     let said = |said: &str| GREET.replace("}})", &format!("}}}} {said})"));
-    let own = "(claim :my/tag* :the demo.my/tag :as text)";
+    let own = "(claim :my/tag :the demo.my/tag :as text)";
     let text = format!(
         "{GREETING} {own} {} {} (app/greet person:1 \"hi\")",
         said(r#"@name :app/greeted @my/tag* "a", "b""#),
@@ -548,7 +548,7 @@ const NAMING: &str = "(deduce {
   :assert #{(?f :syntax-expansion* `(deduce {:when #{(?t ?c ?x)} :assert #{(?t ?b ?x)} {}}))}})";
 
 const PAIRED: &str =
-    "(claim :app/copy* :the demo.app/copy :as text) (app/pair :app/copy* :app/greeting)";
+    "(claim :app/copy :the demo.app/copy :as text) (app/pair :app/copy* :app/greeting)";
 
 /// A name among the parts of the rule a template writes is refused where the
 /// template is written, and nothing of the text lands.
@@ -756,10 +756,10 @@ async fn it_keeps_the_name_of_a_form_no_rule_takes() -> Result<()> {
 
 /// Bob's list, and the rule that writes his effects.
 const LIST: &str = "(claim :grocery/done :the demo.grocery/done :as boolean)
-  (claim :grocery/note* :the demo.grocery/note :as text)
+  (claim :grocery/note :the demo.grocery/note :as text)
   (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
-const ONES: &str = "(claim :app/one* :the demo.app/one :as boolean)
-  (claim :app/two* :the demo.app/two :as boolean)";
+const ONES: &str = "(claim :app/one :the demo.app/one :as boolean)
+  (claim :app/two :the demo.app/two :as boolean)";
 const TOGGLE: &str = "(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
                                      (?item ?flag ?value)
                                      (?value boolean-not ?flipped)
@@ -1216,7 +1216,7 @@ async fn it_refuses_an_approval_that_a_stored_rule_makes() -> Result<()> {
     ] {
         let before = branch.revision();
         let text = format!(
-            "(claim :app/fine* :the dialog.syntax/approved-with :as entity)\n(app/do-both {said})"
+            "(claim :app/fine :the dialog.syntax/approved-with :as entity)\n(app/do-both {said})"
         );
         let mut analyzer = Analyzer::new()?;
         let checked = check(&analyzer, &branch, &text, &reader).await?;
@@ -1917,7 +1917,7 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
 /// rules say of it. In a text of its own it is refused where it is written.
 #[dialog_common::test]
 async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
-    let claims = trees(&["(claim :my/depth* :the my.app/depth :as any)"])?;
+    let claims = trees(&["(claim :my/depth :the my.app/depth :as any)"])?;
     let written = trees(&[
         "(deduce {:when   #{(?f :syntax-form `(app/deep _))}
                   :assert #{(?f :my/depth* 3)}})",
@@ -1970,7 +1970,7 @@ async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
 /// that concludes `[4 5]` and one that reads it answer the same once stored.
 #[dialog_common::test]
 async fn it_reads_a_constant_of_an_own_relation_by_a_stored_rule() -> Result<()> {
-    let claims = trees(&["(claim :my/n* :the my.app/n :as any)"])?;
+    let claims = trees(&["(claim :my/n :the my.app/n :as any)"])?;
     let concludes = |held: &str| {
         tree(&format!(
             "(deduce {{:when   #{{(?f :syntax-form `(app/p ?x))}}
@@ -2993,7 +2993,7 @@ async fn it_takes_a_rule_about_syntax_alike_in_every_spelling() -> Result<()> {
 /// value is there, on the replica that holds it and on one it is synced to.
 #[dialog_common::test]
 async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
-    let claims = "(claim :a/n :the xyz.a/n :as natural) (claim :out/r* :the xyz.out/r :as any)";
+    let claims = "(claim :a/n :the xyz.a/n :as natural) (claim :out/r :the xyz.out/r :as any)";
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
     let facts = format!(
