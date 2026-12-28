@@ -3039,6 +3039,7 @@ async fn foresee<Env: RuleEnv>(
     stimulus.land(changes.clone().into_instructions());
     stimulus.land_layered(changes);
     let from = stimulus.rows.len();
+    let mut layers: BTreeSet<Entity> = arrived.iter().map(|(layer, _)| layer.clone()).collect();
     for (layer, rows) in arrived {
         stimulus.land_in(layer, rows);
     }
@@ -3117,7 +3118,18 @@ async fn foresee<Env: RuleEnv>(
         together(emitted).await?;
         Ok(())
     });
-    together(fired).await?;
+    // One that fires on what a rule concludes can fire for a fact from before
+    // what arrived, and is then asked whose layer that is.
+    let concludes = firing.iter().any(|(.., on)| on.derived(&derived));
+    layers.retain(|_| concludes);
+    let archive = &ArchiveScope::new(dispatch.view.subject());
+    let asked = layers.iter().map(async |layer| {
+        later::writers(archive, composite, layer, crate::erased(env)).await?;
+        Ok(())
+    });
+    let (fired, asked) = join(together(fired), together(asked)).await;
+    fired?;
+    asked?;
     Ok(())
 }
 

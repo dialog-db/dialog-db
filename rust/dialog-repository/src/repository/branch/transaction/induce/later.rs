@@ -38,6 +38,7 @@
 //!   ([`Order::learn`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -62,7 +63,7 @@ use super::WrittenHead;
 use super::newer::Before;
 use super::trigger::{Rows, Stimulus, Trigger};
 use crate::placement::{channel_layer, memory_layer};
-use crate::repository::branch::session::QueryEnv;
+use crate::repository::branch::session::{Composite, QueryEnv};
 use crate::stack::durable::standing;
 use crate::stack::durable::{Local, judge};
 use crate::{CommitError, Index, TreeEnv, TreeReference};
@@ -596,6 +597,34 @@ async fn unread<T>(
     })
 }
 
+/// Who wrote into `layer` as `composite` holds it, by what its tree says.
+pub(super) async fn writers(
+    archive: &ArchiveScope,
+    composite: &Composite,
+    layer: &Entity,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Origin>, CommitError> {
+    let mut lines = composite.sources.iter().zip(&composite.names);
+    let line = lines.find(|(_, name)| match name {
+        Some(name) => name == layer,
+        None => *layer == memory_layer(),
+    });
+    let Some(head) = line.and_then(|(line, _)| line.revision()) else {
+        return Ok(Vec::new());
+    };
+    let read = async |store: &dyn TreeEnv| {
+        let subject = Subject::from(archive.subject().clone());
+        let tree = Index::at(subject, NodeHash::from(*head.tree.hash()));
+        Ok::<_, CommitError>(context_in(&tree, &store).await?)
+    };
+    let context = match read(store).await {
+        Ok(context) => context,
+        Err(error) => unread(layer, &head.tree, error, read(&Local(store))).await?,
+    };
+    let origins = context.iter().map(|(origin, _)| *origin);
+    Ok(origins.chain(once(head.origin())).collect())
+}
+
 impl Order<'_> {
     /// Whether a row of `stimulus` is one `matched` fires on.
     pub(super) fn is_told(&self, matched: &Match) -> bool {
@@ -675,44 +704,15 @@ impl Order<'_> {
         Ok(causes)
     }
 
-    /// Ask who wrote into the layers something arrived in, while an effect on
-    /// what a rule concludes is evaluated: it can fire for a fact held before,
-    /// and to ask only then would be a wait of its own. What does not read is
-    /// said once a match asks for it.
-    pub(super) async fn foresee(&self) {
-        if self.layers.is_some() {
-            let _ = self.search(self.later.keys().collect()).await;
-        }
-    }
-
     /// Read who wrote into each of `layers`, as it stands.
     async fn search(&self, mut layers: BTreeSet<&Entity>) -> Result<(), CommitError> {
         {
             let known = self.history.origins.lock().expect("history lock");
             layers.retain(|layer| !known.contains_key(*layer));
         }
+        let History { archive, store, .. } = self.history;
         let read = layers.into_iter().map(async |layer| {
-            let composite = self.before.composite;
-            let mut lines = composite.sources.iter().zip(&composite.names);
-            let line = lines.find(|(_, name)| match name {
-                Some(name) => name == layer,
-                None => *layer == memory_layer(),
-            });
-            let Some(head) = line.and_then(|(line, _)| line.revision()) else {
-                return Ok(());
-            };
-            let History { archive, store, .. } = self.history;
-            let read = async |store: &dyn TreeEnv| {
-                let subject = Subject::from(archive.subject().clone());
-                let tree = Index::at(subject, NodeHash::from(*head.tree.hash()));
-                Ok::<_, CommitError>(context_in(&tree, &store).await?)
-            };
-            let context = match read(*store).await {
-                Ok(context) => context,
-                Err(error) => unread(layer, &head.tree, error, read(&Local(*store))).await?,
-            };
-            let mut origins: Vec<Origin> = context.iter().map(|(origin, _)| *origin).collect();
-            origins.push(head.origin());
+            let origins = writers(archive, self.before.composite, layer, *store).await?;
             let mut known = self.history.origins.lock().expect("history lock");
             known.insert(layer.clone(), Arc::new(origins));
             Ok::<_, CommitError>(())
