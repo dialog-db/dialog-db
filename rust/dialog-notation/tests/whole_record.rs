@@ -374,9 +374,9 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
         format!("(rule (deduce (?x :out/both* {{:a ?a :b (option ?b)}})) {read})"),
         format!("(rule (deduce (?x :out/both* ?v)) {read} (?v = {{:a ?a :b (option ?b)}}))"),
         format!("(rule (deduce (?x :out/both* ?v)) ({{:a ?a :b (option ?b)}} = ?v) {read})"),
-        format!("(induce {{:when #{{{read}}} :assert #{{(?x :out/both* {{:a ?a :b (option ?b)}})}}}})"),
-        "(rule (deduce (?x :out/both* {:a ?a :b (option ?b)})) (?x :in/t ?a) (?x :in/n (option ?c)) (?b = ?c))"
-            .to_string(),
+        format!(
+            "(induce {{:when #{{{read}}} :assert #{{(?x :out/both* {{:a ?a :b (option ?b)}})}}}})"
+        ),
     ] {
         // The member as one that always has a value, which `out/both` needs.
         let plain = program.replace(":b (option ?b)", ":b ?b");
@@ -422,9 +422,7 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
             ["(c:1 :out/both* {:a \"t\" :b 1})"],
             "{taken}"
         );
-        let taken = program
-            .replace("(option ?b)", "?b")
-            .replace("(option ?c)", "?c");
+        let taken = program.replace("(option ?b)", "?b");
         assert_eq!(
             concluded(&taken, "out/both*").await?,
             ["(c:1 :out/both* {:a \"t\" :b 1})"],
@@ -432,8 +430,24 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
         );
     }
     assert_eq!(said.len(), 1, "{said:?}");
-    // Read again without `option`, or compared, it is there.
-    for beside in ["(?x :in/n ?b)", "(?b > 0)", "(?b = 1)"] {
+    // Tied to one that may be missing it is there under `(some ?c)`.
+    let tied = |value: &str| {
+        format!(
+            "(rule (deduce (?x :out/both* {{:a ?a :b ?b}})) (?x :in/t ?a) \
+             (?x :in/n (option ?c)) (?b = {value}))"
+        )
+    };
+    let whole = misfit(&tied("?c"))
+        .await?
+        .whole
+        .expect("a record is written");
+    assert!(quoted(&whole).contains(&"(natural ?b)"), "{whole}");
+    assert_eq!(
+        concluded(&tied("(some ?c)"), "out/both*").await?,
+        ["(c:1 :out/both* {:a \"t\" :b 1})"]
+    );
+    // So it is where another premise says so.
+    for beside in ["(?x :in/n (some ?b))", "((some ?b) > 0)", "((some ?b) = 1)"] {
         let taken = format!("(rule (deduce (?x :out/both* {{:a ?a :b ?b}})) {read} {beside})");
         assert_eq!(
             concluded(&taken, "out/both*").await?,

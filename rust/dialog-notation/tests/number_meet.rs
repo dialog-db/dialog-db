@@ -541,7 +541,8 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
 /// check as `Unsupported`, in every spelling: one variable, a type written
 /// inside the option, tied by `=` in either order, and as a select, a
 /// `deduce`, a `rule` and a concept. Dialog-DB would read the fact through
-/// the other read's type, a stored `4.3` as the natural `4`.
+/// the other read's type, a stored `4.3` as the natural `4`. A `(some ?z)`
+/// that `=` compares is there, and is compared as any value.
 #[dialog_common::test]
 async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Result<()> {
     use Value::{Float, UnsignedInt};
@@ -565,9 +566,6 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         "(?q :a/f (option ?y)) (?q :a/n (some ?y))",
         "(?q :a/n (some ?y)) (?q :a/f (option (float ?y)))",
         "(?q :a/f (option (float ?y))) (?q :a/n (some ?y))",
-        "(?q :a/n ?y) (?q :a/f (option ?z)) (?y = (some ?z))",
-        "(?q :a/f (option ?z)) (?q :a/n ?y) ((some ?z) = ?y)",
-        "(?q :a/i ?y) (?q :a/f (option ?z)) ((some ?z) = ?y)",
         "(?q :a/t ?t) (?q :a/n (option ?y)) (?q :a/f (option ?y))",
         "(?q :a/t ?t) (?q :a/f (option ?y)) (?q :a/i (option ?y))",
         "(?q :a/i (some ?y)) (?q :a/f (option (option ?y)))",
@@ -601,6 +599,33 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    // `(some ?z)` is a value, met as one that is always there is.
+    for (at, body) in [
+        "(?q :a/n ?y) (?q :a/f (option ?z)) (?y = (some ?z))",
+        "(?q :a/f (option ?z)) (?q :a/n ?y) ((some ?z) = ?y)",
+        "(?q :a/i ?y) (?q :a/f (option ?z)) ((some ?z) = ?y)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let there = body.replace("(option ?z)", "?z").replace("(some ?z)", "?z");
+        let met = notebook.submit(&format!("(select {body})")).await?.0;
+        assert_eq!(met.len(), 1, "{body}: {met:?}");
+        assert!(met[0].starts_with("(x:2 "), "{body}: {met:?}");
+        let same = notebook.submit(&format!("(select {there})")).await?.0;
+        assert_eq!(met, same, "{body}");
+        notebook
+            .submit(&format!(
+                "(concept :m{at}/k :the out.m{at}/k :as entity)
+                 (rule (deduce (?q :m{at}/k ?q)) {body})"
+            ))
+            .await?;
+        let concluded = notebook
+            .submit(&format!("(select (?q :m{at}/k ?k))"))
+            .await?
+            .0;
+        assert_eq!(concluded, [format!("(x:2 :m{at}/k x:2)")], "{body}");
+    }
     Ok(())
 }
 
