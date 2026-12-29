@@ -13,7 +13,7 @@ use dialog_notation::syntax_rules::{
 };
 use dialog_notation::{
     Analyzer, Applied, ApplyError, Checked, Declaration, Diagnostic, Did, Error, Segment, Step,
-    Syntax, apply, read,
+    Syntax, apply, landed, read,
 };
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
@@ -1241,6 +1241,155 @@ async fn it_looks_up_the_forms_of_a_document_together() -> Result<()> {
                 .await;
             assert!(checked?.refusals().next().is_none());
             assert!(rounds.is_empty(), "{order:?} {text}: {rounds:?}");
+        }
+    }
+    Ok(())
+}
+
+/// What telling an analyzer the documents of a branch asks a remote for of
+/// their words: nothing where every one is Dialog's own, and the operators of
+/// all the documents together where not, as one document's are.
+#[dialog_common::test]
+async fn it_looks_up_the_words_of_all_documents_together() -> Result<()> {
+    let origin = Origin::new().await?;
+    let word = |at: usize| GREET.replace("greet ", &format!("w{at} "));
+    let mut every = rules()?;
+    for at in 0..300 {
+        every.push(stored(&tree(&word(at))?, &[])?);
+    }
+    let mut facts = Changes::new();
+    for rule in every {
+        rule.assert(&mut facts);
+    }
+    helpers::arrive(&origin.branch, &origin.writer, facts).await?;
+    let used: Vec<String> = (0..12)
+        .map(|at| format!("(app/w{} person:{at} \"it\")", at * 25))
+        .collect();
+    let plain = vec![NAMES, "(assert (person:1 :app/greeting \"it\"))"];
+    let words: Vec<&str> = [NAMES]
+        .into_iter()
+        .chain(used.iter().map(String::as_str))
+        .collect();
+    for order in Order::ALL {
+        for (texts, asks) in [(&plain, false), (&words, true)] {
+            for ahead in [false, true] {
+                let (reader, branch) = origin.replica().await?;
+                let env = match ahead {
+                    true => Counting::new(reader),
+                    false => Counting::new(reader).on_demand(),
+                };
+                let mut analyzer = Analyzer::new()?;
+                let told = landed(&mut analyzer, &branch, texts, &env);
+                let (documents, rounds) = env.rounds(order, told).await;
+                for document in documents? {
+                    assert!(document.refusals().next().is_none(), "{document:?}");
+                }
+                let levels = helpers::levels(&origin.branch, &origin.writer).await?;
+                let most = if asks { 2 * levels - 1 } else { 0 };
+                assert!(
+                    rounds.len() <= most,
+                    "{order:?} ahead {ahead}: {rounds:?}, {levels} levels"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A concept written with no author's word is asked about beside the words of
+/// the other documents: they take as many round trips together as the one of
+/// the two that takes more, in trees of few levels and of more.
+///
+/// So does the concept a word makes where the branch has few rules: all it
+/// says of them is fetched beside the lookups, a few blocks more, and what the
+/// word makes is then found there. Where they are more, it takes at most a trip
+/// more. Whether the branch holds what the word makes is then read after an
+/// index names the rule, or, where the form does not write the name it
+/// concludes, after the word's own rule says which it is.
+#[dialog_common::test]
+async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result<()> {
+    let names = format!(
+        "{NAMES}\n(concept :app/greeted :the demo.app/greeted :as text)
+         (concept :app/hailed :the demo.app/hailed :as text)
+         (concept :app/known :the demo.app/known :as text)"
+    );
+    let names = names.as_str();
+    for many in [30, 100, 400, 3_000] {
+        let origin = Origin::new().await?;
+        let mut facts = Changes::new();
+        for at in 0..many {
+            let word = GREET.replace("greet ", &format!("w{at} "));
+            stored(&tree(&word)?, &[])?.assert(&mut facts);
+        }
+        helpers::arrive(&origin.branch, &origin.writer, facts).await?;
+        let mut author = Analyzer::new()?;
+        run(&mut author, &origin.branch, names, &origin.writer).await?;
+        let others =
+            |at| format!("(rule (deduce (?t :demo.other/c{at} ?n)) (?t :app/greeting ?n))\n");
+        let others: String = (0..many).map(others).collect();
+        run(&mut author, &origin.branch, &others, &origin.writer).await?;
+        let concept = "(rule (deduce (?t :app/greeted ?n)) (?t :app/greeting ?n))";
+        run(&mut author, &origin.branch, concept, &origin.writer).await?;
+        let same = "(rule (deduce
+          (?form :syntax-expansion* `(rule (deduce (?t ?as ?n)) (?t ?of ?n))))
+          (?form :syntax-form `(app/same ?as ?of)))";
+        run(&mut author, &origin.branch, same, &origin.writer).await?;
+        let makes = "(app/same :app/hailed :app/greeting)";
+        run(&mut author, &origin.branch, makes, &origin.writer).await?;
+        let known = "(rule (deduce
+          (?form :syntax-expansion* `(rule (deduce (?t :app/known ?n)) (?t ?of ?n))))
+          (?form :syntax-form `(app/know ?of)))";
+        run(&mut author, &origin.branch, known, &origin.writer).await?;
+        let unwritten = "(app/know :app/greeting)";
+        run(&mut author, &origin.branch, unwritten, &origin.writer).await?;
+        let word = "(app/w25 person:1 \"it\")";
+        for order in Order::ALL {
+            for ahead in [false, true] {
+                let mut took = Vec::new();
+                let mut blocks = Vec::new();
+                for texts in [
+                    vec![names, concept],
+                    vec![names, word],
+                    vec![names, concept, word],
+                    vec![names, makes],
+                    vec![names, unwritten],
+                ] {
+                    let (reader, branch) = origin.replica().await?;
+                    let env = match ahead {
+                        true => Counting::new(reader),
+                        false => Counting::new(reader).on_demand(),
+                    };
+                    let mut analyzer = Analyzer::new()?;
+                    let told = landed(&mut analyzer, &branch, &texts, &env);
+                    let (documents, rounds) = env.rounds(order, told).await;
+                    for document in documents? {
+                        assert!(document.refusals().next().is_none(), "{document:?}");
+                    }
+                    took.push(rounds.len());
+                    blocks.push(rounds.iter().sum::<usize>());
+                }
+                let most = took[0].max(took[1]);
+                let made = if many <= 100 { most } else { most + 1 };
+                assert!(
+                    took[2] <= most && took[3].max(took[4]) <= made,
+                    "{many} rules, {order:?}, ahead {ahead}: {took:?}"
+                );
+                // Eight blocks of the rules at most, and the way to them.
+                let (reader, branch) = origin.replica().await?;
+                let env = Counting::new(reader).on_demand();
+                let mut analyzer = Analyzer::new()?;
+                let declared = check(&analyzer, &branch, names, &env).await?;
+                analyzer.applied(&declared);
+                let alone = check(&analyzer, &branch, makes, &env);
+                let (checked, alone) = env.rounds(order, alone).await;
+                checked?;
+                let alone: usize = alone.iter().sum();
+                let levels = helpers::levels(&origin.branch, &origin.writer).await?;
+                assert!(
+                    ahead || blocks[3] <= alone + 8 + levels,
+                    "{many} rules, {order:?}: {blocks:?} blocks, {alone} alone"
+                );
+            }
         }
     }
     Ok(())

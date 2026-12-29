@@ -92,8 +92,12 @@ mod deep_keyed_chain;
 mod default_layer;
 #[path = "definition_built.rs"]
 mod definition_built;
+#[path = "definition_forms.rs"]
+mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_syntax.rs"]
+mod definition_syntax;
 #[path = "definition_types.rs"]
 mod definition_types;
 #[path = "derived_age.rs"]
@@ -114,6 +118,8 @@ mod distinct_spread;
 mod effect;
 #[path = "effect_after_pull.rs"]
 mod effect_after_pull;
+#[path = "effect_ends.rs"]
+mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
 #[path = "elected_shapes.rs"]
@@ -222,6 +228,10 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "landed_together.rs"]
+mod landed_together;
+#[path = "landed_words.rs"]
+mod landed_words;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -300,8 +310,12 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "negated_patterns.rs"]
+mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_commands.rs"]
+mod node_commands;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -350,6 +364,8 @@ mod pages;
 mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_fits_its_claim.rs"]
+mod pick_fits_its_claim;
 #[path = "pick_of_one_value.rs"]
 mod pick_of_one_value;
 #[path = "places.rs"]
@@ -370,6 +386,7 @@ mod premise_folds;
 mod premise_layers;
 #[path = "premised.rs"]
 mod premised;
+mod primitive_writes;
 #[path = "query.rs"]
 mod query;
 #[path = "query_word.rs"]
@@ -424,6 +441,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_orders.rs"]
+mod select_orders;
 #[path = "select_trips.rs"]
 mod select_trips;
 #[path = "send.rs"]

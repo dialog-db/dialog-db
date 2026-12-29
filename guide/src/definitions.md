@@ -1,14 +1,14 @@
 # Definitions
 
-The chapters before this one built an app out of claims, rules, effects and views, and said of each only what it means. This chapter says what Dialog does with one when it is written.
+The chapters before this one built an app out of concepts, rules and views, and said of each only what it means. This chapter says what Dialog does with one when it is written.
 
-A **definition** is a claim, a rule, an effect or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. A fact a rule reads is a **premise** of it, which the app chapters called a condition, and the fact it concludes is its **head**. Between the two forms lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
+A **definition** is a concept, a rule or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. A fact a rule reads is a **premise** of it, which the app chapters called a condition, and the fact it deduces is its **head**. Between the two forms lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
 
 Most of the design described here is settled. [The end of the chapter](#what-is-not-built-yet) lists what is not built yet and what is still open.
 
 ## Bob's list
 
-Here is the list cut down to one of each, so that each can be followed all the way down. Its rule has no shops, and its rule and its toggle read the done flag itself, so an item with no `:grocery/done` is in neither:
+Here is the list cut down to one of each, so that each can be followed all the way down. Its first rule has no shops, and both rules read the done flag itself, so an item with no `:grocery/done` is in neither:
 
 ```clj
 (concept :grocery/name :the demo.grocery/name :as text)
@@ -35,11 +35,11 @@ Here is the list cut down to one of each, so that each can be followed all the w
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. A claim says nothing of a layer, and nothing of how many values an entity has. Its name is short, one part before the `/` and one after, and never the relation in full. Each part is lowercase words of letters and digits joined by `-`. The members of a record are spelled the same way.
+A **concept** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. A concept says nothing of a layer, and nothing of how many values an entity has. Its name is short, one part before the `/` and one after, and never the relation in full. Each part is lowercase words of letters and digits joined by `-`. The members of a record are spelled the same way.
 
-A claim is stored when its text is applied, under the name it gives, and it syncs. A later text that uses `:grocery/done` and does not claim it is read by the stored claim, on this device or on one that pulled it. A text's own claim of a name comes first.
+A concept is stored when its text is applied, under the name it gives, and it syncs. A later text that uses `:grocery/done` and does not declare it is read by the stored concept, on this device or on one that pulled it. A text's own concept of a name comes first.
 
-How many is said where the relation is used. `:grocery/tag` is the last value written, and `:grocery/tag*`, with a star, is every value. Both come with the one claim `(concept :grocery/tag :the demo.grocery/tag :as text)`:
+How many is said where the relation is used. `:grocery/tag` is the last value written, and `:grocery/tag*`, with a star, is every value. Both come with the one concept `(concept :grocery/tag :the demo.grocery/tag :as text)`:
 
 ```clojure
 (?item :grocery/tag ?tag)                 ; the last tag
@@ -50,15 +50,15 @@ How many is said where the relation is used. `:grocery/tag` is the last value wr
 
 A definition whose head holds one value refuses a premise that may give several: `(rule (deduce (?item :grocery/label {:tag ?tag})) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
-The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
+The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
-The **rule** reads an item's name and done flag and derives one record holding both. The fourth claim is the rule's: a rule concludes a relation, and a claim has to say what that relation is, before the rule or after it. Without one the rule is refused, and the message gives the claim to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
+The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
-The **effect** does the work. When a toggle arrives for an item, it reads whether the item is done, and asserts the opposite.
+The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
-The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no claim.
+The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.
 
-Two more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and `(select PATTERN)` asks. An `assert` with conditions after its fact is a rule, as above: it holds while they do and writes nothing. To find something and then write to it, define an effect and invoke its trigger.
+Three more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and take no conditions. `(select PATTERN)` asks. To find something and then write to it, define a rule that writes and invoke the command it reads.
 
 All the forms in one source text are applied together. If one is refused, none is.
 
@@ -68,13 +68,13 @@ Three rules hold for every definition, and the steps below exist to keep them.
 
 - **A definition is named by what it means.** Its name is a hash of its canonical form. Variable names, the order of premises, a comment and an `@name` are no part of that. Two people who write the same rule have one rule.
 - **Order never matters.** Not the order of premises, not the order of forms in a text, and not the order in which definitions reached a replica.
-- **A type comes from the rule itself.** A variable has the type that the claims it is read through give it, and no type at all if none does. What other rules a replica happens to hold does not change it. If two uses in one rule cannot agree, the rule is refused before anything is stored.
+- **A type comes from the rule itself.** A variable has the type that the concepts it is read through give it, and no type at all if none does. What other rules a replica happens to hold does not change it. If two uses in one rule cannot agree, the rule is refused before anything is stored.
 
 A relation can have several definitions, written by different people. Each adds what it concludes. Where the relation holds one value, a read elects one of them whole, as it elects between two stored facts.
 
 ## The way down
 
-The effect goes through four steps on its way into the store, and one more on its way back out:
+The toggle's rule goes through four steps on its way into the store, and one more on its way back out:
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 730 150" width="730" height="150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Text is read into a written form, expanded to an induce in short names, resolved to primitive facts, and compiled to a stored rule; showing it back gives the text again">
@@ -107,7 +107,7 @@ The effect goes through four steps on its way into the store, and one more on it
 </svg>
 </figure>
 
-**Reading** turns text into a form. **Expanding** rewrites the written form into one of the two forms Dialog stores rules as, still in short names. **Resolving** replaces each short name with what its claim says. **Compiling** gives the rule its canonical form and its identity, and keeps aside what that form lost. **Showing back** puts it all together again.
+**Reading** turns text into a form. **Expanding** rewrites the written form into one of the two forms Dialog stores rules as, still in short names. **Resolving** replaces each short name with what its concept says. **Compiling** gives the rule its canonical form and its identity, and keeps aside what that form lost. **Showing back** puts it all together again.
 
 The Out of each step below is the In of the next.
 
@@ -115,7 +115,7 @@ The Out of each step below is the In of the next.
 
 Reading parses the text into forms. The layout is gone. What is left is data: lists, keywords and variables that later steps can take apart. A comma is a blank inside `[ ]`, `{ }` and `#{ }`.
 
-A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(concept :docs/tag :the demo.docs/tag :as keyword)`, and writes `@docs/tag* :list, :toggle`.
+A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a concept, `(concept :docs/tag :the demo.docs/tag :as keyword)`, and writes `@docs/tag* :list, :toggle`.
 
 **Out:**
 
@@ -128,9 +128,9 @@ A comment directly above a form is that form's description. An `@key value` amon
 
 ## Expanding
 
-Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts that hold for as long as its premises hold, and are never written down. An **inductive** rule, `induce`, writes: when its premises come to hold, it asserts and retracts facts in a commit. Each is written as a map: a set `:when` of premises, a set `:assert` of the facts it concludes or writes, and for an `induce` a set `:retract` too.
+Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts that hold for as long as its premises hold, and are never written down. An **inductive** rule, `induce`, writes: when its premises come to hold, it asserts and retracts facts in a commit. Each is written as a map: a set `:when` of premises, a set `:assert` of the facts it concludes or writes, and for an `induce` a set `:retract` too. In this stored form the key is `:assert` for both kinds, and the word in front, `deduce` or `induce`, says which the rule is.
 
-`rule` expands to an `induce`. A rule and `view/html` expand to a `deduce`.
+A rule that writes expands to an `induce`. A rule that deduces and a `view/html` expand to a `deduce`.
 
 **Out:**
 
@@ -143,7 +143,7 @@ Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts
    :on     _})
 ```
 
-`:on` is the trigger: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of an effect stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
+`:on` is a set of relations: of those the premises read, the ones whose new facts have Dialog check the premises again. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -151,7 +151,7 @@ Expanding is itself done by rules, and an app can write its own. [Metaprogrammin
 
 ## Resolving
 
-The `induce` still says `:grocery/toggle!` and `:grocery/done`, which mean something only beside Bob's claims. Resolving looks each short name up, finds its claim, and writes out what the claim says.
+The `induce` still says `:grocery/toggle!` and `:grocery/done`, which mean something only beside Bob's concepts. Resolving looks each short name up, finds its concept, and writes out what the concept says.
 
 What comes out is a **primitive fact**, the one shape every read and every write takes once names are gone. It has four parts:
 
@@ -175,15 +175,15 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
    :on     :demo.grocery/toggle})
 ```
 
-The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the relation it reads, or the set of them where it reads several: `:on #{:demo.grocery/done :demo.grocery/shop}`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
+The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the rule reads. Where a rule that writes reads no command, `:on` is the relation it reads, or the set of them where it reads several: `:on #{:demo.grocery/done :demo.grocery/shop}`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
-A name is looked up in the text's own claims first, and then among the claims the repository stores. Two people may have claimed one name. Where their claims differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two claims is refused, and the error lists them, with the claim to write in the text. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
+A name is looked up in the text's own concepts first, and then among the concepts the repository stores. Two people may have declared one name. Where their concepts differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two concepts is refused, and the error lists them, with the concept to write in the text. Once resolved, the choice is part of the rule. A concept that arrives later cannot change it.
 
-Beside the form, resolving keeps a list of **uses**: for each short name, the claim it referred to and the part of the form it produced.
+Beside the form, resolving keeps a list of **uses**: for each short name, the concept it referred to and the part of the form it produced.
 
 ## Compiling
 
-Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the claim says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the claims. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. A formula, a check and a pick are written by their full names, `dialog/boolean-not` for `boolean-not` and `dialog/=` for `=`. What is left is the rule's **canonical form**.
+Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the concept says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the concepts. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. A formula, a check and a pick are written by their full names, `dialog/boolean-not` for `boolean-not` and `dialog/=` for `=`. What is left is the rule's **canonical form**.
 
 **Out:**
 
@@ -208,13 +208,13 @@ Rules are data, stored as facts in the same tree as Bob's groceries, so they syn
 
 ## Showing it back
 
-Showing a rule runs the way down backwards. It reads the canonical form and a source map, renames each variable back, puts the premises in their written order, and folds each use back into its short name, printing the name the claim has now. Then it folds the `induce` back into the `rule` it was written as.
+Showing a rule runs the way down backwards. It reads the canonical form and a source map, renames each variable back, puts the premises in their written order, and folds each use back into its short name, printing the name the concept has now. Then it folds the `induce` back into the `rule` it was written as.
 
-What comes out is what Bob typed. Because each use points at its claim and not at the claim's name, renaming `:grocery/done` changes nothing in the rule. The next time the rule is shown, it has the new name.
+What comes out is what Bob typed. Because each use points at its concept and not at the concept's name, renaming `:grocery/done` changes nothing in the rule. The next time the rule is shown, it has the new name.
 
 ## The rule and the view
 
-The rule takes the same steps. It expands to a `deduce`, since what it derives holds only while its premises do:
+The first rule, the one that deduces, takes the same steps. It expands to a `deduce`, since what it derives holds only while its premises do:
 
 ```clj
 (deduce
@@ -225,9 +225,9 @@ The rule takes the same steps. It expands to a `deduce`, since what it derives h
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that.
+If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its claim's type is asked of the one it picked: where the claim lists `[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a claim of that type.
 
-The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the claim of `:grocery/row` that a view brings with it:
+The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the concept of `:grocery/row` that a view brings with it:
 
 ```clj
 (rule (deduce (?item :grocery/row {:html [:li
@@ -237,7 +237,7 @@ The view becomes a rule first. Its markup is a value like any other: a tuple tha
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-The handler is a fact, not a function. When Bob ticks the checkbox, the page says which element changed, and the view layer builds the fact from the row and commits it to the channel. That is the invocation the effect receives.
+The handler is a fact, not a function. When Bob ticks the checkbox, the page says which element changed, and the view layer builds the fact from the row and commits it to the channel. That is the invocation the toggle's rule receives.
 
 ## What may be missing
 
@@ -248,7 +248,7 @@ Bob does not always say how many he needs. A `concept` can say that a relation m
 (concept :grocery/quantity :the demo.grocery/quantity :as (option natural))
 ```
 
-Nothing is stored for an item without a quantity (see [Facts](./facts.md#nothing-is-ever-null)). The claim is a promise to whoever reads and writes the relation: this one may not be there, so say what you mean about that.
+Nothing is stored for an item without a quantity (see [Facts](./facts.md#nothing-is-ever-null)). The concept tells whoever reads and writes the relation that this one may not be there, so say what you mean about that.
 
 A premise says it with the same mark:
 
@@ -281,11 +281,11 @@ A rule needs the same premise before it can conclude `?n`, since it cannot concl
 
 Neither needs the mark, and nor does a value written out, `(?item :grocery/quantity 2)`. They bind no variable, so there is none that could turn out to be empty.
 
-Writing follows the same rule. An effect or a macro that may have nothing to write says `(option ?n)`, and where there is nothing the fact is left out. That is refused when the claim is not optional, because what may be missing cannot be passed for what is always there. A read of every value, `:grocery/tag*`, takes it as it is, since an item may have no tags.
+Writing follows the same rule. A rule or a macro that may have nothing to write says `(option ?n)`, and where there is nothing the fact is left out. That is refused when the concept is not optional, because what may be missing cannot be passed for what is always there. A read of every value, `:grocery/tag*`, takes it as it is, since an item may have no tags.
 
-A record may have members that are missing, and the same rule holds for them. Claimed `(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
+A record may have members that are missing, and the same rule holds for them. Declared `(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
 
-The mark also works on a claim that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a claim became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
+The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
 ## The primitive forms
 
@@ -325,7 +325,7 @@ constraint ::= (term name term)            ; dialog/=, dialog/<, dialog/<=,
 
 An `induce` writes its retractions and assertions for one match in one commit, retractions first. Every variable in `:assert` or `:retract` is bound by a premise, and `(unless …)` binds nothing. A formula takes one input bare and several as a record. It has this one spelling: there is no `(?a + ?b)`. A formula Dialog does not have is refused where the rule is written, and the error lists those there are. A read leaves `:deduced` out to see written and deduced facts alike, or fixes it to see one kind.
 
-A command adds nothing to these forms. Its declaration is a claim, invoking it is a write to `:channel`, and receiving it is a fact read from there.
+A command adds nothing to these forms. Its declaration is a concept, invoking it is a write to `:channel`, and receiving it is a fact read from there.
 
 ## What is not built yet
 
@@ -342,7 +342,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
+**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes `:on`, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
 
 </div>
 
