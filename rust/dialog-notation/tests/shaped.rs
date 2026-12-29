@@ -530,6 +530,16 @@ async fn it_reads_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
                         assert_eq!(rows, expected, "{who} {head} {author_asserts}: {said:?}");
                     }
                 }
+                // A layer is named by either program.
+                for layer in [":memory", ":session", "_"] {
+                    let select = format!("(select (s:1 :shop/out* ?x :in {layer}))");
+                    let mut mine = author.submit(&select).await?.0;
+                    let mut theirs = other.submit(&select).await?.0;
+                    mine.sort();
+                    theirs.sort();
+                    assert_eq!(mine, theirs, "{head} {author_asserts}: {select}");
+                    assert_eq!(mine.is_empty(), layer == ":session", "{select}");
+                }
             }
         }
     }

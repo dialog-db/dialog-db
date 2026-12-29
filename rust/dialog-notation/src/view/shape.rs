@@ -2626,6 +2626,45 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
     }
 }
 
+/// The rule of `relation`, whose value is `value` and which reads `read` of
+/// `shapes` by `premises`, as [`ShapeError::Recursive`] where one of those
+/// reads it in turn, through any others, and one on the way gathers: what it
+/// gathers would be known only once it was gathered. Every read of such a
+/// rule sets it aside.
+pub(crate) fn circular(
+    relation: &str,
+    value: &Syntax,
+    premises: &[Syntax],
+    read: &BTreeSet<String>,
+    shapes: &BTreeMap<String, Shaped>,
+) -> Result<(), ShapeError> {
+    for first in read {
+        let mut open = vec![(first.as_str(), repeats(value))];
+        let mut seen = BTreeSet::new();
+        while let Some((at, gathers)) = open.pop() {
+            if at == relation {
+                if !gathers {
+                    continue;
+                }
+                let own = |name: &str| (name == first).then_some(first.as_str());
+                let premise = premises
+                    .iter()
+                    .find(|premise| relation_in(premise, &own).is_some());
+                return Err(ShapeError::Recursive {
+                    premise: premise.map_or_else(|| first.clone(), spoken),
+                    relation: relation.to_string(),
+                });
+            }
+            let Some(shaped) = shapes.get(at).filter(|_| seen.insert((at, gathers))) else {
+                continue;
+            };
+            let gathers = gathers || repeats(&shaped.value);
+            open.extend(shaped.reads.iter().map(|next| (next.as_str(), gathers)));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `value` is what `pattern` asks, each of its variables bound
 /// into `bound`: a record pattern asks for the fields it names, of any
 /// record that has them.
@@ -2756,7 +2795,7 @@ impl Subscription {
     /// `tree`, where it is a select whose one read is of a relation of
     /// `shapes`, as the analyzer writes one: `(rule (report READ) READ)`.
     ///
-    /// A select naming a layer other than the primary is refused,
+    /// A select of a view naming a layer other than the primary is refused,
     /// [`ShapeError::InNoLayer`].
     ///
     /// Only a view's value is answered so. A list or a record is read as any
@@ -2768,8 +2807,13 @@ impl Subscription {
         tree: &Syntax,
         shapes: &BTreeMap<String, Shaped>,
     ) -> Result<Option<Self>, ShapeError> {
-        let asked = Self::read(tree, shapes).transpose()?;
-        Ok(asked.filter(|asked| is_view(&asked.shaped.value)))
+        let view = selected(tree)
+            .and_then(|(relation, ..)| shapes.get(&relation))
+            .is_some_and(|shaped| is_view(&shaped.value));
+        match view {
+            true => Self::read(tree, shapes).transpose(),
+            false => Ok(None),
+        }
     }
 
     /// The subscription of each select of `checked` whose value a rule that

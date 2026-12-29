@@ -360,20 +360,7 @@ fn shaped(
     // rule is stored as reads that relation as any rule does.
     let (whole, reads) = (value, premises.clone());
     crate::view::shape::unmarked(&whole, &premises)?;
-    // A view is drawn with what it places put in. A list or a record holds the
-    // value of another rule as it is read, which every program can: one that
-    // knew the rule would else take its rows for its own.
-    let none = Shapes::new();
-    let called = match crate::view::shape::is_view(&whole) {
-        true => shapes,
-        false => &none,
-    };
-    let Some((value, premises, placed)) = crate::view::shape::called(&whole, premises, called)?
-    else {
-        return Ok(None);
-    };
-    crate::view::shape::recursive(relation, &premises)?;
-    let calls = premises != reads || value != whole;
+    crate::view::shape::circular(relation, &whole, &premises, &read, shapes)?;
     // What it comes to follows from its value, its premises and the fact it
     // concludes alone, which is what `stored_of` holds.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
@@ -382,15 +369,46 @@ fn shaped(
         crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
     };
-    let mut shaped = of(&value, premises, For::Page, placed)?;
+    // The shape, with the rules of `called` it places put in, and whether it
+    // places any.
+    let laid_with = |called: &Shapes| {
+        let placed = crate::view::shape::called(&whole, premises.clone(), called)?;
+        let Some((value, premises, placed)) = placed else {
+            return Ok(None);
+        };
+        crate::view::shape::recursive(relation, &premises)?;
+        let calls = premises != reads || value != whole;
+        Ok(Some((of(&value, premises, For::Page, placed)?, calls)))
+    };
+    let laid = match laid_with(shapes) {
+        Err(refused @ ShapeError::Recursive { .. }) => return Err(refused.into()),
+        // A list or a record can hold another rule's value as it is read,
+        // which every program does that never saw the rule: it is refused for
+        // nothing that comes of putting the rule in its place.
+        Err(_) if !crate::view::shape::is_view(&whole) => laid_with(&Shapes::new())?,
+        laid => laid?,
+    };
+    let Some((mut shaped, mut calls)) = laid else {
+        return Ok(None);
+    };
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
-    let stored_of = (whole, reads, fact.clone());
+    let stored_of = (whole.clone(), reads.clone(), fact.clone());
     let kept = shapes
         .get(relation)
         .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
-    if !kept.is_some_and(|kept| kept.same_rule(&shaped)) {
+    if !kept.is_some_and(|kept| kept.same_rule(&shaped))
+        && let Err(refused) = shaped.lowerable()
+    {
+        if !calls || crate::view::shape::is_view(&whole) {
+            return Err(refused.into());
+        }
+        // Held as it is read, as above.
+        let Some(held) = laid_with(&Shapes::new())? else {
+            return Ok(None);
+        };
+        (shaped, calls) = held;
         shaped.lowerable()?;
     }
     match kept {

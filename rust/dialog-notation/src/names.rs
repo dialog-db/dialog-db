@@ -599,13 +599,18 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     }
 }
 
-/// What the selects of `checked` read of the facts stored.
+/// What the selects of `checked` read of the facts stored: what each asks
+/// for itself, and then what the rules it is known to go through ask for.
 fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
-    let asked = checked.steps().iter().filter_map(|step| match step {
-        Step::Query(query) => Some(query.scans()),
-        _ => None,
-    });
-    asked.flatten().take(AHEAD).collect()
+    let asked = || {
+        checked.steps().iter().filter_map(|step| match step {
+            Step::Query(query) => Some(query),
+            _ => None,
+        })
+    };
+    let own = asked().flat_map(|query| query.scans());
+    let through = asked().flat_map(|query| query.scans_through());
+    own.chain(through).take(AHEAD).collect()
 }
 
 /// Where the store holds the rules that build what the selects of `checked`

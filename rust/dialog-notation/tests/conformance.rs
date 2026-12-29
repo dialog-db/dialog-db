@@ -25,7 +25,7 @@ use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount, RowKey};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{Shape, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Checked, Step, Syntax, parse, stage};
+use dialog_notation::{Analyzer, Checked, Syntax, parse, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]
@@ -1511,6 +1511,84 @@ async fn it_orders_what_a_moved_row_carries_as_its_rule_means_it() -> Result<()>
         &CARRIED_STEPS,
     )
     .await
+}
+
+/// A page that places the value of another shaped rule, a call: the
+/// callee's lists stand in the page, kept by the page's levels.
+const CALLED: &str = r#"
+(concept :board/name :the app.board/name :as text)
+(concept :board/open :the app.board/open :as boolean)
+(concept :list/board :the app.list/board :as entity)
+(concept :list/name :the app.list/name :as text)
+(concept :board/lists :the app.board/lists :as any)
+(concept :board/page :the app.board/page :as any)
+(rule (deduce (?b :board/lists {:lists [... (distinct {:name ?ln})]}))
+  (?b :board/open true)
+  (?l :list/board ?b) (?l :list/name ?ln))
+(rule (deduce (?b :board/page {:title ?bn :lists ?lists}))
+  (?b :board/name ?bn)
+  (?b :board/lists {:lists ?lists}))
+"#;
+
+/// [`CALLED`]'s page of `b:1` as the test means it: the lists it calls
+/// in, each told apart by its entity.
+const CALLED_LEVELS: &[Level] = &[
+    root("(b:1 :board/name ?bn) (b:1 :board/open true)"),
+    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
+];
+
+/// The page through its callee's answer and its absence: a part with no
+/// answer leaves the page with none (§3.4), and a part with no rows
+/// leaves it with an empty one.
+const CALLED_STEPS: [(&str, &str, Option<&str>); 5] = [
+    (
+        "named and not open: the part has no answer, nor has the page",
+        r#"(assert (b:1 :board/name "Home"))"#,
+        None,
+    ),
+    (
+        "opened with no lists",
+        r#"(assert (b:1 :board/open true))"#,
+        Some(r#"{:title "Home" :lists []}"#),
+    ),
+    (
+        "a list",
+        r#"(assert (l:1 :list/board b:1 :list/name "To do"))"#,
+        Some(r#"{:title "Home" :lists [{:name "To do"}]}"#),
+    ),
+    (
+        "renamed",
+        r#"(assert (b:1 :board/name "Work"))"#,
+        Some(r#"{:title "Work" :lists [{:name "To do"}]}"#),
+    ),
+    (
+        "closed: the part goes, and the page with it",
+        r#"(assert (b:1 :board/open false))"#,
+        None,
+    ),
+];
+
+#[dialog_common::test]
+async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut kept = Kept::open(
+        stack,
+        CALLED,
+        "(select (b:1 :board/page ?v))",
+        CALLED_LEVELS,
+        &env,
+    )
+    .await?;
+    kept.poll().await?;
+    kept.agree("nothing yet", None).await?;
+    for (step, text, expected) in CALLED_STEPS {
+        kept.change(text).await?;
+        kept.agree(step, expected).await?;
+    }
+    Ok(())
 }
 
 /// Example (i) with each row a record alone: each repeat is one row per

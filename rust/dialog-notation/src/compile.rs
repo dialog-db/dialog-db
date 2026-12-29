@@ -706,27 +706,33 @@ fn redomained(
 impl Query {
     /// The facts its premises ask the store for, whatever the others
     /// answer: each relation read, of the entity and with the value the form
-    /// gives where it gives one. Then those the rules it [knows](Self::known)
-    /// ask for, of the entity asked about where it is given.
+    /// gives where it gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
-        let own = self.premises.iter().flat_map(|premise| match premise {
+        self.premises.iter().flat_map(|premise| match premise {
             DialogPremise::Assert(read @ Proposition::Concept(_)) => facts_of(read, None),
             _ => Vec::new(),
-        });
-        let own: Vec<AttributeQueryAll> = own.collect();
-        let subject = own.iter().find_map(|read| match read.of() {
-            dialog_query::Term::Constant(Value::Entity(of)) => Some(of.clone()),
-            _ => None,
-        });
-        let known = self.known.iter().flat_map(move |rule| {
+        })
+    }
+
+    /// The facts the rules it [knows](Self::known) ask the store for, of the
+    /// entity asked about where it is given.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans_through(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let subject = match self.known.is_empty() {
+            true => None,
+            false => self.scans().find_map(|read| match read.of() {
+                dialog_query::Term::Constant(Value::Entity(of)) => Some(of.clone()),
+                _ => None,
+            }),
+        };
+        self.known.iter().flat_map(move |rule| {
             let when = rule.descriptor().when;
             let read = when
                 .iter()
                 .flat_map(|read| facts_of(read, subject.as_ref()));
             read.collect::<Vec<_>>()
-        });
-        own.into_iter().chain(known)
+        })
     }
 
     /// The relations the rules it [knows](Self::known) conclude and read: the
