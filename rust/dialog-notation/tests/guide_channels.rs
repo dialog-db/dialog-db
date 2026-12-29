@@ -130,6 +130,18 @@ async fn it_holds_a_command_in_the_channel_for_one_turn() -> Result<()> {
             "{gone}"
         );
     }
+    // A stored relation asked for in the channel is not there either.
+    for stored in [
+        "(select (?item :grocery/name ?name :in :channel))",
+        "(select (?item :grocery/name! ?name))",
+        "(select (?item :grocery/item ?what :in :channel))",
+    ] {
+        assert_eq!(
+            run(&mut notebook, stored).await?,
+            Vec::<String>::new(),
+            "{stored}"
+        );
+    }
     Ok(())
 }
 
