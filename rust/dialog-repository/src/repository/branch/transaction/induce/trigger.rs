@@ -786,10 +786,14 @@ impl Trigger {
                 asserted.extend(now);
                 retracted.extend(then);
             }
-            let at = affected_by_premise(&premise, &asserted, &retracted, JOINED, view, || {
-                Some(before)
-            })
-            .await?;
+            // Who links to a document takes a lookup for each that may. They
+            // are asked for ahead of one another, so somebody has to drive
+            // them: both states share what they ask for ahead.
+            let reached =
+                affected_by_premise(&premise, &asserted, &retracted, JOINED, view, || {
+                    Some(before)
+                });
+            let at = view.drive(reached).await?;
             match at {
                 Some(at) if at.len() <= MOST => moved.insert(read.at, at),
                 _ => return Ok(None),
@@ -1065,11 +1069,9 @@ async fn matches_at(
     }
     let found = view
         .setting_aside(|| {
-            let rows = plans.iter().map(|(plan, seed)| {
-                plan.clone()
-                    .evaluate(seed.clone().seed(), view)
-                    .try_collect()
-            });
+            let rows = plans
+                .iter()
+                .map(|(plan, seed)| view.collect(plan.clone().evaluate(seed.clone().seed(), view)));
             try_join_all(rows.collect::<Vec<_>>())
         })
         .await
