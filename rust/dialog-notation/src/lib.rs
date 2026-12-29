@@ -74,6 +74,9 @@
 //!
 //! What applying promises, whichever layer an embedder calls:
 //!
+//! - A definition the branch stores already is not written again, and is
+//!   reported as [`Did::Stored`]: whether it is in force is another question,
+//!   [`not_in_force`]. Ask it wherever an author is shown what a document did.
 //! - [`stage`](stage()) stages a document into a transaction the caller
 //!   holds, on a branch or through a stack, and never commits. Its forms
 //!   are a sequence for what they read as for what they write: a write's
@@ -222,8 +225,6 @@ mod declare;
 mod diagnostic;
 mod form;
 #[cfg(feature = "repository")]
-mod landed;
-#[cfg(feature = "repository")]
 pub mod live;
 #[cfg(feature = "repository")]
 mod names;
@@ -251,7 +252,7 @@ pub use analyze::{Analysis, Analyzer};
 #[cfg(feature = "repository")]
 pub use apply::{
     Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage, answer,
-    apply, stage,
+    apply, not_in_force, stage,
 };
 pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
@@ -259,10 +260,6 @@ pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED};
 pub use form::{Form, Part, read};
-#[cfg(feature = "repository")]
-pub use landed::landed;
-#[cfg(all(feature = "inspect", feature = "repository"))]
-pub use landed::{Told, told_by, try_apart};
 #[cfg(feature = "repository")]
 pub use names::{check_forms_on, check_on};
 pub use parse::{Parsed, parse, parse_document, parse_written};
@@ -392,6 +389,9 @@ impl Error {
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
+            Error::PartMissing(a, b, record) => {
+                Error::PartMissing(say(&a), b, record.map(|record| say(&record)))
+            }
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -443,7 +443,7 @@ impl Error {
             Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
-            Error::Bare(form) => Error::Bare(say(&form)),
+            Error::Bare(form, open) => Error::Bare(say(&form), open),
             Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -483,8 +483,6 @@ impl Error {
             })),
             Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
-            Error::Unheld(a, rules) => Error::Unheld(a, rules),
-            Error::Unfounded(a, form, why) => Error::Unfounded(a, form, why),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -792,18 +790,6 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
              declare it as before"
         ),
     }
-}
-
-/// What [`Error::Unheld`] says: the branch holds none of `rules`, which
-/// `form` comes to.
-fn unheld(form: &str, rules: &[String]) -> String {
-    format!(
-        "the branch holds no rule of {form}, which would be {}, so it defines nothing: it was \
-         retracted, or a name in it is read here by another definition than its author knew; \
-         stored by an earlier release, it is found once the branch's rules are upgraded \
-         (`Branch::upgrade_rules`)",
-        rules.join(", ")
-    )
 }
 
 /// A write of a relation a view derives, or a concept no claim is declared
@@ -1127,6 +1113,17 @@ pub enum Error {
          value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
+    /// A list a rule writes, the first, has a part, the second, that may be
+    /// missing and isn't its last. What stands behind it would stand in its
+    /// place where it is missing. The third is the record to write instead,
+    /// where each part has a name to stand under in one.
+    #[error(
+        "`{0}` lets `{1}` be missing before its end: where there is none, what stands behind it \
+         would stand in its place. Write a record{record}, which leaves the member out, or write \
+         `(option {1})` as the last part",
+        record = .2.as_ref().map(|record| format!(", `{record}`")).unwrap_or_default()
+    )]
+    PartMissing(String, String, Option<String>),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
@@ -1519,27 +1516,6 @@ pub enum Error {
          channel by its `!` name, `({1} …)`"
     )]
     BangClaim(String, String, String),
-    /// A form of a document a host said is on its branch
-    /// ([`landed()`]), of which the branch holds no rule: the form, and the
-    /// rules it comes to. It defines nothing. The rules were retracted, a name
-    /// in the form is read by another definition than its author knew, or the
-    /// branch holds them in the format, and so under the identity, of an
-    /// earlier release: `Branch::upgrade_rules` first, and then
-    /// [`landed()`] again.
-    #[error("{}", unheld(.0, .1))]
-    Unheld(String, Vec<String>),
-    /// A form of a document on a branch ([`landed()`]) reads a relation, the
-    /// one given as written, that a document of the branch defines in a form
-    /// set aside. The second is the form it began with, which the relation is
-    /// defined through, itself or by way of others, and the third what was
-    /// said of that one. To declare the relation anew, as
-    /// [`Undeclared`](Error::Undeclared) advises, would be a second claim of
-    /// its name.
-    #[error(
-        "{0} is defined through {1}, which is set aside, so nothing defines it for documents to \
-         come: {2}"
-    )]
-    Unfounded(String, String, String),
     /// A name a claim declares, its relation's or a member's of its record,
     /// `:t/Todo` or `:tags*`, that is not spelled as a declared name is
     /// ([`unspelled`](crate::syntax::unspelled)). The name, and why.
@@ -1820,13 +1796,15 @@ pub enum Error {
     /// A fact written on its own that is no command, the fact as written:
     /// only a command with no subject, a relation whose name ends in `!`,
     /// is sent so. Nothing says whether any other fact is asserted or
-    /// asked for.
+    /// asked for. The flag is whether a variable or `_` stands in it, which
+    /// an `assert` of its own does not take either.
     #[error(
         "{0} is a fact on its own, and only a command is written so, naming no entity, \
          `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: to write the fact once, with no variable in it, say `(assert {0})`"
+         sent: {advice}",
+        advice = written_once(.0, *.1)
     )]
-    Bare(String),
+    Bare(String, bool),
     /// A spelling an earlier release read and this one does not: what was
     /// written, and what is written instead.
     #[error("{0} is no longer written: {1}")]
@@ -1835,4 +1813,16 @@ pub enum Error {
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
     Shape(crate::view::shape::ShapeError),
+}
+
+/// How the bare `fact` is written once, which its `assert` is only where it
+/// is not `open`, no variable and no `_` standing in it.
+fn written_once(fact: &str, open: bool) -> String {
+    if open {
+        "to write the fact once, say `(assert FACT)` of it with its entity and its values written \
+         out, no variable and no `_` among them"
+            .into()
+    } else {
+        format!("to write the fact once, say `(assert {fact})`")
+    }
 }
