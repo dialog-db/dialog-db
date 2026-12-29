@@ -331,7 +331,7 @@ impl<G, Q> Fold<G, Q> {
                 }
             }
         }
-        self.reduce.clone().fold_rows(&rows, met)
+        self.reduce.clone().fold_rows_met(&rows, met)
     }
 
     /// Bind the projection in a folded row, or bind it absent where the
