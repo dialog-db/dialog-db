@@ -17,8 +17,9 @@ use crate::supplied::{
 };
 use crate::term::Term;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 use crate::{Binding, Environment, Formula, Parameters, Requirement, Schema, Value, try_stream};
-use dialog_common::Holds;
+use dialog_common::{ConditionalSend, Holds};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -357,6 +358,14 @@ impl FormulaQuery {
         self.expand_with(matched, &FormulaCache::with_capacity(1))
     }
 
+    /// Whether this formula makes text of what it reads.
+    pub(crate) fn makes_text(&self) -> bool {
+        matches!(
+            self,
+            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
+        )
+    }
+
     /// [`expand`](Self::expand), through `cache`: a formula derived with
     /// `#[formula(cached)]` computes each set of inputs once for as long as
     /// the cache remembers it.
@@ -365,21 +374,38 @@ impl FormulaQuery {
         matched: Match,
         cache: &FormulaCache,
     ) -> Result<Vec<Match>, EvaluationError> {
+        self.expand_telling(matched, cache, |_, _| {})
+    }
+
+    /// [`expand_with`](Self::expand_with), telling `told` of a row left out
+    /// because the text it would hold is past a limit.
+    fn expand_telling(
+        &self,
+        matched: Match,
+        cache: &FormulaCache,
+        told: impl Fn(ValueLimit, &Match),
+    ) -> Result<Vec<Match>, EvaluationError> {
         let formula = Arc::new(self.clone());
         let parameters = self.adapt_literals(&matched);
         // One that makes text makes no more than a few times what it reads.
-        let writes = matches!(
-            self,
-            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
-        );
-        if writes {
+        if self.makes_text() {
             let names = parameters.leaves().filter_map(|term| term.name());
             let reads = names.filter_map(|name| matched.value_of(name));
             if reads.map(weight).sum::<usize>() > largest(matched.is_bounded()) {
-                return match matched.is_bounded() {
-                    true => Err(outgrown()),
-                    false => Ok(vec![]),
-                };
+                if matched.is_bounded() {
+                    return Err(outgrown());
+                }
+                // A text it is compared with is within the limit, and not it.
+                let schema = self.schema();
+                let compared = parameters.iter().any(|(cell, term)| {
+                    let field = schema.get(cell);
+                    field.is_some_and(|field| !field.requirement.is_required())
+                        && matched.lookup(term).is_ok()
+                });
+                if !compared {
+                    told(ValueLimit::Size, &matched);
+                }
+                return Ok(vec![]);
             }
         }
         let mut bindings = Bindings::new(formula, matched, parameters);
@@ -401,6 +427,17 @@ impl FormulaQuery {
         self,
         selection: M,
         env: &Env,
+    ) -> impl Selection {
+        self.evaluate_telling(selection, env, |_, _| {})
+    }
+
+    /// [`evaluate`](Self::evaluate), telling `told` of each row left out
+    /// because the text it would hold is past a limit.
+    pub(crate) fn evaluate_telling<M: Selection, Env: Holds + ?Sized>(
+        self,
+        selection: M,
+        env: &Env,
+        told: impl Fn(ValueLimit, &Match) + ConditionalSend,
     ) -> impl Selection {
         let formula = self;
         let cache = FormulaCache::of(env);
@@ -441,7 +478,7 @@ impl FormulaQuery {
                 _ => {}
             }
             for await candidate in selection {
-                for extension in formula.expand_with(candidate?, &cache)? {
+                for extension in formula.expand_telling(candidate?, &cache, &told)? {
                     yield extension;
                 }
             }

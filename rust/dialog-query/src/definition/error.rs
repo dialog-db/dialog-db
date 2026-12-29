@@ -338,6 +338,12 @@ pub enum Unsayable {
     /// A blank of another type than its field is declared as.
     #[error("the field `{0}` is declared of one type and left blank under another")]
     TwoTypes(String),
+    /// A type of the fallback of a `coalesce`, where it may be missing.
+    #[error(
+        "it falls back on `?{0}`, which may be missing, and says its type. Say the type where \
+         `?{0}` is read"
+    )]
+    TypeOfMissing(String),
     /// A constant, and a type said of it or of its relation that it is not of.
     #[error("{0} is not of the type {1}")]
     NotOfType(String, String),

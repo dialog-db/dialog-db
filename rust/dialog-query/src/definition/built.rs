@@ -272,6 +272,14 @@ impl Body {
             }
         }
         let mut beside = Vec::new();
+        let bound = Bound::of(&members);
+        for premise in premises {
+            let typed = bound.beside(premise).map_err(|why| BuildError::Premise {
+                premise: premise.to_string(),
+                why,
+            })?;
+            beside.extend(typed.into_iter().map(Premise::Typed));
+        }
         for room in [true, false] {
             for (member, premise) in members.iter_mut().zip(&of) {
                 let held = match member {
@@ -870,7 +878,7 @@ fn may_be_missing(held: Shape) -> Shape {
 }
 
 /// The terms of `shape` that give a variable its type.
-fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
+pub(super) fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
     match shape {
         Shape::Term(term) => see(term),
         Shape::Record {
@@ -1018,6 +1026,92 @@ fn given_as(is: &EngineTerm<Any>) -> Said<Shape> {
         Shape::Optional(held) => *held,
         held => held,
     })
+}
+
+/// What the premises of a rule that must hold bind.
+struct Bound {
+    /// The variables that have a value in every match.
+    always: BTreeSet<String>,
+    /// The terms read as what may be missing.
+    missing: Vec<Term>,
+}
+
+impl Bound {
+    fn of(members: &[Member]) -> Self {
+        let mut always = BTreeSet::new();
+        let mut missing = Vec::new();
+        let mut see = |term: &Term| {
+            if let Term::Variable { name, .. } = term {
+                always.insert(name.clone());
+            }
+        };
+        for member in members {
+            match member {
+                Member::Holds(Premise::Fact(fact)) => {
+                    see(&fact.of);
+                    each_term(&fact.is, &mut see);
+                    if let Shape::Optional(held) = &fact.is
+                        && let Shape::Term(term) = &**held
+                    {
+                        missing.push(term.clone());
+                    }
+                }
+                Member::Holds(Premise::Formula(formula)) => {
+                    each_term(&formula.output, &mut see);
+                    if formula.name != full_of(COALESCE) {
+                        each_term(&formula.input, &mut see);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Bound { always, missing }
+    }
+
+    /// The types that the cells of a `coalesce` say what it takes is of, as
+    /// premises that stand beside it: a row where one is of another type is no
+    /// match, whichever of them it takes. None under `unless`, where such a row
+    /// answers alike either way.
+    ///
+    /// The type of what may be missing says nothing of the source, which is then
+    /// passed over. Of the fallback it leaves out rows that no premise does, so
+    /// that rule has no definition.
+    fn beside(&self, premise: &EnginePremise) -> Said<Vec<Term>> {
+        let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) =
+            premise
+        else {
+            return Ok(Vec::new());
+        };
+        let typed = |cell: &EngineTerm<Any>| {
+            Ok(match given_as(cell)? {
+                Shape::Term(typed @ Term::Variable { kind: Some(_), .. }) => Some(typed),
+                _ => None,
+            })
+        };
+        let demanded = |cell: &EngineTerm<Any>| {
+            cell.kind().is_none_or(|kind| !kind.is_optional())
+                || cell.name().is_some_and(|name| self.always.contains(name))
+        };
+        let mut said = Vec::new();
+        if let Some(fallback) = typed(&held.fallback)? {
+            match demanded(&held.fallback) {
+                true => said.push(fallback),
+                false if self.missing.contains(&fallback) => {}
+                false => {
+                    let name = held.fallback.name().unwrap_or_default();
+                    return Err(Unsayable::TypeOfMissing(name.into()));
+                }
+            }
+        }
+        // A fallback that must have a value gives its variable one.
+        let source = held.source.name();
+        let given = source.is_some_and(|name| self.always.contains(name))
+            || (source == held.fallback.name() && demanded(&held.fallback));
+        if given && let Some(source) = typed(&held.source)? {
+            said.push(source);
+        }
+        Ok(said)
+    }
 }
 
 /// A term where its place says its type: an entity, a key, a layer.

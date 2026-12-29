@@ -92,7 +92,10 @@
 //! the rule's indexes, whatever else the entity holds. Retracting such a
 //! rule on this release withdraws every body stored for it under its
 //! entity, the earlier one too, so a retracted rule leaves nothing for
-//! the upgrade to install again.
+//! the upgrade to install again. An uninstall leaves the rule's own body,
+//! without its indexes: the upgrade installs no such rule from a body the
+//! uninstall could not find, and withdraws that body
+//! ([`RulesUpgraded::uninstalled`]).
 //!
 //! One body never fails the upgrade of a branch. A body that decodes as
 //! no rule, or as a rule whose body, as this release writes it, a commit
@@ -179,7 +182,7 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
-use crate::repository::branch::transaction::refuse_unwritable;
+use crate::repository::branch::transaction::{concludes, installs_by, refuse_unwritable};
 use crate::rules::error::{
     Hydrated, RuleError, judge, refuse_heads, stored as stored_body, unknown_layer,
 };
@@ -235,6 +238,11 @@ pub struct RulesUpgraded {
     /// Each rule re-installed: the entity it was stored under, and its
     /// identity now.
     pub reinstalled: Vec<(Entity, Entity)>,
+    /// Each body left of a rule that was uninstalled, which the upgrade
+    /// withdrew and did not install again: the entity it was stored under, and
+    /// the rule. It stood there without the index facts of what the rule
+    /// concludes, so the `uninstall` did not find it.
+    pub uninstalled: Vec<(Entity, Entity)>,
     /// Each rule already under its identity whose body was in an
     /// earlier format and is now rewritten in the current one.
     pub rewritten: Vec<Entity>,
@@ -941,6 +949,13 @@ impl UpgradeRules<'_> {
             .map(|(stored, _)| stored.of.clone())
             .chain(left)
             .collect();
+        // The rules whose own body, as this release writes it, is stored
+        // under their identity, which is all an uninstall leaves of one.
+        let own: Vec<Entity> = decoded
+            .iter()
+            .filter(|(stored, rule)| rule.identity() == stored.of && rule.stored() == stored.is)
+            .map(|(stored, _)| stored.of.clone())
+            .collect();
         // Every rule to install, asserted only once every withdrawal is
         // in: an entity the upgrade empties may be the identity of a
         // rule it moves there, and rules that conclude alike share index
@@ -954,6 +969,34 @@ impl UpgradeRules<'_> {
         let mut said: Vec<(Entity, CorpusRelation, Value)> = Vec::new();
         for (stored, rule) in decoded {
             let identity = rule.identity();
+            // A rule uninstalled here stays so, whatever body the uninstall
+            // could not find: one under an entity that does not say what the
+            // rule concludes. One that does say so is in force there for the
+            // release that wrote it, and moves.
+            if identity != stored.of && own.contains(&identity) {
+                let mut held = Vec::new();
+                for of in [&identity, &stored.of] {
+                    let facts = branch.claims().select(Selector::new().of(of.clone()));
+                    let facts: Vec<_> = facts.perform(env).await?.try_collect().await?;
+                    held.extend(facts.iter().filter_map(|fact| fact.to_owned().ok()));
+                }
+                let concluded = concludes(&rule);
+                let installed = held
+                    .iter()
+                    .any(|fact| fact.of == identity && installs_by(&fact.the));
+                let found = held.iter().any(|fact| {
+                    fact.of == stored.of && concluded.contains(&(fact.the.clone(), fact.is.clone()))
+                });
+                if !installed && !found {
+                    transaction = transaction.retract(statement(
+                        source_attr(),
+                        stored.of.clone(),
+                        stored.is.clone(),
+                    ));
+                    upgraded.uninstalled.push((stored.of.clone(), identity));
+                    continue;
+                }
+            }
             if let (Value::Bytes(bytes), Some(concept)) = (&stored.is, rule.conclusion()) {
                 let floats = SizedFloats::of_head(bytes);
                 let known = |(known, read): &(ConceptDescriptor, _)| {
@@ -1113,6 +1156,7 @@ impl UpgradeRules<'_> {
         }
         if upgraded.reinstalled.is_empty()
             && upgraded.rewritten.is_empty()
+            && upgraded.uninstalled.is_empty()
             && upgraded.remarked.is_empty()
         {
             return Ok(upgraded);

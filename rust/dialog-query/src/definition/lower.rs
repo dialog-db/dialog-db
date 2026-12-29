@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use super::built::each_term;
 use super::error::shown;
 use super::settle::{premise_of, terms_of};
 use super::write::{spelled_premise, spelled_shape};
@@ -809,6 +810,8 @@ struct Body {
     /// The names of the variables that stand once among the premises: a result
     /// of such a name is compared with nothing.
     once: BTreeSet<String>,
+    /// The type what must hold gives each of its variables (see [`given`]).
+    given: BTreeMap<String, ValueType>,
     /// Whether what is being lowered must not hold.
     negated: bool,
 }
@@ -843,6 +846,7 @@ impl Body {
             numbers: BTreeSet::new(),
             passed: passed(members),
             once: once(members),
+            given: given(members),
             negated: false,
         };
         for member in members {
@@ -1497,6 +1501,11 @@ impl Body {
                 Term::Variable { name, kind } => {
                     let of = EngineTerm::<Any>::var(named(name));
                     let kind = match kind {
+                        // A conclusion is of the type its variable has, which
+                        // a definition says once, where the variable is read:
+                        // it is by this that the rules of a cycle are known to
+                        // agree on the type of a relation.
+                        None if verb == Verb::Conclude => self.given.get(name).copied(),
                         None => None,
                         Some(Said::Type(word)) => Some(word.value_type()),
                         // The type a write says is one the engine has a name
@@ -2072,6 +2081,37 @@ fn passed(members: &[Member]) -> BTreeSet<String> {
     }
     made.retain(|name| tied.contains(name) && !read.contains(name));
     made
+}
+
+/// The type that the facts among `members` that must hold give each variable,
+/// where they give it one and all the same: what a definition read from a rule
+/// says in the fact alone.
+fn given(members: &[Member]) -> BTreeMap<String, ValueType> {
+    let mut given: BTreeMap<String, Option<ValueType>> = BTreeMap::new();
+    let mut see = |term: &Term| {
+        if let Term::Variable {
+            name,
+            kind: Some(Said::Type(word)),
+        } = term
+        {
+            let kind = Some(word.value_type());
+            let held = given.entry(name.clone()).or_insert(kind);
+            if *held != kind {
+                *held = None;
+            }
+        }
+    };
+    for member in members {
+        match member {
+            Member::Holds(Premise::Fact(fact)) => each_term(&fact.is, &mut see),
+            // A type said beside is said of a conclusion where it has it.
+            _ => {}
+        }
+    }
+    let known = given.into_iter();
+    known
+        .filter_map(|(name, kind)| Some((name, kind?)))
+        .collect()
 }
 
 /// The variables that stand once in all of `members`.

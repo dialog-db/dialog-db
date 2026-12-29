@@ -466,11 +466,12 @@ fn facts_in(the: &str, layer: &str) -> Result<PremiseQuery> {
 }
 
 /// Every relation answered over the rules of every layer.
-const ANSWERED: [&str; 5] = [
+const ANSWERED: [&str; 6] = [
     "dialog.rule/error",
     "dialog.rule/invalid",
     "dialog.rule/quarantined",
     "dialog.rule/dormant",
+    "dialog.rule/warning",
     "dialog.source/invalid",
 ];
 

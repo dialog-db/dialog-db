@@ -1924,3 +1924,237 @@ fn it_gives_back_the_number_type_an_effect_writes_through() -> anyhow::Result<()
     }
     Ok(())
 }
+
+/// A `coalesce` built in Rust may say the type of any of its cells. The rule of
+/// its definition answers as it does, whichever say one and whether it must
+/// hold or must not, and two that answer differently are two definitions.
+#[dialog_common::test]
+async fn it_answers_by_the_types_of_the_cells_of_a_coalesce() -> anyhow::Result<()> {
+    let facts = [
+        Value::UnsignedInt(3),
+        Value::SignedInt(-3),
+        Value::Float(3.5),
+        Value::String("x".into()),
+        Value::Boolean(true),
+    ];
+    let natural = Kind::from(crate::Type::UnsignedInt);
+    let text = Kind::from(crate::Type::String);
+    let kinds = [
+        None,
+        Some(natural.clone()),
+        Some(text.clone()),
+        Some(natural.optional()),
+        Some(text.optional()),
+    ];
+    let cell = |name: &str, kind: &Option<Kind>| match kind {
+        Some(kind) => EngineTerm::<Any>::typed_var(name, kind.clone()),
+        None => EngineTerm::var(name),
+    };
+    let one = json!([read("a/n", "one", var("?0"), var("b"))]);
+    let absent: Proposition = serde_json::from_value(json!({
+        "assert": { "the": { "symbol:": "a/none" }, "cardinality": "one", "optional": true },
+        "where": { "of": var("?0"), "is": var("a") }
+    }))?;
+    let mut answered: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let (mut holds, mut not) = (0, 0);
+    for must in [true, false] {
+        for source in &kinds {
+            for fallback in &kinds {
+                for is in &kinds {
+                    // Nothing else binds what it gives under `unless`.
+                    let gives = match (must, is) {
+                        (true, is) => cell("?1", is),
+                        (false, None) => EngineTerm::blank(),
+                        (false, Some(is)) => EngineTerm::blank().with_kind(is.clone()),
+                    };
+                    let coalesce = Coalesce::new(cell("a", source), cell("b", fallback), gives);
+                    let coalesce =
+                        Proposition::Constraint(constraint::Constraint::Coalesce(coalesce));
+                    let mut descriptor: DeduceDescriptor = serde_json::from_value(json!({
+                        "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"),
+                                     "is": var(if must { "?1" } else { "b" }) }],
+                        "when": one,
+                    }))?;
+                    descriptor.deduce.when.push(absent.clone());
+                    match must {
+                        true => descriptor.deduce.when.push(coalesce),
+                        false => descriptor.deduce.unless.push(coalesce),
+                    }
+                    let said = format!("{must} {source:?} {fallback:?} {is:?}");
+                    let Ok(rule) = descriptor.compile() else {
+                        continue;
+                    };
+                    *if must { &mut holds } else { &mut not } += 1;
+                    let form = Definition::try_from(&rule)?;
+                    let Lowered::Deduce(lowered) = form.lower()? else {
+                        panic!("a deduction");
+                    };
+                    let rows = concluded(vec![rule], &facts).await?;
+                    let name = form.canonical()?;
+                    assert_eq!(
+                        Definition::try_from(&*lowered)?.canonical()?,
+                        name,
+                        "{said}"
+                    );
+                    assert_eq!(concluded(vec![*lowered], &facts).await?, rows, "{said}");
+                    let same = answered.entry(format!("{name:?}"));
+                    assert_eq!(same.or_insert_with(|| rows.clone()), &rows, "{said}");
+                }
+            }
+        }
+    }
+    // What must hold is compiled where the source may be missing, the types
+    // agree and what it gives is always there.
+    assert_eq!((holds, not), (23, 125));
+    Ok(())
+}
+
+/// The types of the cells of a `coalesce` are said however its cells are bound:
+/// the source missing or always there, the fallback always there or missing, and
+/// one variable in two of the cells. Each rule answers as its definition does and
+/// two that answer differently have two names. A type of a fallback that may be
+/// missing is one no definition says, and that rule is refused.
+#[dialog_common::test]
+async fn it_answers_by_the_types_of_a_coalesce_however_it_is_bound() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    let held = [
+        None,
+        Some(Value::UnsignedInt(3)),
+        Some(Value::SignedInt(-3)),
+        Some(Value::Float(3.5)),
+        Some(Value::String("x".into())),
+    ];
+    for source in &held {
+        for fallback in &held {
+            let of = Entity::new()?;
+            for (the, is) in [
+                ("a/e", Some(Value::Entity(of.clone()))),
+                ("a/s", source.clone()),
+                ("a/f", fallback.clone()),
+            ] {
+                if let Some(is) = is {
+                    transaction = transaction.assert(AttributeStatement {
+                        the: attribute::Relation::from(the.parse::<CorpusRelation>()?),
+                        of: of.clone(),
+                        is,
+                        cardinality: Some(Cardinality::One),
+                    });
+                }
+            }
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let answers = async |rule: DeductiveRule| {
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), EngineTerm::var("this"));
+        terms.insert("d".into(), EngineTerm::var("d"));
+        let predicate = serde_json::from_value(json!({ "with": { "d": { "the": "c/d" } } }))?;
+        let rows = ConceptQuery { terms, predicate }
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let cell = |row: &Match, name| {
+            let held = row.lookup(&EngineTerm::<Any>::var(name))?.content()?;
+            Ok::<_, anyhow::Error>(format!("{held:?}"))
+        };
+        let rows = rows
+            .iter()
+            .map(|row| Ok((cell(row, "this")?, cell(row, "d")?)));
+        rows.collect::<anyhow::Result<BTreeSet<_>>>()
+    };
+
+    let natural = Kind::from(crate::Type::UnsignedInt);
+    let text = Kind::from(crate::Type::String);
+    let kinds = [
+        None,
+        Some(natural.clone()),
+        Some(text.clone()),
+        Some(natural.optional()),
+        Some(text.optional()),
+    ];
+    let cell = |name: &str, kind: &Option<Kind>| match kind {
+        Some(kind) => EngineTerm::<Any>::typed_var(name, kind.clone()),
+        None => EngineTerm::var(name),
+    };
+    let read = |the: &str, optional: bool, is: &str| -> Result<Proposition, serde_json::Error> {
+        let mut read = read(the, "one", var("?0"), var(is));
+        if optional {
+            read["assert"]["optional"] = json!(true);
+        }
+        serde_json::from_value(read)
+    };
+    let mut answered = BTreeMap::new();
+    let mut unsaid = 0;
+    for (missing_source, missing_fallback, [source, fallback, is]) in [
+        (true, false, ["a", "b", "?1"]),
+        (true, true, ["a", "b", "?1"]),
+        (false, false, ["a", "b", "?1"]),
+        (true, false, ["a", "b", "b"]),
+        (true, false, ["a", "b", "a"]),
+        (true, false, ["a", "a", "?1"]),
+    ] {
+        for (must, types) in [true, false].into_iter().flat_map(|must| {
+            let types = kinds.iter().flat_map(|source| {
+                let pairs = kinds
+                    .iter()
+                    .flat_map(|of| kinds.iter().map(move |is| (of, is)));
+                pairs.map(move |(of, is)| (source, of, is))
+            });
+            types.map(move |types| (must, types))
+        }) {
+            // Nothing else binds what it gives under `unless`.
+            let gives = match (must || is != "?1", types.2) {
+                (true, kind) => cell(is, kind),
+                (false, None) => EngineTerm::blank(),
+                (false, Some(kind)) => EngineTerm::blank().with_kind(kind.clone()),
+            };
+            let coalesce = Proposition::Constraint(constraint::Constraint::Coalesce(
+                Coalesce::new(cell(source, types.0), cell(fallback, types.1), gives),
+            ));
+            let mut descriptor: DeduceDescriptor = serde_json::from_value(json!({
+                "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"),
+                             "is": var(if must { is } else { "e" }) }],
+                "when": [],
+            }))?;
+            descriptor.deduce.when = vec![
+                read("a/e", false, "e")?,
+                read("a/s", missing_source, "a")?,
+                read("a/f", missing_fallback, "b")?,
+            ];
+            match must {
+                true => descriptor.deduce.when.push(coalesce),
+                false => descriptor.deduce.unless.push(coalesce),
+            }
+            let said = format!("{source} {fallback} {is} {missing_fallback} {must} {types:?}");
+            let rule = match descriptor.compile() {
+                Ok(rule) => rule,
+                Err(TypeError::NoDefinition { why }) => {
+                    let BuildError::Premise { why, .. } = *why else {
+                        panic!("{said}: {why}");
+                    };
+                    assert_eq!(why, Unsayable::TypeOfMissing(fallback.into()), "{said}");
+                    unsaid += 1;
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let form = Definition::try_from(&rule)?;
+            let lowered = self::rule(&form);
+            let name = form.canonical()?;
+            let back = Definition::try_from(&lowered)?.canonical()?;
+            assert_eq!(back, name, "{said}");
+            let rows = answers(rule).await?;
+            assert_eq!(answers(lowered).await?, rows, "{said}");
+            let same = answered.entry(format!("{name:?}"));
+            assert_eq!(same.or_insert_with(|| rows.clone()), &rows, "{said}");
+        }
+    }
+    assert_eq!(unsaid, 16);
+    Ok(())
+}
