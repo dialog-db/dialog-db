@@ -6,10 +6,10 @@
 
 use anyhow::Result;
 use dialog_capability::Provider;
-use dialog_corpus::{Changes, Entity, FetchBudget, Speculation, Statement as _, Value};
+use dialog_corpus::{Changes, Composite, Entity, FetchBudget, Speculation, Statement as _, Value};
 use dialog_peer::helpers::Seed;
 use dialog_query::query::{Output as _, PremiseQuery};
-use dialog_query::{Negation, Premise, Proposition, the};
+use dialog_query::{ConceptQuery, Negation, Parameters, Pattern, Premise, Proposition, Term, the};
 use serde_json::{Value as Json, json};
 
 use super::cold_lookup_tests::{fact, replica_of};
@@ -222,49 +222,96 @@ async fn it_reads_the_relation_of_an_unless_once_where_a_row_is_not_held() -> Re
     Ok(())
 }
 
+/// What the document in place `at` holds of whether it was seen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Whole {
+    /// The value.
+    Plain,
+    /// A list of the value alone.
+    List,
+    /// A map with the value under `v`.
+    Map,
+}
+
+impl Whole {
+    fn of(self, value: Value) -> Result<Value> {
+        Ok(match self {
+            Self::Plain => value,
+            Self::List => Value::Composite(Composite::list([value])?),
+            Self::Map => Value::Composite(Composite::map([(Value::String("v".into()), value)])?),
+        })
+    }
+
+    /// `log/seen` of `?this`, whose value is one of these with `?kind` in it.
+    fn read(self) -> Result<Proposition> {
+        let kind = || Pattern::Term(Term::var("kind"));
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        match self {
+            Self::Plain => terms.insert("value".into(), Term::var("kind")),
+            Self::List => terms.set("value".into(), Pattern::list([kind()])),
+            Self::Map => terms.set("value".into(), Pattern::map([("v".to_string(), kind())])?),
+        };
+        Ok(Proposition::Concept(ConceptQuery {
+            predicate: serde_json::from_value(json!({
+                "with": { "value": { "the": "log/seen", "cardinality": "one" } }
+            }))?,
+            terms,
+        }))
+    }
+}
+
 /// What was said of whether the document in place `at` was seen, the older
 /// first, and whether it is kept: the newer value is the one that counts, of
-/// whatever type it is.
-fn said(at: usize) -> (Option<Value>, Option<Value>, bool) {
-    let kind = || Some(Value::String("kind".into()));
-    match at % 5 {
-        0 => (kind(), None, false),
-        1 => (None, None, true),
-        2 => (kind(), Some(Value::UnsignedInt(1)), true),
-        3 => (Some(Value::UnsignedInt(1)), kind(), false),
-        _ => (Some(Value::String("other".into())), None, true),
-    }
+/// whatever type it is. A list or a map counts among its like alone, so a
+/// plain value written after one takes nothing from it.
+fn said(at: usize, whole: Whole) -> Result<(Vec<Value>, bool)> {
+    let text = |text: &str| Value::String(text.into());
+    let (values, kept) = match at % 6 {
+        0 => (vec![text("kind")], false),
+        1 => (vec![], true),
+        2 => (vec![text("kind"), Value::UnsignedInt(1)], true),
+        3 => (vec![Value::UnsignedInt(1), text("kind")], false),
+        4 => (vec![text("other")], true),
+        _ => {
+            let values = vec![whole.of(text("kind"))?, text("plain")];
+            return Ok((values, whole == Whole::Plain));
+        }
+    };
+    let values = values.into_iter().map(|value| whole.of(value));
+    Ok((values.collect::<Result<_>>()?, kept))
 }
 
 /// An `unless` looks its rows up or reads its relation once, by how many they
 /// are and by what the replica holds. It keeps the same rows either way,
-/// under the number from which the relation is read once and from it on.
+/// under the number from which the relation is read once and from it on, also
+/// where it takes a list or a map apart.
 #[dialog_common::test]
 async fn it_keeps_the_same_rows_however_an_unless_is_read() -> Result<()> {
-    let one = |the: &str, this: Json, value: Json| -> Result<Proposition> {
-        Ok(serde_json::from_value(json!({
+    let one = |the: &str, value: &str| -> Result<Premise> {
+        Ok(Premise::Assert(serde_json::from_value(json!({
             "assert": { "with": { "value": { "the": the, "cardinality": "one" } } },
-            "where": { "this": this, "value": value }
-        }))?)
+            "where": { "this": var("this"), "value": var(value) }
+        }))?))
     };
-    for count in [15, 16, 200] {
+    let cases = [Whole::Plain, Whole::List, Whole::Map]
+        .into_iter()
+        .flat_map(|whole| [15, 16, 200].map(|count| (whole, count)));
+    for (whole, count) in cases {
         for relation_held in [false, true] {
             let (env, branch) = replica_of(&Seed::new(1441), async |upstream, operator| {
-                let (mut older, mut newer) = (Vec::new(), Vec::new());
+                let mut commits = [Vec::new(), Vec::new()];
                 for at in 0..count {
                     let of = document(at);
                     let item = Value::Entity(of.parse()?);
-                    older.push(fact("list/item", "list:1", item)?);
-                    older.push(fact("doc/body", &of, Value::String(format!("{at:0>300}")))?);
-                    older.push(fact("doc/kind", &of, Value::String("kind".into()))?);
-                    let (first, then, _) = said(at);
-                    for (value, facts) in [(first, &mut older), (then, &mut newer)] {
-                        if let Some(value) = value {
-                            facts.push(fact("log/seen", &of, value)?);
-                        }
+                    commits[0].push(fact("list/item", "list:1", item)?);
+                    commits[0].push(fact("doc/body", &of, Value::String(format!("{at:0>300}")))?);
+                    commits[0].push(fact("doc/kind", &of, Value::String("kind".into()))?);
+                    for (facts, value) in commits.iter_mut().zip(said(at, whole)?.0) {
+                        facts.push(fact("log/seen", &of, value)?);
                     }
                 }
-                for facts in [older, newer] {
+                for facts in commits {
                     let facts = facts.into_iter().collect::<Changes>();
                     let written = upstream.transaction().integrate(facts).commit();
                     written.publish().perform(operator).await?;
@@ -275,15 +322,14 @@ async fn it_keeps_the_same_rows_however_an_unless_is_read() -> Result<()> {
             let stack = branch.stack().perform(&env).await?;
             let source = stack.query();
             if relation_held {
-                let seen = Premise::Assert(one("log/seen", var("this"), var("value"))?);
-                let seen = PremiseQuery::new(vec![seen], ["this"])?;
+                let seen = PremiseQuery::new(vec![one("log/seen", "value")?], ["this"])?;
                 source.select(seen).perform(&env).try_vec().await?;
             }
             let query = PremiseQuery::new(
                 vec![
                     Premise::Assert(read("list/item", "entity:", json!("list:1"), var("this"))?),
-                    Premise::Assert(one("doc/kind", var("this"), var("kind"))?),
-                    Premise::Unless(Negation(one("log/seen", var("this"), var("kind"))?)),
+                    one("doc/kind", "kind")?,
+                    Premise::Unless(Negation(whole.read()?)),
                 ],
                 ["this"],
             )?;
@@ -296,8 +342,14 @@ async fn it_keeps_the_same_rows_however_an_unless_is_read() -> Result<()> {
                 }
             }
             kept.sort();
-            let expected: Vec<String> = (0..count).filter(|at| said(*at).2).map(document).collect();
-            assert_eq!(kept, expected, "{count} rows, held: {relation_held}");
+            let mut expected: Vec<String> = Vec::new();
+            for at in 0..count {
+                if said(at, whole)?.1 {
+                    expected.push(document(at));
+                }
+            }
+            let case = format!("{count} rows, {whole:?}, relation held: {relation_held}");
+            assert_eq!(kept, expected, "{case}");
         }
     }
     Ok(())
