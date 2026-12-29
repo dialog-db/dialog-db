@@ -1522,7 +1522,12 @@ fn spread_form(tree: &Syntax) -> Form {
         return Form::rest(Form::Blank);
     };
     let rows = match key {
-        Some(key) => Form::Map(vec![(Form::Variable(key.to_string()), row.form())]),
+        // The key as it is written, `{(some ?at) ROW}` too.
+        Some(key) => {
+            let written = tree.operand().and_then(|operand| operand.items.get(1));
+            let key = written.map_or(Form::Variable(key.to_string()), Syntax::form);
+            Form::Map(vec![(key, row.form())])
+        }
         None => Form::Application(
             Box::new(Form::symbol("distinct")),
             vec![Part::Bare(row.form())],

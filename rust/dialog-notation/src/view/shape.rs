@@ -1233,7 +1233,7 @@ fn required(term: &Syntax) -> Option<Syntax> {
 pub(crate) const THERE: &str = "there";
 
 /// Whether `name` is one of a value that a row is skipped without.
-fn is_there(name: &str) -> bool {
+pub(crate) fn is_there(name: &str) -> bool {
     name.strip_suffix(']')
         .and_then(|name| name.strip_suffix(THERE))
         .is_some_and(|name| name.ends_with('['))
@@ -2262,6 +2262,11 @@ impl Shaped {
                 }
             }
             parts[at].holes = shows;
+        }
+        // A rule whose value is what it gathers has one of each subject that
+        // its premises hold of, though each row of it is skipped.
+        if matches!(parts[0].row, Shape::Gathered(_)) {
+            parts[0].premises = others;
         }
         parts.iter_mut().skip(1).for_each(Part::present);
         let mut layers = Vec::new();

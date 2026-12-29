@@ -22,14 +22,15 @@
 //!
 //! The rule is stored as what is left, so what stands here is a stored format.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::core::{Core, Kind, Member};
 use super::optional::{Folded, How, PAGE, plain, present_in};
 use super::primitive::{Definition, Premise};
-use super::{SOME, apply, fact_parts, formula_parts, is_data, member, option, some};
+use super::{SOME, apply, fact_parts, formula_parts, is_data, member, option, some, wrapped};
+use crate::pattern::replaced;
 use crate::syntax::{Syntax, tagged};
-use crate::view::shape::{THERE, spread::is_rows};
+use crate::view::shape::{THERE, is_there, spread::is_rows};
 
 /// The rules `core` is, one for each of the facts it writes that are skipped
 /// where another isn't: `(some ?x)` in one of several skips that fact alone. A
@@ -194,6 +195,61 @@ pub(crate) fn asked(tree: &Syntax) -> Syntax {
 /// where a rule has to say what is done without it, as its author writes it.
 /// `None` where nothing in it may be missing.
 pub(crate) fn marked(shown: &Definition) -> Option<Definition> {
+    let written = unmade(shown);
+    let shown = written.as_ref().unwrap_or(shown);
+    unmarked(shown).or(written)
+}
+
+/// `shown` without the premises made for its marks ([`taken`]), each written
+/// in the place of the variable it is of. `None` where it has none.
+fn unmade(shown: &Definition) -> Option<Definition> {
+    // A value that may be missing is counted as the list of it.
+    let one = |counted: &Syntax| match counted {
+        Syntax::Tuple(items) => match items.as_slice() {
+            [item] if option(item).is_some() => Some(item.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let counted: Vec<&str> = (shown.assert.iter())
+        .filter_map(|fact| plain(wrapped(&fact.is, "count")?))
+        .collect();
+    let mut made: BTreeMap<String, Syntax> = BTreeMap::new();
+    let mut shown = shown.clone();
+    shown.when.retain(|premise| {
+        let Premise::Constraint {
+            left: Syntax::Variable(name),
+            name: word,
+            right,
+        } = premise
+        else {
+            return true;
+        };
+        let is = match (word == "=", right) {
+            (false, _) => None,
+            (true, Syntax::Variable(_)) if is_there(name) => Some(apply(SOME, vec![right.clone()])),
+            (true, _) if is_there(name) => Some(one(right).unwrap_or(right.clone())),
+            (true, _) if counted.contains(&&**name) => one(right),
+            _ => None,
+        };
+        let kept = is.is_none();
+        made.extend(is.map(|is| (name.clone(), is)));
+        kept
+    });
+    if made.is_empty() {
+        return None;
+    }
+    let first = made.clone();
+    made.values_mut().for_each(|is| *is = replaced(is, &first));
+    for fact in shown.assert.iter_mut().chain(&mut shown.retract) {
+        fact.is = replaced(&fact.is, &made);
+    }
+    Some(shown)
+}
+
+/// `shown` with the mark on each variable that may be missing and stands
+/// plainly where a rule has to say what is done without it.
+fn unmarked(shown: &Definition) -> Option<Definition> {
     let mut may = BTreeSet::new();
     for premise in &shown.when {
         if let Premise::Fact(fact) = premise {

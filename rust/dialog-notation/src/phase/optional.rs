@@ -102,9 +102,11 @@ pub(crate) fn used(
     let written: Vec<Syntax> = premises.iter().map(|premise| (*premise).clone()).collect();
     let types = super::view::types_written(&written, relations);
     let missing = Missing { names, types };
+    let given = given(premises);
     let mut refused = Vec::new();
     for (at, premise) in asked.iter().enumerate() {
-        if written_type(premise).is_some() || (record_equal(premise).is_some() && builds(asked, at))
+        if written_type(premise).is_some()
+            || (record_equal(premise).is_some() && builds(asked, &given, at))
         {
             continue;
         }

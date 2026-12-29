@@ -250,9 +250,22 @@ fn given(of: &Entity, form: &Syntax, found: Vec<Value>) -> Vec<Output> {
 /// The form of a view as its author wrote it. As it is stored, a list in it, a
 /// count and a handler are marked for what they are.
 fn authored(form: &Syntax) -> Result<Syntax, Error> {
-    let text = shape::as_written(form).to_string();
+    // A name that a premise made for `(some ?x)` has is none that text reads.
+    let mut names = Vec::new();
+    form.variables(&mut names);
+    names.sort();
+    names.dedup();
+    let made = names.iter().filter(|name| shape::is_there(name));
+    let free = (1..).map(|at| format!("there{at}"));
+    let free = free.filter(|name| !names.contains(name));
+    let (mut plain, mut again) = (BTreeMap::new(), BTreeMap::new());
+    for (made, free) in made.zip(free) {
+        plain.insert(made.clone(), Syntax::Variable(free.clone()));
+        again.insert(free, Syntax::Variable(made.clone()));
+    }
+    let text = shape::as_written(&replaced(form, &plain)).to_string();
     match crate::read(&text)?.as_slice() {
-        [read] => Syntax::try_from(read),
+        [read] => Syntax::try_from(read).map(|read| replaced(&read, &again)),
         _ => Err(Error::Refused(format!("{text} is not one form"))),
     }
 }
