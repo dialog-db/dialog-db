@@ -318,8 +318,8 @@ impl SizedFloats {
                         Ipld::List(relations) => relations.first(),
                         the => Some(the),
                     };
-                    if let Some(Ipld::String(the)) = the {
-                        self.0.insert(the.clone(), sized);
+                    if let Some(the) = the.and_then(Named::of) {
+                        self.0.insert(the.shown(), sized);
                     }
                 }
                 map.values().for_each(|part| self.gather(part));
@@ -580,9 +580,11 @@ pub fn rule_identity_v2<'a>(rule: impl Into<AnyRule<'a>>) -> Entity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unmapped {
     /// The attribute was read under a pick no release this one migrates
-    /// from defined.
+    /// from defined, or a keyed collection was read under one that ranks
+    /// what a key holds (`max`, `min`, `top`, or a list of values), which a
+    /// collection is no longer read under.
     Pick {
-        /// The relation read.
+        /// The relation read, or the collection: `list.item/[symbol]`.
         the: String,
         /// The pick it was read under.
         pick: String,
@@ -590,7 +592,8 @@ pub enum Unmapped {
     /// The attribute read a chain of relations, the first holding a
     /// candidate winning.
     Chain {
-        /// The relations read, best first.
+        /// The relations read, best first. A keyed collection among them is
+        /// named as in [`Pick`](Self::Pick).
         relations: Vec<String>,
     },
 }
@@ -626,9 +629,10 @@ pub enum Rewritten {
 /// cardinality many, and each under `max`, `min` or `top` (or listed
 /// with no pick, which read as `top`) under cardinality many with the
 /// aggregate of the pick's name, a `top`'s listing kept in the order it
-/// had, best first. An attribute over a chain of relations has no such
-/// spelling, and the body is reported rather than rewritten with
-/// another meaning.
+/// had, best first. A keyed collection is rewritten as a relation is. An
+/// attribute over a chain of relations has no such spelling, nor has a
+/// collection under a pick that ranks what a key holds, and the body is
+/// reported rather than rewritten with another meaning.
 /// `Err` when the bytes are not dag-cbor.
 pub fn rewrite_body(bytes: &[u8]) -> Result<Rewritten, String> {
     let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)
@@ -668,18 +672,49 @@ fn rewrite(node: &mut Ipld, unmapped: &mut Vec<Unmapped>) -> bool {
     }
 }
 
-/// Whether `map` is an attribute's wire form: it names its relation, or
-/// relations, under `the` as text.
+/// Whether `map` is an attribute's wire form: it names what it reads, or
+/// several, under `the`.
 fn is_attribute(map: &BTreeMap<String, Ipld>) -> bool {
     match map.get("the") {
-        Some(Ipld::String(_)) => true,
-        Some(Ipld::List(relations)) => {
-            !relations.is_empty()
-                && relations
-                    .iter()
-                    .all(|relation| matches!(relation, Ipld::String(_)))
+        Some(Ipld::List(listed)) => {
+            !listed.is_empty() && listed.iter().all(|the| Named::of(the).is_some())
         }
-        _ => false,
+        Some(the) => Named::of(the).is_some(),
+        None => false,
+    }
+}
+
+/// What an attribute's wire form names under `the`, or as one of several.
+enum Named {
+    /// A relation, `list.item/title`.
+    Relation(String),
+    /// Every entry of a keyed collection, `{ domain, keyed }`, as a message
+    /// names it: `list.item/[symbol]`.
+    Collection(String),
+}
+
+impl Named {
+    fn of(the: &Ipld) -> Option<Named> {
+        match the {
+            Ipld::String(relation) => Some(Named::Relation(relation.clone())),
+            Ipld::Map(collection) => match (collection.get("domain"), collection.get("keyed")) {
+                (Some(Ipld::String(domain)), Some(Ipld::String(keyed))) => {
+                    let key = match keyed.as_str() {
+                        "sequence" => "position",
+                        _ => "symbol",
+                    };
+                    Some(Named::Collection(format!("{domain}/[{key}]")))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn shown(self) -> String {
+        match self {
+            Named::Relation(name) | Named::Collection(name) => name,
+        }
     }
 }
 
@@ -690,17 +725,13 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
         Some(Ipld::String(text)) => Some(text.trim_end_matches(':').to_string()),
         _ => None,
     };
-    let relations: Vec<String> = match map.get("the") {
-        Some(Ipld::String(the)) => vec![the.clone()],
-        Some(Ipld::List(list)) => list
-            .iter()
-            .filter_map(|relation| match relation {
-                Ipld::String(relation) => Some(relation.clone()),
-                _ => None,
-            })
-            .collect(),
-        _ => return false,
+    let named: Vec<Named> = match map.get("the") {
+        Some(Ipld::List(list)) => list.iter().filter_map(Named::of).collect(),
+        Some(the) => Named::of(the).into_iter().collect(),
+        None => return false,
     };
+    let collection = matches!(named.as_slice(), [Named::Collection(_)]);
+    let relations: Vec<String> = named.into_iter().map(Named::shown).collect();
     let spelled = map.get("pick").or_else(|| map.get("select")).cloned();
     // A `top` could carry its ranking in the pick: `{"top:": [..]}`.
     let (pick, ranking) = match &spelled {
@@ -718,6 +749,21 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
     let many = text(map.get("cardinality")).as_deref() == Some("many");
     if relations.len() > 1 {
         unmapped.push(Unmapped::Chain { relations });
+        return false;
+    }
+    // An entry of a collection is read by its cardinality alone: a pick that
+    // ranks what one key holds has no spelling for a collection.
+    let ranked = match pick.as_deref() {
+        None if listed => Some("top"),
+        Some(ranked @ ("top" | "max" | "min")) => Some(ranked),
+        Some("last") if many => Some("last"),
+        _ => None,
+    };
+    if collection && let Some(pick) = ranked {
+        unmapped.push(Unmapped::Pick {
+            the: relations.into_iter().next().unwrap_or_default(),
+            pick: pick.to_string(),
+        });
         return false;
     }
     // A single relation listed reads as the relation.
@@ -773,6 +819,9 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
     }
     true
 }
+
+#[cfg(test)]
+mod stored_forms_tests;
 
 #[cfg(test)]
 mod tests {
