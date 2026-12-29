@@ -351,7 +351,8 @@
 ; A followed retitle produces the notebook it renamed: the premise names
 ; the invocation, which core's stamp is on. YAML 870.
 (induce {:when   #{(?r :notebook/retitle! {:subject ?output})
-                   (?r :command/invoked-at ?at :command/concept ?concept)}
+                   (?r :command/invoked-at _ :in :channel)
+                   (?r :command/concept _ :in :channel)}
          :assert #{(?r :notebook/retitled ?output :in :session)}})
 
 ; Write one notebook block's source: the block entity, stamped on the
