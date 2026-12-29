@@ -290,8 +290,8 @@ where
     Ok(())
 }
 
-/// A record that wakes no rule, such as the name of a rule, may come between
-/// two commits that run one. The rule writes at the next commit to what it
+/// A record that wakes no rule where a pull brings it, such as the name of a
+/// rule another device wrote. The rule writes at the next commit to what it
 /// reads, though all it asks for was there before that.
 async fn writes_once_a_record_came<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
@@ -308,8 +308,11 @@ where
     desk.submit(&item("i:milk", "Milk")).await?;
     assert!(label(&mut desk, "i:milk").await?.is_empty());
 
+    let mut other = notebook(&operator, &repository).await?;
     let named = "(induce {:when #{(?i :g/shelf _)} :assert #{(?i :g/gone true)}} @name :later)";
-    desk.submit(named).await?;
+    other.submit(named).await?;
+    bring(&mut desk, &other).await?;
+    assert!(label(&mut desk, "i:milk").await?.is_empty());
     desk.submit(&item("i:milk", "Milk")).await?;
     let written = label(&mut desk, "i:milk").await?;
     assert_eq!(written, [r#"(i:milk :g/label* "Milk")"#]);
