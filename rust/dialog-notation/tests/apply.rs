@@ -274,6 +274,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                     Did::NotStored(statement) => format!("not stored {:?}", statement.this),
                     Did::NotLast(statement) => format!("not last {:?}", statement.this),
                     Did::Issued(_) => "issued".into(),
+                    Did::Stored(kind, _) => panic!("nothing is stored before: {kind:?}"),
                     Did::Installed(kind, entity) => {
                         format!("installed {kind:?} {}", entity.is_some())
                     }

@@ -275,9 +275,9 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
                (concept :block/placed :the xyz.block/placed :as {:at text})
                (rule (deduce (?x :block/placed* {:at ?p})) (?b :notebook/entry* {?p ?x}))
                (induce {:when   #{(?x :move/to ?b)
-                                  (?x :move/at ?p)
-                                  (unless (?b :notebook/entry* {?p ?x}))}
-                        :assert #{(?b :notebook/entry* {?p ?x})}})
+                                  (?x :move/at ?p)}
+                        :assert #{(?b :notebook/entry* {?p ?x})}
+                        :retract #{(?x :move/at ?p)}})
                (assert (block:c :move/to notebook:1))
                (assert (block:c :move/at "N3"))"#,
         )
@@ -818,8 +818,7 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     let (_, diagnostics) = notebook
         .submit(
             "(induce {:when   #{(?d :doc/title ?t)}
-                          :assert #{(?d :mail/body ?t :in channel:outbox)}
-                          :retract #{(?d :doc/title ?t)}})",
+                          :assert #{(?d :mail/body ?t :in channel:outbox)}})",
         )
         .await?;
     assert!(

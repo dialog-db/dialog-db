@@ -130,8 +130,8 @@ use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    sources_of, transient_attr,
+    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
+    transient_attr,
 };
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
@@ -1142,7 +1142,7 @@ where
                     ) if *the == *SOURCE
                         && arriving(&at)
                         && pass.installs(at, layer, of)
-                        && judge_body(of, bytes).is_ok() =>
+                        && dispatch.view.rule_cache().judged(of, bytes).is_ok() =>
                     {
                         embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
@@ -2766,7 +2766,8 @@ impl<'a> Dispatch<'a> {
                 Ok(rows.iter().any(|row| row.is == key))
             };
             let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
-            let own = filed && bodies.iter().any(|body| judge_body(rule, body).is_ok());
+            let own = filed
+                && (line.view.rule_cache().own(rule, bodies, false)).is_some_and(|own| own.is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))
         }));
         let mut bodied: BTreeMap<Entity, Named> = BTreeMap::new();
@@ -2925,7 +2926,7 @@ impl<'a> Dispatch<'a> {
     /// ([`RuleCache::stored`](crate::RuleCache::stored)). This check is
     /// what makes the `dialog.rule/*` reserved-namespace carve-out safe.
     /// They hide no rule either: the body that hashes to the entity is
-    /// looked for beside them ([`own_body`]), and in the next place where
+    /// looked for beside them ([`own_body`](crate::rules::own_body)), and in the next place where
     /// none here does. Each is judged once and remembered either way.
     ///
     /// Where a committed index names the rule, only the lines `named` are
@@ -2942,9 +2943,7 @@ impl<'a> Dispatch<'a> {
         env: &Env,
     ) -> Result<Option<Hydrated>, CommitError> {
         let cache = self.view.rule_cache();
-        let own = |bodies: Vec<Vec<u8>>| {
-            own_body(bodies, |body| cache.stored(entity, body)).and_then(Result::ok)
-        };
+        let own = |bodies: Vec<Vec<u8>>| cache.own(entity, bodies, true).and_then(Result::ok);
         for held in [&overlay.sources, &self.held.sources] {
             if let Some(rule) = held.get(entity).cloned().and_then(own) {
                 return Ok(Some(rule));
@@ -4401,38 +4400,36 @@ async fn write_matches<'a>(
         return Ok(());
     }
     let heads = written_heads(rule, &matches);
-    if emits.ends || !rule.fires_on().is_empty() {
-        // One that writes nothing, its number past the field's range say, acts
-        // on nothing, and has nothing to end.
-        let writes = zip(&matches, &heads).filter(|(_, head)| match head {
-            Ok(cells) => !cells.is_empty(),
-            Err(_) => false,
-        });
-        emits
-            .acted
-            .extend(writes.map(|(matched, _)| matched.clone()));
-    }
+    // Whether each match acts, and has to end: one that writes nothing, its
+    // number past the field's range say, has nothing to end.
+    let ends = emits.ends || !rule.fires_on().is_empty();
+    let mut acts: Vec<bool> = heads
+        .iter()
+        .map(|head| ends && head.as_ref().is_ok_and(|cells| !cells.is_empty()))
+        .collect();
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the
     // same binding once per field: each distinct head is written once,
     // the first time it is found. The heads are compared where they
     // stand, without a copy, and only when there are two to compare.
-    let mut first = vec![true; heads.len()];
+    let mut first: Vec<usize> = (0..heads.len()).collect();
     if heads.len() > 1 {
-        let mut seen: hashbrown::HashSet<&WrittenHead> =
-            hashbrown::HashSet::with_capacity(heads.len());
+        let mut seen: hashbrown::HashMap<&WrittenHead, usize> =
+            hashbrown::HashMap::with_capacity(heads.len());
         for (at, head) in heads.iter().enumerate() {
             if let Ok(head) = head {
-                first[at] = seen.insert(head);
+                first[at] = *seen.entry(head).or_insert(at);
             }
         }
     }
 
     let control = channel_layer();
     let this = emits.rule;
-    for (cells, first) in heads.into_iter().zip(first) {
-        if !first {
+    for (at, cells) in heads.into_iter().enumerate() {
+        if first[at] != at {
+            // Set aside with the first, where that is.
+            acts[at] = acts[first[at]];
             continue;
         }
         // A head the data binds to no layer, or to a key that names no
@@ -4494,6 +4491,8 @@ async fn write_matches<'a>(
             }
         }
         if refused {
+            // For a layer the branch doesn't hold, say: it wrote nothing.
+            acts[at] = false;
             continue;
         }
         // The cells bound for the primary, by polarity: the retractions
@@ -4622,6 +4621,7 @@ async fn write_matches<'a>(
                 let what =
                     format!("a match's succession{cell}, read through the rules deriving the cell");
                 note(emits.aside, evaluation(rule, &what, error)?);
+                acts[at] = false;
                 continue;
             }
             Err(error) => return Err(error),
@@ -4699,6 +4699,8 @@ async fn write_matches<'a>(
             }
         }
     }
+    let acted = zip(matches, acts).filter_map(|(matched, acts)| acts.then_some(matched));
+    emits.acted.extend(acted);
     Ok(())
 }
 
