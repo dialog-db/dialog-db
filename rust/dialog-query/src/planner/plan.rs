@@ -15,10 +15,12 @@ use crate::planner::Planner;
 use crate::proposition::Proposition;
 use crate::recall::Recall;
 use crate::resolver::ResolverQuery;
+use crate::rule::statement::{Reach, direct_reach};
 use crate::rule::types::TypeEnv;
 use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
+use crate::source::DerivesRelation;
 use crate::try_stream;
 use crate::type_system::Type as Kind;
 use crate::type_system::{Among, Primitive};
@@ -26,6 +28,8 @@ use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
+use dialog_capability::Provider;
+use dialog_corpus::{AtHand, EachAtHand, Selector};
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -469,7 +473,11 @@ where
         if candidates.is_empty() {
             return;
         }
-        let bulk = if candidates.len() >= BULK_NEGATION {
+        // On the heap: a chain of rules nests this stream once a rule, and
+        // the state of the question would be on the stack of each.
+        let bulk = if candidates.len() >= BULK_NEGATION
+            && !Box::pin(only_probes_at_hand(&inner, &candidates, env)).await?
+        {
             negate_in_bulk(&inner, &candidates, env, &descent).await?
         } else {
             None
@@ -520,6 +528,67 @@ where
             yield Arc::try_unwrap(caller).unwrap_or_else(|shared| (*shared).clone());
         }
     }
+}
+
+/// Whether asking `inner` for each of `candidates` fetches nothing while
+/// reading its relation once would. A replica that read a fact of an entity
+/// often holds the entity's others beside it, and none of the relation's own
+/// leaves. A relation some rule derives is not looked at, since the rule
+/// reads others.
+///
+/// Where a replica never reads the relation this is asked every time, so one
+/// walk answers it for all the candidates: it costs what the leaves they lie
+/// in cost, however many the candidates are.
+async fn only_probes_at_hand<'a, Env>(
+    inner: &Plan,
+    candidates: &[Match],
+    env: &'a Env,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let Premise::Assert(proposition) = inner.as_premise() else {
+        return Ok(false);
+    };
+    let (reach, entity) = match &proposition {
+        Proposition::Attribute(query) => (
+            direct_reach(&proposition),
+            Some(Term::<Any>::from(query.of().clone())),
+        ),
+        Proposition::Concept(query) => (
+            query
+                .predicate
+                .attribute_field()
+                .map(|(_, field)| Reach::of(field.the())),
+            query.terms.get("this").cloned(),
+        ),
+        _ => return Ok(false),
+    };
+    let (Some(Reach::Relation(the)), Some(entity)) = (reach, entity) else {
+        return Ok(false);
+    };
+    let relation = Selector::new().the(the.clone());
+    if Provider::<AtHand>::execute(env, relation.clone()).await
+        || Provider::<DerivesRelation>::execute(env, Reach::Relation(the)).await?
+    {
+        return Ok(false);
+    }
+    let mut entities = BTreeSet::new();
+    for candidate in candidates {
+        let of = match entity.as_constant() {
+            Some(of) => Some(of),
+            None => entity.name().and_then(|name| candidate.value_of(name)),
+        };
+        let Some(Value::Entity(of)) = of else {
+            return Ok(false);
+        };
+        entities.insert(of);
+    }
+    let lookups = entities
+        .into_iter()
+        .map(|of| relation.clone().of(of.clone()))
+        .collect();
+    Ok(Provider::<EachAtHand>::execute(env, lookups).await)
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated

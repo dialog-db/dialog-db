@@ -14,8 +14,8 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{CorpusNode, selector_range};
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
-    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
+    AtHand, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream, FactView,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
     PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
@@ -2856,6 +2856,22 @@ impl Provider<AtHand> for QueryEnv<'_> {
         for source in &self.sources {
             let select = crate::Select::from_view(source.as_view(), input.clone());
             if !select.at_hand(self.env as &dyn TreeEnv).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<EachAtHand> for QueryEnv<'_> {
+    async fn execute(&self, input: Vec<Selector<Constrained>>) -> bool {
+        if !self.fetches() {
+            return true;
+        }
+        for source in &self.sources {
+            let view = source.as_view();
+            if !crate::Select::each_at_hand(view, &input, &(self.env as &dyn TreeEnv)).await {
                 return false;
             }
         }
