@@ -1286,6 +1286,52 @@ fn it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite() -> Result
     Ok(())
 }
 
+/// A stream that starts over and draws what stands there keeps it: what
+/// someone is typing, their focus, and what the page set. Its events go by
+/// their new numbers. One that draws anything else draws all of it.
+#[wasm_bindgen_test]
+fn it_keeps_the_page_where_a_stream_starts_over_with_the_same() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let drawn = |label: &str, first: u32, binding: u32| {
+        serde_json::json!([
+            { "Begin": { "version": 5 } },
+            { "Create": { "id": first, "node": element("p", serde_json::json!([])) } },
+            { "Create": { "id": first + 1, "node": { "Text": label } } },
+            { "Place": { "id": first + 1, "parent": first, "before": null } },
+            { "Create": { "id": first + 2, "node":
+                bound("input", serde_json::json!([["value", "x"]]), binding, "Value") } },
+            { "Place": { "id": first + 2, "parent": first, "before": null } },
+            { "Place": { "id": first, "parent": null, "before": null } },
+        ])
+    };
+    page.apply(drawn("one", 0, 1))?;
+    let input: HtmlInputElement = page.at("input")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("half");
+    input.set_attribute("data-own", "1")?;
+
+    page.apply(drawn("one", 7, 9))?;
+    assert!(page.at("input")?.is_same_node(Some(&input)));
+    assert_eq!(input.value(), "half");
+    assert!(input.has_attribute("data-own"));
+    let active = web_sys::window().and_then(|window| window.document());
+    let active = active.and_then(|document| document.active_element());
+    assert!(active.is_some_and(|active| active.is_same_node(Some(&input))));
+    input.dispatch_event(&plain("change"))?;
+    let fired = page.fired.borrow().clone();
+    assert_eq!(fired.len(), 1, "one listener, the new one: {fired:?}");
+    assert_eq!(fired[0]["binding"], 9);
+    page.apply(serde_json::json!([{ "Set": { "id": 8, "node": { "Text": "uno" } } }]))?;
+    assert_eq!(page.at("p")?.text_content().as_deref(), Some("uno"));
+
+    page.apply(drawn("two", 0, 1))?;
+    assert!(!page.at("input")?.is_same_node(Some(&input)));
+    assert_eq!(page.at("p")?.text_content().as_deref(), Some("two"));
+    page.apply(serde_json::json!([{ "Begin": { "version": 5 } }]))?;
+    assert!(page.at("p").is_err(), "a stream that draws nothing");
+    Ok(())
+}
+
 /// Someone types on while an event waits behind the one before it. The
 /// answer to the first is not the answer to the second: it leaves what was
 /// typed, and the second's puts back what the data says.

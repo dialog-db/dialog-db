@@ -14,7 +14,8 @@
 //! contract never guesses.
 //!
 //! - **`Begin { version }`**: forget every node, and empty the mount
-//!   root.
+//!   root. An applier may keep what stands there where the ops that
+//!   follow draw exactly that, giving each node its new `id` and events.
 //! - **`Create { id, node }`**: make a detached node under `id`. A text
 //!   node's text is set as text; an element is made by its tag, in the
 //!   SVG namespace where its `namespace` is `Svg` (`createElementNS`) and

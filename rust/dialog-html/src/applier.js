@@ -69,10 +69,21 @@ function focused(element) {
 /**
  * An applier of ops to `root`, calling `fire` with `{binding, data}` when
  * a bound event fires.
+ *
+ * A stream that starts over, as a host's does once it was restarted, keeps
+ * the page where its first ops draw what already stands there: what someone
+ * is typing, their selection and focus, and what an element holds of its own.
+ * Where anything differs the page is drawn anew. No op says which row a node
+ * is of, so what was typed in one could end up in another.
  */
 export function mount(root, fire) {
-  const nodes = new Map();
-  const listeners = new Map();
+  // What stands on the page, each node with what the host last said it is.
+  let nodes = new Map();
+  let told = new Map();
+  let listeners = new Map();
+  // Where the nodes of a stream that starts over go until all of its first
+  // ops are applied.
+  let staged = null;
   // Each element whose event was sent and not yet answered, with what the
   // control held when it fired: a Set of it is the host's answer, what the
   // data says the control holds, and is applied whole even where the
@@ -153,7 +164,60 @@ export function mount(root, fire) {
     }
   }
 
+  /** The nodes the host placed directly under `parent`, in order. */
+  function children(parent, ids) {
+    return [...parent.childNodes].filter((node) => ids.has(node));
+  }
+
+  /**
+   * The node standing for each new one, where what `staged` holds is what
+   * the page already shows, and none where anything differs. A page holds
+   * more than the host said (what was typed, what an element drew inside
+   * itself), so what was said is compared.
+   */
+  function standing(before) {
+    const ids = (map) => new Map([...map].map(([id, node]) => [node, id]));
+    const [old, now] = [ids(before.nodes), ids(nodes)];
+    const pairs = new Map();
+    const same = (left, right) => {
+      const [olds, news] = [children(left, old), children(right, now)];
+      return olds.length === news.length && olds.every((node, at) => {
+        const [was, is] = [old.get(node), now.get(news[at])];
+        pairs.set(is, node);
+        return before.told.get(was).said === told.get(is).said && same(node, news[at]);
+      });
+    };
+    return same(root, staged) ? pairs : undefined;
+  }
+
+  /** Show what a stream that started over drew. */
+  function show(before) {
+    const kept = standing(before);
+    if (kept) {
+      for (const [id, bound] of before.listeners) {
+        const node = before.nodes.get(id);
+        for (const [kind, listener] of bound) node.removeEventListener(kind, listener);
+      }
+      for (const [id, node] of kept) {
+        nodes.set(id, node);
+        bind(id, node, told.get(id).events);
+      }
+    } else {
+      root.replaceChildren();
+      for (const node of [...staged.childNodes]) root.insertBefore(node, null);
+    }
+    staged = null;
+  }
+
+  /** What the host says `node` is, apart from the events it hears. */
+  function saying(node) {
+    if ("Text" in node) return { said: JSON.stringify(node.Text), events: [] };
+    const { tag, namespace, attributes: given, events } = node.Element;
+    return { said: JSON.stringify([tag, namespace, given]), events };
+  }
+
   function create(id, node) {
+    told.set(id, saying(node));
     if ("Text" in node) {
       nodes.set(id, root.ownerDocument.createTextNode(node.Text));
       return;
@@ -170,6 +234,7 @@ export function mount(root, fire) {
   function set(id, node) {
     const held = nodes.get(id);
     if (!held) throw new Error(`no node ${id} to set`);
+    told.set(id, saying(node));
     if ("Text" in node) {
       held.textContent = node.Text;
       return;
@@ -186,7 +251,7 @@ export function mount(root, fire) {
 
   function place(id, parent, before) {
     const node = nodes.get(id);
-    const under = parent === null ? root : nodes.get(parent);
+    const under = parent === null ? staged || root : nodes.get(parent);
     if (!node || !under) throw new Error(`no node ${id} or parent ${parent} to place`);
     const next = before === null ? null : nodes.get(before);
     if (before !== null && !next) throw new Error(`no node ${before} to place before`);
@@ -205,6 +270,7 @@ export function mount(root, fire) {
     if (node) node.remove();
     for (const gone of dropped) {
       nodes.delete(gone);
+      told.delete(gone);
       listeners.delete(gone);
     }
   }
@@ -215,24 +281,40 @@ export function mount(root, fire) {
         throw new Error(`a stream in version ${op.Begin.version}, and this applier keeps ${VERSION}`);
       }
     }
-    for (const op of ops) {
-      if ("Begin" in op) {
-        nodes.clear();
-        listeners.clear();
-        answering.clear();
-        root.replaceChildren();
-      } else if ("Create" in op) {
-        create(op.Create.id, op.Create.node);
-      } else if ("Set" in op) {
-        set(op.Set.id, op.Set.node);
-      } else if ("Place" in op) {
-        place(op.Place.id, op.Place.parent, op.Place.before);
-      } else if ("Remove" in op) {
-        remove(op.Remove.id, op.Remove.dropped);
-      } else {
-        throw new Error(`no op ${JSON.stringify(op)}`);
-      }
+    let before = null;
+    try {
+      for (const op of ops) before = each(op, before);
+    } catch (error) {
+      // What was drawn before is gone from the maps: the page is asked for
+      // again, and starts empty.
+      if (staged) root.replaceChildren();
+      staged = null;
+      throw error;
     }
+    if (before) show(before);
+  }
+
+  /** Apply `op`, and give what stood `before` the stream started over. */
+  function each(op, before) {
+    if ("Begin" in op) {
+      before = before || { nodes, told, listeners };
+      nodes = new Map();
+      told = new Map();
+      listeners = new Map();
+      answering.clear();
+      staged = root.ownerDocument.createDocumentFragment();
+    } else if ("Create" in op) {
+      create(op.Create.id, op.Create.node);
+    } else if ("Set" in op) {
+      set(op.Set.id, op.Set.node);
+    } else if ("Place" in op) {
+      place(op.Place.id, op.Place.parent, op.Place.before);
+    } else if ("Remove" in op) {
+      remove(op.Remove.id, op.Remove.dropped);
+    } else {
+      throw new Error(`no op ${JSON.stringify(op)}`);
+    }
+    return before;
   }
 
   return { apply };
