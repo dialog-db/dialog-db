@@ -71,6 +71,28 @@ for it is written and comes after 0.6.0 (#2408).
 Why: no data that a peer can write may stop a working replica.
 
 Compatibility and migration: nothing stored changes.
+### Another view's markup is refused as an attribute's value
+
+[#2218](https://github.com/dialog-db/dialog-db/pull/2218), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
+
+What this changes for you:
+
+- `(?x :card/item {:html ?c})` with `[:li {:title ?c}]` is refused where the
+  view is checked. The error is `ShapeError::MarkupInAttribute`, and names a
+  member to read in its place, `{:title ?c}`. Where the other view was
+  `[:b ?s]` it was accepted, and drew `title=":bT"`. Other markup was refused
+  by quoting the other view's template.
+- A whole record in an attribute, `(?x :card/item ?c)`, is refused by the same
+  error. `ShapeError::WholeInMarkup` said to read `{:html ?c}` there.
+- A value written as a list of parts, `{:href ["/n/" ?n]}`, is as before, also
+  where another rule holds it.
+- It is refused where the attribute holds the variable the read binds. Two ways
+  around are still accepted, and the attribute then holds the markup: the
+  variable goes by a second name, `(?d = ?c)` with `[:li {:title ?d}]`, or the
+  element is named by a premise of its own, `(?r = [:li {:title ?c}])`.
+
+Why: an attribute takes text and single values, and another view's element drew
+as a text nobody wrote.
 
 ### In a loop of rules, a head that names a type concludes that type alone
 
