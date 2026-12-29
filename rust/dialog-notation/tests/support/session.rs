@@ -379,13 +379,19 @@ fn live(error: LiveError) -> anyhow::Error {
 pub struct AcceptsEveryName;
 
 impl dialog_notation::view::policy::Policy for AcceptsEveryName {
-    fn element(&self, _: &str, _: &dialog_notation::Syntax) -> Result<(), dialog_notation::Error> {
+    fn element(
+        &self,
+        _: &str,
+        _: dialog_notation::view::Namespace,
+        _: &dialog_notation::Syntax,
+    ) -> Result<(), dialog_notation::Error> {
         Ok(())
     }
 
     fn attribute(
         &self,
         _: &str,
+        _: dialog_notation::view::Namespace,
         _: &str,
         _: &dialog_notation::view::Attribute,
     ) -> Result<(), dialog_notation::Error> {

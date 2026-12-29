@@ -41,7 +41,7 @@ It has the shape of the rules in the data model: a fact, and the conditions unde
 
 The row is a derived fact about the flour. Its value is a record with the markup under `:html`, which is where `view/html` puts it. No page exists yet, and nothing has been drawn. This is data, and any question or rule can read it.
 
-`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
+`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view may draw too: `[:svg …]` holds the shapes, text and gradients of SVG, and is refused if anything in it runs, animates or loads. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
 
 ## A handler is a fact
 

@@ -35,17 +35,25 @@ pub const UI: &str = "ui";
 
 /// What a renderer accepts of a template of its display.
 pub trait Policy: Debug + ConditionalSend + ConditionalSync {
-    /// Refuse the element `tree`, written `[:tag …]`, if the renderer
-    /// does not accept it.
-    fn element(&self, tag: &str, tree: &Syntax) -> Result<(), Error>;
+    /// Refuse the element `tree`, written `[:tag …]` and made in
+    /// `namespace`, if the renderer does not accept it. A tag means another
+    /// element in another namespace: `[:title …]` in a drawing is SVG's.
+    fn element(&self, tag: &str, namespace: Namespace, tree: &Syntax) -> Result<(), Error>;
 
-    /// Refuse the attribute `name` of an element `tag`, with its value,
-    /// if the renderer does not accept it.
-    fn attribute(&self, tag: &str, name: &str, value: &Attribute) -> Result<(), Error>;
+    /// Refuse the attribute `name` of an element `tag` made in `namespace`,
+    /// with its value, if the renderer does not accept it.
+    fn attribute(
+        &self,
+        tag: &str,
+        namespace: Namespace,
+        name: &str,
+        value: &Attribute,
+    ) -> Result<(), Error>;
 
     /// Refuse the element `tree`, written `[:tag …]`, made in `namespace`
     /// (`[:svg …]` and what it holds, or a root's `:xmlns`), if the
-    /// renderer does not make elements of its display there. Only HTML's
+    /// renderer does not make elements of its display there: asked before
+    /// [`element`](Policy::element) is. Only HTML's
     /// is accepted unless a policy says otherwise: a display's policy
     /// that draws SVG accepts SVG's.
     fn namespace(&self, tag: &str, namespace: Namespace, tree: &Syntax) -> Result<(), Error> {
@@ -102,11 +110,11 @@ pub(crate) mod for_unit_tests {
     pub(crate) struct AcceptsEveryNameForUnitTests;
 
     impl Policy for AcceptsEveryNameForUnitTests {
-        fn element(&self, _: &str, _: &Syntax) -> Result<(), Error> {
+        fn element(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
             Ok(())
         }
 
-        fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+        fn attribute(&self, _: &str, _: Namespace, _: &str, _: &Attribute) -> Result<(), Error> {
             Ok(())
         }
 

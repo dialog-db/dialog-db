@@ -279,11 +279,42 @@ pub fn events(node: &Node) -> Vec<&Event> {
     found
 }
 
+/// `:xmlns` of the root of a view another view shows, put in the template
+/// of that other one ([`placed`]). No author can write it.
+const PLACED: &str = "xmlns[root]";
+
+/// Whether `key`, of an element's map, names its namespace.
+fn names_namespace(key: &Syntax) -> bool {
+    matches!(key, Syntax::Reference(name) if name == "xmlns" || name == PLACED)
+}
+
+/// `value`, a view's `{:html [:rect {:xmlns …} …]}`, to be put in the
+/// template of a view that shows it. Its root is no root there, and is
+/// made in the namespace it names all the same, as it is drawn by itself.
+pub(crate) fn placed(value: Syntax) -> Syntax {
+    let Syntax::Map(mut members) = value else {
+        return value;
+    };
+    for (key, markup) in &mut members {
+        if matches!(key, Syntax::Reference(name) if name == "html")
+            && let Syntax::Tuple(items) = markup
+            && let Some(Syntax::Map(attributes)) = items.get_mut(1)
+        {
+            for (key, _) in attributes {
+                if names_namespace(key) {
+                    *key = Syntax::Reference(PLACED.into());
+                }
+            }
+        }
+    }
+    Syntax::Map(members)
+}
+
 /// The namespace of the element `[:tag {map} …]`, written `tree`, inside
 /// an element of `within`, or the template's root where that is `None`:
 /// SVG's for `svg`, the one `:xmlns` names where the root's map writes
-/// it, and `within`'s otherwise, HTML's at the root. An `:xmlns` below the
-/// root, that is no constant text, or that names a namespace a page makes
+/// it, and `within`'s otherwise, HTML's at the root. The root of a view that
+/// is shown inside is a root too ([`placed`]). An `:xmlns` below the root, that is no constant text, or that names a namespace a page makes
 /// no element in, is refused. What `foreignObject` holds is SVG's too, as
 /// everything under `svg` is: a display that draws SVG refuses
 /// `foreignObject` (`dialog-html`'s floor), so no HTML is held in SVG.
@@ -304,7 +335,7 @@ fn namespaced(
     }
     let declared = map
         .iter()
-        .find(|(key, _)| matches!(key, Syntax::Reference(name) if name == "xmlns"))
+        .find(|(key, _)| names_namespace(key))
         .map(|(_, value)| match value {
             Syntax::Constant(Value::String(uri)) => Namespace::of(uri).ok_or_else(|| {
                 refused(format!(
@@ -357,15 +388,17 @@ fn node(
                     ))
                 })?
                 .to_string();
-            if let Some(policy) = policy {
-                policy.element(&tag, tree)?;
-            }
             // A map right after the tag is the element's attributes, as in
             // Hiccup.
             let (map, children) = match rest.split_first() {
                 Some((Syntax::Map(entries), children)) => (entries.as_slice(), children),
                 _ => (&[][..], rest),
             };
+            let namespace = namespaced(&tag, map, within, tree)?;
+            if let Some(policy) = policy {
+                policy.namespace(&tag, namespace, tree)?;
+                policy.element(&tag, namespace, tree)?;
+            }
             // `...` among an element's children before what is no spread
             // of rows, `[:ul ... ?rows]`: a spread of rows is read before
             // the template is, so one left here spreads nothing a page
@@ -375,10 +408,6 @@ fn node(
                 .find(|child| crate::pattern::rest_of(child).is_some())
             {
                 return Err(crate::view::shape::ShapeError::Malformed(spread.to_string()).into());
-            }
-            let namespace = namespaced(&tag, map, within, tree)?;
-            if let Some(policy) = policy {
-                policy.namespace(&tag, namespace, tree)?;
             }
             let mut element = Element {
                 tag,
@@ -392,7 +421,7 @@ fn node(
             };
             for (key, value) in map {
                 // The namespace was read above; it is no attribute.
-                if matches!(key, Syntax::Reference(name) if name == "xmlns") {
+                if names_namespace(key) {
                     continue;
                 }
                 let Some(name) = attribute_name(key) else {
@@ -411,7 +440,7 @@ fn node(
                         settable(&element.tag, name)?;
                         let attribute = attribute(name, value)?;
                         if let Some(policy) = policy {
-                            policy.attribute(&element.tag, name, &attribute)?;
+                            policy.attribute(&element.tag, namespace, name, &attribute)?;
                         }
                         element.attributes.push((name.to_string(), attribute));
                     }

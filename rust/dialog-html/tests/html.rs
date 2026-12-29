@@ -678,3 +678,118 @@ async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
     );
     Ok(())
 }
+
+/// Tonk's logo and a fold's chevron, as its views write them, beside what
+/// rows say: a bar's height and its paint.
+const DRAWN: &str = r#"
+    (concept :bar/of :the xyz.bar/of :as entity)
+    (concept :bar/high :the xyz.bar/high :as natural)
+    (concept :bar/paint :the xyz.bar/paint :as text)
+    (concept :bar/item :the xyz.bar/item :as {:html any})
+    (concept :fold/title :the xyz.fold/title :as text)
+    (concept :fold/open :the xyz.fold/open :as text)
+    (concept :fold/toggle :the xyz.fold/toggle :as {:fold entity})
+    (concept :fold/item :the xyz.fold/item :as {:html any})
+    (view/html (?b :bar/item ?item)
+      (?b :bar/high ?high)
+      (?b :bar/paint ?paint)
+      (?item = [:rect {:xmlns "http://www.w3.org/2000/svg" :height ?high :fill ?paint}]))
+    (view/html (?f :fold/item ?item)
+      (?f :fold/title ?title)
+      (?f :fold/open ?class)
+      (?b :bar/of ?f)
+      (?b :bar/item {:html ?bar})
+      (?item = [:div
+        [:svg {:viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+          [:path {:d "M0 0h9"}] [:path {:d "M20 0h9"}] [:path {:d "M40 0h9"}]]
+        [:svg {:viewBox "0 0 16 16" :aria-hidden "true" :class ?class :onclick (:fold/toggle! {:fold ?f})}
+          [:path {:d "M4 6l4 4 4-4"}]]
+        [:h2 ?title]
+        [:svg {:viewBox "0 0 9 9"} ... (distinct ?bar)]]))"#;
+
+/// A page draws a view's drawings, a click on one invokes its command, and
+/// an edit beside them leaves them: a title renamed and a bar grown are each
+/// set in place, and nothing is made again.
+#[dialog_common::test]
+async fn it_draws_drawings_and_leaves_them_as_they_are() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, DRAWN).await?;
+    write(
+        &mut notebook,
+        r#"(assert (f:1 :fold/title "Sales" :fold/open "down"))
+           (assert (b:1 :bar/of f:1 :bar/high 3 :bar/paint "teal"))"#,
+    )
+    .await?;
+    let select = "(select (?f :fold/item {:html ?item}))";
+    let page = |title: &str, high: u32| {
+        format!(
+            "<div><svg viewBox=\"0 0 202 54\" fill=\"currentColor\" role=\"img\" \
+             aria-label=\"Tonk\"><path d=\"M0 0h9\"></path><path d=\"M20 0h9\"></path>\
+             <path d=\"M40 0h9\"></path></svg><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" \
+             class=\"down\"><path d=\"M4 6l4 4 4-4\"></path></svg><h2>{title}</h2>\
+             <svg viewBox=\"0 0 9 9\"><rect height=\"{high}\" fill=\"teal\"></rect></svg></div>"
+        )
+    };
+    assert_eq!(once(&notebook, DRAWN, select).await?, page("Sales", 3));
+    let mut drawing = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut drawing).await?;
+    let nodes = &drawing.html.host().nodes;
+    let created = nodes.len();
+    for (node, _) in nodes {
+        if let HtmlNode::Element {
+            tag,
+            namespace,
+            events,
+            ..
+        } = node
+        {
+            let svg = matches!(tag.as_str(), "svg" | "path" | "rect");
+            assert_eq!(*namespace == dialog_html::Namespace::Svg, svg, "{tag}");
+            assert!(events.is_empty() || tag == "svg", "{tag}: {events:?}");
+        }
+    }
+    let clicks = nodes.iter().filter(|(node, _)| {
+        matches!(node, HtmlNode::Element { events, .. }
+            if events.iter().any(|event| event.kind == "click" && event.posts))
+    });
+    assert_eq!(clicks.count(), 1, "the chevron's click invokes its command");
+    write(&mut notebook, r#"(assert (f:1 :fold/title "Costs"))"#).await?;
+    write(&mut notebook, "(assert (b:1 :bar/high 5))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(once(&notebook, DRAWN, select).await?, page("Costs", 5));
+    assert_eq!(
+        drawing.html.host().nodes.len(),
+        created,
+        "nothing made again"
+    );
+    Ok(())
+}
+
+/// What paints a drawing is a row's, which a peer may have written: one that
+/// names an image or a document is left out and the rest is drawn, first and
+/// after an update alike.
+#[dialog_common::test]
+async fn it_leaves_out_a_rows_paint_that_would_load() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, DRAWN).await?;
+    let select = "(select (?b :bar/item {:html ?item}))";
+    for (paint, drawn) in [
+        ("teal", Some("teal")),
+        ("url(https://example.org/seen)", None),
+        ("url(#sky)", Some("url(#sky)")),
+        ("image-set('//example.org/seen' 1x)", None),
+    ] {
+        write(
+            &mut notebook,
+            &format!("(assert (b:1 :bar/high 3 :bar/paint \"{paint}\"))"),
+        )
+        .await?;
+        let fill = drawn.map_or(String::new(), |paint| format!(" fill=\"{paint}\""));
+        assert_eq!(
+            once(&notebook, DRAWN, select).await?,
+            format!("<rect height=\"3\"{fill}></rect>"),
+            "{paint}"
+        );
+    }
+    Ok(())
+}

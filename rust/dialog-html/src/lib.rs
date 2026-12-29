@@ -383,6 +383,12 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                     // What `shown` never gives.
                     Attribute::Option(..) => None,
                 };
+                // A row's paint, clip or mask could name what a page would
+                // load: a drawing is made without it.
+                let value = value.filter(|value| {
+                    element.namespace != dialog_notation::view::Namespace::Svg
+                        || policy::svg::draws(name, value)
+                });
                 (name.clone(), value)
             })
             .collect(),
