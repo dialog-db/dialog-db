@@ -268,6 +268,19 @@ async fn device_of(
     layers: usize,
     ahead: bool,
 ) -> Result<Device> {
+    let brought = dialog_corpus::Changes::new();
+    device_with(stored, before, text, layers, ahead, brought).await
+}
+
+/// [`device_of`], of a space a peer's data `brought` something into.
+async fn device_with(
+    stored: Claims,
+    before: Before,
+    text: &str,
+    layers: usize,
+    ahead: bool,
+    brought: dialog_corpus::Changes,
+) -> Result<Device> {
     simulation::configure(None);
     let seed = Seed::new(1484);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -399,6 +412,10 @@ async fn device_of(
             );
         }
         transaction.commit().publish().perform(&operator).await?;
+        upstream.refresh(&operator).await?;
+    }
+    if !brought.is_empty() {
+        dialog_repository::helpers::arrive(&upstream, &operator, brought).await?;
         upstream.refresh(&operator).await?;
     }
     upstream.push().perform(&operator).await?.context("push")?;
@@ -1466,6 +1483,54 @@ async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
     Ok(())
 }
 
+/// The body of the rule of the concept `at` (see [`RULES`]).
+fn body_of(at: usize) -> Result<dialog_query::DeductiveRule> {
+    let text = format!(
+        "(concept :k{at}/v :the app.k{at}/v :as text)
+         (concept :k{at}/card :the concept.k{at}/card :as {{:v text}})
+         (rule (deduce (?t :k{at}/card* {{:v ?x}})) (?t :k{at}/v ?x))"
+    );
+    let checked = compiler::check(&Analyzer::new()?, &text);
+    let mut steps = checked.steps().iter();
+    let rule = steps.find_map(|step| match step {
+        Step::Deduce(rule) => Some((**rule).clone()),
+        _ => None,
+    });
+    rule.context("one deduction")
+}
+
+/// An `uninstall` on a replica that holds no block waits for as many round
+/// trips whether or not a peer stored another body beside the rule's own: bytes
+/// that are no rule, or a copy of another rule's.
+#[tokio::test(start_paused = true)]
+async fn it_uninstalls_a_rule_in_as_many_trips_whatever_is_beside_it() -> Result<()> {
+    use dialog_corpus::{Cardinality, Changes, Update as _, Value};
+    let _alone = simulation::counting().await;
+    let (rule, other) = (body_of(9)?, body_of(200)?);
+    let text = format!("(uninstall {})", rule.this());
+    let mut counted = Vec::new();
+    for ahead in [false, true] {
+        for beside in [None, Some(b"no rule".to_vec()), Some(other.encode())] {
+            let mut brought = Changes::new();
+            if let Some(body) = beside {
+                let the = "dialog.rule/source".parse()?;
+                brought.associate(the, rule.this(), Value::Bytes(body), Cardinality::Many);
+            }
+            let device = device_with(Claims::All, Before::Nothing, "", 1, ahead, brought).await?;
+            let mut analyzer = Analyzer::new()?;
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let checked = check_on(&analyzer, &device.branch, &text, &device.session).await?;
+            assert_eq!(checked.refusals().next(), None);
+            apply(&mut analyzer, &device.branch, &checked, &device.session).await?;
+            counted.push(started.elapsed().as_millis());
+            simulation::lockstep(false);
+        }
+    }
+    assert_eq!(counted, [5; 6]);
+    Ok(())
+}
+
 /// A page that follows its view waits, on a replica that holds nothing, for
 /// the trips a page that keeps the view it was checked with does, where the
 /// program knows the view and where it reads it of the branch; and for none
@@ -1528,5 +1593,46 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
         assert!(waited[0][0] > 0, "{waited:?}");
         assert_eq!(waited[0], waited[1], "known: {known}");
     }
+    Ok(())
+}
+
+/// The warning on a value stored where a rule counts ([`TREE`]) is asked for
+/// beside what the commit waits for. A document that stores one waits no longer
+/// than it did before there was a warning (commit `e20d3e633`), whether its
+/// author is told the rule or only the database holds it.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let text = "(assert (g:17 :g/size 7))";
+    let mut wrong = Vec::new();
+    // As it is, and as it was.
+    let waits = [[(7, 7), (7, 8)], [(7, 7), (8, 8)], [(9, 9), (9, 10)]];
+    for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
+        for (names, (expected, before)) in [(Names::Told, told), (Names::Stored, looked_up)] {
+            let cost = cost_of(Claims::AndTree, Before::Nothing, text, names, layers, ahead);
+            let cost = cost.await?;
+            // Seen with `--nocapture`.
+            println!("{layers} layers, ahead {ahead}, {names:?}: {cost:?}");
+            if cost.trips != expected {
+                wrong.push((layers, ahead, names, cost.trips, expected));
+            }
+            assert!(expected <= before);
+        }
+    }
+    assert_eq!(wrong, []);
+    let device = device_of(Claims::AndTree, Before::Nothing, text, 1, false).await?;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, &device.branch, text, &device.session).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "the rule is not known yet"
+    );
+    let applied = apply(&mut analyzer, &device.branch, &checked, &device.session).await?;
+    let mut said = applied.diagnostics.iter();
+    assert!(
+        said.any(|said| said.message.contains("(count ")),
+        "{:?}",
+        applied.diagnostics
+    );
     Ok(())
 }

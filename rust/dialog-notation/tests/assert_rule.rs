@@ -433,30 +433,20 @@ fn it_is_one_rule_a_deduce_wherever_it_stands() -> Result<()> {
     Ok(())
 }
 
-/// A command is there for one turn, so a rule that needs one holds no longer.
-/// It is warned of, with the effect that stores the fact, and that effect is
-/// accepted. A rule that needs there to be no command is not warned of.
+/// A rule may have a command among its conditions, and holds for the turn of
+/// it. Nothing is warned of, whichever way the command is written.
 #[dialog_common::test]
-fn it_warns_of_a_rule_that_needs_a_command() -> Result<()> {
+fn it_takes_a_rule_that_reads_a_command() -> Result<()> {
     for command in [
         "(_ :grocery/buy! {:item ?item})",
         "(:grocery/buy! {:item ?item})",
         "(_ :grocery/buy {:item ?item} :in :channel)",
         "(_ :grocery/buy {:item ?item} :in channel:outbox)",
+        "(?item :grocery/name _) (unless (_ :grocery/pick! ?item))",
     ] {
         let text = format!("(rule (deduce (?item :grocery/done true)) {command})");
-        let said = warnings(&text)?;
-        let effect = format!("(rule {command} (assert (?item :grocery/done true)))");
-        assert!(
-            matches!(said.as_slice(), [one] if one.contains(&effect)),
-            "{text}: {said:?}"
-        );
-        assert_eq!(warnings(&effect)?, Vec::<String>::new(), "{effect}");
+        assert_eq!(warnings(&text)?, Vec::<String>::new(), "{text}");
     }
-    let text = "(rule (deduce (?item :grocery/done false))
-  (?item :grocery/name _)
-  (unless (_ :grocery/pick! ?item)))";
-    assert_eq!(warnings(text)?, Vec::<String>::new(), "{text}");
     Ok(())
 }
 
@@ -474,7 +464,7 @@ fn it_refuses_premises_where_nothing_is_concluded() -> Result<()> {
            (assert (?item :grocery/done true) (?item :grocery/name _)))",
     )?;
     assert!(
-        matches!(&effect, Error::Refused(why) if why.contains("an effect writes one fact")),
+        matches!(&effect, Error::Refused(why) if why.contains("a rule writes one fact")),
         "{effect:?}"
     );
     Ok(())

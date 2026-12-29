@@ -20,6 +20,8 @@
 mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
+#[path = "added_on_each_device.rs"]
+mod added_on_each_device;
 #[path = "answer_places.rs"]
 mod answer_places;
 #[path = "answer_shapes.rs"]
@@ -32,6 +34,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_of_a_cycle.rs"]
+mod asked_of_a_cycle;
 #[path = "assert_rule.rs"]
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
@@ -66,6 +70,8 @@ mod collection_member;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "competing_values.rs"]
+mod competing_values;
 #[path = "computed_numbers.rs"]
 mod computed_numbers;
 #[path = "concept_layer.rs"]
@@ -98,6 +104,10 @@ mod definition_built;
 mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_lowered.rs"]
+mod definition_lowered;
+#[path = "definition_round.rs"]
+mod definition_round;
 #[path = "definition_syntax.rs"]
 mod definition_syntax;
 #[path = "definition_types.rs"]
@@ -234,6 +244,8 @@ mod landed;
 mod landed_together;
 #[path = "landed_words.rs"]
 mod landed_words;
+#[path = "large_picked.rs"]
+mod large_picked;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -409,6 +421,8 @@ mod recursive_retraction;
 mod refreshed;
 #[path = "refusal_codes.rs"]
 mod refusal_codes;
+#[path = "refused_reads.rs"]
+mod refused_reads;
 #[path = "relations.rs"]
 mod relations;
 #[path = "required_member.rs"]
@@ -545,6 +559,10 @@ mod unless_beyond_floats;
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unless_parts.rs"]
+mod unless_parts;
+#[path = "unless_trips.rs"]
+mod unless_trips;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
 #[path = "view.rs"]

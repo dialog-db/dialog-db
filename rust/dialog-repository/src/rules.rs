@@ -110,7 +110,7 @@ use graph::{RuleEdit, RuleGraph, RulesAt};
 use dialog_query::rule::source::names_attr;
 pub(crate) use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, dormant_attr, error_attr, head_entities, invalid_attr, on_attr,
-    operator_attr, quarantined_attr, reads_attr, source_attr,
+    operator_attr, quarantined_attr, reads_attr, source_attr, warning_attr,
 };
 
 /// What every `dialog.rule/*` attribute starts with.
@@ -974,10 +974,11 @@ impl<V: Clone + ConditionalSend + ConditionalSync> Rare<V> {
     }
 
     fn insert(&self, key: BodyKey, value: V) {
-        match self.few.len() < self.held_by_few {
-            true => self.few.insert(key, value),
-            false => self.rest.insert(key, value),
-        }
+        let into = match self.few.len() < self.held_by_few {
+            true => &self.few,
+            false => &self.rest,
+        };
+        into.insert(key, value);
     }
 
     fn len(&self) -> usize {

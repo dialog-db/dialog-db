@@ -12,32 +12,38 @@ use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::{CorpusNode, selector_range};
+use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode, selector_range};
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
-    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
+    AtHand, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream, FactView,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
     PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::authority::{Identify, Operator, OperatorExt as _};
 use dialog_effects::memory::Resolve;
-use dialog_query::attribute::The;
+use dialog_query::attribute::declaration::{
+    DecodedDeclaration, identifier_attr, revocation, revoked_attr, trigger_identifier,
+};
+use dialog_query::attribute::{Declaration, The};
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
+use dialog_query::planner::Conjunction;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, finding_attrs, on_entity};
+use dialog_query::rule::warning::Warning;
 use dialog_query::selection::Match;
 use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
 use dialog_query::type_system::reads_concluded;
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
+use dialog_query::unmade::{self, LeavesOut, Question};
+use dialog_query::{DeductiveRule, InductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::{KeyRanges, Manifest};
 use futures_util::future::{join, join_all, try_join, try_join_all};
@@ -46,6 +52,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
 use std::ptr;
+use std::slice;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
@@ -56,8 +63,9 @@ use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
 use crate::placement::{is_channel, is_session, memory_layer, session_layer};
-use crate::report::{Answered, Entry, Report};
+use crate::report::{Alike, Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
+use crate::repository::branch::missing::{Missing, Things};
 use crate::repository::branch::select::line_manifest;
 use crate::repository::branch::transaction::DurableLayer;
 use crate::repository::branch::upgrade::left_behind;
@@ -85,7 +93,7 @@ use crate::rules::{
     builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
     derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, own_body,
     quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, sources_of,
-    transient_attr,
+    transient_attr, warning_attr,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -958,6 +966,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 for await result in driven {
                     yield result?;
                 }
+                query_env.settle_left_out().await;
             },
             report,
         )
@@ -1022,7 +1031,7 @@ impl<T> Capabilities for T where
 
 /// A read's capabilities, erased: the type every query environment
 /// holds its environment as.
-pub(crate) type Erased<'a> = dyn Capabilities + 'a;
+pub(crate) type Erased<'e> = dyn Capabilities + 'e;
 
 pub(crate) struct QueryEnv<'a> {
     /// Owned (cheaply cloned: shared caches) so the env's only
@@ -1094,6 +1103,10 @@ pub(crate) struct QueryEnv<'a> {
     verdict: Option<Arc<Verdict>>,
     env: &'a Erased<'a>,
 }
+
+/// How many of the rows left out alike are asked about one by one, where they
+/// cannot be asked about together.
+const ALONE: usize = 64;
 
 /// What a query asks for ahead of reading it.
 #[derive(Debug, Default)]
@@ -1356,20 +1369,28 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Every row of `rows`, an evaluation over this environment, driving
-    /// what it asks for ahead ([`Driven`]) where this environment is
-    /// [driving](Self::driving) and a line can fetch what it lacks.
+    /// what it asks for ahead ([`drive`](Self::drive)).
     pub(crate) async fn collect<S>(&self, rows: S) -> Result<Vec<Match>, EvaluationError>
     where
         S: Selection,
     {
+        self.drive(rows.try_collect()).await
+    }
+
+    /// What `reading` answers, which evaluates over this environment, driving
+    /// what it asks for ahead ([`Driven`]) where this environment is
+    /// [driving](Self::driving) and a line can fetch what it lacks. What is
+    /// asked for ahead outside of this is fetched by nobody: the evaluation
+    /// then waits for each lookup after the other.
+    pub(crate) async fn drive<F: Future>(&self, reading: F) -> F::Output {
         let ambient = self.ahead.ambient.get().filter(|_| self.fetches());
         let Some(ambient) = ambient.cloned() else {
-            return rows.try_collect().await;
+            return reading.await;
         };
         let sources = self.sources.clone();
-        Driven::new(Box::pin(rows), sources, self.env, ambient, self.ahead())
-            .try_collect()
-            .await
+        let reading = pin!(stream::once(reading));
+        let mut driven = Driven::new(reading, sources, self.env, ambient, self.ahead());
+        driven.next().await.expect("a future answers once")
     }
 
     /// This environment, whose rows are driven beside the hints of
@@ -2856,6 +2877,22 @@ impl Provider<AtHand> for QueryEnv<'_> {
         for source in &self.sources {
             let select = crate::Select::from_view(source.as_view(), input.clone());
             if !select.at_hand(self.env as &dyn TreeEnv).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<EachAtHand> for QueryEnv<'_> {
+    async fn execute(&self, input: Vec<Selector<Constrained>>) -> bool {
+        if !self.fetches() {
+            return true;
+        }
+        for source in &self.sources {
+            let view = source.as_view();
+            if !crate::Select::each_at_hand(view, &input, &(self.env as &dyn TreeEnv)).await {
                 return false;
             }
         }
@@ -4570,7 +4607,9 @@ impl QueryEnv<'_> {
     /// that makes a value deeper each time round
     /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
     /// reads would leave out of a cycle typed twice already
-    /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
+    /// ([`left_out_at_once`](Self::left_out_at_once)), or one over which a
+    /// rule asks of its cycle what the rows do not keep
+    /// ([`asks_a_cycle`](Self::asks_a_cycle)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
     pub(crate) async fn commits_recursion(
@@ -4601,6 +4640,9 @@ impl QueryEnv<'_> {
         if let Some(closed) = staged.deepening_closed(&written, &program).await? {
             return Ok(Some(closed));
         }
+        if let Some(asks) = staged.asks_a_cycle(&written, &program).await? {
+            return Ok(Some(asks));
+        }
         match typed_twice.is_empty() {
             true => Ok(None),
             false => staged.left_out_at_once(&written, program).await,
@@ -4626,6 +4668,51 @@ impl QueryEnv<'_> {
         if whole.deepening().is_empty() {
             return Ok(None);
         }
+        let caused = self.first_setting_aside(written, whole, |program, anew| {
+            let mut deepening = program.deepening().into_iter();
+            deepening.find(|found| anew.iter().any(|aside| found.rules.contains(&aside.rule)))
+        });
+        let caused = caused.await?;
+        Ok(caused.map(|(rule, found)| (rule.this(), RuleError::deepens(rule, found))))
+    }
+
+    /// The rule of `written` over which a rule that asks of a relation on its
+    /// own cycle what the cycle's rows do not keep
+    /// ([`QuarantineReason::Unkept`]) is set aside in `whole`, as
+    /// [`deepening_closed`](Self::deepening_closed) finds one: the rule that
+    /// asks, or the one that makes the cycle a rule held asks it of.
+    async fn asks_a_cycle(
+        &self,
+        written: &Written,
+        whole: &Program,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        let mut rules = whole
+            .entries
+            .iter()
+            .flat_map(|(_, _, bundle)| bundle.installed());
+        if !rules.any(ProgramAnalysis::asks) {
+            return Ok(None);
+        }
+        let caused = self.first_setting_aside(written, whole, |_, anew| {
+            let unkept =
+                |aside: &Quarantine| matches!(aside.reason, QuarantineReason::Unkept { .. });
+            anew.iter().find(|aside| unkept(aside)).cloned()
+        });
+        let caused = caused.await?;
+        Ok(caused.map(|(rule, aside)| (rule.this(), RuleError::unkept(rule, &aside))))
+    }
+
+    /// The first rule of `written`, taken in the order of their identities,
+    /// over which `found` finds something, with what it finds, where it finds
+    /// something in `whole`, the rules in force once they are committed. It is
+    /// asked of the rules in force and of those of them set aside that the
+    /// rules held leave in force.
+    async fn first_setting_aside<'w, T>(
+        &self,
+        written: &'w Written,
+        whole: &Program,
+        found: impl Fn(&Program, &[Quarantine]) -> Option<T>,
+    ) -> Result<Option<(&'w DeductiveRule, T)>, EvaluationError> {
         // Walked from all that `whole` holds, as a rule may be reached there
         // only through one written.
         let every: Vec<ConceptDescriptor> = whole
@@ -4642,33 +4729,25 @@ impl QueryEnv<'_> {
             let mut aside = held.quarantined().iter();
             !aside.any(|held| held.rule == quarantine.rule)
         };
-        let closed = |program: Program| {
-            let deepening = program.deepening();
-            if deepening.is_empty() {
-                return None;
-            }
-            let analysis = program.analysis();
+        let closed = |program: &Program| {
+            let analysis = program.without(&[]).into_owned().analysis();
             let aside = analysis.quarantined().iter();
-            let anew: Vec<&Entity> = aside
-                .filter(|quarantine| left_in(quarantine))
-                .map(|quarantine| &quarantine.rule)
-                .collect();
-            let mut deepening = deepening.into_iter();
-            deepening.find(|found| anew.iter().any(|rule| found.rules.contains(*rule)))
+            let anew: Vec<Quarantine> = aside.filter(|it| left_in(it)).cloned().collect();
+            (!anew.is_empty()).then(|| found(program, &anew)).flatten()
         };
-        let Some(mut found) = closed(whole.without(&[]).into_owned()) else {
+        let Some(mut found) = closed(whole) else {
             return Ok(None);
         };
         let (mut least, mut most) = (0, written.0.len());
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match closed(program(taken).await?) {
+            match closed(&program(taken).await?) {
                 Some(earlier) => (most, found) = (taken, earlier),
                 None => least = taken,
             }
         }
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
-        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, found))))
+        Ok(rule.map(|rule| (rule, found)))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
@@ -4742,6 +4821,198 @@ impl QueryEnv<'_> {
             .unwrap_or_default()
     }
 
+    /// This environment, reading through `near` what this replica holds, for
+    /// what no answer needs: it says nowhere what it leaves out, and what it
+    /// reads is no demand.
+    pub(crate) fn nearby<'n>(&self, near: &'n Nearby<'n>) -> QueryEnv<'n>
+    where
+        Self: 'n,
+    {
+        let QueryEnv {
+            sources,
+            layered,
+            overlay,
+            layers,
+            format,
+            verdict,
+            own,
+            plans,
+            ..
+        } = self.clone();
+        QueryEnv {
+            sources,
+            layered,
+            overlay,
+            layers,
+            format,
+            demand: None,
+            reporting: false,
+            shared: Report::default(),
+            fixpoint: None,
+            ahead: Arc::default(),
+            memo: Memo::default(),
+            own,
+            plans,
+            verdict,
+            env: near,
+        }
+    }
+
+    /// What the reads of this environment left out so far.
+    pub(crate) fn left_out(&self) -> Vec<Entry> {
+        self.shared.entries()
+    }
+
+    /// Report what the reads of this environment left out for a value past a
+    /// limit, now that they ended: each rule, and each limit, that left out a
+    /// row every other premise takes. One such row says it, so the rest are
+    /// not asked about.
+    ///
+    /// Asked at the end, as the premises that follow the one that makes the
+    /// value are not asked about the row before, and of what this replica
+    /// holds alone: the answer needs none of it, and what only explains it is
+    /// worth no round trip. A row whose premises lie in a block that is not
+    /// here is not reported.
+    pub(crate) async fn settle_left_out(&self) {
+        let rows = take(&mut *self.shared.unmade());
+        if !rows.is_empty() {
+            let missing = Box::pin(self.ask_left_out(rows, |_| true, 0)).await;
+            self.shared.miss(&missing);
+        }
+    }
+
+    /// [`settle_left_out`](Self::settle_left_out) of the rows `rule` itself
+    /// left out, for a firing that writes only the matches that `counts`.
+    pub(crate) async fn settle_left_out_of(
+        &self,
+        rule: &InductiveRule,
+        counts: impl Fn(&Match) -> bool + ConditionalSync,
+    ) {
+        let unmade = take(&mut *self.shared.unmade());
+        if unmade.is_empty() {
+            return;
+        }
+        let rule = rule.this();
+        let (own, theirs): (Vec<_>, Vec<_>) = unmade
+            .into_iter()
+            .partition(|kind| **kind.rows[0].rules() == *slice::from_ref(&rule));
+        self.shared.unmade().extend(theirs);
+        if !own.is_empty() {
+            let missing = Box::pin(self.ask_left_out(own, counts, 0)).await;
+            self.shared.miss(&missing);
+        }
+    }
+
+    /// The rows the reads of this environment left out for a value past a
+    /// limit, found as [`settle_left_out`](Self::settle_left_out) finds them,
+    /// with the things they are about.
+    pub(crate) async fn missing_rows(&self) -> Missing {
+        let rows = take(&mut *self.shared.unmade());
+        match rows.is_empty() {
+            true => Missing::default(),
+            false => Box::pin(self.ask_left_out(rows, |_| true, Things::KEPT)).await,
+        }
+    }
+
+    /// The things that rows were about which a join over the query's own
+    /// premises left out for a value past a limit: each one a row held, and
+    /// where the rows held none, no more than `most` of those they would be
+    /// about, as far as what this replica holds says. What else was left out
+    /// is forgotten.
+    pub(crate) async fn doubtful_things(&self, most: usize) -> BTreeSet<Entity> {
+        let mut rows = take(&mut *self.shared.unmade());
+        rows.retain(|kind| kind.rows[0].rules().is_empty());
+        let (known, unknown): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|kind| kind.rows[0].thing().is_some());
+        let known = known.into_iter().flat_map(|kind| kind.rows);
+        let mut things: BTreeSet<Entity> = known.filter_map(|row| row.thing().cloned()).collect();
+        if !unknown.is_empty() {
+            let missing = Box::pin(self.ask_left_out(unknown, |_| true, most)).await;
+            things.extend(missing.things().cloned());
+        }
+        things
+    }
+
+    /// Which of the rows of `kinds` are missing, about no more than `most`
+    /// things each by name. Rows left out alike are asked about by one read.
+    async fn ask_left_out(
+        &self,
+        kinds: Vec<Alike>,
+        counts: impl Fn(&Match) -> bool + ConditionalSync,
+        most: usize,
+    ) -> Missing {
+        let near = Nearby(self.env);
+        let asking = &self.nearby(&near);
+        let mut missing = Missing::default();
+        for kind in &kinds {
+            let mut things = Things::default();
+            asking.missing(kind, &counts, most, &mut things).await;
+            missing.add(&kind.rows[0], things);
+        }
+        missing
+    }
+
+    /// Add to `things` what the missing ones of the rows of `kind`, in a body
+    /// one of whose rows `counts`, are about.
+    async fn missing<Counts>(&self, kind: &Alike, counts: &Counts, most: usize, things: &mut Things)
+    where
+        Counts: Fn(&Match) -> bool + ConditionalSync,
+    {
+        let rows = &kind.rows;
+        match rows[0].question() {
+            Question::Refused => return,
+            Question::Missing => {
+                for row in rows {
+                    if things.is_full() {
+                        return;
+                    }
+                    if counts(&row.held()) {
+                        things.add(row.thing().cloned(), most);
+                    }
+                }
+            }
+            Question::Asked(plan) => {
+                let found = self.found(&plan, rows, counts, most, things).await;
+                // One row whose premises are not here hides the others.
+                if found.is_err() && rows.len() > 1 {
+                    for row in rows.iter().take(ALONE) {
+                        let row = slice::from_ref(row);
+                        let _ = self.found(&plan, row, counts, most, things).await;
+                    }
+                }
+            }
+        }
+        if kind.more && !things.is_empty() {
+            things.add(None, most);
+        }
+    }
+
+    /// Add to `things` what the rows that `plan` answers for `rows` are about.
+    async fn found<Counts>(
+        &self,
+        plan: &Conjunction,
+        rows: &[unmade::LeftOut],
+        counts: &Counts,
+        most: usize,
+        things: &mut Things,
+    ) -> Result<(), EvaluationError>
+    where
+        Counts: Fn(&Match) -> bool + ConditionalSync,
+    {
+        let held: Vec<_> = rows.iter().map(|row| Ok(row.held())).collect();
+        let found = plan.clone().evaluate(stream::iter(held), self);
+        let mut found = pin!(found);
+        while !things.is_full()
+            && let Some(row) = found.try_next().await?
+        {
+            if counts(&row) {
+                things.add(rows[0].about(&row), most);
+            }
+        }
+        Ok(())
+    }
+
     /// This environment with nothing recording its reads: what a test
     /// assembles afresh, to compare with what a cache served, without
     /// that work joining the demand or the reads of what is served.
@@ -4799,6 +5070,9 @@ static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_a
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
+/// The `dialog.rule/warning` attribute, compared on every select.
+static WARNING: LazyLock<CorpusRelation> = LazyLock::new(warning_attr);
+
 /// What a report says of `source` when it is a layer that does not read.
 pub(crate) fn layer_unread(source: &Source) -> Option<Entry> {
     match source.unread()? {
@@ -4818,9 +5092,16 @@ pub(crate) fn layer_unread(source: &Source) -> Option<Entry> {
 /// Whether `the` is answered over the rules every layer holds, and nothing
 /// stored under it is read.
 fn is_report(the: &CorpusRelation) -> bool {
-    [&QUARANTINED, &INVALID, &ERROR, &SOURCE_INVALID, &DORMANT]
-        .iter()
-        .any(|report| *the == ***report)
+    [
+        &QUARANTINED,
+        &INVALID,
+        &ERROR,
+        &SOURCE_INVALID,
+        &WARNING,
+        &DORMANT,
+    ]
+    .iter()
+    .any(|report| *the == ***report)
 }
 
 impl<'a> QueryEnv<'a> {
@@ -4869,6 +5150,7 @@ impl<'a> QueryEnv<'a> {
             Some(the) if *the == *INVALID => self.select_invalid(input).await,
             Some(the) if *the == *ERROR => self.select_error(input).await,
             Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
+            Some(the) if *the == *WARNING => self.select_warning(input).await,
             _ => self.select_dormant(input).await,
         }
     }
@@ -5120,6 +5402,129 @@ impl<'a> QueryEnv<'a> {
         )))
     }
 
+    /// `dialog.rule/warning` rows: one per thing to say of a rule the layers
+    /// hold and this release reads, of the rule's entity and valued with what, narrowed
+    /// by the selector's entity and value. Nothing stored under the attribute
+    /// is read (see [`warnings`](Self::warnings)).
+    async fn select_warning(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let warnings = self
+            .warnings()
+            .await
+            .map_err(|error| DialogCorpusError::Storage(format!("rule warnings: {error}")))?;
+        let rows: Vec<Fact> = warnings
+            .into_iter()
+            .map(|(rule, why)| Fact {
+                the: WARNING.clone(),
+                of: rule,
+                is: Value::String(why.to_string()),
+            })
+            .filter(|row| {
+                input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+            })
+            .collect();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
+    }
+
+    /// Every rule the layers hold that says something its author all but
+    /// certainly did not mean, with what, sorted by rule: a `coalesce` with no
+    /// value to fall back to, or an `unless` asking for a value that is none of
+    /// the type it reads, or of any type the relation is declared with on the
+    /// primary. The rule is evaluated as it says. The
+    /// declarations are read for the relations such an `unless` names alone,
+    /// so a branch whose rules hold none reads nothing.
+    pub(crate) async fn warnings(&self) -> Result<Vec<(Entity, Warning)>, EvaluationError> {
+        let bodies = self.rule_bodies_held().await?;
+        let mut warnings: Vec<(Entity, Warning)> = Vec::new();
+        let mut undecided = Vec::new();
+        for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
+            let analysis = match &rule {
+                Some(Hydrated::Deductive(rule)) => rule.analysis(),
+                Some(Hydrated::Inductive(rule)) => rule.analysis(),
+                None => continue,
+            };
+            for fallback in analysis.empty_fallbacks() {
+                warnings.push((entity.clone(), Warning::EmptyFallback(fallback)));
+            }
+            for read in analysis.negated_constants() {
+                match read.misread() {
+                    Some(why) => warnings.push((entity.clone(), Warning::Mistyped(why))),
+                    None => undecided.push((entity.clone(), read)),
+                }
+            }
+        }
+        // Each relation's declarations are read once, and all together.
+        let named: BTreeSet<String> = undecided
+            .iter()
+            .map(|(_, read)| read.the.to_string())
+            .collect();
+        let declared: BTreeMap<String, Vec<Option<dialog_query::Type>>> =
+            try_join_all(named.into_iter().map(|the| async move {
+                let kinds = self.declared_types(&the).await?;
+                Ok::<_, EvaluationError>((the, kinds))
+            }))
+            .await?
+            .into_iter()
+            .collect();
+        for (entity, read) in undecided {
+            let kinds = declared.get(&read.the.to_string());
+            if let Some(why) = kinds.and_then(|kinds| read.undeclared(kinds)) {
+                warnings.push((entity, Warning::Mistyped(why)));
+            }
+        }
+        // A rule that says one thing of two reads says it once.
+        warnings.sort_by_cached_key(|(rule, why)| (rule.clone(), why.to_string()));
+        warnings.dedup();
+        Ok(warnings)
+    }
+
+    /// The type of each declaration of `identifier` the primary holds, `None`
+    /// for one of any value. One that does not decode counts for nothing.
+    async fn declared_types(
+        &self,
+        identifier: &str,
+    ) -> Result<Vec<Option<dialog_query::Type>>, EvaluationError> {
+        let Some(primary) = self.sources.first() else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .declarations(primary, identifier)
+            .await
+            .map_err(|error| EvaluationError::Store(format!("{error:?}")))?
+            .into_iter()
+            .map(|declared| declared.attribute.content_type())
+            .collect())
+    }
+
+    /// The declarations under `identifier` `source` holds that decode.
+    async fn declarations(
+        &self,
+        source: &Source,
+        identifier: &str,
+    ) -> Result<Vec<DecodedDeclaration>, DialogCorpusError> {
+        let named = Selector::new()
+            .the(identifier_attr())
+            .is(Value::String(identifier.to_string()));
+        let named = self.select_declared(source, named).await?;
+        let read = try_join_all(named.into_iter().map(|fact| async move {
+            let held = self
+                .select_declared(source, Selector::new().of(fact.of.clone()))
+                .await?;
+            let facts = held
+                .iter()
+                .filter(|held| ATTRIBUTE_STORAGE.contains(&held.the.as_str()))
+                .map(|held| (&held.the, &held.is));
+            Ok::<_, DialogCorpusError>(Declaration::read(&fact.of, facts).ok())
+        }))
+        .await?;
+        Ok(read.into_iter().flatten().collect())
+    }
+
     /// Every effect the layers hold that is dormant, with its trigger,
     /// sorted by rule: an inductive rule whose body fires on an
     /// identifier the primary holds revoked (`dialog.attribute/revoked`)
@@ -5131,11 +5536,6 @@ impl<'a> QueryEnv<'a> {
     /// `dialog.rule/trigger` index fact beside it, which a peer may have
     /// written. A branch holding no revocation reads one empty range.
     pub(crate) async fn dormant(&self) -> Result<Vec<(Entity, CorpusRelation)>, EvaluationError> {
-        use dialog_corpus::tree::ATTRIBUTE_STORAGE;
-        use dialog_query::attribute::Declaration;
-        use dialog_query::attribute::declaration::{
-            identifier_attr, revocation, revoked_attr, trigger_identifier,
-        };
         let Some(primary) = self.sources.first() else {
             return Ok(Vec::new());
         };
@@ -5152,31 +5552,11 @@ impl<'a> QueryEnv<'a> {
         }
         // Each identifier is judged on its own, and all are read together.
         let judged = try_join_all(revoked.into_iter().map(|identifier| async move {
-            for fact in self
-                .select_declared(
-                    primary,
-                    Selector::new()
-                        .the(identifier_attr())
-                        .is(Value::String(identifier.clone())),
-                )
-                .await
-                .map_err(store)?
-            {
-                let held = self
-                    .select_declared(primary, Selector::new().of(fact.of.clone()))
-                    .await
-                    .map_err(store)?;
-                let facts = held
-                    .iter()
-                    .filter(|held| ATTRIBUTE_STORAGE.contains(&held.the.as_str()))
-                    .map(|held| (&held.the, &held.is));
-                if Declaration::read(&fact.of, facts).is_ok() {
-                    return Ok(None);
-                }
-            }
-            Ok::<_, EvaluationError>(Some(identifier))
+            let declared = self.declarations(primary, &identifier).await?;
+            Ok::<_, DialogCorpusError>(declared.is_empty().then_some(identifier))
         }))
-        .await?;
+        .await
+        .map_err(store)?;
         let sleeping: BTreeSet<String> = judged.into_iter().flatten().collect();
         if sleeping.is_empty() {
             return Ok(Vec::new());
@@ -5202,10 +5582,11 @@ impl<'a> QueryEnv<'a> {
         Ok(dormant)
     }
 
-    /// The facts `selector` reads of `source`'s committed tree, recorded
-    /// as demand, so a subscription re-evaluates when one arrives or
-    /// goes: what dormancy reads of revocations and declarations, which
-    /// are no rule facts.
+    /// The facts `selector` reads of `source`'s committed tree: what
+    /// dormancy and a warning read of revocations and declarations. They
+    /// decide what is said of rules, which are other entities than theirs,
+    /// so they are recorded as what decided the read: a subscription
+    /// evaluates anew when one arrives or goes.
     async fn select_declared(
         &self,
         source: &Source,
@@ -5213,6 +5594,9 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<Fact>, DialogCorpusError> {
         let manifest = self.format().await?.manifest.clone();
         self.record_demand(&selector, &manifest);
+        if let Some(demand) = &self.demand {
+            demand.record_judged(&selector, &manifest);
+        }
         let rows = select_from_source(source, self.env, selector)
             .await?
             .try_collect::<Vec<_>>()
@@ -5849,6 +6233,12 @@ impl<'a> QueryEnv<'a> {
         Ok(Box::pin(stream::iter(
             rows.into_iter().map(|row| Ok(row.into())),
         )))
+    }
+}
+
+impl LeavesOut for QueryEnv<'_> {
+    fn leave_out(&self, row: unmade::LeftOut) {
+        self.shared.leave_out(row);
     }
 }
 
@@ -7574,11 +7964,13 @@ impl Branch {
 /// satisfy.
 mod keys;
 mod laid;
+pub(crate) mod nearby;
 pub(crate) use keys::KeysRequest;
 #[cfg(test)]
 pub(crate) use keys::rows_in_order;
 pub use keys::{CollectionKeys, KeysQuery};
 use laid::{LaidChanges, Under};
+use nearby::Nearby;
 
 #[cfg(test)]
 mod rule_tests {
@@ -7588,7 +7980,7 @@ mod rule_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::{Counting, connect, test_repo};
+    use crate::helpers::{Counting, arrive, connect, test_repo};
     use crate::{Branch, Repository, Transaction};
     use dialog_corpus::Update as _;
     use dialog_credentials::Credential;
@@ -8828,6 +9220,62 @@ mod rule_tests {
             branch.rule_cache().reused() > reused,
             "a commit without a rule must not rebuild the rule set"
         );
+        Ok(())
+    }
+
+    /// A rule that arrived is compiled by the first commit or read that needs
+    /// it and then kept while it stands: the commits after it that write what
+    /// it reads, and the reads between them, compile none. So is one a session
+    /// lays over its reads without storing it.
+    #[dialog_common::test]
+    async fn it_compiles_a_rule_once_for_the_commits_and_reads_after() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut changes = Changes::new();
+        employee_from_person().assert(&mut changes);
+        arrive(&branch, &operator, changes).await?;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        judged::take();
+        let mut assembled = None;
+        for (count, name) in ["alice", "bob", "carol"].into_iter().enumerate() {
+            let person: Entity = format!("id:{name}").parse()?;
+            branch
+                .transaction()
+                .assert(the!("org/person-name").of(person).is(name.to_string()))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            for _ in 0..2 {
+                let employees = query_employees(&branch, &operator).await?;
+                assert_eq!(employees.len(), count + 1);
+            }
+            let now = branch.rule_cache().assembled();
+            assert_eq!(*assembled.get_or_insert(now), now, "after {name}");
+        }
+        assert_eq!(judged::take(), 1, "one rule, compiled once");
+
+        // A rule no commit stores, over the same branch.
+        let own = rule_with_person_attr("org/person-nickname");
+        for _ in 0..3 {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("name".into(), Term::var("name"));
+            let rows: Vec<ConceptConclusion> = branch
+                .query()
+                .with(own.clone())
+                .select(ConceptQuery {
+                    predicate: employee_descriptor(),
+                    terms,
+                })
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            assert_eq!(rows.len(), 3);
+        }
+        assert_eq!(judged::take(), 1, "the session's rule, compiled once");
         Ok(())
     }
 
