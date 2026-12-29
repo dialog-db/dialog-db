@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A value stored where a rule counts gets a warning
 
-PRLINK, for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
+[#2369](https://github.com/dialog-db/dialog-db/pull/2369), for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
 
 A rule counts what a shop has left, `(rule (deduce (?shop :shop/left (count
 ?item))) …)`, and somebody stores `(assert (shop:bakery :shop/left 9))`. A read
