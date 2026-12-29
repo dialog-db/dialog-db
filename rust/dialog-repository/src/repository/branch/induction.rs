@@ -1115,6 +1115,18 @@ impl OwedCell {
         named.flatten()
     }
 
+    /// Whether `mark` stands where this branch took what it held as met: no
+    /// rule has run here since. One that an earlier release left is not told
+    /// from it, and is taken for one that rules ran up to.
+    pub(crate) fn adopted(&self, mark: &Revision) -> bool {
+        let known = !matches!(mark.format.level(), Ok(0));
+        let at = |owed: &Owed| {
+            let inherited = owed.inherited.as_ref()?;
+            Some(inherited.at.as_ref() == Some(&mark.tree))
+        };
+        known && self.0.cell.read(at).flatten() == Some(true)
+    }
+
     /// Whether `mark`, as last read, is behind a `head` the cell names. A
     /// commit that goes on from one names its own, though it wakes no rule:
     /// nobody finds the name of a head another stands on.

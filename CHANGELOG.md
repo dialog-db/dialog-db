@@ -14,6 +14,128 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: an `induce` with no `:on` replaces nothing for what a pull brings
+
+[#2455](https://github.com/dialog-db/dialog-db/pull/2455), for [#2380](https://github.com/dialog-db/dialog-db/issues/2380).
+
+Such a rule ran over what a pull brought as over a commit made here, and wrote
+over an edit that came beside the fact it reads. It now fills what is empty.
+
+What this changes for you:
+
+- A device that pulls a name and the label somebody edited keeps the label, and
+  so does a new device, and the first one when it pulls from them.
+- The first commit of a device that has made none writes the label of everybody
+  the pull brought and nobody labelled, where it changes something the rule
+  reads.
+- Where a device without the rule changes the name, the label stays as it is.
+  To have it follow the name, deduce it. To have the rule write over any other
+  label, add `(unless (?who :user/label ?name))`.
+- Nothing changes for a rule that writes or retracts something it reads, for one
+  with an `:on`, a `(rule …)` among them, for a relation of many values, or for
+  a commit made here.
+
+Why: a label that is behind can be written again, and an edit that is gone from
+every device cannot.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A device on an earlier release still writes
+  over such an edit when it pulls it.
+
+### Breaking: an `induce` with no `:on` keeps what was written since
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375), for
+[#2128](https://github.com/dialog-db/dialog-db/issues/2128).
+
+```clj
+(induce {:when #{(?who :user/name ?name)} :assert #{(?who :user/label ?name)}})
+```
+
+This rule labels a person by their name. It wrote the label of everybody again
+each time anybody was named, over labels that people had edited. It now writes
+the label of those whose conditions came to hold in the commit. 0.5.0 did so too,
+except where the rule read a deduced fact.
+
+What this changes for you:
+
+- An edited or removed value stands when the commit changes other facts of the
+  relations the rule reads, asserts again a fact that held, or takes back a
+  fact that an `unless` looks for elsewhere.
+- The commit that installs such a rule is refused where the rule matches
+  something and never stops matching it, as it is for a `(rule …)`:
+  `CommitError::EffectHolds`, and `Error::Unending` in the notation. Before, it
+  overwrote every edited value. Give the rule an `unless`, such as
+  `(unless (?who :user/label _))`.
+- A rule that was installed before there was anything to match is accepted, and
+  keeps edits on the device where they are made. What it does for what a pull
+  brings is above.
+- A rule that also reads what Dialog records itself, such as the revision a
+  branch stands at or the name of a rule, still writes over an edit at the next
+  commit to what it reads, as those records change, or come by a pull, without
+  running it. It needs an `unless` to keep the edit.
+
+Why: a commit that names one person has no business with the label of another,
+and what it overwrote was lost on every device after the next sync.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, nor any identity.
+- A rule that is stored already is not refused, and nor is one that an upgrade
+  converts or a peer brings. Only a new install is. A rule that an earlier
+  release stored without an entry for each relation it reads counts as new when
+  it is asserted again.
+- An older release goes on overwriting the edits, and syncs what it wrote.
+
+### A whole number written again stays in sight of the transaction that writes it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+The notation writes `1` as a signed number, and the store reads it back as the
+natural 1. A transaction took the two for different values: writing the 1 that
+an item already had hid it from every read made inside that transaction.
+
+What this changes for you:
+
+- A rule that reads a number runs in a commit that writes the same number
+  again. Before, it found nothing there, and wrote nothing for the other facts
+  that the commit changed.
+- A query over a transaction answers a number that the transaction writes
+  again.
+- A number that one transaction takes back and writes again is kept.
+
+Why: 1 is one value, whichever type it was written in.
+
+### Two facts of named entities are joined on a number whatever type holds it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+`(x:1 :a/float ?n) (x:1 :a/integer ?n)`, with 3.0 and 3 stored, can be answered
+by reading both facts side by side and comparing what they hold. That compared
+the numbers together with the type each is stored as.
+
+What this changes for you:
+
+- A query or a rule that names its entities finds such a pair, as it does where
+  the entity is a variable.
+
+Why: what a join answers doesn't depend on how it is run.
+
+### A rule that writes nothing for a match is not refused for it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+A match whose number doesn't fit the field it is written to, 300 for a
+`natural8`, writes nothing. The check that each match of a writing rule comes
+to an end counted it, and an `unless` could not end it, so the rule was refused
+or the match set aside with a report.
+
+What this changes for you:
+
+- The rule is taken, and writes for its other matches.
+
+Why: what writes nothing doesn't act again.
+
 ### A command invoked again after another one is the one that holds
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -527,7 +649,7 @@ match is a mistake that showed only as an edit that did not stay.
   with this release, and each commit it acts in reports it. Write it again with an
   `unless`, and uninstall the older one. An older release still runs it.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
-  this: it runs as before.
+  this. The commit that installs one is, see the entry on `induce` above.
 
 ### What narrowed a variable's type is held as the premise, not as its text
 

@@ -375,7 +375,9 @@ async fn inductive_layers_scenario<S: PeerSpace>(
             "assert!": { "with": { "text": { "the": "mail/body", "as": "text:", "in": layer } } },
             "when": when
         }))?;
-        let (_repo, branch) = seeded(operator, peer).await?;
+        // Over a title that goes on matching it is refused in any layer.
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
         branch
             .transaction()
             .assert(&rule)
@@ -390,6 +392,20 @@ async fn inductive_layers_scenario<S: PeerSpace>(
                 .is_empty(),
             "{layer}: the rule is installed"
         );
+        // And what it writes into the layer fails no commit.
+        branch.refresh(operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        let title = dialog_query::the!("doc/title").of(doc.clone());
+        let to = dialog_query::the!("doc/layer").of(doc);
+        branch
+            .transaction()
+            .assert(title.is("hello".to_owned()))
+            .assert(to.is("session:x".parse::<Entity>()?))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await
+            .map_err(|error| anyhow::anyhow!("{layer}: {error:?}"))?;
     }
     Ok(())
 }
