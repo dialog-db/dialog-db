@@ -61,7 +61,7 @@ use crate::analyze::Analyzer;
 use crate::check::Checked;
 use crate::claimed::{self, SetAside, Taken};
 use crate::competing::settled;
-use crate::compile::Step;
+use crate::compile::{Query, Step};
 use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
@@ -665,19 +665,56 @@ async fn competing<S: Read<E>, E: Reader>(
     stored.collect()
 }
 
-/// What the selects of `checked` read of the facts stored.
+/// What the selects of `checked` read of the facts stored: what each asks
+/// for itself, and then what the rules it is known to go through ask for.
 fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
-    scans_by_step(checked).map(|(_, query)| query).collect()
+    let scans = scans_by_step(checked).into_iter();
+    scans.map(|(_, query)| query).collect()
+}
+
+/// The queries of `checked`, each with its place among the steps.
+fn queries(checked: &Checked) -> impl Iterator<Item = (usize, &Query)> + '_ {
+    let steps = checked.steps().iter().enumerate();
+    steps.filter_map(|(at, step)| match step {
+        Step::Query(query) => Some((at, &**query)),
+        _ => None,
+    })
 }
 
 /// [`scans`], each with the place of its select among the steps.
-fn scans_by_step(checked: &Checked) -> impl Iterator<Item = (usize, AttributeQueryAll)> + '_ {
-    let steps = checked.steps().iter().enumerate();
-    let asked = steps.filter_map(|(at, step)| match step {
-        Step::Query(query) => Some(query.scans().map(move |query| (at, query))),
-        _ => None,
+fn scans_by_step(checked: &Checked) -> Vec<(usize, AttributeQueryAll)> {
+    let own = queries(checked).flat_map(|(at, query)| query.scans().map(move |scan| (at, scan)));
+    let through =
+        queries(checked).flat_map(|(at, query)| query.scans_through().map(move |scan| (at, scan)));
+    own.chain(through).take(AHEAD).collect()
+}
+
+/// Where the store holds the rules that build what the selects of `checked`
+/// read, those this program knows: the entries of the relations each
+/// concludes and reads, and its body. Each with the place of its select
+/// among the steps.
+fn rules_known(checked: &Checked) -> Vec<(usize, AttributeQueryAll)> {
+    let known = queries(checked).flat_map(|(at, query)| {
+        let entries = query.looked_up().filter_map(|the| {
+            Some(AttributeQueryAll::new(
+                Term::from(dialog_query::Relation::from(derives_attr())),
+                Term::var("of"),
+                Term::Constant(Value::Entity(on_entity(&the)?)),
+                Term::var("cause"),
+            ))
+        });
+        let bodies = query.known.iter().map(|rule| {
+            AttributeQueryAll::new(
+                Term::from(dialog_query::Relation::from(source_attr())),
+                Term::from(rule.this()),
+                Term::var("is"),
+                Term::var("cause"),
+            )
+        });
+        let known = entries.chain(bodies).map(|query| (at, query));
+        known.collect::<Vec<_>>()
     });
-    asked.flatten().take(AHEAD)
+    known.take(AHEAD).collect()
 }
 
 /// Whether a name or a relation `checked` uses was looked up.
@@ -707,11 +744,18 @@ pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
     answers: impl Future<Output = T>,
 ) -> T {
     let asked = match only_reads(checked) && !looked_up(checked) {
-        true => scans_by_step(checked).collect(),
+        true => scans_by_step(checked),
         false => Vec::new(),
     };
+    // The rules a list or a record it reads is built by are looked up one
+    // after the other, each by what the last one reads.
+    let known = match asked.is_empty() {
+        true => Vec::new(),
+        false => rules_known(checked),
+    };
     // Each for the asker of its own select, to which it is no other reader.
-    let ahead = join_all(asked.into_iter().filter_map(|(step, query)| {
+    let asked = asked.into_iter().chain(known);
+    let ahead = join_all(asked.filter_map(|(step, query)| {
         let asker = askers.get(step)?;
         Some(store.begin_for(asker, query, env))
     }));
