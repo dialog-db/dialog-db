@@ -132,7 +132,7 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 pub(crate) use ring::Withdrawn;
-use ring::{Broken, Firings, Link, Moves, broken};
+use ring::{Broken, Firings, Link, Moves, Search};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -627,6 +627,9 @@ where
     // The rules whose firing derived something in this run, each with the
     // round it last did: what a cycle that does not settle is made of.
     let mut firings = Firings::default();
+    // Which rule of a cycle that did not settle goes, while the rounds run
+    // again to tell. Boxed, as few commits have one.
+    let mut search: Option<Box<Search>> = None;
     // The rules the commit, or what arrived before it, withdraws.
     let mut gone = Withdrawn::default();
     // What the round before this one read, and how many of its staged
@@ -686,7 +689,8 @@ where
     // could not wait for others.
     let mut deferred: Option<Box<Deferred>> = None;
     'rounds: loop {
-        if every.stimulus.is_empty() && behind.is_empty() {
+        let settled = every.stimulus.is_empty() && behind.is_empty();
+        if settled && search.is_none() {
             // The commit has settled: no match an effect acted on may still
             // hold in the state it leaves, or the effect would act on it
             // again for good.
@@ -806,7 +810,7 @@ where
                 break;
             };
             changes.undo(take(&mut folded));
-            firings.clear();
+            firings.clear(0);
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -820,64 +824,94 @@ where
             continue;
         }
         round += 1;
-        if round > firings.bound() || rerun {
+        let mut looking = search.iter();
+        if looking.any(|search| round == search.ran + 1) {
+            // From here on a part of the rules runs, and what fires is noted
+            // anew.
+            firings.clear(round - 1);
+        }
+        if settled || round > firings.bound() || rerun {
             // What a rule derives never fails the commit that fires it
             // (the rule may be one a peer wrote): a run that does not
             // settle sets aside one rule of each cycle that kept firing by
             // itself, whole, and starts again without them, so what the
             // other rules derive lands and nothing the set-aside rules
-            // derived in any round does. Each start again sets aside at
-            // least one more rule, so it ends. Which rule goes is the same on
-            // every replica that holds the cycle ([`ring`]). A rule this
+            // derived in any round does. Which rule keeps a cycle going is
+            // found by running again too ([`Search`]). Each search sets aside
+            // at least one more rule, so it ends. Which rule goes is the same
+            // on every replica that holds the cycle ([`ring`]). A rule this
             // commit installs itself is the last installed, and its writer is
             // there to act: it is refused instead.
             let Some(start) = &first else {
                 return Err(ring::divergence(MAX_ROUNDS, None));
             };
-            if !take(&mut rerun) {
-                let ran = round - 1;
-                // Boxed, so a commit whose rounds settle does not carry it.
-                let links = Box::pin(async {
-                    let overlay = OverlayTriggers::scan(changes);
-                    let turning = firings.turning().into_iter();
-                    let links =
-                        turning.map(|(rule, named)| dispatch.link(rule, named, &overlay, env));
-                    try_join_all(links).await
-                });
-                let mut broken = broken(links.await?.into_iter().flatten().collect());
+            if take(&mut rerun) {
+                // Another rule waits, so the rounds go another way.
+                search = None;
                 changes.undo(take(&mut folded));
-                if broken.is_empty() {
-                    // Nothing says why they go on, so what derived last goes.
-                    let ended = firings.ended_in(ran).into_iter();
-                    broken.extend(ended.map(|rule| Broken {
-                        rule,
-                        installed: Installed::Pending,
-                        beside: Vec::new(),
-                    }));
-                }
-                // An upgrade's commit installs no rule in that sense: one it
-                // moves was the line's before it, whoever wrote it, and is
-                // set aside as one held is. Refusing would leave every other
-                // rule of the line unmoved. Nor does saving a rule again that
-                // is held.
-                let installing = match reads.restates {
-                    true => BTreeSet::new(),
-                    false => installed_rules(changes),
-                };
-                let own = |it: &Broken| {
-                    it.installed == Installed::Pending && installing.contains(&it.rule)
-                };
-                if broken.is_empty() || broken.iter().any(own) {
-                    return Err(ring::divergence(ran, broken.into_iter().find(own)));
-                }
-                for Broken { rule, beside, .. } in broken {
-                    unsettled_reasons.push((rule.clone(), ring::reason(&rule, &beside, ran)));
-                    unsettled.insert(rule);
-                }
             } else {
+                let mut looking = match search.take() {
+                    Some(mut looking) => {
+                        let turning = match settled {
+                            true => BTreeSet::new(),
+                            false => {
+                                let turning = firings.turning().into_iter();
+                                turning.map(|(rule, _)| rule.clone()).collect()
+                            }
+                        };
+                        looking.note(&turning);
+                        looking
+                    }
+                    None => {
+                        // Boxed, so a commit whose rounds settle does not
+                        // carry it.
+                        let links = Box::pin(async {
+                            let overlay = OverlayTriggers::scan(changes);
+                            let turning = firings.turning().into_iter();
+                            let links = turning
+                                .map(|(rule, named)| dispatch.link(rule, named, &overlay, env));
+                            try_join_all(links).await
+                        });
+                        let links: Vec<Link> = links.await?.into_iter().flatten().collect();
+                        Box::new(Search::of(&links, round - 1))
+                    }
+                };
                 changes.undo(take(&mut folded));
+                if let Some(mut broken) = looking.broken() {
+                    let ran = looking.ran;
+                    if broken.is_empty() {
+                        // Nothing says why they go on, so what derived last goes.
+                        let ended = firings.ended_in(ran).into_iter();
+                        broken.extend(ended.map(|rule| Broken {
+                            rule,
+                            installed: Installed::Pending,
+                            beside: Vec::new(),
+                        }));
+                    }
+                    // An upgrade's commit installs no rule in that sense: one it
+                    // moves was the line's before it, whoever wrote it, and is
+                    // set aside as one held is. Refusing would leave every other
+                    // rule of the line unmoved. Nor does saving a rule again that
+                    // is held.
+                    let installing = match reads.restates {
+                        true => BTreeSet::new(),
+                        false => installed_rules(changes),
+                    };
+                    let own = |it: &Broken| {
+                        it.installed == Installed::Pending && installing.contains(&it.rule)
+                    };
+                    if broken.is_empty() || broken.iter().any(own) {
+                        return Err(ring::divergence(ran, broken.into_iter().find(own)));
+                    }
+                    for Broken { rule, beside, .. } in broken {
+                        unsettled_reasons.push((rule.clone(), ring::reason(&rule, &beside, ran)));
+                        unsettled.insert(rule);
+                    }
+                } else {
+                    search = Some(looking);
+                }
             }
-            firings.clear();
+            firings.clear(0);
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -1286,7 +1320,10 @@ where
             }
             let mut woken = Vec::new();
             for (entity, named) in candidates {
-                if unsettled.contains(&entity) {
+                let mut looking = search.iter();
+                if unsettled.contains(&entity)
+                    || looking.any(|search| search.leaves_out(&entity, round))
+                {
                     continue;
                 }
                 let Some(rule) = dispatch.load(&entity, &named, &overlay, env).await? else {
@@ -4898,6 +4935,9 @@ mod subject_tests;
 
 #[cfg(test)]
 mod self_feeding_tests;
+
+#[cfg(test)]
+mod follower_tests;
 
 #[cfg(test)]
 mod retract_assert_tests;

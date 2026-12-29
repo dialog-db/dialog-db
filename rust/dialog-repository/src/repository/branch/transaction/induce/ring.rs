@@ -10,6 +10,14 @@
 //! identity. It is the order a cycle of deductive rules that types a relation
 //! twice is broken in.
 //!
+//! Which rules those are is known in two steps. By what each writes and reads
+//! ([`Link`]), rules that lead to one another may be a cycle. But a rule may
+//! follow a cycle and write its relation, on another entity: one that copies
+//! the tag of a page to the next. Leaving that one out ends nothing. So the
+//! rounds are asked ([`Search`]): they run to where they turned, and go on
+//! from there with the rules installed first alone. The first rule that they
+//! turn with, and don't without, is the one to go.
+//!
 //! A rule that only reads what a cycle writes is on no cycle, and stays. So,
 //! at first, does each cycle that another one feeds: an effect that puts back
 //! what its `unless` looks for reads what it writes, and looks like a cycle by
@@ -38,6 +46,8 @@ const UNSETTLED: &str = "did not settle within";
 #[derive(Default)]
 pub(super) struct Firings {
     last: BTreeMap<Entity, (u32, Named)>,
+    /// The round after which they are noted.
+    since: u32,
 }
 
 impl Firings {
@@ -51,24 +61,26 @@ impl Firings {
         }
     }
 
-    /// Forget what a run fired.
-    pub(super) fn clear(&mut self) {
+    /// Forget what fired up to `round`, and note what does after it.
+    pub(super) fn clear(&mut self, round: u32) {
         self.last.clear();
+        self.since = round;
     }
 
-    /// How many rounds the run may take: [`MAX_ROUNDS`], and more where more
-    /// than half as many rules derive. Rules on no cycle settle in as many
+    /// The round a run may reach: [`MAX_ROUNDS`] from where they are noted,
+    /// and more where more than half as many rules derive. Rules on no cycle settle in as many
     /// rounds as there are rules, so a run that goes past this has a cycle,
     /// and has gone round one that each rule derives in once.
     pub(super) fn bound(&self) -> u32 {
         let rules = u32::try_from(self.last.len()).unwrap_or(u32::MAX / 2);
-        MAX_ROUNDS.max(rules.saturating_mul(2))
+        self.since + MAX_ROUNDS.max(rules.saturating_mul(2))
     }
 
     /// The rules that derived once what leads into a cycle had: past as many
     /// rounds as there are rules.
     pub(super) fn turning(&self) -> Vec<(&Entity, &Named)> {
-        let lead = u32::try_from(self.last.len()).unwrap_or(u32::MAX);
+        let rules = u32::try_from(self.last.len()).unwrap_or(u32::MAX);
+        let lead = self.since.saturating_add(rules);
         let turning = self.last.iter().filter(|(_, (last, _))| *last > lead);
         turning.map(|(rule, (_, named))| (rule, named)).collect()
     }
@@ -177,33 +189,112 @@ pub(super) struct Broken {
     pub(super) beside: Vec<Entity>,
 }
 
-/// Of each cycle among `links` that no other feeds, the rule installed last.
-pub(super) fn broken(links: Vec<Link>) -> Vec<Broken> {
-    let fired: Vec<Vec<usize>> = links
-        .iter()
-        .map(|link| {
-            let others = links.iter().enumerate();
-            let fired = others.filter(|(_, other)| link.fires(other));
-            fired.map(|(at, _)| at).collect()
-        })
-        .collect();
-    let mut broken = Vec::new();
-    for cycle in cycles(&fired) {
-        let order = |at: &usize| (&links[*at].installed, &links[*at].rule);
-        let Some(last) = cycle.iter().copied().max_by_key(order) else {
-            continue;
-        };
-        let beside = cycle.iter().filter(|at| **at != last);
-        let mut beside: Vec<Entity> = beside.map(|at| links[*at].rule.clone()).collect();
-        beside.sort();
-        broken.push(Broken {
-            rule: links[last].rule.clone(),
-            installed: links[last].installed.clone(),
-            beside,
-        });
+/// Rules that lead to one another, in the order they were installed, and how
+/// far it is known which of them keep the others firing.
+struct Cycle {
+    rules: Vec<(Installed, Entity)>,
+    /// So many of them, the ones installed first, keep firing one another.
+    turns: usize,
+    /// So many of them don't.
+    settles: usize,
+}
+
+impl Cycle {
+    /// How many of them run next: half of those in question, and where none
+    /// is, those that settle.
+    fn runs(&self) -> usize {
+        match self.found() {
+            true => self.settles,
+            false => self.settles.midpoint(self.turns),
+        }
     }
-    broken.sort_by(|one, other| one.rule.cmp(&other.rule));
-    broken
+
+    /// Whether the rule to set aside is known.
+    fn found(&self) -> bool {
+        self.settles + 1 == self.turns
+    }
+}
+
+/// The search for the rule of each cycle to set aside. The rounds run from the
+/// start again, and after the one they had not settled in, with a part of each
+/// cycle. A cycle of `n` rules is searched in `log2 n` such runs, and one of a
+/// single rule in none.
+pub(super) struct Search {
+    /// The round after which a part of the rules runs.
+    pub(super) ran: u32,
+    cycles: Vec<Cycle>,
+}
+
+impl Search {
+    /// Search each cycle among `links` that no other feeds, which did not
+    /// settle within `ran` rounds.
+    pub(super) fn of(links: &[Link], ran: u32) -> Self {
+        let fired: Vec<Vec<usize>> = links
+            .iter()
+            .map(|link| {
+                let others = links.iter().enumerate();
+                let fired = others.filter(|(_, other)| link.fires(other));
+                fired.map(|(at, _)| at).collect()
+            })
+            .collect();
+        let cycles = cycles(&fired).into_iter().map(|cycle| {
+            let rule = |at: usize| (links[at].installed.clone(), links[at].rule.clone());
+            let mut rules: Vec<_> = cycle.into_iter().map(rule).collect();
+            rules.sort();
+            Cycle {
+                turns: rules.len(),
+                settles: 0,
+                rules,
+            }
+        });
+        Self {
+            ran,
+            cycles: cycles.collect(),
+        }
+    }
+
+    /// Whether `rule` is left out of `round`.
+    pub(super) fn leaves_out(&self, rule: &Entity, round: u32) -> bool {
+        let mut cycles = self.cycles.iter();
+        round > self.ran
+            && cycles.any(|cycle| {
+                let mut out = cycle.rules[cycle.runs()..].iter();
+                out.any(|(_, held)| held == rule)
+            })
+    }
+
+    /// Take what a run showed: the rules that kept firing in it.
+    pub(super) fn note(&mut self, turning: &BTreeSet<Entity>) {
+        for cycle in self.cycles.iter_mut().filter(|cycle| !cycle.found()) {
+            let runs = cycle.runs();
+            let mut ran = cycle.rules[..runs].iter();
+            match ran.any(|(_, rule)| turning.contains(rule)) {
+                true => cycle.turns = runs,
+                false => cycle.settles = runs,
+            }
+        }
+    }
+
+    /// The rule of each cycle to set aside, once that is known of all.
+    pub(super) fn broken(&self) -> Option<Vec<Broken>> {
+        if !self.cycles.iter().all(Cycle::found) {
+            return None;
+        }
+        let broken = self.cycles.iter().map(|cycle| {
+            let (installed, rule) = cycle.rules[cycle.settles].clone();
+            let beside = cycle.rules[..cycle.settles].iter();
+            let mut beside: Vec<Entity> = beside.map(|(_, rule)| rule.clone()).collect();
+            beside.sort();
+            Broken {
+                rule,
+                installed,
+                beside,
+            }
+        });
+        let mut broken: Vec<_> = broken.collect();
+        broken.sort_by(|one, other| one.rule.cmp(&other.rule));
+        Some(broken)
+    }
 }
 
 /// The nodes that lead back to themselves over `edges`, those that lead to
@@ -357,5 +448,39 @@ mod tests {
         assert_eq!(rings(&[&[0], &[2], &[1, 3], &[0]]), vec![vec![1, 2]]);
         assert_eq!(rings(&[&[1], &[2], &[]]), Vec::<Vec<usize>>::new());
         assert_eq!(rings(&[&[1], &[2], &[0]]), vec![vec![0, 1, 2]]);
+    }
+
+    /// Of eight rules that lead to one another, the first that the ones before
+    /// it settle without is found in three runs, whichever it is.
+    #[dialog_common::test]
+    fn it_finds_the_first_rule_a_cycle_turns_with() {
+        let rule = |at: usize| -> Entity { format!("rule:{at}").parse().unwrap() };
+        for last in 0..8 {
+            let mut search = Search {
+                ran: 16,
+                cycles: vec![Cycle {
+                    rules: (0..8).map(|at| (Installed::Pending, rule(at))).collect(),
+                    turns: 8,
+                    settles: 0,
+                }],
+            };
+            let mut runs = 0;
+            let broken = loop {
+                if let Some(broken) = search.broken() {
+                    break broken;
+                }
+                runs += 1;
+                assert!((0..8).all(|at| !search.leaves_out(&rule(at), 16)));
+                let ran = (0..8).map(rule).filter(|at| !search.leaves_out(at, 17));
+                let ran: BTreeSet<Entity> = ran.collect();
+                search.note(&match ran.contains(&rule(last)) {
+                    true => ran,
+                    false => BTreeSet::new(),
+                });
+            };
+            assert_eq!(runs, 3);
+            assert_eq!(broken[0].rule, rule(last));
+            assert_eq!(broken[0].beside, (0..last).map(rule).collect::<Vec<_>>());
+        }
     }
 }

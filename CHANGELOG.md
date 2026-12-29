@@ -2865,8 +2865,9 @@ What this changes for you:
   "w" and one what is not tagged "v", are such a cycle too, though neither
   writes what the other fires on.
 - Only a rule of the cycle is set aside, one of each cycle. A rule that only
-  reads what a cycle writes, such as one that copies it elsewhere, runs. Before,
-  it could be set aside with them, or both rules of a cycle could.
+  reads what a cycle writes, such as one that copies it elsewhere, runs, also
+  where it copies it to another entity of the same relation. Before, it could be
+  set aside with them, or both rules of a cycle could.
 - A commit that installs a rule closing a cycle with a rule already there, and
   whose rounds do not settle, is refused, `CommitError::InductionDivergence`,
   and nothing is written: the rule would be the one set aside. Before, the other
