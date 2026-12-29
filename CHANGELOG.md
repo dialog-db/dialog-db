@@ -2008,6 +2008,35 @@ Why: no rule a peer can write may stop a replica from working.
 
 - Nothing stored is rewritten, and no rule changes its identity.
 
+### Breaking: a number written with its type is held to the claim, as the bare number is
+
+[#2357](https://github.com/dialog-db/dialog-db/pull/2357), for [#2204](https://github.com/dialog-db/dialog-db/issues/2204).
+
+`(natural 1)`, a number written with its type, is taken into a claim where the
+bare `1` is, and refused where that is refused. It was taken into a claim of
+any type when written by the relation's own name. In the primitive form it was
+refused wherever its type was not the claim's.
+
+What this changes for you:
+
+- `(assert (c:1 :c/v (natural 1)))` into a `text`, a `boolean`, an `entity`, a
+  `keyword` or a listing is refused, and so are `(integer -1)` into a `natural`,
+  `(natural 300)` into a `natural8` and `(float 1.5)` into a `natural`. Each was
+  stored. A read by the claim found nothing, or gave `1` for the `1.5`.
+- In the primitive form `(natural 1)` into a `float` or a `natural8`, and
+  `(integer 1)` into a `natural`, are taken. So a rule that is taken is taken in
+  the form it is stored in.
+- Of a name claimed for several types, the claim that takes the number is the
+  one that is written, as for the bare number.
+
+Why: what a check accepts has to be found afterwards, and to be the value that
+was written.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A fact written so before stays as it is stored: a
+  number in a claim of text is still found by no read of that claim.
+
 ### Breaking: what is said of a use of a macro is stored
 
 [#2004](https://github.com/dialog-db/dialog-db/pull/2004), for [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
