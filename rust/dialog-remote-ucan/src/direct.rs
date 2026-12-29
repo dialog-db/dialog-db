@@ -7,7 +7,7 @@
 use dialog_capability::access::AuthorizeError;
 use dialog_effects::Rejection;
 use dialog_effects::blob::{BlobError, BlobReader, BlobSource};
-use dialog_remote_s3::{S3Error, http_client};
+use dialog_remote_s3::{BLOCK_ENCODING, S3Error, UNPACKS, http_client, whole};
 use dialog_remote_ucan_s3::UcanAuthorization;
 use dialog_ucan_core::{Container, ContainerError, InvocationChain, Tag};
 use dialog_varsig::AnySignature;
@@ -235,7 +235,7 @@ impl Answer {
     /// The whole body.
     pub async fn bytes(self) -> Result<Vec<u8>, S3Error> {
         match self.body {
-            Body::Response(response) => Ok(response.bytes().await?.to_vec()),
+            Body::Response(response) => Ok(whole(response).await?.to_vec()),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             Body::Opened(opened) => Ok(opened.bytes().await?.to_vec()),
             Body::Bytes(bytes) => Ok(bytes),
@@ -358,6 +358,16 @@ fn sending(
         .post(url)
         .header("Authorization", credential)
         .header("Accept", OBJECT_MEDIA_TYPE);
+    // A block may come packed. A browser asks for that by itself, and a blob
+    // is handed on as it arrives, so nothing here would unpack it.
+    let block = chain
+        .command()
+        .0
+        .iter()
+        .eq(["use", "get", "archive", "block"]);
+    if block && UNPACKS {
+        request = request.header("Accept-Encoding", BLOCK_ENCODING);
+    }
     if let Some(payload) = payload {
         request = request
             .header("Content-Type", OBJECT_MEDIA_TYPE)

@@ -43,11 +43,23 @@ use reqwest::StatusCode;
 use crate::S3Error;
 use crate::s3::Permit;
 
-/// The status and the whole body `permit` answers with.
+/// The status and the whole body `permit` answers with. The store may send an
+/// object packed (see [`crate::packed`]). What it says in place of one is
+/// left as it came, so that nothing about its body hides the status.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) async fn fetch(permit: Permit) -> Result<(StatusCode, Bytes), S3Error> {
-    let response = permit.send().await?;
-    Ok((response.status(), response.bytes().await?))
+    let mut request = reqwest::RequestBuilder::from(permit);
+    if crate::UNPACKS {
+        request = request.header(reqwest::header::ACCEPT_ENCODING, crate::BLOCK_ENCODING);
+    }
+    let response = request.send().await?;
+    let status = response.status();
+    let body = if status.is_success() {
+        crate::whole(response).await?
+    } else {
+        response.bytes().await?
+    };
+    Ok((status, body))
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

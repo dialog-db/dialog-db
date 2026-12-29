@@ -61,6 +61,11 @@ impl Client {
 
     /// The length of the object `name` of `size` bytes, read as a block.
     async fn block(&self, size: usize, name: String) -> anyhow::Result<usize> {
+        Ok(self.bytes(size, name).await?.map_or(0, |block| block.len()))
+    }
+
+    /// The bytes of the same.
+    async fn bytes(&self, size: usize, name: String) -> anyhow::Result<Option<Vec<u8>>> {
         let capability = Subject::from(did!("key:zSlowObjects"))
             .reader()
             .archive()
@@ -68,8 +73,7 @@ impl Client {
             .get([4u8; 32]);
         let permit = self.permit(&format!("{size}/{name}"));
         let invocation = S3Invocation::<Get>::new(permit, capability);
-        let block = Provider::<S3Invocation<Get>>::execute(&self.site, invocation).await?;
-        Ok(block.map_or(0, |block| block.len()))
+        Ok(Provider::<S3Invocation<Get>>::execute(&self.site, invocation).await?)
     }
 
     /// The same, read as a blob.
@@ -170,6 +174,7 @@ async fn it_aborts_a_read_that_is_dropped(address: SlowObjectsAddress) -> anyhow
         asked: 2,
         sent: 0,
         cut: 2,
+        packed: 0,
     };
     assert_eq!(client.seen().await?, expected);
     Ok(())
@@ -506,5 +511,76 @@ async fn it_tells_the_reader_what_went_wrong(address: SlowObjectsAddress) -> any
         }
     }
     assert_eq!(in_time(client.block(LARGE, "next".into())).await?, LARGE);
+    Ok(())
+}
+
+/// A block the store sends packed is read as the bytes its hash names, natively
+/// as in a browser, and a client that can unpack one says so.
+#[dialog_common::test]
+async fn it_reads_a_block_sent_packed(address: SlowObjectsAddress) -> anyhow::Result<()> {
+    let client = Client::new(&address);
+    let block = client.bytes(LARGE, "packed".into()).await?;
+    let block = block.expect("the block is there");
+    assert_eq!(
+        Buffer::from(block).blake3_hash(),
+        Buffer::from(vec![b'x'; LARGE]).blake3_hash()
+    );
+    assert_eq!(client.seen().await?.packed, 1, "it was sent packed");
+    Ok(())
+}
+
+/// A small answer that unpacks past the limit is refused, and is no reason to
+/// ask again. Native only: a browser unpacks an answer itself, to whatever
+/// size, before this crate sees it, so there is nothing here to limit there.
+/// What a browser does with a packed block `it_reads_a_block_sent_packed` pins.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_block_that_unpacks_past_the_limit(
+    address: SlowObjectsAddress,
+) -> anyhow::Result<()> {
+    let client = Client::new(&address);
+    let limit = crate::UNPACKED_LIMIT;
+    assert_eq!(client.block(limit, "packed-most".into()).await?, limit);
+
+    let refused = client.block(4 * limit, "packed-more".into()).await;
+    let error = refused.expect_err("refused").downcast::<ArchiveError>()?;
+    assert!(
+        matches!(&error, ArchiveError::Storage(why) if why.contains("unpacks to more than")),
+        "{error:?}"
+    );
+
+    // The limit is on what unpacks: a block sent plain may be larger.
+    let plain = client.block(limit + 1, "plain".into()).await?;
+    assert_eq!(plain, limit + 1);
+    Ok(())
+}
+
+/// A refusal that says its body is packed, and has none, is still read as the
+/// refusal it is. Native only: a browser unpacks before this crate sees the
+/// answer. What it makes of a refusal `it_tells_the_reader_what_went_wrong` pins.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_the_status_of_a_refusal_said_to_be_packed(
+    address: SlowObjectsAddress,
+) -> anyhow::Result<()> {
+    let client = Client::new(&address);
+    let missing = client.bytes(LARGE, "status-404-packed".into()).await?;
+    assert_eq!(missing, None);
+
+    let refused = client.bytes(LARGE, "status-403-packed".into()).await;
+    let error = refused.expect_err("refused").downcast::<ArchiveError>()?;
+    assert!(matches!(error, ArchiveError::Authorization(_)), "{error:?}");
+    Ok(())
+}
+
+/// A blob is handed on as it arrives, so a read of one asks for it plain.
+/// Native only: a browser asks for every object packed, and unpacks it.
+/// Reading a blob there `it_reads_past_blobs_left_unread` pins.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_asks_for_a_blob_plain(address: SlowObjectsAddress) -> anyhow::Result<()> {
+    let client = Client::new(&address);
+    assert_eq!(client.blob(LARGE, "packed".into()).await?, LARGE);
+    assert_eq!(client.seen().await?.packed, 0);
     Ok(())
 }

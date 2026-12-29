@@ -4,10 +4,13 @@
 //! Hand-rolled over a [`TcpListener`]: a test counts what reached the server
 //! and which answers were cut off, which a server framework keeps to itself.
 
+use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use dialog_common::helpers::{Provider, Service};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
@@ -72,7 +75,10 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
             return Ok(());
         }
         let mut header = String::new();
+        let mut unpacks = false;
         while reader.read_line(&mut header).await? > 2 {
+            header.make_ascii_lowercase();
+            unpacks |= header.starts_with("accept-encoding:") && header.contains("gzip");
             header.clear();
         }
         let mut words = request.split_whitespace();
@@ -101,7 +107,10 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
         // Whatever a store or the network to it may do in place of an answer.
         if let Some(status) = name.strip_prefix("status-") {
             let status = status.split('-').next().unwrap_or_default();
-            let refused = head(0).replacen("200 OK", &format!("{status} Refused"), 1);
+            let mut refused = head(0).replacen("200 OK", &format!("{status} Refused"), 1);
+            if name.ends_with("packed") {
+                refused = says_packed(&refused);
+            }
             writer.write_all(refused.as_bytes()).await?;
             continue;
         }
@@ -112,6 +121,17 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
             writer.write_all(head(size).as_bytes()).await?;
             writer.write_all(&vec![b'x'; size / 2]).await?;
             return Ok(());
+        }
+        // Packed for a client that says it unpacks, as a store may do.
+        if name.starts_with("packed") && unpacks {
+            let mut packer = GzEncoder::new(Vec::new(), Compression::fast());
+            packer.write_all(&vec![b'x'; size])?;
+            let body = packer.finish()?;
+            let head = says_packed(&head(body.len()));
+            writer.write_all(head.as_bytes()).await?;
+            writer.write_all(&body).await?;
+            note(|seen| seen.packed += 1);
+            continue;
         }
         let sent = send(&mut reader, &mut writer, size).await;
         note(match sent {
@@ -147,5 +167,14 @@ fn head(length: usize) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nCache-Control: no-store\r\n\
          Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n\r\n"
+    )
+}
+
+/// `head`, saying that the body is packed.
+fn says_packed(head: &str) -> String {
+    head.replacen(
+        "Cache-Control",
+        "Content-Encoding: gzip\r\nCache-Control",
+        1,
     )
 }

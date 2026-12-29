@@ -60,6 +60,8 @@ pub struct Seen {
     pub sent: usize,
     /// The objects whose client went away before the last byte.
     pub cut: usize,
+    /// The objects sent packed.
+    pub packed: usize,
 }
 
 /// Test environment for S3 fork execution.

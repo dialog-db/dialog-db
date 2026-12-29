@@ -38,6 +38,7 @@ dialog-capability = { workspace = true }
 dialog-common = { workspace = true }
 dialog-effects = { workspace = true }
 dialog-varsig = { workspace = true }
+flate2 = { workspace = true }
 hmac = { workspace = true }
 md5 = { workspace = true }
 reqwest = { workspace = true }
