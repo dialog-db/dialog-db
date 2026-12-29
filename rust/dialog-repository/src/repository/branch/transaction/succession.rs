@@ -877,11 +877,22 @@ impl Cell {
                 // written value's stratum: a claim of another is a claim
                 // of another relation, which the write succeeds none of.
                 let stratum = value.stratum();
+                // What is stored stands over what a rule concludes where
+                // the two stand equal, as it does in a read (#2149): a
+                // derived candidate that only ties with a row the cell
+                // holds is none the read returns, so it is none the write
+                // is settled against.
+                let outranked = |candidate: &Candidate| {
+                    self.live.iter().any(|held| {
+                        held.value.stratum() == stratum && held.standing == candidate.standing
+                    })
+                };
                 let pool: Vec<&Candidate> = self
                     .live
                     .iter()
                     .chain(derived.iter().filter(|candidate| {
                         !self.live.iter().any(|claim| claim.value == candidate.value)
+                            && !outranked(candidate)
                     }))
                     .filter(|candidate| candidate.value.stratum() == stratum)
                     .collect();
@@ -1239,18 +1250,8 @@ mod tests {
         Ok(())
     }
 
-    /// A candidate a rule derives is not a claim: a write the read
-    /// resolves to the derived candidate succeeds no stored claim and
-    /// stands beside it, and once the candidate is gone a write
-    /// succeeds the newest stored claim.
-    #[dialog_common::test]
-    async fn it_succeeds_stored_claims_only_beside_a_derived_candidate() -> Result<()> {
-        let (operator, profile) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &profile).await;
-        let branch = repo.branch("main").open().perform(&operator).await?;
-        let alice = Entity::new()?;
-
-        // `org/salary(x) := bonus :- org/bonus(x) = bonus`.
+    /// `org/salary(x) := bonus :- org/bonus(x) = bonus`.
+    fn salary_from_bonus() -> Result<DeductiveRule> {
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": {
                 "salary": { "the": "org/salary", "as": "natural:" }
@@ -1265,17 +1266,43 @@ mod tests {
                 }
             }]
         }))?;
-        let rule: DeductiveRule = descriptor.compile()?;
+        Ok(descriptor.compile()?)
+    }
+
+    /// A candidate a rule derives is not a claim: a write the read
+    /// resolves to the derived candidate succeeds no stored claim and
+    /// stands beside it, and once the candidate is gone a write
+    /// succeeds the newest stored claim. The candidate is read where it
+    /// stands past every stored claim; one that only ties with a stored
+    /// claim is not (see
+    /// `it_settles_a_tie_with_a_derived_candidate_as_a_read_does`).
+    #[dialog_common::test]
+    async fn it_succeeds_stored_claims_only_beside_a_derived_candidate() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let alice = Entity::new()?;
+
         branch
             .transaction()
-            .assert(&rule)
+            .assert(&salary_from_bonus()?)
             .assert(salary(&alice, 100))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch
+            .transaction()
             .assert(dialog_query::the!("org/bonus").of(alice.clone()).is(500u32))
             .commit()
             .publish()
             .perform(&operator)
             .await?;
-        assert_eq!(read_last(&branch, &operator, &alice).await?, vec![500]);
+        assert_eq!(
+            read_last(&branch, &operator, &alice).await?,
+            vec![500],
+            "the derived candidate is concluded from a newer fact"
+        );
 
         branch
             .transaction()
@@ -1309,6 +1336,72 @@ mod tests {
             stored(&branch, &operator, &alice).await?,
             vec![100, 150],
             "the write succeeds the stored claim the read now elects"
+        );
+        Ok(())
+    }
+
+    /// A stored claim and a derived candidate that stand equal: a read
+    /// returns the stored one, whichever value's hash is greater
+    /// (#2149), and a write is settled against that same answer, so it
+    /// succeeds the stored claim. Settled by the hash, the write would
+    /// leave the claim the read returned stored where the derived
+    /// value's hash is the greater.
+    #[dialog_common::test]
+    async fn it_settles_a_tie_with_a_derived_candidate_as_a_read_does() -> Result<()> {
+        use std::cmp::Ordering;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(&salary_from_bonus()?)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let hash = |number: u32| Value::UnsignedInt(number.into()).tiebreak();
+        let mut greater = 0;
+        let mut lesser = 0;
+        for bonus in 500u32..540 {
+            match hash(bonus).cmp(&hash(100)) {
+                Ordering::Greater if greater < 2 => greater += 1,
+                Ordering::Less if lesser < 2 => lesser += 1,
+                _ => continue,
+            }
+            let alice = Entity::new()?;
+            branch
+                .transaction()
+                .assert(salary(&alice, 100))
+                .assert(dialog_query::the!("org/bonus").of(alice.clone()).is(bonus))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            assert_eq!(
+                read_last(&branch, &operator, &alice).await?,
+                vec![100],
+                "the stored claim stands over the candidate {bonus} of the same commit"
+            );
+            branch
+                .transaction()
+                .assert(salary(&alice, 200))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            assert_eq!(
+                stored(&branch, &operator, &alice).await?,
+                vec![200],
+                "the write succeeds the claim the read returned beside {bonus}"
+            );
+            assert_eq!(read_last(&branch, &operator, &alice).await?, vec![200]);
+        }
+        assert_eq!(
+            (greater, lesser),
+            (2, 2),
+            "candidates on both sides of the stored value's hash"
         );
         Ok(())
     }
@@ -1822,9 +1915,10 @@ mod tests {
     }
 
     /// A rule installed in the transaction that writes counts: the
-    /// derived candidate it brings wins the read, so the write succeeds
-    /// nothing, where a settlement over the line alone would have
-    /// retired the greatest stored claim.
+    /// derived candidate it brings stands past the claim stored before,
+    /// so it is what a read returned and the write succeeds nothing,
+    /// where a settlement over the line alone would have retired the
+    /// greatest stored claim.
     #[dialog_common::test]
     async fn it_sees_a_rule_the_same_transaction_installs() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
@@ -1868,7 +1962,11 @@ mod tests {
             vec![100, 150],
             "the derived candidate the transaction brings wins, so nothing is retired"
         );
-        assert_eq!(read_last(&branch, &operator, &alice).await?, vec![500]);
+        assert_eq!(
+            read_last(&branch, &operator, &alice).await?,
+            vec![150],
+            "the write stands at the commit as the candidate does, and it is stored"
+        );
         Ok(())
     }
 

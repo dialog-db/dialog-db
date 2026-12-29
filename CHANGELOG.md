@@ -981,6 +981,10 @@ What this changes for you:
 - A read of a relation two rules conclude from the same facts answers the
   later rule's value for every subject. Before, each subject got one of the
   two by a hash of the values.
+- A write to such a relation is settled against the same answer. Where a
+  stored value and a rule's value stand equal, the write succeeds the stored
+  value, since that is what a read returned. Before, the hash chose, and
+  where it chose the rule's value the write left the stored one in place.
 - A value stored in the commit a rule concludes another from wins. Before,
   the hash chose.
 - A page and the engine date a rule by its first install. A view stored
