@@ -195,3 +195,33 @@ fn it_takes_the_rules_of_whole_notebooks_round() {
         assert!(came.iter().all(|came| *came == Came::Back), "{name}");
     }
 }
+
+/// What a `coalesce` falls back on is of any type, and the claim of what the
+/// rule concludes says which of its values answer. So two rules that differ in
+/// that claim alone answer differently, and are two definitions.
+#[dialog_common::test]
+fn it_tells_apart_two_rules_by_the_type_a_coalesce_gives() {
+    let mut named = Vec::new();
+    for kind in ["any", "natural", "text"] {
+        let text = format!(
+            "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
+             (concept :out/v :the xyz.out/v :as {kind})
+             (rule (deduce (?t :out/v ?v))
+               (?t :c/a (option ?u)) (?t :c/b ?x) ({{:source ?u :fallback ?x}} coalesce ?v))"
+        );
+        let checked = check(&Analyzer::new().expect("an analyzer"), &text);
+        assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+        let came = round(&checked).unwrap_or_else(|why| panic!("{kind}: {why}"));
+        assert!(came == [Came::Back], "{kind}");
+        let rule = checked.steps().iter().find_map(definition);
+        let rule = rule.expect("a rule").expect("a definition");
+        named.push(rule.canonical().expect("a canonical value"));
+    }
+    let [any, natural, text] = named.as_slice() else {
+        panic!("three rules");
+    };
+    assert!(
+        any != natural && any != text && natural != text,
+        "{named:?}"
+    );
+}
