@@ -1501,9 +1501,10 @@ What this changes for you:
   `... (distinct {:shop ?name :items [... (distinct ?item)]})` are one row with
   the items of both. Show the shop to have two.
 - A row that places another rule's value whole, `... (distinct ?r)`, holds that
-  value: two shops of one name that sell other things are two. A page draws
-  such a card for each shop, with that shop's items. Two cards alike to the
-  last item are drawn twice there, which is a limit and not the rule ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)).
+  value: two shops of one name that sell other things are two, each with its
+  own items, and two alike to the last item are one. A page that stays open
+  draws the second when an item is added to one of them, and takes it away
+  when that item goes ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)).
 - `(count ?name)` beside `[... (distinct ?name)]` is the list's length.
 - What may be left out, `[:li ?name (option [:em ?note])]`, tells its row apart
   by the note, as before. Two items of one name and no note are one row, and an

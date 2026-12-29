@@ -187,10 +187,12 @@ say which rows there are:
    `... (distinct ?r)`, shows that value whole: two shops of one name that
    sell other things are two rows, each with its own. What is no page is
    answered so by the rule it is stored as, in every program. A page puts the
-   other view's text in place and never has the value whole, so there the row
-   is one of what that view is drawn for. Two that are alike to the last item
-   are then drawn twice, which is a limit of pages, not the rule
-   (#2332).
+   other view's text in place, and its levels hold a row for each thing that
+   view is drawn for. The mount, which holds the rows of every chain, compares
+   what those rows show to the last item after each frame, and of those alike
+   it draws the first (#2332). It reads nothing for that. Where the first
+   becomes unlike, or another alike comes before it, the second is put in or
+   the element moves to stand for the new first.
    A **keyed** spread, `... {?k ROW}`, is no set. There a text or a number
    stands for what holds it, `?m` for the `?x`, an entry's key for whose entry
    it is, and what a formula or `=` gives for what holds that which it is

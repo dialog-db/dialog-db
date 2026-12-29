@@ -5,6 +5,8 @@
 //! the view's layers) would send them: the tests read the mount's input
 //! type alone, so they run unchanged over either producer.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use dialog_corpus::Value;
 use dialog_notation::view::mount::{
@@ -86,6 +88,8 @@ fn notebooks() -> Result<Mount> {
         shared: 0,
         order: Vec::new(),
         gathered: None,
+        whole: Vec::new(),
+        unshown: Vec::new(),
     }])?)
 }
 
@@ -534,6 +538,8 @@ fn sibling_chains() -> Result<Mount> {
             shared: 0,
             order: Vec::new(),
             gathered: None,
+            whole: Vec::new(),
+            unshown: Vec::new(),
         },
         Chain {
             id: "bold".into(),
@@ -541,6 +547,8 @@ fn sibling_chains() -> Result<Mount> {
             shared: 1,
             order: Vec::new(),
             gathered: None,
+            whole: Vec::new(),
+            unshown: Vec::new(),
         },
         Chain {
             id: "italic".into(),
@@ -548,6 +556,8 @@ fn sibling_chains() -> Result<Mount> {
             shared: 1,
             order: Vec::new(),
             gathered: None,
+            whole: Vec::new(),
+            unshown: Vec::new(),
         },
     ])?)
 }
@@ -737,6 +747,8 @@ fn it_refuses_a_chain_hanging_from_one_not_declared_before_it() -> Result<()> {
         shared: 1,
         order: Vec::new(),
         gathered: None,
+        whole: Vec::new(),
+        unshown: Vec::new(),
     }]);
     assert!(
         matches!(&refused, Err(MountError::Hanging(chain)) if chain == "bold"),
@@ -818,6 +830,8 @@ fn it_keys_rows_as_the_engine_does_and_orders_them_by_value() -> Result<()> {
         shared: 0,
         order: Vec::new(),
         gathered: None,
+        whole: Vec::new(),
+        unshown: Vec::new(),
     }])?;
     let mut log = TextLog::default();
     log.apply(&held.apply(vec![Broadcast::Snapshot(LevelSnapshot {
@@ -834,6 +848,397 @@ fn it_keys_rows_as_the_engine_does_and_orders_them_by_value() -> Result<()> {
             .collect(),
     })])?)?;
     assert_eq!(log.render(), "a {}\naa {}\nz {}\n");
+    Ok(())
+}
+
+/// Pages of cards, both told apart by all that they show: `items` below a card
+/// is a set and `notes`, a chain of its own, is a list in the order of `at`.
+fn whole_cards() -> Result<Mount> {
+    Ok(Mount::new(vec![
+        Chain {
+            id: "items".into(),
+            parent: None,
+            shared: 0,
+            order: vec![Vec::new(); 3],
+            gathered: None,
+            whole: vec![true, true, false],
+            unshown: Vec::new(),
+        },
+        Chain {
+            id: "notes".into(),
+            parent: Some("items".into()),
+            shared: 2,
+            order: vec![Vec::new(), Vec::new(), vec!["at".into()]],
+            gathered: None,
+            whole: vec![true, true, false],
+            unshown: vec![Vec::new(), Vec::new(), vec!["at".into()]],
+        },
+    ])?)
+}
+
+/// A card: its name, its items by key and its notes by key, each with where
+/// it stands.
+#[derive(Clone, Debug, PartialEq)]
+struct Whole {
+    name: String,
+    items: BTreeMap<String, String>,
+    notes: BTreeMap<String, (String, String)>,
+}
+
+/// The cards of each page, by key. A page is called by its key, or `Page` where
+/// that is `any` and a number: such pages may be alike.
+type Pages = BTreeMap<String, BTreeMap<String, Whole>>;
+
+impl Whole {
+    /// The rows of the chain `items` or `notes` below the card.
+    fn below(&self, chain: &str) -> Vec<LevelRow> {
+        match chain {
+            "items" => (self.items.iter())
+                .map(|(key, text)| row(key, &[("text", text)], vec![]))
+                .collect(),
+            _ => (self.notes.iter())
+                .map(|(key, (at, text))| row(key, &[("at", at), ("text", text)], vec![]))
+                .collect(),
+        }
+    }
+
+    fn drawn(&self) -> String {
+        let items: Vec<&str> = self.items.values().map(String::as_str).collect();
+        let mut notes: Vec<_> = (self.notes.iter())
+            .map(|(key, (at, text))| (at, key, text.as_str()))
+            .collect();
+        notes.sort();
+        let notes: Vec<&str> = notes.into_iter().map(|(.., text)| text).collect();
+        format!("{}({})[{}]", self.name, items.join(" "), notes.join(" "))
+    }
+}
+
+/// What the page of `key` is called.
+fn title(key: &str) -> &str {
+    if key.starts_with("any") { "Page" } else { key }
+}
+
+/// The rows of `chain` for `pages`.
+fn page_rows(pages: &Pages, chain: &str) -> Vec<LevelRow> {
+    let cards = |cards: &BTreeMap<String, Whole>| {
+        (cards.iter())
+            .map(|(key, card)| row(key, &[("name", &card.name)], card.below(chain)))
+            .collect()
+    };
+    (pages.iter())
+        .map(|(key, held)| row(key, &[("title", title(key))], cards(held)))
+        .collect()
+}
+
+/// What takes the rows `was` under `parents` to `now`.
+fn differences(
+    parents: &[RowKey],
+    was: &[LevelRow],
+    now: &[LevelRow],
+    into: &mut Vec<LevelChange>,
+) {
+    for row in was {
+        if !now.iter().any(|other| other.key == row.key) {
+            into.push(LevelChange::Retracted {
+                parents: parents.to_vec(),
+                key: row.key.clone(),
+            });
+        }
+    }
+    for row in now {
+        let Some(held) = was.iter().find(|other| other.key == row.key) else {
+            into.push(LevelChange::Asserted {
+                parents: parents.to_vec(),
+                row: row.clone(),
+            });
+            continue;
+        };
+        if held.holes != row.holes {
+            into.push(LevelChange::Changed {
+                parents: parents.to_vec(),
+                key: row.key.clone(),
+                holes: row.holes.clone(),
+            });
+        }
+        let mut under = parents.to_vec();
+        under.push(row.key.clone());
+        differences(&under, &held.children, &row.children, into);
+    }
+}
+
+/// A receiver that holds its rows in the order the edits put them in, and
+/// refuses an edit of a row it does not hold.
+#[derive(Default)]
+struct Drawn {
+    rows: BTreeMap<Path, Holes>,
+    order: BTreeMap<(Path, usize), Vec<RowKey>>,
+}
+
+impl Drawn {
+    fn take(&mut self, path: &Path) {
+        let (step, parent) = path.split_last().expect("a row has a key");
+        let keys = self.order.entry((parent.to_vec(), step.chain)).or_default();
+        let at = keys.iter().position(|key| *key == step.key);
+        keys.remove(at.unwrap_or_else(|| panic!("{path:?} is not held")));
+    }
+
+    fn put(&mut self, path: &Path, after: &Option<RowKey>) {
+        let (step, parent) = path.split_last().expect("a row has a key");
+        assert!(parent.is_empty() || self.rows.contains_key(parent));
+        let keys = self.order.entry((parent.to_vec(), step.chain)).or_default();
+        assert!(!keys.contains(&step.key), "{path:?} is held");
+        let at = after.as_ref().map_or(0, |after| {
+            let at = keys.iter().position(|key| key == after);
+            1 + at.unwrap_or_else(|| panic!("{path:?} follows a row that is not held"))
+        });
+        keys.insert(at, step.key.clone());
+    }
+
+    fn apply(&mut self, edits: &[Edit]) {
+        for edit in edits {
+            match edit {
+                Edit::Insert { path, after, holes } => {
+                    self.put(path, after);
+                    self.rows.insert(path.clone(), holes.clone());
+                }
+                Edit::Set { path, holes } => {
+                    let held = self.rows.get_mut(path).expect("the row set is held");
+                    held.extend(holes.clone());
+                }
+                Edit::Remove { path } => {
+                    self.take(path);
+                    self.rows.retain(|held, _| !held.starts_with(path));
+                    self.order.retain(|(held, _), _| !held.starts_with(path));
+                }
+                Edit::Move { from, to, after } => {
+                    self.take(from);
+                    self.put(to, after);
+                    let moved = |held: &Path| match held.starts_with(from) {
+                        true => [to.as_slice(), &held[from.len()..]].concat(),
+                        false => held.clone(),
+                    };
+                    let rows = std::mem::take(&mut self.rows).into_iter();
+                    self.rows = rows.map(|(held, holes)| (moved(&held), holes)).collect();
+                    let order = std::mem::take(&mut self.order).into_iter();
+                    self.order = order
+                        .map(|((held, chain), keys)| ((moved(&held), chain), keys))
+                        .collect();
+                }
+            }
+        }
+    }
+
+    /// What `field` is of each row of `chain` under `parent`, in order.
+    fn shown(&self, parent: &[Step], chain: usize, field: &str) -> Vec<(Path, String)> {
+        let keys = self.order.get(&(parent.to_vec(), chain));
+        (keys.into_iter().flatten())
+            .map(|key| {
+                let mut path = parent.to_vec();
+                path.push(Step {
+                    chain,
+                    key: key.clone(),
+                });
+                let Some(Some(Value::String(text))) = self.rows[&path].get(field).cloned() else {
+                    panic!("{path:?} has no {field}");
+                };
+                (path, text)
+            })
+            .collect()
+    }
+
+    /// The pages and their cards, as [`Whole::drawn`] writes one.
+    fn pages(&self) -> Vec<(String, Vec<String>)> {
+        let texts = |parent: &[Step], chain| {
+            let rows = self.shown(parent, chain, "text").into_iter();
+            rows.map(|(_, text)| text).collect::<Vec<_>>().join(" ")
+        };
+        let cards = |page: &[Step]| {
+            (self.shown(page, 0, "name").into_iter())
+                .map(|(card, name)| format!("{name}({})[{}]", texts(&card, 0), texts(&card, 1)))
+                .collect()
+        };
+        (self.shown(&[], 0, "title").into_iter())
+            .map(|(page, title)| (title, cards(&page)))
+            .collect()
+    }
+}
+
+/// The pages as they are to be drawn: each card once, where the first of
+/// those alike stands, and each page that has the cards of another once.
+fn expected(pages: &Pages) -> Vec<(String, Vec<String>)> {
+    let mut all: Vec<(String, Vec<String>)> = Vec::new();
+    for (key, cards) in pages {
+        let mut drawn: Vec<String> = Vec::new();
+        for card in cards.values().map(Whole::drawn) {
+            if !drawn.contains(&card) {
+                drawn.push(card);
+            }
+        }
+        let alike = |(name, held): &(String, Vec<String>)| {
+            name == title(key)
+                && held.len() == drawn.len()
+                && held.iter().all(|card| drawn.contains(card))
+        };
+        if !all.iter().any(alike) {
+            all.push((title(key).to_string(), drawn));
+        }
+    }
+    all
+}
+
+/// A frame that takes a mount at `from` that holds `was` to `now`.
+fn between(was: &Pages, now: &Pages, from: u64) -> Frame {
+    (["items", "notes"].into_iter())
+        .map(|chain| {
+            let mut changes = Vec::new();
+            let (was, now) = (page_rows(was, chain), page_rows(now, chain));
+            differences(&[], &was, &now, &mut changes);
+            batch(chain, from, changes)
+        })
+        .collect()
+}
+
+/// The first frame of `pages`.
+fn opened(pages: &Pages) -> Frame {
+    (["items", "notes"].into_iter())
+        .map(|chain| snapshot(chain, 0, page_rows(pages, chain)))
+        .collect()
+}
+
+/// Whatever comes, goes, changes and moves in one frame, a receiver kept
+/// through the frames draws each card once, where one opened anew does.
+#[dialog_common::test]
+fn it_draws_cards_alike_once_through_any_frames() -> Result<()> {
+    let mut hidden = 0;
+    let mut moves = 0;
+    for run in 0..300u64 {
+        // A linear congruential generator: the same runs each time.
+        let mut state = run.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut pick = |of: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % of
+        };
+        let mut pages = Pages::new();
+        let mut mount = whole_cards()?;
+        let mut drawn = Drawn::default();
+        drawn.apply(&mount.apply(opened(&pages))?);
+        for step in 0..25 {
+            let was = pages.clone();
+            for _ in 0..=pick(4) {
+                let at = pick(2 + run % 2);
+                let named = |at| format!("{}{at}", ["p", "any"][(run % 2) as usize]);
+                let page = named(at);
+                let key = format!("c{}", pick(4));
+                match pick(10) {
+                    0 => {
+                        pages.remove(&page);
+                    }
+                    1 => {
+                        if let Some(cards) = pages.get_mut(&page) {
+                            cards.remove(&key);
+                        }
+                    }
+                    // A card goes to the other page.
+                    2 | 3 => {
+                        let other = named((at + 1) % (2 + run % 2));
+                        if pages.contains_key(&other)
+                            && let Some(card) =
+                                pages.get_mut(&page).and_then(|cards| cards.remove(&key))
+                        {
+                            pages.entry(other).or_default().insert(key, card);
+                        }
+                    }
+                    change => {
+                        let cards = pages.entry(page).or_default();
+                        let card = cards.entry(key).or_insert_with(|| Whole {
+                            name: "Home".into(),
+                            items: BTreeMap::new(),
+                            notes: BTreeMap::new(),
+                        });
+                        let text = ["Milk", "Eggs"][pick(2) as usize].to_string();
+                        let at = pick(3).to_string();
+                        let note = format!("n{}", pick(3));
+                        match change {
+                            4 => card.name = ["Home", "Work"][pick(2) as usize].into(),
+                            5 => {
+                                card.items.insert(text.clone(), text);
+                            }
+                            6 => {
+                                card.items.remove(&text);
+                            }
+                            7 | 8 => {
+                                card.notes.insert(note, (at, text));
+                            }
+                            _ => {
+                                card.notes.remove(&note);
+                            }
+                        }
+                    }
+                }
+            }
+            let edits = mount.apply(between(&was, &pages, step))?;
+            moves += edits
+                .iter()
+                .filter(|edit| matches!(edit, Edit::Move { from, to, .. } if from != to))
+                .count();
+            drawn.apply(&edits);
+            assert_eq!(drawn.pages(), expected(&pages), "run {run}, step {step}");
+            let mut anew = Drawn::default();
+            anew.apply(&whole_cards()?.apply(opened(&pages))?);
+            assert_eq!(drawn.rows, anew.rows, "run {run}, step {step}");
+            let cards: usize = pages.values().map(BTreeMap::len).sum();
+            let shown: usize = expected(&pages).iter().map(|(_, cards)| cards.len()).sum();
+            hidden += cards - shown;
+        }
+    }
+    assert!(
+        hidden > 1000 && moves > 100,
+        "{hidden} hidden, {moves} moves"
+    );
+    Ok(())
+}
+
+/// One card stays the element it is where another alike to it comes before
+/// it, and where the first of two becomes unlike.
+#[dialog_common::test]
+fn it_keeps_the_element_of_a_card_that_one_alike_replaces() -> Result<()> {
+    let home = |items: &[&str]| Whole {
+        name: "Home".into(),
+        items: (items.iter())
+            .map(|item| (item.to_string(), item.to_string()))
+            .collect(),
+        notes: BTreeMap::new(),
+    };
+    let page = |cards: &[(&str, Whole)]| -> Pages {
+        let cards = cards.iter().cloned();
+        [(
+            "p".to_string(),
+            cards.map(|(key, card)| (key.into(), card)).collect(),
+        )]
+        .into()
+    };
+    let one = page(&[("b", home(&["Milk"]))]);
+    let two = page(&[("a", home(&["Milk"])), ("b", home(&["Milk"]))]);
+    let unlike = page(&[("a", home(&["Eggs", "Milk"])), ("b", home(&["Milk"]))]);
+    let mut mount = whole_cards()?;
+    let mut log = TextLog::default();
+    log.apply(&mount.apply(opened(&one))?)?;
+    let mut said = Vec::new();
+    for (from, was, now) in [(0, &one, &two), (1, &two, &unlike), (2, &unlike, &two)] {
+        let before = log.lines().len();
+        log.apply(&mount.apply(between(was, now, from))?)?;
+        said.push(log.lines()[before..].join(", "));
+    }
+    assert_eq!(
+        said,
+        [
+            "move p/b to p/a",
+            "insert p/a/Eggs, insert p/b, insert p/b/Milk",
+            "remove p/a/Eggs, remove p/b",
+        ]
+    );
     Ok(())
 }
 
@@ -861,6 +1266,8 @@ fn it_measures_a_first_frame_and_a_one_row_edit() -> Result<()> {
             shared: 0,
             order: Vec::new(),
             gathered: None,
+            whole: Vec::new(),
+            unshown: Vec::new(),
         }])?;
         let root = LevelRow {
             key: RowKey::new([("n", Some(Value::String("nb".into())))]),

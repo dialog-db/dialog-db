@@ -747,10 +747,10 @@ async fn it_draws_a_placed_card_with_a_list_for_each_thing() -> Result<()> {
             "<p>Corner</p><p>Corner<b>Air</b><b>Zinc</b></p>",
             "<p>Corner<b>Air</b><b>Zinc</b></p>",
         ),
-        // Alike to the last to-do, and drawn twice: a limit, #2332.
+        // Alike to the last to-do, they are one.
         (
             "(retract (todo:2 :todo/list list:2)) (retract (todo:3 :todo/list list:2))",
-            "<p>Corner</p><p>Corner</p>",
+            "<p>Corner</p>",
             "<p>Corner</p>",
         ),
     ] {
@@ -765,6 +765,119 @@ async fn it_draws_a_placed_card_with_a_list_for_each_thing() -> Result<()> {
             format!("<div>{merged}</div>"),
         ];
         assert_eq!(drawn, expected, "{change}");
+    }
+    Ok(())
+}
+
+/// Two cards that show the same to the last item are one, as the value is
+/// where it is no markup: also where a card gathers its items, where what it
+/// may leave out is left out, and where the page is drawn in another. An item
+/// for one of them makes two, and taking it away one again. Cards that send
+/// what they are of are never alike.
+#[dialog_common::test]
+async fn it_draws_two_placed_cards_alike_once() -> Result<()> {
+    const NOTED: &str = r#"
+        (concept :list/note :the app.list/note :as text)
+        (concept :list/unit :the app.list/unit :as text)"#;
+    const CARDS: &str = r#"
+        (concept :list/open :the app.list/open :as {:list entity})
+        (concept :card/items :the app.card/items :as {:html any})
+        (concept :card/total :the app.card/total :as {:html any})
+        (concept :card/noted :the app.card/noted :as {:html any})
+        (concept :card/sends :the app.card/sends :as {:html any})
+        (concept :page/items :the app.page/items :as {:html any})
+        (concept :page/total :the app.page/total :as {:html any})
+        (concept :page/noted :the app.page/noted :as {:html any})
+        (concept :page/sends :the app.page/sends :as {:html any})
+        (concept :page/whole :the app.page/whole :as {:html any})
+        (view/html (?l :card/items [:p ?n ... (distinct [:b ?title])])
+          (?l :list/name ?n) (?t :todo/list ?l) (?t :todo/title ?title))
+        (view/html (?l :card/total [:p ?n (count ?title)])
+          (?l :list/name ?n) (?t :todo/list ?l) (?t :todo/title ?title))
+        (view/html (?l :card/noted [:p ?n (option [:i ?note ?unit]) ... (distinct [:b ?title])])
+          (?l :list/name ?n) (?t :todo/list ?l) (?t :todo/title ?title)
+          (?l :list/note (option ?note)) (?l :list/unit (option ?unit)))
+        (view/html (?l :card/sends
+            [:p [:button {:onclick (:list/open! {:list ?l})} ?n] ... (distinct [:b ?title])])
+          (?l :list/name ?n) (?t :todo/list ?l) (?t :todo/title ?title))
+        (view/html (page:1 :page/items [:div ... (distinct ?card)]) (?l :card/items {:html ?card}))
+        (view/html (page:1 :page/total [:div ... (distinct ?card)]) (?l :card/total {:html ?card}))
+        (view/html (page:1 :page/noted [:div ... (distinct ?card)]) (?l :card/noted {:html ?card}))
+        (view/html (page:1 :page/sends [:div ... (distinct ?card)]) (?l :card/sends {:html ?card}))
+        (view/html (page:1 :page/whole [:main ?lists]) (page:1 :page/items {:html ?lists}))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (list:1 :list/name "Home"))
+           (assert (list:2 :list/name "Home"))"#,
+    )
+    .await?;
+    write(&mut notebook, NOTED).await?;
+    // A unit with no note is not seen, and tells no two cards apart.
+    write(&mut notebook, r#"(assert (list:2 :list/unit "kg"))"#).await?;
+    let mut pages = Vec::new();
+    for page in ["items", "total", "noted", "sends", "whole"] {
+        let select = format!("(select (page:1 :page/{page} {{:html ?h}}))");
+        pages.push(Page::new(&notebook, &[CONCEPTS, NOTED, CARDS], &select)?);
+    }
+    for (change, items, total, sends) in [
+        ("", "<p>Home</p>", "<p>Home0</p>", 2),
+        (
+            r#"(assert (todo:1 :todo/list list:1 :todo/title "Milk"))"#,
+            "<p>Home<b>Milk</b></p><p>Home</p>",
+            "<p>Home1</p><p>Home0</p>",
+            2,
+        ),
+        // Another to-do of the same title.
+        (
+            r#"(assert (todo:2 :todo/list list:2 :todo/title "Milk"))"#,
+            "<p>Home<b>Milk</b></p>",
+            "<p>Home1</p>",
+            2,
+        ),
+        // A third comes, unlike and then alike.
+        (
+            r#"(assert (list:3 :list/name "Home"))"#,
+            "<p>Home<b>Milk</b></p><p>Home</p>",
+            "<p>Home1</p><p>Home0</p>",
+            3,
+        ),
+        (
+            r#"(assert (todo:3 :todo/list list:3 :todo/title "Milk"))"#,
+            "<p>Home<b>Milk</b></p>",
+            "<p>Home1</p>",
+            3,
+        ),
+        (
+            "(retract (todo:1 :todo/list list:1)) (retract (todo:2 :todo/list list:2))",
+            "<p>Home</p><p>Home<b>Milk</b></p>",
+            "<p>Home0</p><p>Home1</p>",
+            3,
+        ),
+        (
+            "(retract (todo:3 :todo/list list:3))",
+            "<p>Home</p>",
+            "<p>Home0</p>",
+            3,
+        ),
+        (
+            r#"(assert (list:1 :list/name "Work"))"#,
+            "<p>Work</p><p>Home</p>",
+            "<p>Work0</p><p>Home0</p>",
+            3,
+        ),
+    ] {
+        write(&mut notebook, change).await?;
+        for page in &mut pages {
+            page.step(&notebook).await?;
+        }
+        let drawn: Vec<String> = pages.iter().map(Page::html).collect();
+        assert_eq!(drawn[0], format!("<div>{items}</div>"), "{change}");
+        assert_eq!(drawn[1], format!("<div>{total}</div>"), "{change}");
+        assert_eq!(drawn[2], drawn[0], "{change}");
+        assert_eq!(drawn[3].matches("<button").count(), sends, "{change}");
+        assert_eq!(drawn[4], format!("<main>{}</main>", drawn[0]), "{change}");
     }
     Ok(())
 }

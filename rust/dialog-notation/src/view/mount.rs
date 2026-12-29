@@ -36,6 +36,10 @@ use std::hash::{Hash, Hasher};
 use dialog_corpus::Value;
 use thiserror::Error;
 
+mod whole;
+
+use whole::Wholes;
+
 /// A row's holes, each by its field, absent where the row binds none.
 pub type Holes = BTreeMap<String, Option<Value>>;
 
@@ -148,6 +152,14 @@ pub struct Chain {
     /// their set or count as one hole, set whole as they come and go
     /// (`design/views/differential-subscriptions.md`, §3.6).
     pub gathered: Option<Gathered>,
+    /// For each of its levels from the root, whether its rows are told apart
+    /// by all that they show, the rows below them too, and not by their key
+    /// alone: of those alike under one row a receiver holds the first. A
+    /// level it does not name is told apart by key.
+    pub whole: Vec<bool>,
+    /// For each of its levels from the root, the holes its rows hold and do
+    /// not show: such a one is there to order them and tells none apart.
+    pub unshown: Vec<Vec<String>>,
 }
 
 /// What a row gathers of the rows of a level below it: the set of the
@@ -366,6 +378,8 @@ pub struct Mount {
     /// What each row held last said it gathers, by the chain gathered
     /// ([`Chain::gathered`]).
     gathers: BTreeMap<(Path, usize), Option<Value>>,
+    /// The rows told apart by all that they show ([`Chain::whole`]).
+    wholes: Wholes,
 }
 
 /// The paths at or under `path`, in order.
@@ -491,6 +505,7 @@ impl Mount {
             standing: HashMap::new(),
             orders: BTreeMap::new(),
             gathers: BTreeMap::new(),
+            wholes: Wholes::default(),
         })
     }
 
@@ -920,7 +935,8 @@ impl Mount {
         for (path, holes) in sets {
             edits.push(Edit::Set { path, holes });
         }
-        Ok(self.gather(edits))
+        let edits = self.gather(edits);
+        Ok(self.drawn(edits))
     }
 
     /// Whether the row at `path` is of a level its row above gathers.
