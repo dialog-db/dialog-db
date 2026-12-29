@@ -150,6 +150,15 @@ pub enum DialogCorpusError {
         code: u64,
     },
 
+    /// A head is not of a shape this release writes, because another release
+    /// wrote it
+    #[error("This head was written by another release of dialog: {0}")]
+    OtherRelease(String),
+
+    /// The context a head keeps in its tree is not one any head writes
+    #[error("Malformed context: {0}")]
+    MalformedContext(String),
+
     /// Causal ordering could not be determined because claims for the given
     /// version have not been replicated yet
     #[error("Incomplete history: missing claims for version {0}")]

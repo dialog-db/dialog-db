@@ -66,7 +66,9 @@ use crate::{
     value_predicates_admit,
 };
 use crate::{NUMBER_BAND, encode_key_value_owned};
+use ahead::fetched_ahead;
 
+mod ahead;
 pub mod distribution;
 pub mod rekey;
 mod replaced;
@@ -296,6 +298,13 @@ pub fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusEr
     Ok(Some(reference))
 }
 
+/// What a read says of a spilled value no store holds. It names the value, as
+/// a read of a tree says which block it missed, so that whoever reads several
+/// trees can tell whose it is.
+fn missing_spill(name: &NodeHash) -> String {
+    format!("spilled value missing from store: {name}")
+}
+
 /// Fetches the raw bytes of a spilled value for `key` from `archive`'s blobs,
 /// loaded through `store` ([`load_spill`](crate::load_spill)). Returns `None`
 /// for an inline key (its value lives in the key, nothing to fetch),
@@ -314,11 +323,10 @@ where
     let Some(reference) = spilled_reference(key)? else {
         return Ok(None);
     };
-    let blob = crate::load_spill(store, archive, &NodeHash::from(reference))
+    let name = NodeHash::from(reference);
+    let blob = crate::load_spill(store, archive, &name)
         .await?
-        .ok_or_else(|| {
-            DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
-        })?;
+        .ok_or_else(|| DialogCorpusError::InvalidValue(missing_spill(&name)))?;
     Ok(Some(blob.into_vec()))
 }
 
@@ -393,9 +401,7 @@ where
                 .map(|blob| blob.map(Buffer::into_vec))
         })
         .await?
-        .ok_or_else(|| {
-            DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
-        })
+        .ok_or_else(|| DialogCorpusError::InvalidValue(missing_spill(&NodeHash::from(reference))))
 }
 
 /// Filler length appended to a prefix to form its inclusive upper bound. Keys
@@ -1240,7 +1246,7 @@ impl CorpusExt for Corpus {
                 }
                 if let ValueRef::Spilled { hash, .. } = &parts.value {
                     let hash = hash.to_vec();
-                    return Ok(Staged::Spilled { raw, layout, verdict, hash });
+                    return Ok(Staged::Spilled(SpilledRow { raw, layout, verdict, hash }));
                 }
                 // A NeedsValue verdict means some value predicate's answer
                 // lies beyond what the key decides; re-check semantically
@@ -1258,52 +1264,47 @@ impl CorpusExt for Corpus {
             });
             // Stage two: the spilled rows' block fetches, SPILL_LOOKAHEAD in
             // flight, in row order.
-            let fetched = staged
-                .map(|staged| {
-                    let raw_store = &storage;
-                    let archive = &archive;
-                    let cache = &cache;
-                    let selector = &selector;
-                    async move {
-                        let (raw, layout, verdict, hash) = match staged? {
-                            Staged::Spilled { raw, layout, verdict, hash } => (raw, layout, verdict, hash),
-                            finished => return Ok(staged_ready(finished)),
-                        };
-                        let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
-                            Ok(spilled) => spilled,
-                            // Set aside: held nowhere this replica can ask.
-                            Err(DialogCorpusError::CorruptEntry(reason)) => {
-                                crate::pass_over(Some(raw.key.as_ref()), reason);
-                                return Ok(None);
-                            }
-                            Err(error) => return Err(error),
-                        };
-                        // The block is in hand now (it was fetched for the
-                        // view anyway), so the value predicates can be
-                        // answered past the in-key prefix.
-                        if verdict == SelectorMatch::NeedsValue {
-                            let parts = layout.view(raw.key.as_ref());
-                            if !value_admitted(
-                                selector,
-                                raw.key.as_ref(),
-                                &parts,
-                                Some(spilled.clone()),
-                            )? {
-                                return Ok(None);
-                            }
+            let fetched = fetched_ahead(staged, SPILL_LOOKAHEAD, |row| {
+                let raw_store = &storage;
+                let archive = &archive;
+                let cache = &cache;
+                let selector = &selector;
+                async move {
+                    let SpilledRow { raw, layout, verdict, hash } = row;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
                         }
-                        let State::Added(datum) = raw.value else {
-                            unreachable!("Added state checked above")
-                        };
-                        Ok::<_, DialogCorpusError>(Some(FactView::new(
-                            raw.key,
-                            layout,
-                            datum,
-                            Some(spilled),
-                        )))
+                        Err(error) => return Err(error),
+                    };
+                    // The block is in hand now (it was fetched for the
+                    // view anyway), so the value predicates can be
+                    // answered past the in-key prefix.
+                    if verdict == SelectorMatch::NeedsValue {
+                        let parts = layout.view(raw.key.as_ref());
+                        if !value_admitted(
+                            selector,
+                            raw.key.as_ref(),
+                            &parts,
+                            Some(spilled.clone()),
+                        )? {
+                            return Ok(None);
+                        }
                     }
-                })
-                .buffered(SPILL_LOOKAHEAD);
+                    let State::Added(datum) = raw.value else {
+                        unreachable!("Added state checked above")
+                    };
+                    Ok::<_, DialogCorpusError>(Some(FactView::new(
+                        raw.key,
+                        layout,
+                        datum,
+                        Some(spilled),
+                    )))
+                }
+            });
             tokio::pin!(fetched);
             for await item in fetched {
                 if let Some(view) = item? {
@@ -1397,41 +1398,36 @@ impl CorpusExt for Corpus {
                 };
                 if let ValueRef::Spilled { hash, .. } = &parts.value {
                     let hash = hash.to_vec();
-                    return Ok(Staged::Spilled { raw, layout, verdict, hash });
+                    return Ok(Staged::Spilled(SpilledRow { raw, layout, verdict, hash }));
                 }
                 Ok(match reconstruct(&selector, raw.key.as_ref(), &parts, datum, None, verdict)? {
                     Some(fact) => Staged::Ready(fact),
                     None => Staged::Skip,
                 })
             });
-            let fetched = staged
-                .map(|staged| {
-                    let raw_store = &storage;
-                    let archive = &archive;
-                    let cache = &cache;
-                    let selector = &selector;
-                    async move {
-                        let (raw, layout, verdict, hash) = match staged? {
-                            Staged::Spilled { raw, layout, verdict, hash } => (raw, layout, verdict, hash),
-                            finished => return Ok(staged_ready(finished)),
-                        };
-                        let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
-                            Ok(spilled) => spilled,
-                            // Set aside: held nowhere this replica can ask.
-                            Err(DialogCorpusError::CorruptEntry(reason)) => {
-                                crate::pass_over(Some(raw.key.as_ref()), reason);
-                                return Ok(None);
-                            }
-                            Err(error) => return Err(error),
-                        };
-                        let parts = layout.view(raw.key.as_ref());
-                        let State::Added(datum) = &raw.value else {
-                            unreachable!("Added state checked above")
-                        };
-                        reconstruct(selector, raw.key.as_ref(), &parts, datum, Some(spilled), verdict)
-                    }
-                })
-                .buffered(SPILL_LOOKAHEAD);
+            let fetched = fetched_ahead(staged, SPILL_LOOKAHEAD, |row| {
+                let raw_store = &storage;
+                let archive = &archive;
+                let cache = &cache;
+                let selector = &selector;
+                async move {
+                    let SpilledRow { raw, layout, verdict, hash } = row;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let parts = layout.view(raw.key.as_ref());
+                    let State::Added(datum) = &raw.value else {
+                        unreachable!("Added state checked above")
+                    };
+                    reconstruct(selector, raw.key.as_ref(), &parts, datum, Some(spilled), verdict)
+                }
+            });
             tokio::pin!(fetched);
             for await item in fetched {
                 if let Some(fact) = item? {
@@ -1492,12 +1488,12 @@ where
             }
             if let ValueRef::Spilled { hash, .. } = &parts.value {
                 let hash = hash.to_vec();
-                return Ok(Staged::Spilled {
+                return Ok(Staged::Spilled(SpilledRow {
                     raw,
                     layout,
                     verdict,
                     hash,
-                });
+                }));
             }
             // A NeedsValue verdict means some value predicate's answer lies
             // beyond what the key decides; re-check semantically before
@@ -1516,41 +1512,36 @@ where
     );
     // Stage two: the spilled rows' block fetches, SPILL_LOOKAHEAD in
     // flight, in row order.
-    staged
-        .map(move |staged| async move {
-            let (raw, layout, verdict, hash) = match staged? {
-                Staged::Spilled {
-                    raw,
-                    layout,
-                    verdict,
-                    hash,
-                } => (raw, layout, verdict, hash),
-                finished => return Ok(staged_ready(finished)),
-            };
-            let spilled = match fetch_spilled_reference(storage, archive, cache, &hash).await {
-                Ok(spilled) => spilled,
-                // Set aside: held nowhere this replica can ask.
-                Err(DialogCorpusError::CorruptEntry(reason)) => {
-                    crate::pass_over(Some(raw.key.as_ref()), reason);
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
-            // The block is in hand now (it was fetched for the view anyway),
-            // so the value predicates can be answered past the in-key
-            // prefix.
-            if verdict == SelectorMatch::NeedsValue {
-                let parts = layout.view(raw.key.as_ref());
-                if !value_admitted(selector, raw.key.as_ref(), &parts, Some(spilled.clone()))? {
-                    return Ok(None);
-                }
-            }
-            let State::Added(datum) = raw.value else {
+    fetched_ahead(staged, SPILL_LOOKAHEAD, move |row| async move {
+        let SpilledRow {
+            raw,
+            layout,
+            verdict,
+            hash,
+        } = row;
+        let spilled = match fetch_spilled_reference(storage, archive, cache, &hash).await {
+            Ok(spilled) => spilled,
+            // Set aside: held nowhere this replica can ask.
+            Err(DialogCorpusError::CorruptEntry(reason)) => {
+                crate::pass_over(Some(raw.key.as_ref()), reason);
                 return Ok(None);
-            };
-            Ok::<_, DialogCorpusError>(Some(FactView::new(raw.key, layout, datum, Some(spilled))))
-        })
-        .buffered(SPILL_LOOKAHEAD)
+            }
+            Err(error) => return Err(error),
+        };
+        // The block is in hand now (it was fetched for the view anyway),
+        // so the value predicates can be answered past the in-key
+        // prefix.
+        if verdict == SelectorMatch::NeedsValue {
+            let parts = layout.view(raw.key.as_ref());
+            if !value_admitted(selector, raw.key.as_ref(), &parts, Some(spilled.clone()))? {
+                return Ok(None);
+            }
+        }
+        let State::Added(datum) = raw.value else {
+            return Ok(None);
+        };
+        Ok::<_, DialogCorpusError>(Some(FactView::new(raw.key, layout, datum, Some(spilled))))
+    })
 }
 
 /// How many spilled value blocks a scan keeps in flight ahead of the row
@@ -1564,22 +1555,16 @@ pub(crate) const SPILL_LOOKAHEAD: usize = 16;
 /// alone, waiting on its spilled value block, or filtered out.
 enum Staged<Raw, Ready> {
     Ready(Ready),
-    Spilled {
-        raw: Raw,
-        layout: KeyLayout,
-        verdict: SelectorMatch,
-        hash: Vec<u8>,
-    },
+    Spilled(SpilledRow<Raw>),
     Skip,
 }
 
-/// The finished row of a stage-one entry, if any. Only called for entries
-/// that are not [`Staged::Spilled`].
-fn staged_ready<Raw, Ready>(staged: Staged<Raw, Ready>) -> Option<Ready> {
-    match staged {
-        Staged::Ready(ready) => Some(ready),
-        Staged::Skip | Staged::Spilled { .. } => None,
-    }
+/// A scanned entry whose value is in a block of its own, at `hash`.
+struct SpilledRow<Raw> {
+    raw: Raw,
+    layout: KeyLayout,
+    verdict: SelectorMatch,
+    hash: Vec<u8>,
 }
 
 /// Passes over ([`pass_over`](crate::pass_over)) a scanned entry whose
@@ -1862,10 +1847,10 @@ pub const META_NAME: &str = "dialog.meta/name";
 /// The attribute a claim is stored as, on the entity its short name is,
 /// `todo/title:`, and on the one its relation is, `app.todo/title:`: the
 /// relation in full and the type of a value, as one map. The claim itself is the entity the
-/// map's reference names (`claim:<reference>`), which nothing stores as a
+/// map's reference names (`concept:<reference>`), which nothing stores as a
 /// reader works it out. Written as [`META`]'s are: no transaction or rule
 /// names one.
-pub const CLAIM_VALUE: &str = "dialog.claim/value";
+pub const CLAIM_VALUE: &str = "dialog.concept/value";
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
@@ -1933,6 +1918,20 @@ const DECLARED_DOMAIN: &str = "dialog.site.param/";
 /// `dialog.site.param/`.
 pub fn is_reserved(the: &str) -> bool {
     the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
+}
+
+/// The command asking whether a node is held, answered without fetching it:
+/// its value is the node.
+pub const NODE_PROBE: &str = "dialog.node.probe/node";
+
+/// The command asking for a node to be brought local: its value is the node.
+pub const NODE_FETCH: &str = "dialog.node.fetch/node";
+
+/// Whether `the` is a command the engine answers for whoever invokes it, though
+/// its name is one of the engine's own ([`is_reserved`]). It is written into
+/// a channel alone, which stores nothing; a store refuses it as any other.
+pub fn is_answered(the: &str) -> bool {
+    [NODE_PROBE, NODE_FETCH].contains(&the)
 }
 
 /// Which attribute namespaces an instruction stream may write.

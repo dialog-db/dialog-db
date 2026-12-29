@@ -87,7 +87,6 @@ use dialog_corpus::tree::selector_range;
 use dialog_corpus::{Entity, Fact, Key, Relation, Selector, Statement, Update, Value};
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
-use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
 use dialog_query::selection::Standing;
@@ -110,9 +109,10 @@ use graph::{RuleEdit, RuleGraph, RulesAt};
 // install/uninstall a rule by plain assertion/retraction live with the
 // rule types themselves; this module re-uses them for its selectors,
 // caches, and dispatch probing.
+use dialog_query::rule::source::names_attr;
 pub(crate) use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, dormant_attr, error_attr, head_entities, invalid_attr, on_attr,
-    operator_attr, quarantined_attr, reads_attr, source_attr,
+    operator_attr, quarantined_attr, reads_attr, source_attr, warning_attr,
 };
 
 /// What every `dialog.rule/*` attribute starts with.
@@ -126,6 +126,16 @@ pub(crate) const RULE_FACTS: &str = "dialog.rule/";
 pub(crate) fn is_rule_attribute(the: &Relation) -> bool {
     let name = the.as_str();
     name.starts_with(RULE_FACTS) || name == "dialog.concept/transient"
+}
+
+/// Whether a write of `the` into a durable layer is noted beside the layer's
+/// pointer (`dialog.branch/rules`): a rule fact, or the names a rule was
+/// written with, which a report of the rule says. A live query learns from
+/// the note whether it has to look at the layer's rules, so what decides a
+/// read and is of another attribute has to say so
+/// ([`Demand::record_rules`](crate::Demand::record_rules)).
+pub(crate) fn is_noted_attribute(the: &Relation) -> bool {
+    is_rule_attribute(the) || *the == names_attr()
 }
 
 /// The `dialog.concept/transient` marker attribute. A concept carrying it
@@ -586,6 +596,10 @@ pub struct RuleCache {
     /// concluding the relation, whatever type each concludes it under.
     #[cfg(test)]
     pub(crate) untyped: AtomicBool,
+    /// The rules whose heads a test has a read fail to make, as no rule that
+    /// compiles is known to.
+    #[cfg(test)]
+    pub(crate) headless: Mutex<BTreeSet<Entity>>,
     /// The relations reads selected facts of, by name, so a test can tell
     /// which rules a read evaluated by what their bodies read.
     #[cfg(test)]
@@ -1177,12 +1191,19 @@ pub(crate) type RuleRead = (Selector<Constrained>, Manifest);
 /// the entry records these as they are: an entry serves many queries, and
 /// building a range per read for each was most of what serving it cost.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RuleDemand(Arc<[(Manifest, Vec<RangeInclusive<Key>>)]>);
+pub(crate) struct RuleDemand {
+    ranges: Arc<[(Manifest, Vec<RangeInclusive<Key>>)]>,
+    /// Whether a read among them is of an attribute no note speaks of
+    /// ([`is_noted_attribute`]).
+    unnoted: bool,
+}
 
 impl RuleDemand {
     /// The ranges `reads` demand.
     pub(crate) fn new(reads: Vec<RuleRead>) -> Self {
         let mut keyed: Vec<(Manifest, Vec<RangeInclusive<Key>>)> = Vec::new();
+        let noted = |(selector, _): &RuleRead| selector.attribute().is_some_and(is_noted_attribute);
+        let unnoted = !reads.iter().all(noted);
         for (selector, manifest) in reads {
             let range = selector_range(&selector, &manifest);
             match keyed.iter_mut().find(|(keyed, _)| *keyed == manifest) {
@@ -1205,7 +1226,10 @@ impl RuleDemand {
             }
             *ranges = merged;
         }
-        Self(keyed.into())
+        Self {
+            ranges: keyed.into(),
+            unnoted,
+        }
     }
 
     /// What `demand` records as deciding its reads.
@@ -1217,19 +1241,24 @@ impl RuleDemand {
                 .collect()
         };
         let (_, decided) = demand.snapshot();
-        Self(
-            demand
-                .manifest()
-                .map(|manifest| (manifest, ranges(&decided)))
-                .into_iter()
-                .collect(),
-        )
+        let ranges = demand
+            .manifest()
+            .map(|manifest| (manifest, ranges(&decided)))
+            .into_iter()
+            .collect();
+        Self {
+            ranges,
+            unnoted: demand.unnoted(),
+        }
     }
 
     /// Record these ranges as `demand`'s rule demand.
     pub(crate) fn record(&self, demand: &crate::Demand) {
-        for (manifest, ranges) in self.0.iter() {
+        for (manifest, ranges) in self.ranges.iter() {
             demand.record_rule_ranges(manifest, ranges);
+        }
+        if self.unnoted {
+            demand.record_unnoted();
         }
     }
 }
@@ -2097,14 +2126,16 @@ pub(crate) fn assemble(
 /// The heads of `rule` deriving the relation indexed by `on`: each head
 /// concluding that relation's attribute concept, whatever type or
 /// cardinality the reader declares over it. A rule writing one relation
-/// about two entities has two.
+/// about two entities has two. A rule whose heads cannot be made is refused
+/// as it compiles, so none is expected here; the reader of one leaves the rule
+/// out, with why.
 pub(crate) fn head_onto(
     rule: &DeductiveRule,
     on: &Entity,
-) -> Result<Vec<DeductiveRule>, EvaluationError> {
-    let heads = rule
-        .heads()
-        .map_err(|error| EvaluationError::Store(format!("rule head: {error}")))?;
+) -> Result<Vec<DeductiveRule>, error::RuleError> {
+    let heads = rule.heads().map_err(|error| error::RuleError::IllTyped {
+        reason: format!("rule head: {error}"),
+    })?;
     Ok(heads
         .into_iter()
         .filter(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))

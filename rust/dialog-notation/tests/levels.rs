@@ -26,18 +26,18 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 /// A to-do's title, its authors, and two views: the authors under the
 /// title, and the authors twice under one `li`, two sibling repeats.
 const AUTHORED: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author :the xyz.todo/author :as text)
-    (claim :todo/byline :the xyz.todo/byline :as {:html any})
-    (claim :todo/apart :the xyz.todo/apart :as {:html any})
+    (concept :todo/title :the xyz.todo/title :as text)
+    (concept :todo/author :the xyz.todo/author :as text)
+    (concept :todo/byline :the xyz.todo/byline :as {:html any})
+    (concept :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li ?title ... #{[:span ?name]}]))
+      (?line = [:li ?title ... (distinct [:span ?name])]))
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]))"#;
 
 /// The select at the end of `text`, of a view, as the subscription
 /// [`Live::watch`] keeps.
@@ -112,7 +112,7 @@ async fn authored() -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// `[:li ?title ... #{[:span ?name]}]`: one chain, the to-do and its
+/// `[:li ?title ... (distinct [:span ?name])]`: one chain, the to-do and its
 /// authors. An author retracted is one row removed, and the title changed
 /// is one hole set on the to-do's row, every frame the mount's to apply.
 #[dialog_common::test]
@@ -155,7 +155,7 @@ async fn it_says_a_repeat_per_author_as_one_chain() -> Result<()> {
     Ok(())
 }
 
-/// `[:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]`: two
+/// `[:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]`: two
 /// chains, the `i`s hanging from the to-do's. The to-do gone, both chains
 /// say their rows went in one frame, and the mount takes the to-do once.
 #[dialog_common::test]
@@ -237,9 +237,9 @@ async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<
 #[dialog_common::test]
 fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
     const CROSSED: &str = r#"
-        (claim :todo/title :the xyz.todo/title :as text)
-        (claim :list/name :the xyz.list/name :as text)
-        (claim :todo/crossed :the xyz.todo/crossed :as {:html any})
+        (concept :todo/title :the xyz.todo/title :as text)
+        (concept :list/name :the xyz.list/name :as text)
+        (concept :todo/crossed :the xyz.todo/crossed :as {:html any})
         (view/html (?t :todo/crossed ?line)
           (?t :todo/title ?title)
           (?l :list/name ?name)
@@ -353,10 +353,10 @@ async fn it_shows_an_overlay_write_in_the_next_frame() -> Result<()> {
 #[dialog_common::test]
 async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
     const PAGE: &str = r#"
-        (claim :site/at :the xyz.site/at :as entity)
-        (claim :doc/title :the xyz.doc/title :as text)
-        (claim :doc/ui :the xyz.doc/ui :as {:html any})
-        (claim :site/page :the xyz.site/page :as {:html any})
+        (concept :site/at :the xyz.site/at :as entity)
+        (concept :doc/title :the xyz.doc/title :as text)
+        (concept :doc/ui :the xyz.doc/ui :as {:html any})
+        (concept :site/page :the xyz.site/page :as {:html any})
         (view/html (?d :doc/ui ?v)
           (?d :doc/title ?t)
           (?v = [:article ?t]))
@@ -397,14 +397,14 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
 /// place both blocks". A block is inserted between two positions at
 /// one `position` makes.
 const ORDER: &str = r#"
-    (claim :notebook/name :the xyz.example.notebook/name :as text)
-    (claim :notebook/blocks :the xyz.example.notebook :as {position entity})
-    (claim :notebook/insert :the xyz.example.notebook/insert
+    (concept :notebook/name :the xyz.example.notebook/name :as text)
+    (concept :notebook/blocks :the xyz.example.notebook :as {position entity})
+    (concept :notebook/insert :the xyz.example.notebook/insert
       :as {:notebook entity :block entity :after text :before text})
     (induce {:when   #{(_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
                        ({:member ?b :after ?lo :before ?hi} position ?at)}
              :assert #{(?n :notebook/blocks* {?at ?b})}})
-    (claim :notebook/order :the xyz.example.notebook/order :as {:html any})
+    (concept :notebook/order :the xyz.example.notebook/order :as {:html any})
     (view/html (?n :notebook/order ?h)
       (?n :notebook/name _)
       (?n :notebook/blocks* {?k ?b})
@@ -778,12 +778,12 @@ async fn it_folds_a_shared_level_once_per_sibling_chain() -> Result<()> {
 /// which the `span` inside the account's `li` mentions, in its text and
 /// in an attribute.
 const ACCOUNTS: &str = r#"
-    (claim :account/name :the xyz.account/name :as text)
-    (claim :account/retired-at :the xyz.account/retired-at :as text)
-    (claim :account/row :the xyz.account/row :as {:html any})
+    (concept :account/name :the xyz.account/name :as text)
+    (concept :account/retired-at :the xyz.account/retired-at :as text)
+    (concept :account/row :the xyz.account/row :as {:html any})
     (view/html (?a :account/row ?row)
       (?a :account/name ?n :account/retired-at (option ?r))
-      (?row = [:li ?n [:span {:title ?r} ?r]]))"#;
+      (?row = [:li ?n (option [:span {:title ?r} ?r])]))"#;
 
 /// Two accounts, `ann` retired in 2026 and `bob` not.
 async fn accounts() -> Result<Notebook> {
@@ -840,7 +840,7 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
     for (year, lines) in [("1999", 0), ("2026", 1)] {
         let text = format!(
             "{ACCOUNTS}\n\
-             (claim :account/then :the xyz.account/then :as {{:html any}})\n\
+             (concept :account/then :the xyz.account/then :as {{:html any}})\n\
              (view/html (?a :account/then ?row)\n  \
                (?a :account/name ?n :account/retired-at \"{year}\")\n  \
                (?row = [:li ?n]))\n\
@@ -858,28 +858,27 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
 /// A notebook's blocks, each with a required label and an optional tag:
 /// an optional field of an entity a many-valued read reaches.
 const BLOCKS: &str = r#"
-    (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block :the xyz.nb/block :as entity)
-    (claim :blk/label :the xyz.blk/label :as text)
-    (claim :blk/tag :the xyz.blk/tag :as text)
-    (claim :nb/item :the xyz.nb/item :as {:html any})
+    (concept :nb/name :the xyz.nb/name :as text)
+    (concept :nb/block :the xyz.nb/block :as entity)
+    (concept :blk/label :the xyz.blk/label :as text)
+    (concept :blk/tag :the xyz.blk/tag :as text)
+    (concept :nb/item :the xyz.nb/item :as {:html any})
     (view/html (?n :nb/item ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)
-      (?b :blk/label ?l :blk/tag (option ?t))
-      (?item = [:div ... #{[:span {:data-block ?b :title ?t} ?l]}]))"#;
+      (?b :blk/label ?l :blk/tag ?t)
+      (?item = [:div ... (distinct [:span {:data-block ?b :title ?t} ?l])]))"#;
 
 /// The blocks of a notebook, each with an optional tag, drawn by a `span`
-/// that mentions the tag itself: the block's own outermost element. That
-/// element is drawn once where the tag has a value and not at all where
-/// it has none, so a block without its tag has no row. Watched while a
+/// that shows the tag itself: the block's own outermost element. The tag is
+/// read without `option`, so a block without it has no row. Watched while a
 /// label and a tag change in one write and a tag is retracted, then a
 /// block is added and the tag put back: each block's label and tag stay
 /// together, the block whose tag is retracted goes and comes back, and
 /// every frame holds what a view watched afresh holds.
 #[dialog_common::test]
-async fn it_draws_the_row_its_outermost_element_mentions_an_optional_field_of_only_with_it()
--> Result<()> {
+async fn it_draws_a_row_only_while_the_field_its_outermost_element_shows_has_a_value() -> Result<()>
+{
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, BLOCKS).await?;
     write(
@@ -945,12 +944,12 @@ async fn it_draws_the_row_its_outermost_element_mentions_an_optional_field_of_on
 fn tagged(element: &str) -> String {
     format!(
         "{BLOCKS}\n\
-         (claim :nb/tagged :the xyz.nb/tagged :as {{:html any}})\n\
+         (concept :nb/tagged :the xyz.nb/tagged :as {{:html any}})\n\
          (view/html (?n :nb/tagged ?item)\n  \
            (?n :nb/name _)
       (?n :nb/block* ?b)\n  \
            (?b :blk/label ?l :blk/tag (option ?t))\n  \
-           (?item = [:ul ... #{{[:li {{:data-block ?b}} ?l {element}]}}]))\n\
+           (?item = [:ul ... (distinct [:li {{:data-block ?b}} ?l {element}])]))\n\
          (select (?n :nb/tagged {{:html ?item}}))"
     )
 }
@@ -997,7 +996,7 @@ async fn watched_tags(text: &str) -> Result<(Vec<String>, Vec<String>, Vec<Strin
 /// element alone.
 #[dialog_common::test]
 async fn it_draws_an_element_whose_text_is_an_optional_field_once_or_not_at_all() -> Result<()> {
-    let (frames, drawn, log) = watched_tags(&tagged("[:i ?t]")).await?;
+    let (frames, drawn, log) = watched_tags(&tagged("(option [:i ?t])")).await?;
     assert_eq!(
         frames,
         [
@@ -1029,11 +1028,11 @@ async fn it_draws_an_element_whose_text_is_an_optional_field_once_or_not_at_all(
 }
 
 /// A single-valued optional field written in an attribute of an element
-/// nested in the block's: where the tag is absent the whole element is
+/// nested in the block's: marked, where the tag is absent the whole element is
 /// left out, not the attribute alone, and the block's row stays.
 #[dialog_common::test]
 async fn it_leaves_out_the_element_an_absent_optional_field_is_an_attribute_of() -> Result<()> {
-    let (frames, drawn, _) = watched_tags(&tagged("[:i {:title ?t}]")).await?;
+    let (frames, drawn, _) = watched_tags(&tagged("(option [:i {:title ?t}])")).await?;
     assert_eq!(
         frames,
         [
@@ -1056,17 +1055,17 @@ async fn it_leaves_out_the_element_an_absent_optional_field_is_an_attribute_of()
 /// A notebook's blocks, each with notes, a many-valued field that may be
 /// empty, shown in a repeat inside the block's element.
 const NOTED: &str = r#"
-    (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block :the xyz.nb/block :as entity)
-    (claim :blk/label :the xyz.blk/label :as text)
-    (claim :blk/note :the xyz.blk/note :as text)
-    (claim :nb/noted :the xyz.nb/noted :as {:html any})
+    (concept :nb/name :the xyz.nb/name :as text)
+    (concept :nb/block :the xyz.nb/block :as entity)
+    (concept :blk/label :the xyz.blk/label :as text)
+    (concept :blk/note :the xyz.blk/note :as text)
+    (concept :nb/noted :the xyz.nb/noted :as {:html any})
     (view/html (?n :nb/noted ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)
       (?b :blk/label ?l)
       (?b :blk/note* ?x)
-      (?item = [:div ... #{[:span {:data-block ?b} ?l ... #{[:i ?x]}]}]))"#;
+      (?item = [:div ... (distinct [:span {:data-block ?b} ?l ... (distinct [:i ?x])])]))"#;
 
 /// A block with no notes keeps its row beside a block that has two, and
 /// draws no element that mentions a note: an element that mentions a

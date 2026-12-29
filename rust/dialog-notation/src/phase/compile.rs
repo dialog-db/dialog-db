@@ -19,10 +19,11 @@
 //!   write of data is: a rule of no fact premise would never be woken.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use dialog_corpus::tree::APPROVED_WITH;
+use dialog_corpus::tree::{APPROVED_WITH, is_answered};
 use dialog_corpus::{Entity, Value};
-use dialog_query::rule::canonical::Label;
+use dialog_query::rule::canonical::{Label, Trigger};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 
 use crate::Error;
@@ -141,8 +142,22 @@ fn kept(entity: &Entity, read: Result<Entity, String>) -> Result<(), Error> {
 /// `dialog.rule/invalid` would forge the reports a branch answers of its
 /// rules. In every layer, a session layer's included, where a branch keeps
 /// what it set aside (`dialog.rule/set-aside`).
+///
+/// An `induce` invokes the commands the engine answers for anyone
+/// ([`is_answered`]), a probe and a fetch of a node, into the channel, where
+/// the engine takes them. It asserts one, by its attribute: a retraction
+/// invokes nothing, and an entry of a dictionary over the domain,
+/// `{"node" ?n}`, is no command. Nothing else of `dialog.` is written there,
+/// nor these by anything else.
 fn dialog_owned(definition: &Definition) -> Result<(), Error> {
-    for fact in definition.assert.iter().chain(&definition.retract) {
+    let invoked = |fact: &Fact| {
+        definition.kind == Kind::Induce
+            && matches!(&fact.the, The::Attribute(attribute) if is_answered(attribute))
+            && fact.layer.as_label() == Some(primitive::CHANNEL)
+    };
+    let asserted = definition.assert.iter().map(|fact| (fact, invoked(fact)));
+    let retracted = definition.retract.iter().map(|fact| (fact, false));
+    for (fact, invokes) in asserted.chain(retracted) {
         let attribute = match &fact.the {
             The::Attribute(attribute) => attribute.clone(),
             The::Entry {
@@ -161,7 +176,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             && attribute
                 .strip_prefix(dialog_query::notation::NAMESPACE)
                 .is_some_and(|rest| rest.starts_with('.'));
-        if crate::compile::writes_into_dialog(&attribute) && !notation {
+        if crate::compile::writes_into_dialog(&attribute) && !notation && !invokes {
             return Err(Error::DialogOwned(attribute));
         }
         // That two rules are approved together is a member's to write,
@@ -275,6 +290,7 @@ fn shaped(
     definition: &Definition,
     shapes: &Shapes,
 ) -> Result<Option<crate::view::shape::Shaped>, Error> {
+    use crate::view::shape::For;
     let [fact] = definition.assert.as_slice() else {
         return Ok(None);
     };
@@ -343,22 +359,95 @@ fn shaped(
     // Each premise as written, a read of another shape a read: what the
     // rule is stored as reads that relation as any rule does.
     let (whole, reads) = (value, premises.clone());
-    let Some((value, premises)) = crate::view::shape::called(&whole, premises, shapes)? else {
+    crate::view::shape::unmarked(&whole, &premises)?;
+    // What it comes to follows from its value, its premises and the fact it
+    // concludes alone, which is what `stored_of` holds.
+    let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
+        let (shown, reads, mut needed) = crate::view::shape::elided(value, premises.clone(), to);
+        needed.extend(placed);
+        crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
+            .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
+    };
+    // A check compiles a form several times over, and a session checks one it
+    // has checked before: the same form is stored as the same rules, and to
+    // make them takes most of the time.
+    let stored_of = (whole.clone(), reads.clone(), fact.clone());
+    let kept = shapes
+        .get(relation)
+        .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
+    // The shape, with the rules it places put in but for those its premises at
+    // `held` read, and whether it places any.
+    let laid_with = |held: &BTreeSet<usize>| {
+        let placed = crate::view::shape::called(&whole, premises.clone(), shapes, held)?;
+        let Some((value, premises, placed)) = placed else {
+            return Ok(None);
+        };
+        crate::view::shape::recursive(relation, &premises)?;
+        let calls = premises != reads || value != whole;
+        let shaped = of(&value, premises, For::Page, placed)?;
+        if !kept.is_some_and(|kept| kept.same_rule(&shaped)) {
+            shaped.lowerable()?;
+        }
+        Ok(Some((shaped, calls)))
+    };
+    let mut held = BTreeSet::new();
+    let laid = match laid_with(&held) {
+        Err(refused) if !matches!(refused, ShapeError::Recursive { .. }) => {
+            // A list or a record can hold another rule's value as it is read,
+            // which every program does that never saw the rule: it is refused
+            // for nothing that comes of putting the rule in its place. A page
+            // can where the rule it reads holds one so and it asks for a part of
+            // that. The rest is put in.
+            let page = crate::view::shape::is_view(&whole);
+            if page && !matches!(refused, ShapeError::Called { .. }) {
+                return Err(refused.into());
+            }
+            held = crate::view::shape::calls(&premises, shapes, |rule| !page || rule.held);
+            if held.is_empty() {
+                return Err(refused.into());
+            }
+            for at in &held {
+                crate::view::shape::circular(relation, &premises[*at], shapes)?;
+            }
+            // What is still refused is refused of the text itself.
+            let mut laid = laid_with(&held).map_err(|own| if page { refused } else { own })?;
+            for at in held.clone() {
+                let mut fewer = held.clone();
+                fewer.remove(&at);
+                if let Ok(with) = laid_with(&fewer) {
+                    (laid, held) = (with, fewer);
+                }
+            }
+            laid
+        }
+        laid => laid?,
+    };
+    let Some((mut shaped, calls)) = laid else {
         return Ok(None);
     };
-    crate::view::shape::recursive(relation, &premises)?;
-    let calls = premises != reads || value != whole;
-    let (value, premises) = crate::view::shape::elided(&value, premises);
-    let mut shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
-    shaped.lowerable()?;
-    shaped.stored = match calls {
-        false => crate::view::stored::rules(&shaped, fact)?,
-        true => {
-            let (value, reads) = crate::view::shape::elided(&whole, reads);
-            let whole = crate::view::shape::Shaped::new(relation, &fact.of, &value, reads)?;
-            crate::view::stored::rules(&whole, fact)?
+    match kept {
+        Some(kept) => {
+            shaped.stored = kept.stored.clone();
+            shaped.stored_of = kept.stored_of.clone();
         }
-    };
+        None => {
+            // What may be missing in text, an attribute or a handler is a part
+            // of its own in a rule, and a hole of its row to the page.
+            let (whole, reads, _) = &stored_of;
+            shaped.stored = match calls || crate::view::shape::marked(whole) {
+                false => crate::view::stored::rules(&shaped, fact)?,
+                true => {
+                    let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
+                    crate::view::stored::rules(&laid, fact)?
+                }
+            };
+            shaped.stored_of = Some(Arc::new(stored_of));
+        }
+    }
+    shaped.held = !held.is_empty()
+        || read
+            .iter()
+            .any(|name| shapes.get(name).is_some_and(|rule| rule.held));
     shaped.reads = read;
     Ok(Some(shaped))
 }
@@ -569,21 +658,27 @@ fn label(definition: &Definition) -> Result<Label, Error> {
     if definition.kind == Kind::Deduce {
         return Err(Error::Untriggerable(on.to_string()));
     }
-    let trigger = on
-        .as_label()
-        .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
-        .map(str::to_string)
-        .ok_or_else(|| Error::Unnamed("on".into(), on.to_string()))?;
-    let read = definition.when.iter().any(|premise| {
-        matches!(premise, Premise::Fact(fact)
-            if matches!(&fact.the, The::Attribute(attribute) if *attribute == trigger))
-    });
-    if !read {
-        return Err(Error::Untriggered(on.to_string()));
+    let relations = super::members(on).unwrap_or_else(|| vec![on]);
+    let mut fires = Vec::with_capacity(relations.len());
+    for relation in relations {
+        let trigger = relation
+            .as_label()
+            .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
+            .ok_or_else(|| Error::Unnamed("on".into(), on.to_string()))?;
+        let read = definition.when.iter().any(|premise| {
+            matches!(premise, Premise::Fact(fact)
+                if matches!(&fact.the, The::Attribute(attribute) if attribute == trigger))
+        });
+        if !read {
+            return Err(Error::Untriggered(relation.to_string()));
+        }
+        fires.push(trigger.to_string());
     }
-    Ok(Label {
-        trigger: Some(trigger),
-    })
+    let trigger = Trigger::new(fires);
+    match trigger {
+        Some(_) => Ok(Label { trigger }),
+        None => Err(Error::Unnamed("on".into(), on.to_string())),
+    }
 }
 
 /// Whether `fact` is on the channel, a command's: the channel or a

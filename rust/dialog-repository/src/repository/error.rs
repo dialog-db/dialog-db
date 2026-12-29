@@ -3,7 +3,7 @@ use crate::{Fetched, Revision, Target, TreeReference};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::identity::IdentityError;
 use dialog_common::Blake3Hash;
-use dialog_corpus::{DialogCorpusError, Entity};
+use dialog_corpus::{DialogCorpusError, Entity, Fact, Value};
 use dialog_credentials::Ed25519SignerError;
 use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
@@ -37,6 +37,11 @@ pub enum FetchRemoteBranchError {
     /// Persisting the fetched revision to the local cache failed.
     #[error("Failed to persist fetched revision to local cache: {0}")]
     Publish(#[from] PublishError),
+
+    /// The remote's head is one this release does not take: another release
+    /// wrote it, or it is damaged or forged. Nothing was recorded.
+    #[error("The remote's head cannot be used: {0}")]
+    Fact(#[from] DialogCorpusError),
 }
 
 /// Errors returned by the observe remote branch command.
@@ -611,8 +616,29 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error("Inductive rules did not settle within {0} rounds")]
+    #[error(
+        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
+         over one it reads, as one that counts by adding one, has to read a command, or be a \
+         rule that counts"
+    )]
     InductionDivergence(u32),
+
+    /// An effect the commit installs acted on facts that meet it still, with
+    /// the same values, once the commit has settled: it would act on them
+    /// again for good. An effect an earlier commit installed, this replica's
+    /// or a peer's, is set aside for that match alone and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
+    #[error(
+        "the rule {effect} acted on {}, and what it reads holds as before. A rule that writes has to \
+         end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \
+         left to do. A fact that should hold only while others do is deduced, not asserted", said(.held)
+    )]
+    EffectHolds {
+        /// The effect.
+        effect: Entity,
+        /// The facts it fires on, of one match.
+        held: Vec<Fact>,
+    },
 
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
@@ -1571,7 +1597,8 @@ pub enum SnapshotError {
 
 impl CommitError {
     /// `error`, met by the probe `what` that finds the rules a commit fires.
-    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)).
+    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)),
+    /// and so does a layer that does not read.
     ///
     /// Out of line: written into the read of a probe, it is paid for by each
     /// commit that meets no error.
@@ -1579,7 +1606,9 @@ impl CommitError {
     #[inline(never)]
     pub(crate) fn probing(what: &str, error: impl Into<DialogCorpusError>) -> Self {
         match error.into() {
-            error @ DialogCorpusError::Rejected(_) => Self::Fact(error),
+            error @ (DialogCorpusError::Rejected(_) | DialogCorpusError::UnreadLayer { .. }) => {
+                Self::Fact(error)
+            }
             error => Self::Induction(format!("{what} probe: {error}")),
         }
     }
@@ -1602,4 +1631,18 @@ impl From<IdentityError> for CommitError {
     fn from(error: IdentityError) -> Self {
         Self::Fact(error.into())
     }
+}
+
+/// `facts` as an error says them: the entity, the relation and the value.
+fn said(facts: &[Fact]) -> String {
+    let facts = facts.iter().map(|fact| match &fact.is {
+        Value::Entity(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::String(is) => format!("({} {} {is:?})", fact.of, fact.the),
+        Value::Boolean(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::UnsignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::SignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::Float(is) => format!("({} {} {is})", fact.of, fact.the),
+        is => format!("({} {} {is:?})", fact.of, fact.the),
+    });
+    facts.collect::<Vec<_>>().join(" and ")
 }

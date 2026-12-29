@@ -695,7 +695,7 @@ pub(crate) async fn listed(
 /// The remotes that `branch` tracks, by name, each with what the list names it
 /// by. One that could not be loaded has none, and was not asked.
 fn remotes_of(branch: &Branch) -> BTreeMap<String, Option<Blake3Hash>> {
-    let fallbacks = fallbacks_of(&branch.tracked(), &branch.subject(), branch.answers());
+    let fallbacks = fallbacks_of(&branch.tracked(), &branch.subject(), &branch.answers);
     let named = fallbacks.into_iter().filter_map(|fallback| {
         let name = match &fallback {
             RemoteFallback::None => return None,

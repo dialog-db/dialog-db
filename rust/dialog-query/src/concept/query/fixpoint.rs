@@ -55,11 +55,13 @@ use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
     opened, outgrown,
 };
+use super::lookup::Lookup;
 use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
-use super::{ConceptQuery, Election};
+use super::{ConceptQuery, Election, reads_any};
 use crate::attribute::layer::{HeadLayer, layer_slot};
+use crate::attribute::query::all::read_kind;
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -81,6 +83,7 @@ use crate::source::{SelectRules, Settled, Unsettled};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Typed};
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
@@ -561,7 +564,7 @@ struct Finding {
 impl Finding {
     fn of(concept: &ConceptDescriptor) -> Self {
         Finding {
-            layers: LayersRead::of(concept, None),
+            layers: read_of(concept, None),
             binds: layer_slot(concept).is_some(),
         }
     }
@@ -1558,9 +1561,11 @@ fn meet(
 }
 
 /// `input` joined with each row of `folded` it meets ([`meet`]), two rows
-/// that read as one being one answer.
-pub(crate) fn meeting(
+/// that read as one being one answer. `lookup` finds them, and is kept from
+/// one input to the next.
+pub(super) fn meeting(
     folded: &[Answer],
+    lookup: &mut Lookup,
     input: &Match,
     terms: &Parameters,
 ) -> Result<Vec<Match>, EvaluationError> {
@@ -1569,7 +1574,8 @@ pub(crate) fn meeting(
     let mut answered =
         (!written.is_empty() && folded.iter().any(|answer| answer.repeats)).then(HashSet::new);
     let mut merged = Vec::new();
-    for answer in folded {
+    let operands = terms.iter().map(|(operand, term)| (operand.as_str(), term));
+    for answer in lookup.find(folded, operands, input) {
         if let Some(row) = meet(answer, input, terms, &written, None)?
             && answered
                 .as_mut()
@@ -1636,6 +1642,10 @@ struct SplitRule {
     /// cycle reads them in several ways, with the parameter that read binds
     /// the layer of each fact under, if it does.
     read: Option<(LayersRead, Option<String>)>,
+    /// The type the concept's own rule reads its stored facts through, where
+    /// it copies them for a read of a type: of a cell of one value it copies
+    /// the newest that type reads.
+    lens: Option<Kind>,
     /// The layer an installed rule concludes in.
     head: HeadLayer,
     /// Which reads find what the rule concludes ([`Answer::found`]), where
@@ -1644,6 +1654,11 @@ struct SplitRule {
 }
 
 impl SplitRule {
+    /// Whose the rule's premises are: the rules it is held under.
+    fn maker(&self) -> Maker {
+        Maker::held_as(self.held.as_slice(), self.rule.analysis()).about("this")
+    }
+
     /// Split `rule`, one of the concept `descriptor`'s in the component of
     /// `root`; `stored` where it is the concept's own. `named` is the
     /// spelling of each concept its rows are held under, the first met,
@@ -1691,7 +1706,7 @@ impl SplitRule {
                             && query.predicate.attribute_field().is_some()
                             && descriptor.attribute_field().is_some(),
                     );
-                    layers.push(LayersRead::of(&query.predicate, None));
+                    layers.push(read_of(&query.predicate, Some(&query.terms)));
                     reads.push(target);
                     slots.push(layer_slot(&query.predicate).map(str::to_string));
                     occurrences.push(query);
@@ -1718,12 +1733,28 @@ impl SplitRule {
             base,
             stored,
             read: None,
+            lens: None,
             found: match &head {
                 HeadLayer::In(layer) if !stored => Found::deduced(*layer),
                 _ => None,
             },
             head,
         })
+    }
+
+    /// `plan`, of premises of this rule, each step of it that makes a value
+    /// told apart as the rule's. The concept's own rule reads each value as it
+    /// is stored.
+    fn reading(&self, plan: Conjunction) -> Conjunction {
+        let plan = plan.made_by(|| self.maker());
+        if !self.stored {
+            return plan;
+        }
+        let plan = plan.reading_stored();
+        match &self.lens {
+            Some(kind) => plan.narrowed(&[(ConceptDescriptor::VALUE.to_string(), kind.clone())]),
+            None => plan,
+        }
     }
 
     /// Which reads find what `row`, a row of the body, concludes
@@ -1777,6 +1808,27 @@ struct Member {
     key_operand: String,
 }
 
+/// How a component reads the stored facts of `concept`, asked for `terms`:
+/// the layers it reads and, of a relation, whether it elects one value of a
+/// cell and the type it reads through, the one the concept declares or else
+/// that of the caller's term. What another type holds is a fact of another
+/// attribute, and takes no part in an election.
+fn read_of(concept: &ConceptDescriptor, terms: Option<&Parameters>) -> LayersRead {
+    let layers = LayersRead::of(concept, None);
+    let Some((name, field)) = concept.attribute_field() else {
+        return layers;
+    };
+    let kind = match field.content_type() {
+        Some(declared) => Some(Kind::from(declared)),
+        None => terms
+            .and_then(|terms| terms.get(name))
+            .and_then(read_kind)
+            .map(|kind| kind.stored())
+            .filter(|kind| !reads_any(kind)),
+    };
+    layers.through(kind, Election::of(field).elects())
+}
+
 /// The premise's in-component occurrence, when it reads a concept in
 /// the same cycle as `root`: an ordinary premise, joined from the
 /// answer table. A negation or an optional read of such a concept
@@ -1820,7 +1872,10 @@ fn in_component(
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
-            Some((query, _)) => (query, false, read.occurrence().is_some()),
+            Some((query, ranking)) => {
+                let plain = query.asks(ranking.as_ref()).is_none();
+                (query, false, plain)
+            }
             None => return Ok(None),
         },
         Premise::Unless(Negation(Proposition::Attribute(read))) => match read.relation_read() {
@@ -1880,7 +1935,8 @@ fn bind_occurrence(
 
 /// Cite for every variable of `terms` that the row of `answer` binds what
 /// its operand stands as, keeping a newer standing the variable already
-/// cites. `matched` stands at least as new as the row.
+/// cites. `matched` stands at least as new as the row, also where the read
+/// binds nothing of it: one of constants alone.
 pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
     let Some(standing) = &answer.standing else {
         return;
@@ -1892,9 +1948,7 @@ pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
             matched.cite_variable_standing(name, standing.clone());
         }
     }
-    if !answer.fields.is_empty() {
-        matched.stand_as_new(standing);
-    }
+    matched.stand_as_new(standing);
 }
 
 /// Add every named term of a read to `scope`.
@@ -1977,20 +2031,20 @@ where
     // The spelling of each concept its rows are held under: the first met.
     let mut named: HashMap<Entity, ConceptDescriptor> =
         HashMap::from([(root_entity.clone(), root.clone())]);
-    let mut queue = vec![root.clone()];
-    while let Some(descriptor) = queue.pop() {
+    let mut queue = vec![(root.clone(), read_of(root, None))];
+    while let Some((descriptor, layers)) = queue.pop() {
         let entity = ProgramAnalysis::node(&descriptor);
         if !analysis.in_same_cycle(&root_entity, &entity) {
             continue;
         }
-        let layers = LayersRead::of(&descriptor, None);
         let known = members.get(&entity);
         if known.is_some_and(|member| member.reads.contains(&layers)) {
             continue;
         }
         let bundle = Provider::<SelectRules>::execute(env, descriptor.clone()).await?;
-        // A concept read in other layers than before is another copy of its
-        // stored facts, and the same rules.
+        // A concept read in other layers than before, or a relation read
+        // through another type or of every value where it was of the last, is
+        // another copy of its stored facts, and the same rules.
         let taken = match known {
             Some(_) => 1,
             None => usize::MAX,
@@ -2015,12 +2069,14 @@ where
             )?;
             if stored {
                 let slot = layer_slot(&descriptor).map(str::to_string);
+                split.lens = layers.lens().cloned();
                 split.read = Some((layers.clone(), slot));
                 split.found = Some(Arc::new(Found::Read(layers.clone(), None)));
             }
             split.installed = since;
             split.held = identity.map_or_else(Vec::new, |rule| bundle.held_as(&rule));
-            queue.extend(split.occurrences.iter().map(|read| read.predicate.clone()));
+            let reads = split.occurrences.iter().zip(&split.layers);
+            queue.extend(reads.map(|(read, layers)| (read.predicate.clone(), layers.clone())));
             rules.push(split);
         }
         match members.entry(entity) {
@@ -2147,10 +2203,7 @@ fn plan_stage(
         .map_err(|error| EvaluationError::Planning {
             message: error.to_string(),
         })?;
-    Ok(match split.stored {
-        true => plan.reading_stored(),
-        false => plan,
-    })
+    Ok(split.reading(plan))
 }
 
 /// Join `partials`, bound as `scope` says, through the rest of a
@@ -2297,10 +2350,7 @@ where
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
-            let plan = match split.stored {
-                true => plan.reading_stored(),
-                false => plan,
-            };
+            let plan = split.reading(plan);
             let mut rows = HashMap::new();
             partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
             scope.absorb(&plan.binds);
@@ -3252,20 +3302,21 @@ where
             if !split.occurrences.is_empty() {
                 continue;
             }
-            let mut plan = split.rule.plan(&Environment::new());
-            if split.stored {
-                plan = plan.reading_stored();
-            }
+            let plan = split.reading(split.rule.plan(&Environment::new()));
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+            let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
                 Some(reducer) if split.stored => {
                     reducer
-                        .fold_held(body, declared(&member.descriptor))
+                        .fold_held(body, declared(&member.descriptor), &mut met)
                         .await?
                 }
-                Some(reducer) => reducer.fold(body).await?,
+                Some(reducer) => reducer.fold(body, &mut met).await?,
                 None => body.try_collect().await?,
             };
+            for limit in met {
+                env.leave_out_of(&split.maker(), limit);
+            }
             for matched in results {
                 let Some(found) = split.found(&matched) else {
                     continue;
@@ -3600,11 +3651,11 @@ fn elected_fields(
 /// stored claims a read of it through `kind` elects. `stored` is the concept's
 /// own rule.
 ///
-/// The component reads its stored claims once for every reader, through the
-/// type `root` declares: of a cell of one value it holds the newest of any
-/// type, though a reader of a type elects among the claims of that type. What
-/// is added is a candidate for the reader alone, and concludes nothing on the
-/// cycle, whose rules read the newest. Where the read binds the layer of a
+/// The component gives `root` the stored claims read through the type it
+/// declares: with none, of a cell of one value the newest of any type, though
+/// a reader of a type elects among the claims of that type. What is added is a
+/// candidate for the reader alone, and concludes nothing on the cycle, whose
+/// rules read their own ([`read_of`]). Where the read binds the layer of a
 /// value, each is a candidate in the layer it is stored in.
 pub(crate) async fn with_stored_of<'a, Env>(
     rows: Vec<Answer>,
@@ -3625,10 +3676,14 @@ where
             kind.without_interval(),
         )]);
     let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let found: Vec<Match> = match stored.reducer() {
-        Some(reducer) => reducer.fold_held(body, declared(root)).await?,
+        Some(reducer) => reducer.fold_held(body, declared(root), &mut met).await?,
         None => body.try_collect().await?,
     };
+    for limit in met {
+        env.leave_out_of(&stored.maker(), limit);
+    }
     let node = ProgramAnalysis::node(root);
     let mut table = InMemoryAnswerTable::default();
     let operands = operand_names(root);

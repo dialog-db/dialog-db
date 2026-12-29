@@ -70,11 +70,24 @@ use crate::{Branch, CommitError, Select};
 /// rule stored as bytes is under `rule:`.
 const DEFINITION: &str = "deduce:";
 
+/// What the entity of every ordinary rule begins with, an effect among them.
+const RULE: &str = "rule:";
+
 /// How many blocks the bodies of definitions may lie in for a first lookup to
 /// ask for them all. Beyond it a lookup reads only the blocks of the rules it
 /// finds: a rule that is not used is not to be replicated, but by a few blocks
 /// that save every lookup a round trip.
 const BODY_BLOCKS: usize = 4;
+
+/// How many blocks what a branch says of its ordinary rules may lie in to be
+/// read beside a lookup that finds some of them ([`Branch::beside_rules`]).
+///
+/// Measured over 24 trees each of 100, 200 and 400 rules, for a word that
+/// makes a rule, as the trees where it waited a trip longer than a check that
+/// asks for less: with 4 blocks 12, 22 and 10; with 8 none, none and 10, for at
+/// most 5 and 9 blocks more at 100 and 200. With 12 none, for 13 blocks more
+/// at 400, over ten for the one trip.
+const RULE_BLOCKS: usize = 8;
 
 /// A place in an index: the attribute and the key.
 type Place = (Relation, Entity);
@@ -102,6 +115,8 @@ pub struct SyntaxRules {
     whole: BTreeSet<String>,
     /// The operators a host expands itself ([`except`](Self::except)).
     kept: BTreeSet<String>,
+    /// The rules left out whatever leads to them ([`without`](Self::without)).
+    without: BTreeSet<Entity>,
 }
 
 impl Branch {
@@ -109,6 +124,28 @@ impl Branch {
     /// none read yet.
     pub fn syntax_rules(&self) -> SyntaxRules {
         SyntaxRules::of(Some(Source::from(self.clone())))
+    }
+
+    /// What `looking` answers, which finds rules of the branch that are then
+    /// to be read. Where it waits for a remote, the blocks that hold what the
+    /// branch says of each ordinary rule, its body and its name among them,
+    /// are read beside it if they are few: what it finds is then read with no
+    /// wait of its own. Where they are more, no such block is read.
+    ///
+    /// A block that cannot be read is left to the read that needs it.
+    pub async fn beside_rules<T, Env>(&self, looking: impl Future<Output = T>, env: &Env) -> T
+    where
+        Env: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        alongside(looking, || async {
+            let at = Source::from(self.clone());
+            let rules = Selector::new().of_starting_with(RULE);
+            let rules = Select::from_view(at.as_view(), rules);
+            let _ = rules.read_few(RULE_BLOCKS, env).await;
+        })
+        .await
     }
 }
 
@@ -239,6 +276,7 @@ impl SyntaxRules {
             read: BTreeSet::new(),
             whole: BTreeSet::new(),
             kept: BTreeSet::new(),
+            without: BTreeSet::new(),
         }
     }
 
@@ -246,6 +284,20 @@ impl SyntaxRules {
     /// those itself, and a rule stored for one is for the hosts that do not.
     pub fn except<'o>(mut self, operators: impl IntoIterator<Item = &'o str>) -> Self {
         self.kept.extend(operators.into_iter().map(str::to_string));
+        self
+    }
+
+    /// These rules, but none of `rules`, whether read already or not: those a
+    /// document being checked uninstalls, or that are tried without.
+    pub fn without(mut self, rules: impl IntoIterator<Item = Entity>) -> Self {
+        for rule in rules {
+            self.rules.remove(&rule);
+            self.parted.remove(&rule);
+            self.set_aside.remove(&rule);
+            self.read.insert(rule.clone());
+            self.without.insert(rule);
+        }
+        self.part_joint();
         self
     }
 
@@ -529,7 +581,10 @@ impl SyntaxRules {
     /// Notes `entity`, listed at `place`, where only a rule about syntax is
     /// listed there and it is none.
     fn absent(&mut self, place: &Place, entity: &Entity) {
-        if place.0 == operator_attr() && self.rule(entity).is_none() {
+        if place.0 == operator_attr()
+            && self.rule(entity).is_none()
+            && !self.without.contains(entity)
+        {
             self.set_aside
                 .entry(entity.clone())
                 .or_insert(RuleError::Absent);

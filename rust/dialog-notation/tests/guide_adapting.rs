@@ -18,21 +18,21 @@ use session::Notebook;
 
 /// The grocery list: its claims, its line, its toggle, and one item.
 const LIST: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -44,10 +44,10 @@ const LIST: &str = r#"
 
 /// Alice's recipe app: its claims, two recipes, and Saturday's dinner.
 const RECIPES: &str = r#"
-(claim :recipe/title :the app.recipe/title :as text)
-(claim :recipe/needs :the app.recipe/needs :as entity)
-(claim :food/name :the app.food/name :as text)
-(claim :dinner/cook :the app.dinner/cook :as entity)
+(concept :recipe/title :the app.recipe/title :as text)
+(concept :recipe/needs :the app.recipe/needs :as entity)
+(concept :food/name :the app.food/name :as text)
+(concept :dinner/cook :the app.dinner/cook :as entity)
 
 (assert (recipe:pancakes :recipe/title "Pancakes"))
 (assert (recipe:pancakes :recipe/needs* food:flour))
@@ -63,43 +63,43 @@ const RECIPES: &str = r#"
 /// The first rules: an item is the food.
 const FOOD: &str = r#"
 ; What a planned dinner needs is on the grocery list.
-(assert (?food :grocery/name ?name)
+(rule (deduce (?food :grocery/name ?name))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?food :grocery/shop shop:market)
+(rule (deduce (?food :grocery/shop shop:market))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food))
 "#;
 
 /// The rules Bob keeps: an item is one dinner's need of one food.
 const NEED: &str = r#"
-(claim :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
+(concept :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
 
 ; One dinner's need of one food, as a thing of its own.
-(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+(rule (deduce (?item :grocery/need {:dinner ?dinner :food ?food}))
   (?dinner :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}
    entity-from ?item))
 
 ; A need is on the grocery list, under the food's name.
-(assert (?item :grocery/name ?name)
+(rule (deduce (?item :grocery/name ?name))
   (?item :grocery/need {:food ?food})
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?item :grocery/shop shop:market)
+(rule (deduce (?item :grocery/shop shop:market))
   (?item :grocery/need _))
 "#;
 
 /// The list's clear, from the chapter on commands.
 const CLEAR: &str = r#"
-(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+(concept :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
@@ -108,10 +108,10 @@ const CLEAR: &str = r#"
 
 /// A second effect on the clear, for a need: it is marked as got.
 const GOT: &str = r#"
-(claim :grocery/got :the demo.grocery/got :as boolean)
+(concept :grocery/got :the demo.grocery/got :as boolean)
 
 ; Clearing the basket marks a dinner's need as got.
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/need _)
   (?item :grocery/shop ?shop :grocery/done true)
   (assert (?item :grocery/got true)))
@@ -297,7 +297,7 @@ async fn rules(text: &str) -> Result<Vec<String>> {
 /// its name: the food rules for the need rules, and the rule that makes a
 /// need for the one that leaves out what is got.
 #[dialog_common::test]
-async fn it_changes_a_rule_by_retracting_the_old_one_by_name() -> Result<()> {
+async fn it_changes_a_rule_by_uninstalling_the_old_one() -> Result<()> {
     let before = format!("{LIST} {CLEAR} {RECIPES}");
     let known = rules(&before).await?;
     let mut notebook = kitchen(&format!("{CLEAR} {FOOD}")).await?;
@@ -313,7 +313,7 @@ async fn it_changes_a_rule_by_retracting_the_old_one_by_name() -> Result<()> {
     assert_eq!(run(&mut notebook, LINES).await?.len(), 7);
     run(
         &mut notebook,
-        &format!("(retract {FOOD_NAME_IS})\n(retract {FOOD_SHOP_IS})"),
+        &format!("(uninstall {FOOD_NAME_IS})\n(uninstall {FOOD_SHOP_IS})"),
     )
     .await?;
     assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
@@ -331,7 +331,7 @@ async fn it_changes_a_rule_by_retracting_the_old_one_by_name() -> Result<()> {
     let mended = NEED[start..end].replace(closed, &format!("entity-from ?item)\n  {UNLESS})"));
     run(
         &mut notebook,
-        &format!("{GOT}\n(retract {NEED_IS})\n{mended}"),
+        &format!("{GOT}\n(uninstall {NEED_IS})\n{mended}"),
     )
     .await?;
     assert_eq!(needed(&mut notebook).await?, all([false, false, false]));

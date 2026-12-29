@@ -7,6 +7,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::future::Future;
 #[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::pin::Pin;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context as _, Result};
@@ -19,12 +23,15 @@ use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::DeductiveRule;
 use dialog_query::attribute::Relation;
+use dialog_query::constraint::LessThan;
 use dialog_query::optional::OptionalAttributeQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeduceDescriptor;
-use dialog_query::{AttributeQuery, Entity, Premise, Proposition, Term, the};
+use dialog_query::{AttributeQuery, Constraint, Entity, Premise, Proposition, Term, the};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_storage::provider::storage::NativeSpace;
 use dialog_storage::resource::Resource as _;
 use serde_json::json;
 
@@ -58,12 +65,17 @@ fn held() -> Result<Changes> {
 /// A rule, so that to ask whether one derives a relation takes reads of the
 /// tree.
 fn derived() -> Result<DeductiveRule> {
+    derives("join/derived", "join/c")
+}
+
+/// The rule that derives `the` of what holds `from`.
+fn derives(the: &str, from: &str) -> Result<DeductiveRule> {
     let of = json!({ "?": { "name": "of" } });
     let is = json!({ "?": { "name": "is" } });
     let rule: DeduceDescriptor = serde_json::from_value(json!({
-        "deduce": [{ "attribute": { "the": "join/derived", "cardinality": "many" }, "of": of, "is": is }],
+        "deduce": [{ "attribute": { "the": the, "cardinality": "many" }, "of": of, "is": is }],
         "when": [{
-            "assert": { "the": { "symbol:": "join/c" }, "cardinality": "many" },
+            "assert": { "the": { "symbol:": from }, "cardinality": "many" },
             "where": { "of": of, "is": is }
         }]
     }))?;
@@ -135,13 +147,35 @@ fn reads() -> Result<Vec<(&'static str, [usize; 2], PremiseQuery)>> {
     ])
 }
 
-/// Every read, made whole by a fresh replica with its ranges fetched ahead and
-/// by another with nothing. A join of relations in order fetches them together,
-/// so it takes the trips of one of them alone, and on demand those to find
-/// where the others begin. It took one more where it asked whether a rule
-/// derives a relation before it fetched any. All read one tree, written by
-/// fixed keys: where a tree is cut follows them, and with it the trips.
-async fn assert_asks_beside_what_it_fetches<S, Make, Made>(peers: Make) -> Result<()>
+/// A session, and the peer it is of.
+#[cfg(not(target_arch = "wasm32"))]
+type Opened = Result<(Peer<NativeSpace, Session>, Peer<NativeSpace>)>;
+
+/// Fresh filesystem replicas, each in a directory of its own under `root`.
+#[cfg(not(target_arch = "wasm32"))]
+fn replicas(root: &Path) -> impl Fn() -> Pin<Box<dyn Future<Output = Opened>>> {
+    let made = AtomicUsize::new(0);
+    move || {
+        let at = made.fetch_add(1, Ordering::Relaxed);
+        let root = root.join(at.to_string());
+        Box::pin(async move { filesystem_session_with_peer(&root).await })
+    }
+}
+
+/// How many rows a read answered, and the blocks of each round trip it took.
+type Counted = (usize, Vec<usize>);
+
+/// Each of `queries`, over `facts` and `rule`, read whole by fresh replicas
+/// that hold none of them: with its ranges fetched ahead, and with nothing, and
+/// each of these in `orders`. All read one tree, written by fixed keys: where a
+/// tree is cut follows them, and with it the trips.
+async fn counted<S, Make, Made>(
+    peers: Make,
+    facts: Changes,
+    rule: DeductiveRule,
+    queries: &[PremiseQuery],
+    orders: &[Order],
+) -> Result<Vec<[Vec<Counted>; 2]>>
 where
     S: PeerSpace,
     Make: Fn() -> Made,
@@ -172,19 +206,21 @@ where
     upstream.set_upstream(served).perform(&operator).await?;
     upstream
         .transaction()
-        .integrate(held()?)
-        .assert(derived()?)
+        .integrate(facts)
+        .assert(rule)
         .commit()
         .publish()
         .perform(&operator)
         .await?;
     upstream.push().perform(&operator).await?.context("push")?;
 
-    let mut wrong = Vec::new();
-    let mut alone: Option<Vec<usize>> = None;
-    for (name, more, query) in reads()? {
-        let mut trips = Vec::new();
-        for ahead in [true, false] {
+    let mut all = Vec::new();
+    for query in queries {
+        let mut both = [Vec::new(), Vec::new()];
+        for (ahead, order) in [true, false]
+            .into_iter()
+            .flat_map(|ahead| orders.iter().map(move |order| (ahead, *order)))
+        {
             let (session, peer) = peers().await?;
             let grant = repository
                 .access()
@@ -210,15 +246,41 @@ where
             let counting = Counting::new(session);
             let env = match ahead {
                 true => counting,
-                false => counting.on_demand(),
+                false => counting.on_demand().await,
             };
             let source = branch.query();
             let read = source.select(query.clone()).perform(&env);
             // Counted by what waits for what: a count that polls until the
             // others of a round are answered never lets a browser answer them.
-            let (rows, rounds) = env.rounds(Order::Together, read.try_vec()).await;
+            let (rows, rounds) = env.rounds(order, read.try_vec()).await;
             let rows: Vec<PremiseRow> = rows?;
-            assert_eq!(rows.len(), ENTITIES as usize, "{name}, ahead {ahead}");
+            both[usize::from(!ahead)].push((rows.len(), rounds));
+        }
+        all.push(both);
+    }
+    Ok(all)
+}
+
+/// Every read, made whole by a fresh replica with its ranges fetched ahead and
+/// by another with nothing. A join of relations in order fetches them together,
+/// so it takes the trips of one of them alone, and on demand those to find
+/// where the others begin. It took one more where it asked whether a rule
+/// derives a relation before it fetched any.
+async fn assert_asks_beside_what_it_fetches<S, Make, Made>(peers: Make) -> Result<()>
+where
+    S: PeerSpace,
+    Make: Fn() -> Made,
+    Made: Future<Output = Result<(Peer<S, Session>, Peer<S>)>>,
+{
+    let reads = reads()?;
+    let queries: Vec<_> = reads.iter().map(|(_, _, query)| query.clone()).collect();
+    let counts = counted(peers, held()?, derived()?, &queries, &[Order::Together]).await?;
+    let mut wrong = Vec::new();
+    let mut alone: Option<Vec<usize>> = None;
+    for ((name, more, _), both) in reads.iter().zip(counts) {
+        let mut trips = Vec::new();
+        for (rows, rounds) in both.into_iter().flatten() {
+            assert_eq!(rows, ENTITIES as usize, "{name}");
             trips.push(rounds.len());
         }
         let alone = alone.get_or_insert_with(|| trips.clone());
@@ -246,11 +308,112 @@ async fn it_joins_in_the_trips_its_ranges_take_on_a_volatile_replica() -> Result
 #[dialog_common::test]
 async fn it_joins_in_the_trips_its_ranges_take_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let made = AtomicUsize::new(0);
-    assert_asks_beside_what_it_fetches(|| {
-        let at = made.fetch_add(1, Ordering::Relaxed);
-        let root = root.path().join(at.to_string());
-        async move { filesystem_session_with_peer(&root).await }
-    })
-    .await
+    assert_asks_beside_what_it_fetches(replicas(root.path())).await
+}
+
+/// The entities whose number [`cards`] holds.
+const CARDS: usize = 2_000;
+
+/// A number of each entity and a value a rule derives another relation of,
+/// with others beside them.
+fn cards() -> Result<Changes> {
+    let entity = |at: usize| format!("p:{}", 1_000_000 + at).parse::<Entity>();
+    let mut facts = Vec::new();
+    for at in 0..CARDS {
+        for (the, is) in [
+            ("card/k", Value::UnsignedInt(at as u128)),
+            ("card/a", Value::UnsignedInt(at as u128 % 7)),
+            ("card/b", Value::UnsignedInt(at as u128 % 7)),
+            ("card/far", Value::Entity(entity(at * 7_919 % CARDS)?)),
+            ("card/next", Value::Entity(entity(at + 1)?)),
+        ] {
+            let (the, of) = (the.parse()?, entity(at)?);
+            facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::Many));
+        }
+    }
+    Ok(facts.into_iter().collect())
+}
+
+/// The cards whose number is less than `below`, with the relation `with`.
+fn below(below: u128, with: Relation) -> Result<PremiseQuery> {
+    let limit = Term::Constant(Value::UnsignedInt(below));
+    let less = Constraint::LessThan(LessThan::new(Term::var("k"), limit));
+    let premises = vec![
+        required(the!("card/k"), "k"),
+        Premise::Assert(Proposition::Constraint(less)),
+        required(with, "a"),
+    ];
+    Ok(PremiseQuery::new(premises, ["this", "a"])?)
+}
+
+/// A join with a relation a rule derives reads on in what it joins while it
+/// waits for the rules, whichever answer comes first (#2032). It held the rows
+/// unread meanwhile, and asked for their next blocks a trip later.
+async fn assert_reads_on_while_it_waits_for_rules<S, Make, Made>(peers: Make) -> Result<()>
+where
+    S: PeerSpace,
+    Make: Fn() -> Made,
+    Made: Future<Output = Result<(Peer<S, Session>, Peer<S>)>>,
+{
+    let bounds = [(30, 4), (200, 5)];
+    let queries = bounds.map(|(limit, _)| below(limit, the!("made/a")));
+    let queries = queries.into_iter().collect::<Result<Vec<_>>>()?;
+    let rule = derives("made/a", "card/a")?;
+    let counts = counted(peers, cards()?, rule, &queries, &Order::ALL).await?;
+    for ((limit, trips), counts) in bounds.into_iter().zip(counts) {
+        for (ahead, counts) in [true, false].into_iter().zip(counts) {
+            for (order, (rows, rounds)) in Order::ALL.into_iter().zip(counts) {
+                assert_eq!(rows as u128, limit);
+                assert!(
+                    rounds.len() <= trips,
+                    "below {limit}, ahead {ahead}, {order:?}: {rounds:?}, where {trips} trips do"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_on_while_it_waits_for_rules_on_a_volatile_replica() -> Result<()> {
+    assert_reads_on_while_it_waits_for_rules(|| async { Ok(test_session_with_peer().await) }).await
+}
+
+/// Native only, as
+/// `it_joins_in_the_trips_its_ranges_take_on_a_filesystem_replica` is: the
+/// web run of `it_reads_on_while_it_waits_for_rules_on_a_volatile_replica`
+/// pins the same in the browser.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_on_while_it_waits_for_rules_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    assert_reads_on_while_it_waits_for_rules(replicas(root.path())).await
+}
+
+/// A join from each card to another, fetched on demand, looks up the cards of
+/// many rows together, as a peer whose fetch budget is zero does (#2340).
+/// Where the first lookup offered ahead is refused instead, each row waits for
+/// the one before it.
+#[dialog_common::test]
+async fn it_looks_up_many_rows_together_on_demand() -> Result<()> {
+    let looked_up = AttributeQuery::new(
+        Term::from(the!("card/a")),
+        Term::<Entity>::var("far"),
+        Term::var("a"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::Many),
+    );
+    let premises = vec![
+        required(the!("card/far"), "far"),
+        Premise::Assert(Proposition::Attribute(Box::new(looked_up))),
+    ];
+    let query = PremiseQuery::new(premises, ["this", "a"])?;
+    let rule = derives("made/a", "card/a")?;
+    let peers = || async { Ok(test_session_with_peer().await) };
+    let counts = counted(peers, cards()?, rule, &[query], &[Order::Together]).await?;
+    for (rows, rounds) in counts.into_iter().flatten().flatten() {
+        assert_eq!(rows, CARDS);
+        assert!(rounds.len() <= 9, "{rounds:?}");
+    }
+    Ok(())
 }

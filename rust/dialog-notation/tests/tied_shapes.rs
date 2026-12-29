@@ -1,8 +1,6 @@
 //! A value within a map or a tuple is read as the value alone is (#1753):
 //! each program here is asked of a value, of a record that holds it and of a
-//! tuple that holds it, and the three answer alike. One case is not so yet:
-//! `unless` over a variable that only another premise types (#1851), pinned
-//! in `it_differs_under_unless_where_another_premise_types_the_value`.
+//! tuple that holds it, and the three answer alike, under `unless` too.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -51,11 +49,11 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-                     (claim :c/m :the xyz.c/m :as any) (claim :c/label :the xyz.c/label :as text)
-                     (claim :k/p :the app.k/p :as any) (claim :k/q :the app.k/q :as any)
-                     (assert (?x :k/p ?v) (?x :c/a ?v)) (assert (?x :k/p ?v) (?x :c/b ?v))
-                     (assert (?x :k/q ?v) (?x :k/p ?v))
+                    "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
+                     (concept :c/m :the xyz.c/m :as any) (concept :c/label :the xyz.c/label :as text)
+                     (concept :k/p :the app.k/p :as any) (concept :k/q :the app.k/q :as any)
+                     (rule (deduce (?x :k/p ?v)) (?x :c/a ?v)) (rule (deduce (?x :k/p ?v)) (?x :c/b ?v))
+                     (rule (deduce (?x :k/q ?v)) (?x :k/p ?v))
                      (assert (l:1 :c/label* \"done\"))",
                 )
                 .await?;
@@ -89,7 +87,7 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
                         let at = said.len();
                         let _ = notebook
                             .submit(&format!(
-                                "(claim :o/r{at} :the xyz.o/r{at} :as any) (assert (?x :o/r{at}* true) {body})"
+                                "(concept :o/r{at} :the xyz.o/r{at} :as any) (rule (deduce (?x :o/r{at}* true)) {body})"
                             ))
                             .await;
                         for (form, read) in [
@@ -146,15 +144,15 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
         let member = format!("({kind} ?a)");
         notebook
             .submit(&format!(
-                "(claim :a/n :the xyz.a/n :as any) (claim :a/m :the xyz.a/m :as any) (claim :o/r :the xyz.o/r :as any)
-                 (claim :o/e :the xyz.o/e :as any) (claim :o/i :the xyz.o/i :as any)
-                 (claim :o/t :the xyz.o/t :as any) (claim :k/c :the app.k/c :as {{:k any}})
-                 (assert (?p :o/r [{member}]) (?p :a/n ?a))
-                 (assert (?p :k/c {{:k {member}}}) (?p :a/n ?a))
-                 (effect (?p :a/m! _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
+                "(concept :a/n :the xyz.a/n :as any) (concept :a/m :the xyz.a/m :as any) (concept :o/r :the xyz.o/r :as any)
+                 (concept :o/e :the xyz.o/e :as any) (concept :o/i :the xyz.o/i :as any)
+                 (concept :o/t :the xyz.o/t :as any) (concept :k/c :the app.k/c :as {{:k any}})
+                 (rule (deduce (?p :o/r [{member}])) (?p :a/n ?a))
+                 (rule (deduce (?p :k/c {{:k {member}}})) (?p :a/n ?a))
+                 (rule (?p :a/m! _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
                  (induce {{:when #{{(?p :a/m _) (?p :a/n ?a)}} :assert #{{(?p :o/i [{member}])}}}})
-                 (assert (?p :o/t* 1) (?p :a/n ?a) (?r = [{member}]))
-                 (assert (?p :o/t* 2) (?p :a/n ?a) (_ = [{member}]))
+                 (rule (deduce (?p :o/t* 1)) (?p :a/n ?a) (?r = [{member}]))
+                 (rule (deduce (?p :o/t* 2)) (?p :a/n ?a) (_ = [{member}]))
                  (assert (t:1 :a/n {stored}))
                  (assert (t:1 :a/m 1)) (assert (t:1 :a/m! 1))"
             ))
@@ -185,27 +183,21 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
     Ok(())
 }
 
-/// Under `unless`, a map or a tuple holds the types the rule gives its
-/// variables, so it calls absent only what the positive read does not find. A
-/// plain variable that another premise types is read there as of any type, so
-/// the rule and its `unless` both hold: #1851 is to change that, and then this
-/// test says one thing of all three.
+/// Under `unless`, a map, a tuple and a plain variable alike are read as of
+/// the types the premises outside give, so it calls absent only what the
+/// positive read does not find (#1851).
 #[dialog_common::test]
-async fn it_differs_under_unless_where_another_premise_types_the_value() -> Result<()> {
-    for (held, unless_holds) in [
-        (["", ""], true),
-        (["{:m ", "}"], false),
-        (["[", "]"], false),
-    ] {
+async fn it_reads_alike_under_unless_where_another_premise_types_the_value() -> Result<()> {
+    for held in [["", ""], ["{:m ", "}"], ["[", "]"]] {
         let mut notebook = Notebook::open().await?;
         let program = holding(
-            "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-             (claim :c/label :the xyz.c/label :as text)
-             (claim :k/p :the app.k/p :as any)
-             (claim :o/r :the xyz.o/r :as any) (claim :o/n :the xyz.o/n :as any)
-             (assert (?x :k/p ?v) (?x :c/a ?v)) (assert (?x :k/p ?v) (?x :c/b ?v))
-             (assert (?x :o/r* true) (_ :c/label* ?v) (?r = <?v>) (?x :k/p ?r))
-             (assert (?x :o/n* true) (?x :c/a _) (_ :c/label* ?v) (?r = <?v>)
+            "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
+             (concept :c/label :the xyz.c/label :as text)
+             (concept :k/p :the app.k/p :as any)
+             (concept :o/r :the xyz.o/r :as any) (concept :o/n :the xyz.o/n :as any)
+             (rule (deduce (?x :k/p ?v)) (?x :c/a ?v)) (rule (deduce (?x :k/p ?v)) (?x :c/b ?v))
+             (rule (deduce (?x :o/r* true)) (_ :c/label* ?v) (?r = <?v>) (?x :k/p ?r))
+             (rule (deduce (?x :o/n* true)) (?x :c/a _) (_ :c/label* ?v) (?r = <?v>)
                  (unless (?x :k/p ?r)))
              (assert (l:1 :c/label* \"done\"))",
             held,
@@ -217,7 +209,7 @@ async fn it_differs_under_unless_where_another_premise_types_the_value() -> Resu
         ] {
             notebook.submit(&holding(write, held)).await?;
         }
-        for (read, holds) in [(":o/r*", true), (":o/n*", unless_holds)] {
+        for (read, holds) in [(":o/r*", true), (":o/n*", false)] {
             let rows = notebook
                 .submit(&format!("(select (?x {read} ?v))"))
                 .await?

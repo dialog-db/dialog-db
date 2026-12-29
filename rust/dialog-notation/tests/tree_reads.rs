@@ -27,40 +27,56 @@ use spellings::orders;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-    (claim :look/open* :the xyz.look/open :as entity)
-    (claim :node/kind :the xyz.node/kind :as text)
-    (claim :node/count :the xyz.node/count :as natural)
-    (claim :node/child* :the xyz.node/child :as entity)
-    (claim :entry/state :the xyz.entry/state :as text)
-    (claim :entry/part* :the xyz.entry/part :as text)
-    (claim :span/part* :the xyz.span/part :as text)
-    (claim :fill/v :the xyz.fill/v :as text)";
+    (concept :look/open :the xyz.look/open :as entity)
+    (concept :node/kind :the xyz.node/kind :as text)
+    (concept :node/count :the xyz.node/count :as natural)
+    (concept :node/child :the xyz.node/child :as entity)
+    (concept :node/below :the xyz.node/below :as entity)
+    (concept :entry/state :the xyz.entry/state :as text)
+    (concept :entry/part :the xyz.entry/part :as text)
+    (concept :span/part :the xyz.span/part :as text)
+    (concept :fill/v :the xyz.fill/v :as text)";
 
 /// The rules a tree is looked at through, each of the nodes open.
 const RULES: &str = "
-    (assert (?n :node/kind ?kind) (_ :look/open* ?n) (?n tree-node {:kind ?kind}))
-    (assert (?n :node/count ?count) (_ :look/open* ?n) ({:of ?n} tree-node {:count ?count}))
-    (assert (?n :node/child* ?child) (_ :look/open* ?n) (?n tree-span {:node ?child}))
-    (assert (?e :entry/state ?state) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?state}))
-    (assert (?e :entry/part* ?text)
+    (rule (deduce (?n :node/kind ?kind)) (_ :look/open* ?n) (?n tree-node {:kind ?kind}))
+    (rule (deduce (?n :node/count ?count)) (_ :look/open* ?n) ({:of ?n} tree-node {:count ?count}))
+    (rule (deduce (?n :node/child* ?child)) (_ :look/open* ?n) (?n tree-span {:node ?child}))
+    (rule (deduce (?e :entry/state ?state)) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?state}))
+    (rule (deduce (?e :entry/part* ?text))
       (_ :look/open* ?n) (?n tree-entry {:entry ?e :key ?key})
       (?key key-part {:kind \"attribute\" :text ?text}))
-    (assert (?s :span/part* ?kind)
+    (rule (deduce (?s :span/part* ?kind))
       (_ :look/open* ?n) (?n tree-span {:span ?s :separator ?from})
       (?from separator-part {:kind ?kind}))";
 
-/// A notebook of `count` facts, each long enough that a few hundred make a
-/// tree of two levels, and the entity of its root.
-async fn grown(count: usize) -> Result<(Notebook, Entity)> {
+/// A notebook of a tree with more than one node ([`grow`]), and the entity of
+/// its root.
+async fn grown() -> Result<(Notebook, Entity)> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
-    let pad = "p".repeat(160);
-    let facts: Vec<String> = (0..count)
-        .map(|at| format!("(assert (fill:{at} :fill/v \"{at}-{pad}\"))"))
-        .collect();
-    notebook.submit(&facts.join("\n")).await?;
-    let root = root(&notebook)?;
+    let root = grow(&mut notebook).await?;
     Ok((notebook, root))
+}
+
+/// Writes facts until the root of the branch's tree is an index, and gives the
+/// root. Each is long enough that a few hundred make a tree of two levels or
+/// more, but how many it takes differs from run to run: a notebook signs with
+/// a key of its own.
+async fn grow(notebook: &mut Notebook) -> Result<Entity> {
+    let pad = "p".repeat(160);
+    for from in (0..6_000).step_by(600) {
+        let facts: Vec<String> = (from..from + 600)
+            .map(|at| format!("(assert (fill:{at} :fill/v \"{at}-{pad}\"))"))
+            .collect();
+        notebook.submit(&facts.join("\n")).await?;
+        let root = root(notebook)?;
+        let index = format!("(select (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))");
+        if !rows(notebook, &index).await?.is_empty() {
+            return Ok(root);
+        }
+    }
+    anyhow::bail!("6000 facts in one node")
 }
 
 /// The branch's root node as it stands.
@@ -82,6 +98,33 @@ fn values(rows: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
+/// Opens every node below `root`, which is open, and gives them all. How many
+/// levels a tree has and which entries a node of it holds differs from run to
+/// run ([`grow`]), so no one node is sure to be a segment, or to hold an
+/// attribute's key.
+async fn open_below(notebook: &mut Notebook, root: &Entity) -> Result<BTreeSet<String>> {
+    notebook
+        .submit(
+            "(rule (deduce (?n :node/below* ?child))
+               (_ :look/open* ?n) (?n tree-span {:node ?child}))",
+        )
+        .await?;
+    let mut open = BTreeSet::from([root.to_string()]);
+    loop {
+        let children = values(&rows(notebook, "(select (?n :node/below* ?c))").await?);
+        let below: Vec<String> = children.difference(&open).cloned().collect();
+        if below.is_empty() {
+            return Ok(open);
+        }
+        let looks: Vec<String> = below
+            .iter()
+            .map(|node| format!("(assert (look:1 :look/open* {node}))"))
+            .collect();
+        notebook.submit(&looks.join("\n")).await?;
+        open.extend(below);
+    }
+}
+
 /// The refusals of `text`, after [`CLAIMS`].
 fn refused(text: &str) -> Result<Vec<Error>> {
     let mut analyzer = Analyzer::new()?;
@@ -98,7 +141,7 @@ fn refused(text: &str) -> Result<Vec<Error>> {
 /// their keys; a node opened later is read then, and one closed no more.
 #[dialog_common::test]
 async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
     assert!(
         rows(&mut notebook, "(select (?n :node/kind ?k))")
@@ -120,12 +163,9 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
     let parts = rows(&mut notebook, "(select (?s :span/part* ?p))").await?;
     assert!(values(&parts).contains("\"min\""), "{parts:?}");
 
-    // A child, a segment.
-    let child = values(&children).into_iter().next().context("a child")?;
-    notebook
-        .submit(&format!("(assert (look:1 :look/open* {child}))"))
-        .await?;
+    let open = open_below(&mut notebook, &root).await?;
     let kinds = rows(&mut notebook, "(select (?n :node/kind ?k))").await?;
+    assert_eq!(kinds.len(), open.len());
     assert_eq!(
         values(&kinds),
         BTreeSet::from(["\"index\"".into(), "\"segment\"".into()])
@@ -136,7 +176,7 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
     let named = rows(&mut notebook, "(select (?e :entry/part* ?t))").await?;
     assert!(!named.is_empty());
 
-    for open in [root.to_string(), child] {
+    for open in open {
         notebook
             .submit(&format!("(retract (look:1 :look/open* {open}))"))
             .await?;
@@ -154,7 +194,7 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
 /// gives, and a cell given a value keeps the rows that hold it.
 #[dialog_common::test]
 async fn it_reads_a_node_in_a_select() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
@@ -186,7 +226,7 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
 /// A standing read follows the nodes open.
 #[dialog_common::test]
 async fn it_keeps_a_read_of_the_open_nodes_current() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
     let (_query, _standing, mut live) = notebook.counted("(select (?n :node/kind ?k))")?;
     let mut held = 0;
@@ -215,14 +255,20 @@ async fn it_reads_the_same_whatever_order_the_premises_are_in() -> Result<()> {
         "(?n tree-entry {:entry ?e :key ?key})",
         "(?key key-part {:kind \"attribute\" :text ?text})",
     ];
-    let (mut notebook, _) = grown(1).await?;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit("(assert (fill:0 :fill/v \"0\"))").await?;
     let root = root(&notebook)?;
     notebook
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
+    open_below(&mut notebook, &root).await?;
     let (mut stored, mut answered) = (BTreeSet::new(), BTreeSet::new());
     for order in orders(&premises) {
-        let rule = format!("(assert (?e :entry/part* ?text) {})", order.join(" "));
+        let rule = format!(
+            "(rule (deduce (?e :entry/part* ?text)) {})",
+            order.join(" ")
+        );
         let mut analyzer = Analyzer::new()?;
         let claims = check(&analyzer, CLAIMS);
         analyzer.applied(&claims);
@@ -246,19 +292,19 @@ async fn it_reads_the_same_whatever_order_the_premises_are_in() -> Result<()> {
 fn it_refuses_a_read_of_no_node_named() -> Result<()> {
     for (text, unbound) in [
         (
-            "(assert (?n :node/kind ?k) (?n tree-node {:kind ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (?n tree-node {:kind ?k}))",
             "this:",
         ),
         (
-            "(assert (?c :node/kind \"child\") (?n tree-span {:node ?c}))",
+            "(rule (deduce (?c :node/kind \"child\")) (?n tree-span {:node ?c}))",
             "?n",
         ),
         (
-            "(assert (look:1 :node/child* ?c) (?n tree-span {:node ?c}))",
+            "(rule (deduce (look:1 :node/child* ?c)) (?n tree-span {:node ?c}))",
             "?n",
         ),
         (
-            "(assert (look:1 :entry/part* ?t) (?key key-part {:text ?t}))",
+            "(rule (deduce (look:1 :entry/part* ?t)) (?key key-part {:text ?t}))",
             "?key",
         ),
         (
@@ -273,11 +319,14 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
         );
     }
     let alone = refused("(select (?n tree-node {:kind ?k}))")?;
-    assert!(matches!(alone.as_slice(), [Error::Unknown(_)]), "{alone:?}");
+    assert!(
+        matches!(alone.as_slice(), [Error::Unshown(_, None)]),
+        "{alone:?}"
+    );
     for text in [
-        "(assert (look:1 :node/kind ?k) (_ tree-node {:kind ?k}))",
-        "(assert (look:1 :node/kind ?k) ({:of _} tree-node {:kind ?k}))",
-        "(assert (look:1 :entry/part* ?t) (_ key-part {:text ?t}))",
+        "(rule (deduce (look:1 :node/kind ?k)) (_ tree-node {:kind ?k}))",
+        "(rule (deduce (look:1 :node/kind ?k)) ({:of _} tree-node {:kind ?k}))",
+        "(rule (deduce (look:1 :entry/part* ?t)) (_ key-part {:text ?t}))",
     ] {
         let found = refused(text)?;
         assert!(
@@ -294,36 +343,36 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
 fn it_holds_a_read_to_its_cells_and_their_types() -> Result<()> {
     for (text, said) in [
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) (?n tree-node {:king ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (?n tree-node {:king ?k}))",
             "`:king` is no cell `tree-node` gives: it gives `:anchor-selector`",
         ),
         (
-            "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:kind 1}))",
+            "(rule (deduce (?n :node/child* ?n)) (_ :look/open* ?n) (?n tree-node {:kind 1}))",
             "`:kind` is a value of the type `text`",
         ),
         (
-            "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:size -1}))",
+            "(rule (deduce (?n :node/child* ?n)) (_ :look/open* ?n) (?n tree-node {:size -1}))",
             "`:size` is a value of the type `natural`",
         ),
         // What is read is held to its type as what is given is.
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) (\"hello\" tree-node {:kind ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (\"hello\" tree-node {:kind ?k}))",
             "`:of` is a value of the type `entity`",
         ),
         (
-            "(assert (?n :entry/part* ?t) (_ :look/open* ?n) (1 key-part {:text ?t}))",
+            "(rule (deduce (?n :entry/part* ?t)) (_ :look/open* ?n) (1 key-part {:text ?t}))",
             "`:of` is a value of the type `bytes`",
         ),
         (
-            "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:kind ?a :kind ?b}))",
+            "(rule (deduce (?n :node/child* ?n)) (_ :look/open* ?n) (?n tree-node {:kind ?a :kind ?b}))",
             "gives `:kind` twice",
         ),
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) (?n tree-node ?k))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (?n tree-node ?k))",
             "`:kind`",
         ),
         (
-            "(assert (?n :node/kind ?k) (_ :look/open* ?n) ({:at ?n} tree-node {:kind ?k}))",
+            "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) ({:at ?n} tree-node {:kind ?k}))",
             "`:of`",
         ),
     ] {
@@ -333,7 +382,7 @@ fn it_holds_a_read_to_its_cells_and_their_types() -> Result<()> {
             "{text}: {found:?}"
         );
     }
-    let text = "(assert (?n :node/kind ?c) (_ :look/open* ?n) (?n tree-node {:count ?c}))";
+    let text = "(rule (deduce (?n :node/kind ?c)) (_ :look/open* ?n) (?n tree-node {:count ?c}))";
     let found = refused(text)?;
     assert!(
         matches!(found.as_slice(), [Error::Mistyped(misfit)] if misfit.bound.contains("natural")),
@@ -346,7 +395,7 @@ fn it_holds_a_read_to_its_cells_and_their_types() -> Result<()> {
 /// open are read, and the branch is read and written as before.
 #[dialog_common::test]
 async fn it_reads_around_a_node_nobody_holds() -> Result<()> {
-    let (mut notebook, root) = grown(600).await?;
+    let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
     let nowhere = Entity::from_node(Blake3Hash::hash(b"nowhere").as_bytes())?;
     notebook
@@ -374,16 +423,11 @@ async fn it_reads_around_a_node_nobody_holds() -> Result<()> {
 async fn it_reads_on_another_replica_what_its_author_reads() -> Result<()> {
     let origin = Origin::new().await?;
     let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
-    let pad = "p".repeat(160);
-    let facts: Vec<String> = (0..600)
-        .map(|at| format!("(assert (fill:{at} :fill/v \"{at}-{pad}\"))"))
-        .collect();
     author.submit(CLAIMS).await?;
-    author.submit(&facts.join("\n")).await?;
     author.submit(RULES).await?;
 
     // The tree of the head that was synced: a push sends no other.
-    let root = root(&author)?;
+    let root = grow(&mut author).await?;
     let (reader, branch) = origin.replica().await?;
     let mut other = Notebook::on(reader, branch)?;
     other.reopen(&[CLAIMS])?;
@@ -402,14 +446,8 @@ async fn it_reads_on_another_replica_what_its_author_reads() -> Result<()> {
         assert!(!expected.is_empty(), "{select}");
         assert_eq!(rows(&mut other, select).await?, expected, "{select}");
     }
-    let child = values(&rows(&mut other, "(select (?n :node/child* ?c))").await?)
-        .into_iter()
-        .next()
-        .context("a child")?;
-    let open = format!("(assert (look:1 :look/open* {child}))");
-    for notebook in [&mut author, &mut other] {
-        notebook.submit(&open).await?;
-    }
+    let open = open_below(&mut other, &root).await?;
+    assert_eq!(open_below(&mut author, &root).await?, open);
     let select = "(select (?e :entry/part* ?t))";
     let expected = rows(&mut author, select).await?;
     assert!(!expected.is_empty());
@@ -423,7 +461,7 @@ fn it_stores_one_rule_whether_an_unread_cell_is_written() -> Result<()> {
     let mut stored = BTreeSet::new();
     for cells in ["", " :at _"] {
         let rule = format!(
-            "(assert (?e :entry/part* ?text)
+            "(rule (deduce (?e :entry/part* ?text))
                (_ :look/open* ?n) (?n tree-entry {{:entry ?e :key ?key{cells}}})
                (?key key-part {{:kind \"attribute\" :text ?text{cells}}}))"
         );
@@ -446,17 +484,17 @@ fn it_stores_one_rule_whether_an_unread_cell_is_written() -> Result<()> {
 #[dialog_common::test]
 fn it_holds_one_value_of_a_row_and_several_of_a_node() -> Result<()> {
     for text in [
-        "(assert (?n :node/kind ?k) (_ :look/open* ?n) (?n tree-node {:kind ?k}))",
-        "(assert (?s :node/count ?at) (_ :look/open* ?n) (?n tree-span {:span ?s :at ?at}))",
-        "(assert (?e :entry/state ?s) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?s}))",
-        "(assert (?p :entry/state ?t)
+        "(rule (deduce (?n :node/kind ?k)) (_ :look/open* ?n) (?n tree-node {:kind ?k}))",
+        "(rule (deduce (?s :node/count ?at)) (_ :look/open* ?n) (?n tree-span {:span ?s :at ?at}))",
+        "(rule (deduce (?e :entry/state ?s)) (_ :look/open* ?n) (?n tree-entry {:entry ?e :state ?s}))",
+        "(rule (deduce (?p :entry/state ?t))
            (_ :look/open* ?n) (?n tree-entry {:key ?k}) (?k key-part {:part ?p :text ?t}))",
-        "(assert (?n :node/count ?c) (_ :look/open* ?n) (?n tree-span {:at 0 :scale ?c}))",
+        "(rule (deduce (?n :node/count ?c)) (_ :look/open* ?n) (?n tree-span {:at 0 :scale ?c}))",
     ] {
         let found = refused(text)?;
         assert!(found.is_empty(), "{text}: {found:?}");
     }
-    let text = "(assert (?n :node/count ?at) (_ :look/open* ?n) (?n tree-span {:at ?at}))";
+    let text = "(rule (deduce (?n :node/count ?at)) (_ :look/open* ?n) (?n tree-span {:at ?at}))";
     let found = refused(text)?;
     assert!(
         matches!(
@@ -477,10 +515,10 @@ async fn it_reads_a_spilled_value_by_its_entry() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(claim :entry/spill :the xyz.entry/spill :as entity)
-             (assert (?e :entry/spill ?asset)
+            "(concept :entry/spill :the xyz.entry/spill :as entity)
+             (rule (deduce (?e :entry/spill ?asset))
                (_ :look/open* ?n) (?n tree-entry {:entry ?e :spill ?asset}))
-             (assert (?asset :node/child* ?asset)
+             (rule (deduce (?asset :node/child* ?asset))
                (_ :look/open* ?n) (?n tree-entry {:spill ?asset})
                (?asset tree-value {:bytes ?bytes}))",
         )
@@ -495,6 +533,7 @@ async fn it_reads_a_spilled_value_by_its_entry() -> Result<()> {
     notebook
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
         .await?;
+    open_below(&mut notebook, &root).await?;
     let spilled = rows(&mut notebook, "(select (?e :entry/spill ?s))").await?;
     let assets = values(&spilled);
     assert_eq!(assets.len(), 1, "{spilled:?}");
