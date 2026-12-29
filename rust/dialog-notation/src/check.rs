@@ -764,7 +764,6 @@ fn checked_without(
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         unlike(&mut checked, &trees, &trial);
-        momentary(&mut checked, &trees);
         silenced(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -937,44 +936,9 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// A warning on each rule that needs a command, `(rule (deduce (?item
-/// :grocery/done true)) (_ :grocery/buy! {:item ?item}))`. A command is gone
-/// after its turn, and what the rule concludes with it, so one who means to
-/// store what follows from a command wants an effect.
-///
-/// A command under `unless` is not one the rule needs.
-fn momentary(checked: &mut Checked, trees: &[Syntax]) {
-    for (at, tree) in trees.iter().enumerate() {
-        let Some([head, premises @ ..]) = tree
-            .operand()
-            .filter(|_| tree.applies() == Some(WHILE))
-            .map(|operand| operand.items.as_slice())
-        else {
-            continue;
-        };
-        let Some(command) = premises.iter().find(|premise| receives(premise)) else {
-            continue;
-        };
-        let others = if premises.len() > 1 {
-            " premise…"
-        } else {
-            ""
-        };
-        let message = format!(
-            "{head} holds only while the command {command} is there, which is for one turn, and \
-             nothing is stored. To store it when the command comes, write an effect: `(rule \
-             {command}{others} (assert {head}))`"
-        );
-        let mut diagnostic =
-            Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
-        diagnostic.span = diagnostic.place(&checked.written);
-        checked.diagnostics.push(diagnostic);
-    }
-}
-
 /// A warning on each effect that reads no command and asserts what fires it,
 /// `(rule (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
-/// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
+/// (?item :grocery/done ?flipped)))`: its own write meets its conditions again. One that
 /// comes to rest works, so it is not refused; one that does not fails the
 /// commit that installs it over facts, and is set aside where they arrive
 /// later. Two effects that fire each other are not told of.
@@ -1025,10 +989,11 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
             None => format!("a write of `:{asserted}`"),
         };
         let message = format!(
-            "this effect reads no command, and {written} is what it reads: {REFIRES}. Unless it \
+            "this rule reads no command, and {written} is what it reads: {REFIRES}. Unless it \
              comes to rest by itself it does not run: where there are facts for it as it is \
-             defined the commit fails, and where they come later the effect is left out and \
-             writes nothing. To write once, read a command, `(_ :todo/toggle! {{:todo ?todo}})`"
+             defined the commit fails, and where they come later the rule is left out and \
+             writes nothing. To write for one turn alone, have a command among its conditions, \
+             `(_ :todo/toggle! {{:todo ?todo}})`"
         );
         found.push(Diagnostic::warned(
             trees.get(*at).cloned(),
@@ -1042,23 +1007,6 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
             checked.diagnostics.push(diagnostic);
         }
     }
-}
-
-/// Whether `premise` is a fact read from the channel, or a named one: its
-/// relation is written with a `!`, or its layer is one.
-fn receives(premise: &Syntax) -> bool {
-    let Syntax::Application(operator, operand) = premise else {
-        return false;
-    };
-    let command = |part: &Syntax| {
-        part.as_label()
-            .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
-    };
-    command(operator)
-        || operand.items.first().is_some_and(command)
-        || operand.items.windows(2).any(|pair| {
-            pair[0].as_label() == Some("in") && crate::phase::resolve::is_channel(&pair[1])
-        })
 }
 
 /// The first part of `tree` that `held` says, itself among them. What is
@@ -1780,7 +1728,6 @@ fn read_forms(
     analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
     unlike(&mut checked, &trees, analyzer);
-    momentary(&mut checked, &trees);
     silenced(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {

@@ -334,7 +334,7 @@ impl AnalyzedRule {
             .filter(|identity| identity.writes.is_some())
         else {
             return Err(TypeError::TypeInference {
-                reason: "only a rule whose head is a set of writes fires as an effect".to_string(),
+                reason: "only a rule whose head is a set of writes stores anything".to_string(),
             });
         };
         if identity.label == label {

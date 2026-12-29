@@ -892,15 +892,15 @@ fn it_refuses_an_effect_nothing_fires() -> Result<()> {
         ("(rule (?t :todo/title _))", "concludes nothing"),
         (
             "(rule (assert (todo:1 :todo/seen true)))",
-            "nothing fires it",
+            "nothing says when",
         ),
         (
             "(rule (assert (todo:1 :todo/seen true)) (unless (todo:1 :todo/title _)))",
-            "nothing fires this effect",
+            "nothing says when",
         ),
         (
             "(rule (true = ?s) (assert (todo:1 :todo/seen ?s)))",
-            "nothing fires it",
+            "nothing says when",
         ),
     ] {
         let refused = refusal(text)?;
@@ -1085,7 +1085,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
         ("(rule)", "concludes nothing"),
         (
             "(rule @name :app.todo/flip (assert (todo:1 :todo/seen true)))",
-            "nothing fires it",
+            "nothing says when",
         ),
         (
             "(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
