@@ -283,7 +283,7 @@ const RANDOM: &str = "(concept :h/n :the xyz.h/n :as any) (concept :h/w :the xyz
     (concept :h/pair :the xyz.h/pair :as {:a any :b any})
     (rule (deduce (?x :h/pair {:a ?a :b ?b})) (?x :h/p ?a) (?x :h/q ?b))
     (concept :h/part :the xyz.h/part :as {:a any :b (option any)})
-    (rule (deduce (?x :h/part {:a ?a :b ?b})) (?x :h/p ?a) (?x :h/q (option ?b)))
+    (rule (deduce (?x :h/part {:a ?a :b (option ?b)})) (?x :h/p ?a) (?x :h/q (option ?b)))
     (rule (deduce (?x :h/d* ?v)) (?x :h/m* ?v :in _))
     (rule (deduce (?x :h/e* ?v)) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
 

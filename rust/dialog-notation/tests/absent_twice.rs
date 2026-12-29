@@ -30,7 +30,7 @@ async fn read(body: &str) -> Result<(Vec<String>, usize)> {
     notebook
         .submit(&format!(
             "(concept :c/read :the demo.c/read :as {{:x any :y (option any)}})
-                          (rule (deduce (?t :c/read {{:x ?x :y ?y}})) {body})"
+                          (rule (deduce (?t :c/read {{:x ?x :y (option ?y)}})) {body})"
         ))
         .await?;
     let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
