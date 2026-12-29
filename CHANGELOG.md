@@ -4713,6 +4713,24 @@ being the one that expands it, and the names of the variables a use of a rule
 makes its own. A document that compiled before compiles to the same rules
 once its rules about syntax are rewritten.
 
+### A rule stored without its conclusion is uninstalled and moved as any other
+
+[#2422](https://github.com/dialog-db/dialog-db/pull/2422), for [#2358](https://github.com/dialog-db/dialog-db/issues/2358).
+
+A stored rule says twice what it concludes: `dialog.rule/derives` names each
+relation, and `dialog.rule/conclusion` the concept it was written against. A
+later release may leave the second out. An uninstall and `Branch::upgrade_rules`
+now find a rule by either.
+
+What this changes for you:
+
+- A rule that such a release stored and a peer brought can be uninstalled here,
+  also where it is stored under another entity, and `Branch::upgrade_rules`
+  moves it. It answered here before, and answers as it did.
+- Rules this release stores are as they were.
+
+Why: an uninstall that leaves a copy of the rule in force does nothing.
+
 ### A rule about syntax takes a form wherever it is written, the form around it first
 
 The milestone "Macros as data", task
@@ -22935,6 +22953,10 @@ and names the rule.
   evicts it, and the write's record, which an older release reads as it
   reads any record, evicts it on every replica that pulls it. An older
   release still fails to read the cell until it has the write.
+- **Rules stored without `dialog.rule/conclusion`** (#2422): nothing stored is
+  rewritten and no identity moves. Every release writes that fact still. This one
+  handles a rule that comes without it; an older one answers by it and does not
+  find it under another entity to uninstall it.
 - A whole number and a float compute as floats: nothing stored or
   synced changes, no identity moves and nothing is rewritten. A stored
   rule keeps its identity and now derives the rows its formula dropped;
