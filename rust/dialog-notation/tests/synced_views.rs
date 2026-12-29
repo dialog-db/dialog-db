@@ -1177,7 +1177,19 @@ async fn it_reads_one_of_two_rules_stored_together_for_every_subject() -> Result
         let mut here = Program::open(&origin.branch, &origin.writer).await?;
         here.write(WORDS).await?;
         here.write(LISTS).await?;
-        here.write(&both).await?;
+        let stored = here.write(&both).await?;
+        // The rules as the document wrote them, and whether the one that
+        // reads the name is the one whose entity sorts later.
+        let rules = stored.steps().iter().filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        });
+        let rules: Vec<Entity> = rules.collect();
+        let [first, second] = rules.as_slice() else {
+            bail!("two rules: {rules:?}");
+        };
+        let name_first = both.starts_with(BY_NAME);
+        let name_later = (first > second) == name_first;
         let (read, _, _) = here.ask(LABELS).await?;
         // One rule's value for every list: all names, or all titles.
         let named = names.iter().enumerate();
@@ -1189,6 +1201,7 @@ async fn it_reads_one_of_two_rules_stored_together_for_every_subject() -> Result
             by_name || read.iter().zip(&named).all(|(one, other)| one != other),
             "{read:?}"
         );
+        assert_eq!(by_name, name_later, "{first} and {second}: {read:?}");
         assert_eq!(read.len(), names.len(), "{read:?}");
 
         let (cold, fresh) = origin.replica().await?;
@@ -1199,6 +1212,36 @@ async fn it_reads_one_of_two_rules_stored_together_for_every_subject() -> Result
     }
     // The same rule, whichever the document wrote first.
     assert_eq!(answers[0], answers[1]);
+    Ok(())
+}
+
+/// A rule that counts and a rule that copies conclude one relation from
+/// facts of one commit: the one stored later gives the number, whichever of
+/// the two that is.
+#[dialog_common::test]
+async fn it_reads_the_later_rule_where_one_of_two_counts() -> Result<()> {
+    const WORDS: &str = "(concept :list/n :the app.list/n :as integer)
+        (concept :list/size :the app.list/size :as integer)";
+    const COUNTED: &str = "(rule (deduce (?l :list/n (count ?i))) (?i :item/list ?l))";
+    const SIZED: &str = "(rule (deduce (?l :list/n ?k)) (?l :list/size ?k))";
+    const TOGETHER: &str = "(assert (i:7 :item/list l:9)) (assert (i:8 :item/list l:9))
+        (assert (l:9 :list/size 5))";
+    for (first, later, expected) in [(COUNTED, SIZED, "5"), (SIZED, COUNTED, "2")] {
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let mut one = Program::open(&branch, &env).await?;
+        one.write(WORDS).await?;
+        one.write(first).await?;
+        let mut two = Program::open(&branch, &env).await?;
+        two.write(WORDS).await?;
+        two.write(later).await?;
+        two.write(TOGETHER).await?;
+        for program in [&one, &two] {
+            let (read, _, said) = program.ask("(select (l:9 :list/n ?n))").await?;
+            assert_eq!(read, [format!("(l:9 :list/n {expected})")], "{said:?}");
+        }
+    }
     Ok(())
 }
 

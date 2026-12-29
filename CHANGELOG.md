@@ -65,6 +65,15 @@ two for anyone who asked for it as data (#2149). The order is total, stored
 then install then entity then hash, so replicas that hold the same rules
 and facts elect alike in whatever order they meet the candidates.
 
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no format changes. A replica on this
+  release and one on 0.5 elect differently where two candidates of one
+  relation stand equal and come from two sources. Each answers its own reads
+  consistently, but a rule that writes from such a read may write a different
+  value on each, and the two then overwrite one another at every sync until
+  both run this release.
+
 Still open in #2149: two views that read different facts. A read follows
 the newer fact for each subject and a page draws one view for all, and the
 page's warning says so.
@@ -224,13 +233,6 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 #### Compatibility and migration
 
-- **Which of two equal answers is elected** (#2149). Nothing stored is
-  rewritten and no format changes. A replica on this release and one on
-  0.5 elect differently where two candidates of one relation stand equal
-  and come from two sources: each answers its own reads consistently, but a
-  rule that writes from such a read may write a different value on each, and
-  the two then overwrite one another at every sync until both run this
-  release.
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
 

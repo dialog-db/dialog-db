@@ -24,8 +24,8 @@ pub mod rules;
 mod turn;
 
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
-use rules::by_source;
 pub use rules::{ConceptRules, Exact, Installed, RuleSource};
+use rules::{by_source, newer_source};
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -3356,8 +3356,7 @@ struct Candidate {
     value: Value,
     key: Option<Value>,
     standing: Option<Standing>,
-    /// Since when the rule that deduced it is in force. `None` of a stored
-    /// one, and of one a fold gave.
+    /// The rule that deduced it. `None` of a stored one.
     installed: Option<RuleSource>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
@@ -3616,11 +3615,16 @@ fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, Evalua
                 let mut standing = together.take().or_else(|| held.standing().cloned());
                 fixpoint::raise(&mut standing, derivation.standing());
                 *together = standing;
-                // A fact several rules give counts as given by the one that
-                // ranks first among them.
-                let source = match by_source(derivation.installed(), held.installed()) {
-                    Ordering::Greater => derivation.installed().cloned(),
-                    _ => held.installed().cloned(),
+                // A fact several derivations give counts as given by the
+                // source of the newest, and of those that stand equal by
+                // the one that ranks first: what an election between them
+                // would keep.
+                let source = match newer_source(
+                    (derivation.standing(), derivation.installed()),
+                    (held.standing(), held.installed()),
+                ) {
+                    true => derivation.installed().cloned(),
+                    false => held.installed().cloned(),
                 };
                 let (one, other) = (
                     (derivation.value(), derivation.standing()),
@@ -3688,10 +3692,11 @@ impl Election {
         for entry in entries {
             best = Some(match best {
                 // Two that stand equal: where they come from decides before
-                // the hash of the value does.
+                // the hash of the value does, also between two sources of one
+                // value, so that the one kept is the same in whatever order
+                // the candidates are met.
                 Some(incumbent)
                     if entry.standing == incumbent.standing
-                        && entry.value != incumbent.value
                         && by_source(entry.installed.as_ref(), incumbent.installed.as_ref())
                             != Ordering::Equal =>
                 {
@@ -3817,6 +3822,26 @@ impl Election {
     }
 }
 
+/// Whether a `last` pick takes the candidate that stands as and comes from
+/// `one` over that of `other` by where they come from, `None` where that
+/// does not decide: `last` is the order a relation of one value elects by,
+/// so of two that stand equal the source is asked before the hash, as
+/// [`Election::resolve`] asks it. `max` and `min` rank values, and what they
+/// hold equal falls to the standing and the hash as before.
+fn last_by_source(
+    ranking: &Ranking,
+    one: (Option<&Standing>, Option<&RuleSource>),
+    other: (Option<&Standing>, Option<&RuleSource>),
+) -> Option<bool> {
+    if ranking.aggregate != Selective::Last || one.0 != other.0 {
+        return None;
+    }
+    match by_source(one.1, other.1) {
+        Ordering::Equal => None,
+        ranked => Some(ranked == Ordering::Greater),
+    }
+}
+
 /// The candidate each entity's pick chooses among all of its
 /// candidates, in the order the entities were first seen. Where they hold
 /// their numbers as stored, `declared` is the type that reads them to be
@@ -3833,14 +3858,20 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) 
             hash_map::Entry::Occupied(slot) => {
                 let held = &mut picked[*slot.get()];
                 let incumbent = &candidates[*held];
-                if ranking.aggregate.prefers_as(
-                    &ranking.listed,
-                    declared,
-                    (&candidate.value, candidate.standing.as_ref()),
-                    (&incumbent.value, incumbent.standing.as_ref()),
-                ) || (candidate.value == incumbent.value
-                    && candidate.standing > incumbent.standing)
-                {
+                let by_source = last_by_source(
+                    ranking,
+                    (candidate.standing.as_ref(), candidate.installed.as_ref()),
+                    (incumbent.standing.as_ref(), incumbent.installed.as_ref()),
+                );
+                if by_source.unwrap_or_else(|| {
+                    ranking.aggregate.prefers_as(
+                        &ranking.listed,
+                        declared,
+                        (&candidate.value, candidate.standing.as_ref()),
+                        (&incumbent.value, incumbent.standing.as_ref()),
+                    ) || (candidate.value == incumbent.value
+                        && candidate.standing > incumbent.standing)
+                }) {
                     *held = index;
                 }
             }
@@ -3882,13 +3913,20 @@ fn pick_rows(
         match at.entry(this.identity_key()) {
             hash_map::Entry::Occupied(slot) => {
                 let incumbent = &picked[*slot.get()];
+                let by_source = last_by_source(
+                    ranking,
+                    (answer.standing.as_ref(), answer.installed.as_ref()),
+                    (incumbent.standing.as_ref(), incumbent.installed.as_ref()),
+                );
                 if held(incumbent).is_none_or(|best| {
-                    ranking.aggregate.prefers_as(
-                        &ranking.listed,
-                        declared,
-                        (value, answer.standing.as_ref()),
-                        (best, incumbent.standing.as_ref()),
-                    )
+                    by_source.unwrap_or_else(|| {
+                        ranking.aggregate.prefers_as(
+                            &ranking.listed,
+                            declared,
+                            (value, answer.standing.as_ref()),
+                            (best, incumbent.standing.as_ref()),
+                        )
+                    })
                 }) {
                     picked[*slot.get()] = answer;
                 }
@@ -4181,9 +4219,11 @@ where
     // Since when the rule is in force, for a row of it that stands equal
     // with another's.
     let this = rule.this();
-    let installed = (rules.sources().iter())
-        .find(|source| *source.rule() == this)
-        .cloned();
+    let at = rules
+        .installed()
+        .iter()
+        .position(|held| held.this() == this);
+    let installed = at.and_then(|at| rules.sources().get(at).cloned());
     let answers = folded
         .iter()
         .filter_map(|matched| {
@@ -4243,6 +4283,9 @@ fn entry_key() -> &'static str {
     static KEY: LazyLock<String> = LazyLock::new(|| The::key_operand(ConceptDescriptor::VALUE));
     KEY.as_str()
 }
+
+#[cfg(test)]
+mod tie_tests;
 
 #[cfg(test)]
 mod tests {

@@ -962,7 +962,9 @@ storing and syncing. That includes views" (#2041). Built
   before the hash of their values: what is stored over what a rule
   concludes, then the rule installed later, then of two installed in one
   commit the one whose entity sorts later, which is the order the page takes
-  its view by (`it_reads_the_later_of_two_views_of_the_same_facts`). A page
+  its view by (`it_reads_the_later_of_two_views_of_the_same_facts` for the
+  install, `it_reads_one_of_two_rules_stored_together_for_every_subject` for
+  the entity). A page
   and a read both date a rule by its first install, so a rule stored again
   is no later for it and two devices that stored the views in other orders
   agree once they hold the same facts. The order has to be total, or the
@@ -971,8 +973,12 @@ storing and syncing. That includes views" (#2041). Built
   later `r2`, all standing equal: were only two rules ranked by install
   and every other pair by hash, the hash could put `r1` over `S` and `S`
   over `r2` while the install puts `r2` over `r1`, and each of the three
-  would lose to another. So the source is asked first for every pair and
-  the hash only between candidates of one source.
+  would lose to another. So the source is asked first for every pair that
+  stands equal, also for two sources of one value, and the hash only between
+  candidates of one source (`it_elects_alike_in_every_order`). A value
+  several derivations give counts as from the newest of them, and of those
+  that stand equal from the source that ranks first, which is what electing
+  among them apart keeps.
   What is left is where the views read different facts: a plain read may find
   one subject's value from one view and another's from the other, and an edit
   may turn either over. A drawn view is one view for every subject. Electing

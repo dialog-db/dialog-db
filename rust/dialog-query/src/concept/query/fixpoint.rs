@@ -57,7 +57,7 @@ use super::growth::{
 };
 use super::lookup::Lookup;
 use super::nesting::Descent;
-use super::rules::{Installed, RuleSource, by_source};
+use super::rules::{Installed, RuleSource, newer_source};
 use super::turn::Turn;
 use super::{ConceptQuery, Election, reads_any};
 use crate::attribute::layer::{HeadLayer, layer_slot};
@@ -91,7 +91,6 @@ use dialog_capability::Provider;
 use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::ops::Deref;
@@ -229,7 +228,7 @@ pub struct Answer {
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
     /// The rule that gave the row: of several, the one that ranks first
-    /// where candidates stand equal ([`by_source`]). `None` of a row that
+    /// where candidates stand equal ([`newer_source`]). `None` of a row that
     /// is stored.
     pub installed: Option<RuleSource>,
     /// Which reads of its concept find the row, where not all of those that
@@ -351,16 +350,19 @@ impl Answer {
     /// find this one: the row stands as the newer, itself and in each field,
     /// and displaces what is displaced by either.
     fn take(&mut self, derived: Answer) {
+        self.take_source(derived.standing.as_ref(), derived.installed);
         self.raise_fields(&derived.fields);
         raise(&mut self.standing, derived.standing.as_ref());
         self.displaced.extend(derived.displaced);
         self.given |= derived.given;
-        self.take_source(derived.installed);
     }
 
-    /// Count as given by the rule in force since `installed` too.
-    fn take_source(&mut self, installed: Option<RuleSource>) {
-        if by_source(installed.as_ref(), self.installed.as_ref()) == Ordering::Greater {
+    /// Count as given by `installed`, the source of another derivation of
+    /// the row that stands as `standing`, where that one is newer than the
+    /// row stands, or stands equal and ranks first ([`newer_source`]).
+    fn take_source(&mut self, standing: Option<&Standing>, installed: Option<RuleSource>) {
+        let held = (self.standing.as_ref(), self.installed.as_ref());
+        if newer_source((standing, installed.as_ref()), held) {
             self.installed = installed;
         }
     }
@@ -844,7 +846,7 @@ impl InMemoryAnswerTable {
             let known = held.at(at);
             if !known.gains(&answer) {
                 known.displaced.extend(answer.displaced);
-                known.take_source(answer.installed);
+                known.take_source(answer.standing.as_ref(), answer.installed);
                 return false;
             }
             let mut raised = known.clone();

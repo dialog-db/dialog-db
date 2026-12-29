@@ -97,6 +97,22 @@ pub(crate) fn by_source(one: Option<&RuleSource>, other: Option<&RuleSource>) ->
     }
 }
 
+/// Whether a value two derivations give counts as from the source of `one`
+/// and not of `other`, each with what it stands as: the newer derivation's,
+/// and of two that stand equal the one that ranks first. It is what an
+/// election between the two would keep, so joining derivations before an
+/// election and electing among them apart come to the same source.
+pub(crate) fn newer_source(
+    one: (Option<&Standing>, Option<&RuleSource>),
+    other: (Option<&Standing>, Option<&RuleSource>),
+) -> bool {
+    match one.0.cmp(&other.0) {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => by_source(one.1, other.1) == Ordering::Greater,
+    }
+}
+
 /// All rules for a single concept, with adornment-keyed plan caching.
 ///
 /// Inspired by magic set optimization: each distinct binding pattern
@@ -353,10 +369,16 @@ impl ConceptRules {
                 true => from_ref(&self.installed[position]),
                 false => &[],
             };
+            let mut grown = false;
             for held in own.iter().chain(held) {
                 if !known.iter().any(|known| known.same(held)) {
                     known.push(held.clone());
+                    grown = true;
                 }
+            }
+            // A source names the rule by what it is held under.
+            if grown {
+                self.sources = Arc::default();
             }
         } else {
             Arc::make_mut(&mut self.installed).push(rule);
