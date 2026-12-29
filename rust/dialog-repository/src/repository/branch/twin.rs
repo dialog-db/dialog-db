@@ -50,7 +50,7 @@ use crate::repository::archive::TreeEnv;
 use crate::{Branch, Index, PullError, ResolveEnv, Revision, branch_of, origin_of};
 
 /// One side of a pull: its head, what the head has seen, and its tree.
-pub(super) struct Side {
+pub(crate) struct Side {
     head: Revision,
     whose: Whose,
     context: Arc<Context>,
@@ -58,7 +58,7 @@ pub(super) struct Side {
 }
 
 impl Side {
-    pub(super) fn new(head: &Revision, whose: Whose, context: Arc<Context>, tree: &Index) -> Self {
+    pub(crate) fn new(head: &Revision, whose: Whose, context: Arc<Context>, tree: &Index) -> Self {
         Self {
             head: head.clone(),
             whose,
@@ -133,6 +133,41 @@ impl Side {
         let records = records.into_iter().flatten();
         let signed = try_join_all(records.map(|version| self.signed(version, store))).await?;
         Ok(signed.contains(&true))
+    }
+
+    /// The last commit this side claims to have seen of each writer but its
+    /// own, where that goes past what was `checked`.
+    fn open(&self, checked: &Context) -> Vec<Version> {
+        (self.context.iter())
+            .filter(|(origin, _)| **origin != self.head.origin())
+            .map(|(origin, claimed)| Version::new(*origin, claimed.edition))
+            .filter(|version| !checked.observes(version))
+            .collect()
+    }
+
+    /// What this side claims to have seen of a writer who has not written that
+    /// far, as far as its own tree shows, and what to believe instead. `None`
+    /// where its tree holds the signed record of the last commit of each claim
+    /// (see [`Twins::unfounded`]).
+    ///
+    /// The merge of a layer builds on any of its sides, so what another side
+    /// holds vouches for none of them.
+    pub(crate) async fn unfounded(
+        &self,
+        store: &dyn TreeEnv,
+    ) -> Result<Option<Doubts>, DialogCorpusError> {
+        let open = self.open(&Context::default());
+        let claims = self.unsigned(open, store).await?;
+        if claims.is_empty() {
+            return Ok(None);
+        }
+        warn!(
+            head = %self.head.version(),
+            ?claims,
+            "a revision of a layer claims commits it holds no signed record of"
+        );
+        let origins = claims.into_iter().map(|claim| claim.origin).collect();
+        Box::pin(self.recorded(origins, store)).await.map(Some)
     }
 
     /// Those of `versions` this side's tree holds no signed record of.
@@ -376,6 +411,17 @@ pub(crate) struct Doubted {
     pub(super) claims: Vec<ClaimSetAside>,
 }
 
+impl Doubted {
+    /// `ours` and `theirs`, of two revisions of a layer.
+    pub(crate) fn of(ours: &Option<Doubts>, theirs: &Option<Doubts>) -> Self {
+        Self {
+            ours: ours.clone(),
+            theirs: theirs.clone(),
+            claims: Vec::new(),
+        }
+    }
+}
+
 impl Doubts {
     /// `first`, and what `second` says of keys that `first` does not name.
     fn either(first: Option<Self>, second: Option<Self>) -> Option<Self> {
@@ -392,7 +438,7 @@ impl Doubts {
 
     /// `believed`, without the lines doubted: what this replica's tree can be
     /// relied on to state as it is.
-    pub(super) fn stated(&self, believed: &Context) -> Context {
+    pub(crate) fn stated(&self, believed: &Context) -> Context {
         believed
             .iter()
             .filter(|(origin, _)| self.lines.iter().all(|(doubted, _)| doubted != *origin))
@@ -401,7 +447,7 @@ impl Doubts {
     }
 
     /// What a head that says `claimed` is taken to have seen.
-    pub(super) fn believed(&self, claimed: &Context) -> Context {
+    pub(crate) fn believed(&self, claimed: &Context) -> Context {
         let mut believed: Context = claimed
             .iter()
             .filter(|(origin, _)| self.lines.iter().all(|(doubted, _)| doubted != *origin))
@@ -546,17 +592,10 @@ impl Twins {
     /// It does not tell a head that copies a published record and leaves out
     /// what that commit wrote.
     async fn unfounded(&self, store: &dyn TreeEnv) -> Result<Option<Doubted>, DialogCorpusError> {
-        let open = |side: &Side| -> Vec<Version> {
-            (side.context.iter())
-                .filter(|(origin, _)| **origin != side.head.origin())
-                .map(|(origin, claimed)| Version::new(*origin, claimed.edition))
-                .filter(|version| !self.checked.observes(version))
-                .collect()
-        };
-        let ours = open(&self.ours);
+        let ours = self.ours.open(&self.checked);
         // What both claim is asked of ours first: one record tells for both.
-        let (shared, theirs): (Vec<_>, Vec<_>) =
-            (open(&self.theirs).into_iter()).partition(|version| ours.contains(version));
+        let (shared, theirs): (Vec<_>, Vec<_>) = (self.theirs.open(&self.checked).into_iter())
+            .partition(|version| ours.contains(version));
         let (ours, mut theirs) = try_join(
             self.ours.unsigned(ours, store),
             self.theirs.unsigned(theirs, store),

@@ -75,7 +75,10 @@ async fn merged<Env: TreeEnv>(
     if !whole {
         let ours = (ours.tree.clone(), &ours.context);
         let theirs = (&theirs.tree, &*theirs.context);
-        return Ok(integrate_difference(subject, ours, theirs, archive, store).await?);
+        return Ok({
+            let doubted = Doubted::default();
+            integrate_difference(subject, ours, theirs, &doubted, archive, store).await?
+        });
     }
     Ok(integrate::<CommitError>(
         (

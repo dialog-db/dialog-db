@@ -125,7 +125,7 @@ use dialog_effects::blob::{Import as BlobImport, Load as BlobLoad, Read as BlobR
 use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
-use futures_util::future::{join, join_all, try_join};
+use futures_util::future::{join, join_all, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use parking_lot::RwLock;
 
@@ -137,12 +137,12 @@ use crate::placement::{
     layer_type_attr, revision_entity, tree_value,
 };
 use crate::repository::branch::context::{
-    Known, covering_records, full_context, held, record_covered,
+    Known, Whose, covering_records, full_context, held, record_covered,
 };
 use crate::repository::branch::induction::Missing;
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::session::Erased;
-use crate::repository::branch::twin::Doubted;
+use crate::repository::branch::twin::{self, Doubted, Doubts};
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
@@ -2312,9 +2312,9 @@ impl DurableLayer {
     }
 }
 
-/// One side of a durable layer's merge: a revision and its full causal
-/// context.
-type Side = (Revision, Known);
+/// One side of a durable layer's merge: a revision, its full causal context,
+/// and what of the context the revision claims is not believed.
+type Side = (Revision, Known, Option<Doubts>);
 
 /// Whether `sides` are rival merges of one history: every revision one
 /// of them holds that another has not seen is a merge. A merge makes no
@@ -2332,8 +2332,8 @@ async fn rivals(
     store: &dyn TreeEnv,
 ) -> Result<Option<Vec<RevisionRecord>>, CommitError> {
     let mut merges = Vec::new();
-    for (index, (ours, ours_context)) in sides.iter().enumerate() {
-        for (other, (theirs, theirs_context)) in sides.iter().enumerate() {
+    for (index, (ours, ours_context, _)) in sides.iter().enumerate() {
+        for (other, (theirs, theirs_context, _)) in sides.iter().enumerate() {
             if other == index || ours_context.context.divergence(&theirs_context.context) == 0 {
                 continue;
             }
@@ -2384,6 +2384,7 @@ pub(crate) async fn integrate_difference(
     subject: &Subject,
     (ours, ours_context): (Index, &Arc<Context>),
     (theirs, theirs_context): (&Index, &Context),
+    doubted: &Doubted,
     archive: ArchiveScope,
     store: &dyn TreeEnv,
 ) -> Result<Integrated, CommitError> {
@@ -2392,7 +2393,7 @@ pub(crate) async fn integrate_difference(
             (base, theirs, local),
             ours_context.clone(),
             false,
-            Doubted::default(),
+            doubted.clone(),
             archive.clone(),
             store,
         )
@@ -2421,17 +2422,17 @@ pub(crate) async fn integrate_difference(
 async fn merge_two<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     lineage: &Entity,
-    (ours, ours_context): Side,
-    (theirs, theirs_context): Side,
+    (ours, ours_context, ours_doubts): Side,
+    (theirs, theirs_context, theirs_doubts): Side,
     contexts: &ContextCache,
     store: &dyn TreeEnv,
     env: &Env,
 ) -> Result<Side, CommitError> {
     if ours_context.context.observes(&theirs.version()) {
-        return Ok((ours, ours_context));
+        return Ok((ours, ours_context, ours_doubts));
     }
     if theirs_context.context.observes(&ours.version()) {
-        return Ok((theirs, theirs_context));
+        return Ok((theirs, theirs_context, theirs_doubts));
     }
     let subject = durables.subject.clone();
     let rewrites = &durables.caches.rewrites;
@@ -2451,13 +2452,14 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let strangers = both_sound && unacquainted(&ours_context.context, &theirs_context.context);
     let empty = Index::empty_in(subject.clone());
     let own = local.clone();
+    let doubted = Doubted::of(&ours_doubts, &theirs_doubts);
     let merging = async {
         if strangers || !both_sound {
             integrate::<CommitError>(
                 (Some(&empty), &upstream, local),
                 ours_context.context.clone(),
                 strangers,
-                Doubted::default(),
+                doubted.clone(),
                 durables.archive(),
                 store,
             )
@@ -2467,6 +2469,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
                 &subject,
                 (local, &ours_context.context),
                 (&upstream, &theirs_context.context),
+                &doubted,
                 durables.archive(),
                 store,
             )
@@ -2513,10 +2516,10 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     }
     let tree = TreeReference::from(*merged.root().as_bytes());
     if tree == theirs.tree {
-        return Ok((theirs, theirs_context));
+        return Ok((theirs, theirs_context, theirs_doubts));
     }
     if tree == ours.tree {
-        return Ok((ours, ours_context));
+        return Ok((ours, ours_context, ours_doubts));
     }
     let authority = Identify.perform(env).await?;
     let revision = ours
@@ -2526,6 +2529,11 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         .caches
         .dropped
         .advance(&mut context, revision.version());
+    // The tree goes on from ours, which states what is not believed.
+    let stated = match &ours_doubts {
+        Some(doubts) => Arc::new(doubts.stated(&ours_context.context)),
+        None => ours_context.context.clone(),
+    };
     let revision = record_merge::<_, CommitError>(
         revision,
         (
@@ -2534,7 +2542,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
             &carried,
         ),
         &context,
-        &[held(&ours, &ours_context.context)],
+        &[held(&ours, &stated)],
         (&mut merged, &mut delta),
         store,
         env,
@@ -2548,7 +2556,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         sound: true,
         told: true,
     };
-    Ok((revision, known))
+    Ok((revision, known, None))
 }
 
 /// Settle where `layer` stands: `claims` are the readable pointer claims
@@ -2796,7 +2804,8 @@ pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
     // A memo of this merge's own: a revision minted here and not pointed
     // at is never read again, so nothing keyed by its version may reach
     // the layer's or the primary's memos.
-    let contexts = ContextCache::with_capacity(durables.caches.limits.entry_capacity());
+    let memo = || ContextCache::with_capacity(durables.caches.limits.entry_capacity());
+    let mut contexts = memo();
     let subject = Subject::from(archive.subject().clone());
     let mut sides: Vec<(usize, Side)> = Vec::new();
     // The named revisions this replica cannot merge.
@@ -2807,10 +2816,35 @@ pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
             Err(error) => judge(error, context_of(revision, &contexts, &subject, &local)).await?,
         };
         match context {
-            Ok(context) => sides.push((at, (revision.clone(), context))),
+            Ok(context) => sides.push((at, (revision.clone(), context, None))),
             Err(_) => skipped.push(at),
         }
     }
+    // What each side claims to have seen is held against its own tree beside
+    // the merge, which so waits for nothing more. Where a claim does not
+    // hold, what was merged is dropped and the sides are merged again without
+    // it.
+    let own = Identify.perform(env).await?.did();
+    let own = origin_of(&durables.lineage(index, &[]), &own);
+    let claimants: Vec<_> = sides
+        .iter()
+        .map(|(at, (revision, known, _))| {
+            let own = revision.origin() == own
+                || ours.is_some_and(|ours| ours.version() == revision.version());
+            let whose = if own { Whose::Ours } else { Whose::Theirs };
+            let tree = Index::at(subject.clone(), NodeHash::from(*revision.tree.hash()));
+            let side = twin::Side::new(revision, whose, known.context.clone(), &tree);
+            (*at, side)
+        })
+        .collect();
+    let checking = claimants.iter().map(|(at, side)| async {
+        let found = match side.unfounded(store).await {
+            Ok(found) => Ok(found),
+            Err(error) => judge(error.into(), async { Ok(side.unfounded(&local).await?) }).await?,
+        };
+        Ok::<_, CommitError>((*at, found))
+    });
+    let mut checking = Some(Box::pin(try_join_all(checking)));
     // A side the merge cannot read through is left out and the merge
     // made again without it, on the line named for what is then left
     // beside: at most once a side.
@@ -2847,9 +2881,41 @@ pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
                 moved: false,
             });
         }
-        let merging = merge_sides(durables, &lineage, taking, ours, &contexts, env);
-        match Box::pin(merging).await? {
-            Ok(merged) => break (merged, lineage),
+        let merging = Box::pin(merge_sides(
+            durables, &lineage, taking, ours, &contexts, env,
+        ));
+        let merged = match checking.take() {
+            None => merging.await,
+            Some(checking) => {
+                let (merged, found) = join(merging, checking).await;
+                let mut again = false;
+                for (at, found) in found? {
+                    let side = sides.iter_mut().find(|(side, _)| *side == at);
+                    match (found, side) {
+                        (Ok(Some(doubts)), Some((_, (_, known, doubted)))) => {
+                            known.context = Arc::new(doubts.believed(&known.context));
+                            *doubted = Some(doubts);
+                        }
+                        (Err(_), _) => skipped.push(at),
+                        _ => continue,
+                    }
+                    again = true;
+                }
+                if again {
+                    contexts = memo();
+                    continue;
+                }
+                merged
+            }
+        };
+        match merged? {
+            Ok((merged, dropped)) => {
+                if let Some((merges, sides)) = dropped {
+                    let sides = sides.iter().map(|side| &**side);
+                    durables.caches.dropped.keep(merges, sides);
+                }
+                break (merged, lineage);
+            }
             // The revision the layer stood at before the pull does not
             // read through: it is set aside as an unread claim is, and
             // the merge is made again without it, on a line named for
@@ -2880,6 +2946,12 @@ pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
     })
 }
 
+/// The revision [`merge_sides`] makes of its sides. Where it is one of them,
+/// their rival, the merges the others are and what each side has seen, for
+/// the caller to keep once it takes the revision (see
+/// [`dropped`](crate::repository::branch::dropped)).
+type Settled = (Revision, Option<(Vec<RevisionRecord>, Vec<Arc<Context>>)>);
+
 /// Merge `sides`, revisions of one durable layer each with the index its
 /// caller knows it by, into one revision, minting on `lineage`. `Err` of
 /// a side's index, and why, when the merge cannot read through that
@@ -2894,34 +2966,52 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     ours: Option<&Revision>,
     contexts: &ContextCache,
     env: &Env,
-) -> Result<Result<Revision, (usize, Unread)>, CommitError> {
+) -> Result<Result<Settled, (usize, Unread)>, CommitError> {
     let store = erased(env);
     let local = Local(store);
     let subject = durables.subject.clone();
     let mut kept: Vec<(usize, Side)> = Vec::new();
-    for (index, (at, (revision, _))) in sides.iter().enumerate() {
-        let seen = sides.iter().enumerate().any(|(other, (_, (_, known)))| {
+    for (index, (at, (revision, ..))) in sides.iter().enumerate() {
+        let seen = sides.iter().enumerate().any(|(other, (_, (_, known, _)))| {
             other != index && known.context.observes(&revision.version())
         });
         if !seen {
             kept.push((*at, sides[index].1.clone()));
         }
     }
-    kept.sort_by_key(|(_, (revision, _))| revision.entity().to_string());
+    kept.sort_by_key(|(_, (revision, ..))| revision.entity().to_string());
     // The revision the primary pointed the layer at before the pull joins
     // as a side of its own when no claim holds it any more: what it holds
     // is merged rather than dropped.
     if let Some(ours) = ours
         && !kept
             .iter()
-            .any(|(_, (_, known))| known.context.observes(&ours.version()))
+            .any(|(_, (_, known, _))| known.context.observes(&ours.version()))
     {
         let context = match context_of(ours, contexts, &subject, store).await {
             Ok(context) => Ok(context),
             Err(error) => judge(error, context_of(ours, contexts, &subject, &local)).await?,
         };
         match context {
-            Ok(context) => kept.push((usize::MAX, (ours.clone(), context))),
+            Ok(mut known) => {
+                // It is ours, so what the check reads of it is held here.
+                let tree = Index::at(subject.clone(), NodeHash::from(*ours.tree.hash()));
+                let side = twin::Side::new(ours, Whose::Ours, known.context.clone(), &tree);
+                let doubts = match side.unfounded(store).await {
+                    Ok(doubts) => doubts,
+                    Err(error) => {
+                        let locally = async { Ok(side.unfounded(&local).await?) };
+                        match judge(error.into(), locally).await? {
+                            Ok(doubts) => doubts,
+                            Err(why) => return Ok(Err((usize::MAX, why))),
+                        }
+                    }
+                };
+                if let Some(doubts) = &doubts {
+                    known.context = Arc::new(doubts.believed(&known.context));
+                }
+                kept.push((usize::MAX, (ours.clone(), known, doubts)));
+            }
             Err(why) => return Ok(Err((usize::MAX, why))),
         }
     }
@@ -2941,7 +3031,9 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     let first = kept
         .iter()
         .enumerate()
-        .filter_map(|(at, (_, (_, known)))| known.context.get(&own).map(|mark| (mark.edition, at)))
+        .filter_map(|(at, (_, (_, known, _)))| {
+            known.context.get(&own).map(|mark| (mark.edition, at))
+        })
         .max_by_key(|(edition, at)| (*edition, Reverse(*at)))
         .map_or(0, |(_, at)| at);
     if kept.len() > 1 {
@@ -2958,13 +3050,13 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             // Another replica may have taken one of those dropped already.
             // The next revision of its line carries its record (see
             // `dropped`).
-            let contexts = plain.iter().map(|(_, known)| &*known.context);
-            durables.caches.dropped.keep(merges, contexts);
-            return Ok(Ok(plain
-                .into_iter()
-                .map(|(revision, _)| revision)
+            let contexts = plain.iter().map(|(_, known, _)| known.context.clone());
+            let dropped = Some((merges, contexts.collect()));
+            let stands = (plain.into_iter())
+                .map(|(revision, ..)| revision)
                 .max_by_key(Revision::version)
-                .expect("more than one side")));
+                .expect("more than one side");
+            return Ok(Ok((stands, dropped)));
         }
     }
     let (base, mut acc) = kept.remove(first);
@@ -3008,7 +3100,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
         };
         taken.push((at, stood));
     }
-    Ok(Ok(acc.0))
+    Ok(Ok((acc.0, None)))
 }
 
 #[cfg(test)]
