@@ -278,7 +278,7 @@ const GATHERED: &[Case] = &[
         select: LIST,
         answers: [
             &[r#"(l:1 :list/all {:name "Groceries" :rows ["oat"]})"#],
-            &[r#"(l:1 :list/all {:name "Groceries" :rows ["oat" "free range"]})"#],
+            &[r#"(l:1 :list/all {:name "Groceries" :rows ["free range" "oat"]})"#],
             &[r#"(l:1 :list/all {:name "Groceries" :rows []})"#],
         ],
     },
@@ -311,7 +311,7 @@ const GATHERED: &[Case] = &[
         answers: [
             &[r#"(l:1 :list/view {:html [:ul [:li "Milk" [:b "oat"]]]})"#],
             &[
-                r#"(l:1 :list/view {:html [:ul [:li "Milk" [:b "oat"]] [:li "Eggs" [:b "free range"]]]})"#,
+                r#"(l:1 :list/view {:html [:ul [:li "Eggs" [:b "free range"]] [:li "Milk" [:b "oat"]]]})"#,
             ],
             &["(l:1 :list/view {:html [:ul]})"],
         ],
