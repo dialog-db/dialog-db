@@ -215,6 +215,9 @@ pub(super) struct Order<'a> {
     /// is bound may move the cost of any premise, one that holds nothing of
     /// it too.
     ranges: usize,
+    /// Whether a premise compares two values: where none does, no premise
+    /// lets one run ([`enabled`](Self::enabled)), and nothing is asked.
+    compares: bool,
     /// Each premise's shape ([`canonical::shape`]) and, of premises of one
     /// shape, their places ([`Place`]), read where a tie asks, so a plan
     /// with none pays for none.
@@ -249,6 +252,7 @@ impl<'a> Order<'a> {
             needs,
             holders,
             ranges: costs.ranges(),
+            compares: costs.premises.iter().any(|it| compared(it).is_some()),
             costs,
             scope,
             shapes: OnceCell::new(),
@@ -329,7 +333,9 @@ impl<'a> Order<'a> {
                 awaits_relative_bound(&premises[at], &way.bound, relative)
             });
         }
-        keep_least(&mut tied, |at| usize::MAX - self.enabled(way, at));
+        if self.compares {
+            keep_least(&mut tied, |at| usize::MAX - self.enabled(way, at));
+        }
         if self.exhaustive() {
             keep_least(&mut tied, |at| self.rest(way, at, usize::MAX));
         } else if self.afford(tied.len()) {
