@@ -63,8 +63,9 @@ async fn read_in<S: PeerSpace>(
     cell: Cell,
     layer: &str,
 ) -> Result<Vec<Value>> {
-    let rows = stack.query().select(cell.read_in(layer)?);
-    Ok(tags(rows.perform(env).try_vec().await?))
+    let query = stack.query();
+    let rows = query.select(cell.read_in(layer)?).perform(env);
+    Ok(tags(rows.try_vec().await?))
 }
 
 /// A stack holding `memory:notes`, the rule that concludes `cell` in

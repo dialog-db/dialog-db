@@ -3486,7 +3486,8 @@ async fn foresee<Env: RuleEnv>(
     // rule is asked for beside that.
     let mut cells = HashSet::new();
     for (_, rule, trigger) in &firing {
-        cells.extend(trigger.cells(rule, &rows, &stimulus, &derived));
+        let stored = trigger.cells(rule, &rows, &stimulus, &derived);
+        cells.extend(stored.into_iter().map(|(the, of)| (None, the, of)));
     }
     let mut stored = cells_ahead(&view, cells).fuse();
     let fired = firing.iter().map(async |(entity, rule, trigger)| {
@@ -4174,13 +4175,15 @@ async fn emit_matches<'a>(
         return emit_heads(rule, transient_head, heads, view, emits).await;
     }
     // Each match is settled after the one before it. Once that asks a remote
-    // for a block, the cells they all write in the primary are read beside it.
+    // for a block, the cells they all write are read beside it.
     let cells = heads
         .iter()
         .flatten()
         .flatten()
-        .filter(|(.., layer)| layer.is_none())
-        .map(|(_, of, the, ..)| (the.clone(), of.clone()))
+        .map(|(_, of, the, .., layer)| {
+            let layer = layer.clone().unwrap_or_else(memory_layer);
+            (Some(layer), the.clone(), of.clone())
+        })
         .collect();
     let mut ahead = cells_ahead(view, cells).fuse();
     beside(
@@ -4263,18 +4266,12 @@ async fn emit_heads(
         if refused {
             continue;
         }
-        // The cells bound for the primary, by polarity: the retractions
-        // first, then the assertions, which succession resolves.
-        let mut retracted = Changes::new();
-        let mut asserted = Changes::new();
+        // The cells bound for each layer, by polarity: the retractions first,
+        // then the assertions, which succession resolves.
+        let mut written: Vec<(Entity, Changes, Changes)> = Vec::new();
         // The cells landing in the loopback, or another channel: the next
         // round's stimulus.
         let mut dispatched = Changes::new();
-        // The cells whose descriptor names a layer (`in:`) other than
-        // the primary. The layer elects among its own rows of a cell,
-        // so a head landing there keeps its cardinality and succeeds no
-        // claim of the line.
-        let mut shared: Vec<(Entity, Instruction, Polarity)> = Vec::new();
         for (polarity, of, attribute, value, cardinality, lens, layer) in cells {
             let fact = Fact {
                 the: attribute,
@@ -4325,25 +4322,25 @@ async fn emit_heads(
                 }
                 continue;
             }
-            match (layer, polarity) {
-                (Some(layer), Polarity::Retract) => {
-                    shared.push((layer, Instruction::Retract(fact), Polarity::Retract));
-                }
-                (Some(layer), Polarity::Assert) => {
-                    let write = asserting(fact, cardinality, lens);
-                    shared.push((layer, write, Polarity::Assert));
-                }
+            let layer = layer.unwrap_or_else(memory_layer);
+            let at = written.iter().position(|(held, ..)| *held == layer);
+            let at = at.unwrap_or_else(|| {
+                written.push((layer, Changes::new(), Changes::new()));
+                written.len() - 1
+            });
+            let (_, retracted, asserted) = &mut written[at];
+            match polarity {
                 // A retraction names the fact it takes (see
                 // `name_retracted`), whatever its cardinality.
-                (_, Polarity::Retract) => {
-                    dialog_corpus::Update::dissociate(&mut retracted, fact.the, fact.of, fact.is);
+                Polarity::Retract => {
+                    dialog_corpus::Update::dissociate(retracted, fact.the, fact.of, fact.is);
                 }
                 // An asserting write writes as its attribute's cardinality
                 // says: many appends, and one succeeds the newest claim,
                 // resolved against the view at commit.
-                (_, Polarity::Assert) => {
+                Polarity::Assert => {
                     dialog_corpus::Update::associate_through(
-                        &mut asserted,
+                        asserted,
                         fact.the,
                         fact.of,
                         fact.is,
@@ -4355,120 +4352,88 @@ async fn emit_heads(
         }
 
         // A head written by succession elects the claim it succeeds
-        // against the round view, as a transaction's own writes do
-        // against the line at commit. The election reads what the rules
+        // among those its layer holds in the round view, as a transaction's
+        // own writes do at commit. The election reads what the rules
         // deriving the cell derive: an evaluation error one of them
         // raises sets this match aside, before any of it lands, and what
         // the store fails with fails the commit.
         let mut kept = HeldClaims::default();
-        let news = match Box::pin(super::succession::resolve_against(
-            view,
-            &mut asserted,
-            &mut kept,
-            emits.derives,
-        ))
-        .await
-        {
-            Ok(news) => news,
-            Err(CommitError::Read(error)) => {
-                let cell = asserted
-                    .iter()
-                    .next()
-                    .map(|(of, the, _)| format!(" of {the} of {of}"))
-                    .unwrap_or_default();
-                let what =
-                    format!("a match's succession{cell}, read through the rules deriving the cell");
-                note(emits.aside, evaluation(rule, &what, error)?);
-                continue;
+        let mut news = Vec::with_capacity(written.len());
+        let mut raised = None;
+        for (layer, _, asserted) in &mut written {
+            let derives = &mut *emits.derives;
+            let settling =
+                super::succession::resolve_against(view, layer, asserted, &mut kept, derives);
+            match Box::pin(settling).await {
+                Ok(facts) => news.push(facts),
+                Err(CommitError::Read(error)) => {
+                    let cell = asserted
+                        .iter()
+                        .next()
+                        .map(|(of, the, _)| format!(" of {the} of {of}"))
+                        .unwrap_or_default();
+                    let what = format!(
+                        "a match's succession{cell}, read through the rules deriving the cell"
+                    );
+                    raised = Some(evaluation(rule, &what, error)?);
+                    break;
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
-        };
-        emits.held_claims.absorb(kept);
-        dispatched.assert(emits.transients);
-        if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
+        }
+        if let Some(reason) = raised {
+            note(emits.aside, reason);
             continue;
         }
+        emits.held_claims.absorb(kept);
+        dispatched.assert(emits.transients);
         let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
-        for (layer, instruction, polarity) in shared {
-            let held = held_by(view, &instruction, Some(&layer)).await?;
-            // A write under one of a value the layer holds under a newer
-            // one is news, and asserts the held claim again all the same:
-            // no retraction in the round takes it out.
-            let elects = matches!(
-                instruction,
-                Instruction::Assert(_, dialog_corpus::Cardinality::One)
-                    | Instruction::AssertThrough(..)
-            );
-            let written = || elects.then(|| instruction.fact().is.clone());
-            let said = held.clone().or_else(written);
-            note_held_claim(
-                held_claims,
-                Some(&layer),
-                &instruction,
-                said.as_ref(),
-                polarity,
-            );
-            if is_novel(&instruction, held.as_ref()) {
-                match instruction {
-                    Instruction::Assert(a, cardinality) => dialog_corpus::Update::associate_in(
-                        novelty,
-                        layer,
-                        a.the,
-                        a.of,
-                        a.is,
-                        cardinality,
-                    ),
-                    Instruction::AssertThrough(a, lens) => {
-                        dialog_corpus::Update::associate_through_in(
-                            novelty,
-                            layer,
-                            a.the,
-                            a.of,
-                            a.is,
-                            dialog_corpus::Cardinality::One,
-                            Some(lens),
-                        )
-                    }
-                    Instruction::Retract(a) => {
-                        dialog_corpus::Update::dissociate_in(novelty, layer, a.the, a.of, a.is)
-                    }
-                }
-            }
-        }
-        for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
-            for instruction in changes.into_instructions() {
+        for ((layer, retracted, asserted), news) in written.into_iter().zip(news) {
+            let layer = Some(layer).filter(|layer| *layer != memory_layer());
+            let polar = [(Polarity::Retract, retracted), (Polarity::Assert, asserted)];
+            for (polarity, instruction) in polar.into_iter().flat_map(|(polarity, changes)| {
+                let instructions = changes.into_instructions().into_iter();
+                instructions.map(move |instruction| (polarity, instruction))
+            }) {
                 // One settled to land, though the view may hold it.
                 let again =
                     matches!(&instruction, Instruction::Assert(fact, _) if news.contains(fact));
                 let held = match again {
                     true => Some(instruction.fact().is.clone()),
-                    false => held_by(view, &instruction, None).await?,
+                    false => held_by(view, &instruction, layer.as_ref()).await?,
                 };
-                note_held_claim(held_claims, None, &instruction, held.as_ref(), polarity);
+                let of_layer = layer.as_ref();
+                note_held_claim(held_claims, of_layer, &instruction, held.as_ref(), polarity);
                 if again || is_novel(&instruction, held.as_ref()) {
-                    match instruction {
-                        Instruction::Assert(a, policy) => {
-                            dialog_corpus::Update::associate(novelty, a.the, a.of, a.is, policy)
-                        }
-                        Instruction::AssertThrough(a, lens) => {
-                            dialog_corpus::Update::associate_through(
-                                novelty,
-                                a.the,
-                                a.of,
-                                a.is,
-                                dialog_corpus::Cardinality::One,
-                                Some(lens),
-                            )
-                        }
-                        Instruction::Retract(a) => {
-                            dialog_corpus::Update::dissociate(novelty, a.the, a.of, a.is)
-                        }
-                    }
+                    write(novelty, layer.clone(), instruction);
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Record `instruction` in `changes`, as a write into `layer`, or into the
+/// primary where none is named.
+fn write(changes: &mut Changes, layer: Option<Entity>, instruction: Instruction) {
+    use dialog_corpus::Update as _;
+    let lens = instruction.lens();
+    match (instruction, layer) {
+        (Instruction::Assert(a, policy), None) => changes.associate(a.the, a.of, a.is, policy),
+        (Instruction::Assert(a, policy), Some(layer)) => {
+            changes.associate_in(layer, a.the, a.of, a.is, policy)
+        }
+        (Instruction::AssertThrough(a, _), None) => {
+            let one = dialog_corpus::Cardinality::One;
+            changes.associate_through(a.the, a.of, a.is, one, lens)
+        }
+        (Instruction::AssertThrough(a, _), Some(layer)) => {
+            let one = dialog_corpus::Cardinality::One;
+            changes.associate_through_in(layer, a.the, a.of, a.is, one, lens)
+        }
+        (Instruction::Retract(a), None) => changes.dissociate(a.the, a.of, a.is),
+        (Instruction::Retract(a), Some(layer)) => changes.dissociate_in(layer, a.the, a.of, a.is),
+    }
 }
 
 /// `cells`, with each retraction as those of the facts it takes in the round
@@ -4757,29 +4722,19 @@ fn is_novel(instruction: &Instruction, held: Option<&Value>) -> bool {
     }
 }
 
-/// The value the view holds already where `instruction` writes one, in
-/// `layer` when one is named: the value itself, or, of an assertion under
-/// cardinality one in a layer, the one a read of the layer returns, through
-/// the type it is written through, where that is the number written. The
-/// layer may hold the value beside a newer one, which the write succeeds.
+/// The value `instruction` writes, where `layer`, or the primary where none is
+/// named, holds it already as `view` reads it.
 async fn held_by<'a>(
     view: &QueryEnv<'a>,
     instruction: &Instruction,
     layer: Option<&Entity>,
 ) -> Result<Option<Value>, CommitError> {
     let fact = instruction.fact();
-    let mut selector = Selector::new()
+    let selector = Selector::new()
         .the(fact.the.clone())
         .of(fact.of.clone())
-        .is(fact.is.clone());
-    if let Some(layer) = layer {
-        if let Instruction::Assert(fact, dialog_corpus::Cardinality::One)
-        | Instruction::AssertThrough(fact, _) = instruction
-        {
-            return super::succession::read_as(view, layer, fact, instruction.lens()).await;
-        }
-        selector = selector.in_layer(layer.clone());
-    }
+        .is(fact.is.clone())
+        .in_layer(layer.cloned().unwrap_or_else(memory_layer));
     let present = !select(view, selector).await?.is_empty();
     Ok(present.then(|| fact.is.clone()))
 }
