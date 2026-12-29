@@ -2458,7 +2458,7 @@ mod tests {
             let mut read = Vec::new();
             for ahead in [false, true] {
                 let storage = Holding::new(&blocks);
-                let mut live = HitchhikerTree::open(&tree);
+                let mut live = HitchhikerTree::open(tree);
                 if loaded {
                     live = live
                         .insert_deferred(400u32.to_be_bytes(), vec![2; 4], &storage)
