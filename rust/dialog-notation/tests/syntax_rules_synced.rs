@@ -3032,10 +3032,10 @@ async fn it_uninstalls_a_definition_that_a_peer_said_something_unknown_of() -> R
 }
 
 /// A definition of each kind uninstalled on one replica stops on another once
-/// it is pulled, and its body stays there. Written again on a replica that has
-/// not heard of it, it is in force on both.
+/// it is pulled, and its body stays there. So it does where the replica applied
+/// the same text again before it heard of it: that says nothing new.
 #[dialog_common::test]
-async fn it_syncs_an_uninstall_and_keeps_what_another_replica_wrote_again() -> Result<()> {
+async fn it_syncs_an_uninstall_to_a_replica_that_applied_the_text_again() -> Result<()> {
     const EFFECT: &str = "(concept :x/toggle :the demo.x/toggle :as {:item entity})
 (concept :x/log :the demo.x/log :as text)
 (rule (_ :x/toggle! {:item ?i}) (assert (?i :x/log \"on\")))";
@@ -3078,13 +3078,84 @@ async fn it_syncs_an_uninstall_and_keeps_what_another_replica_wrote_again() -> R
             (his.push().perform(&bob).await?).context("push")?;
             theirs.pull(Download::MinimalRanges).perform(alice).await?;
             for (branch, env) in [(theirs, alice), (&his, &bob)] {
-                for (the, stands) in [(finding, again), ("dialog.rule/source", true)] {
+                for (the, stands) in [(finding, false), ("dialog.rule/source", true)] {
                     let stored = held(branch, the, env).await?;
                     let found = stored.iter().any(|fact| fact.starts_with(rule.as_str()));
-                    assert_eq!(found, stands, "{text}: {the}: {stored:?}");
+                    assert_eq!(found, stands, "{text}, again {again}: {the}: {stored:?}");
                 }
                 assert_eq!(held(branch, "demo.x/note", env).await?.len(), 1);
             }
+        }
+    }
+    Ok(())
+}
+
+/// An app applies its file each time it starts. The file says nothing new
+/// where the branch holds what it defines: the head stays, and an uninstall
+/// that another replica made meanwhile holds on both.
+#[dialog_common::test]
+async fn it_keeps_a_definition_uninstalled_that_a_replica_applied_again_before_it_knew()
+-> Result<()> {
+    const EFFECT: &str = "(concept :x/toggle :the demo.x/toggle :as {:item entity})
+(concept :x/log :the demo.x/log :as text)
+(rule (_ :x/toggle! {:item ?i}) (assert (?i :x/log \"on\")) @name :demo.x/logs)";
+    const RULE: &str = "(concept :x/a :the demo.x/a :as text)
+(concept :x/b :the demo.x/b :as text)
+(rule (deduce (?i :x/b ?v)) (?i :x/a ?v))";
+    let greet = format!("{GREETING}\n{GREET}");
+    for (text, index) in [
+        (EFFECT, "dialog.rule/on"),
+        (RULE, "dialog.rule/derives"),
+        (greet.as_str(), "dialog.rule/operator"),
+    ] {
+        let origin = Origin::new().await?;
+        let (alice, theirs) = (&origin.writer, &origin.branch);
+        let mut author = Analyzer::new()?;
+        let (_, applied) = run(&mut author, theirs, text, alice).await?;
+        let made = applied.report.forms.iter().flat_map(|form| &form.did);
+        let rule = made
+            .filter_map(|did| match did {
+                Did::Installed(_, Some(rule)) => Some(rule.clone()),
+                _ => None,
+            })
+            .next_back()
+            .expect("the document defines one");
+
+        let (bob, his) = origin.replica().await?;
+        let head = his.revision();
+        run(&mut Analyzer::new()?, &his, text, &bob).await?;
+        assert_eq!(his.revision(), head, "nothing new is written: {text}");
+        // Bob writes something else, so the two replicas have parted.
+        let fact = (
+            "demo.x/note".parse::<Relation>()?,
+            Value::String("mine".into()),
+        );
+        arrive(&his, &"item:9".parse()?, vec![fact], &bob).await?;
+
+        run(&mut author, theirs, &format!("(uninstall {rule})"), alice).await?;
+        (theirs.push().perform(alice).await?).context("push")?;
+        his.pull(Download::MinimalRanges).perform(&bob).await?;
+        (his.push().perform(&bob).await?).context("push")?;
+        theirs.pull(Download::MinimalRanges).perform(alice).await?;
+        for (branch, env) in [(theirs, alice), (&his, &bob)] {
+            let stored = held(branch, index, env).await?;
+            assert!(
+                !stored.iter().any(|fact| fact.starts_with(rule.as_str())),
+                "{text}: {stored:?}"
+            );
+            assert_eq!(held(branch, "demo.x/note", env).await?.len(), 1);
+        }
+
+        // Who defines it again after that has it back, on both.
+        run(&mut Analyzer::new()?, &his, text, &bob).await?;
+        (his.push().perform(&bob).await?).context("push")?;
+        theirs.pull(Download::MinimalRanges).perform(alice).await?;
+        for (branch, env) in [(theirs, alice), (&his, &bob)] {
+            let stored = held(branch, index, env).await?;
+            assert!(
+                stored.iter().any(|fact| fact.starts_with(rule.as_str())),
+                "{text}: {stored:?}"
+            );
         }
     }
     Ok(())
