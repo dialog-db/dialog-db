@@ -116,6 +116,10 @@ path = "tests/data_loss_vectors.rs"
 name = "data_loss_interrupt_effects"
 path = "tests/data_loss_interrupt_effects.rs"
 
+[[test]]
+name = "data_loss_known_and_hunt"
+path = "tests/data_loss_known_and_hunt.rs"
+
 [lints.rust]
 unsafe_code = "forbid"
 # `dialog_common::test` asks whether its caller runs web integration
