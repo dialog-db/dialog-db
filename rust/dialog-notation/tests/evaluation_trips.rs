@@ -1530,3 +1530,75 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
     }
     Ok(())
 }
+
+/// A page opened on a replica that holds nothing, over the views another
+/// program stored.
+#[tokio::test(start_paused = true)]
+async fn zz_opens_a_page() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for count in [1usize, 8] {
+        for placed in [false, true] {
+            for ahead in [false, true] {
+                let mut text: String = (400..400 + count)
+                    .map(|at| {
+                        format!("(concept :k{at}/view :the app.k{at}/view :as {{:html any}})\n")
+                    })
+                    .collect();
+                let claims = text.clone();
+                for at in 0..count {
+                    let to = 400 + at;
+                    let (row, reads) = match placed && at > 0 {
+                        true => (
+                            " ?h".to_string(),
+                            format!("(?t :k{}/view {{:html ?h}})", to - 1),
+                        ),
+                        false => (String::new(), String::new()),
+                    };
+                    text += &format!(
+                        "(view/html (?t :k{to}/view [:p ?v{row}]) (?t :k{}/v ?v) {reads})\n",
+                        at + 7
+                    );
+                }
+                let selects: String = match placed {
+                    true => format!("(select (id:7-3 :k{}/view {{:html ?html}}))", 399 + count),
+                    false => (400..400 + count)
+                        .map(|at| format!("(select (id:7-3 :k{at}/view {{:html ?html}}))\n"))
+                        .collect(),
+                };
+                let Device {
+                    session,
+                    branch,
+                    claims: known,
+                    ..
+                } = device(Before::Evaluated, &text, 1, ahead).await?;
+                let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+                for told in [known.as_str(), claims.as_str()] {
+                    let told = compiler::check(&analyzer, told);
+                    analyzer.applied(&told);
+                }
+                simulation::lockstep(true);
+                simulation::reset_tally();
+                let tally = simulation::tally();
+                let started = tokio::time::Instant::now();
+                let checked = check(&analyzer, &branch, &selects, &session).await?;
+                let drawn = checked
+                    .steps()
+                    .iter()
+                    .filter(|step| matches!(step, Step::Subscribed(_)))
+                    .count();
+                let checking = started.elapsed().as_millis();
+                for form in answer(&branch, &checked, &session).await.forms {
+                    assert!(form.answered.is_ok());
+                }
+                let trips = started.elapsed().as_millis();
+                let requests = simulation::tally().since(&tally).total().0;
+                simulation::lockstep(false);
+                println!(
+                    "page of {count}, placed {placed}, ahead {ahead}: drawn {drawn}, checked in {checking}, answered in {trips}, requests {requests}, said {}",
+                    checked.diagnostics().len()
+                );
+            }
+        }
+    }
+    Ok(())
+}
