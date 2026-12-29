@@ -266,13 +266,19 @@ async fn refused<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
     }
 
     // The peer's rule that can never write refuses the command it reads, and
-    // nothing else: a save and another command go on beside it.
-    let rules = [named, takes("cmd.move")?, files("cmd.other")?];
+    // nothing else: a save and another command go on beside it, and the error
+    // says which rule to withdraw, after which the command lands.
+    let rules = [named.clone(), takes("cmd.move")?, files("cmd.other")?];
     let branch = open(session, peer, &rules).await?;
     let asked = command(&branch, session, asks("cmd.move", "cmd:1", text("N7"))?).await;
     ensure!(
         matches!(&asked, Err(CommitError::CommandUnanswered { rule, .. }) if *rule == rules[0].this()),
         "{asked:?}"
+    );
+    let said = asked.map_err(|error| error.to_string()).unwrap_err();
+    ensure!(
+        said.contains(&named.this().to_string()) && said.contains("memory:drafts"),
+        "{said}"
     );
     save(&branch, session, asks("todo.note", "note:1", text("N7"))?).await?;
     command(&branch, session, asks("cmd.other", "cmd:2", text("N7"))?).await?;
@@ -283,6 +289,13 @@ async fn refused<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         ("N9", "nine"),
     ]);
     assert_eq!(listed(&branch, session).await?, filed);
+
+    let withdrawn = branch.transaction().retract(named);
+    withdrawn.commit().publish().perform(session).await?;
+    branch.refresh(session).await?;
+    command(&branch, session, asks("cmd.move", "cmd:1", text("N7"))?).await?;
+    let taken = entries(&[("N1", "one"), ("N7", "five"), ("N9", "nine")]);
+    assert_eq!(listed(&branch, session).await?, taken);
     Ok(())
 }
 

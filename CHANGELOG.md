@@ -34,7 +34,8 @@ What this changes for you:
   reported under `dialog.rule/set-aside`. So does a fact a peer brought, and a
   rule over facts that a command stored.
 - A rule that can never write, a peer's as well, refuses every use of the
-  command it reads. Retract the rule, or declare the layer it names.
+  command it reads, and of no other. Retract the rule the error names, or
+  declare the layer: neither is refused.
 
 Why: whoever sends a command asks for all of it and is there to be told. 0.5.0
 refused it too. A save must not depend on what a peer's rule makes of it.
