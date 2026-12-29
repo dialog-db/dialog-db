@@ -1,11 +1,13 @@
 //! A save that wakes an effect lands while a layer the effect reads is away,
 //! and the effect fires once the layer reads (#1598).
 
-use dialog_corpus::DialogCorpusError;
+use dialog_corpus::{Composite, DialogCorpusError, MAX_DEPTH};
 
 use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_query::rule::InduceDescriptor;
 use dialog_query::rule::canonical::Trigger;
 use dialog_query::rule::statement::{RuleFact, index_attrs, on_attr};
+use dialog_query::unmade::ValueLimit;
 
 use super::behind::{LOG, commit_without, root};
 use super::once::{NEXT, go_on, minted_as};
@@ -14,7 +16,7 @@ use crate::helpers::Interposing;
 use crate::repository::archive::erased;
 use crate::rules::source_attr;
 use crate::stack::durable::on_entity;
-use crate::{CommitError, WaitingEffect};
+use crate::{CommitError, Entry, Report, WaitingEffect};
 
 const CHANNEL: &str = "channel:";
 const SESSION: &str = "session:";
@@ -1610,7 +1612,71 @@ async fn leads_on<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
     Ok(())
 }
 
+/// An effect that waits says nothing yet of a row it left out for a value past
+/// a limit: it did not run. It says so with the commit it fires in.
+async fn outgrown<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let large = "z".repeat(40_000);
+    let data = |of: &str, is: Value| -> Result<Changes> {
+        let mut changes = Changes::new();
+        changes.associate("doc/data".parse()?, of.parse()?, is, Cardinality::Many);
+        Ok(changes)
+    };
+    let mut deep = Value::String("core".into());
+    for _ in 0..MAX_DEPTH {
+        deep = Value::Composite(Composite::list([deep])?);
+    }
+    let held = data("doc:9", Value::String(large.clone()))?;
+    let minted = mint_apart(&repo, &operator, "rows", held).await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, is: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": var("t"), "is": var(is) }
+        })
+    };
+    let lists: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { "assert": [{
+            "attribute": { "the": "log/listed", "cardinality": "many" },
+            "of": var("t"),
+            "is": { "match": { "list": [var("n")] } }
+        }] },
+        "when": [read("cmd/done", "d"), read("doc/data", "n")]
+    }))?;
+    let lists = lists.compile()?;
+    let entry = Entry::RowsLeftOut {
+        rule: Some(lists.this()),
+        limit: ValueLimit::Depth,
+    };
+    let branch = holding(&repo, &operator, "main", vec![lists], &minted).await?;
+    stacked!(branch, &operator, data("doc:2", deep)?);
+    HeldCaches::of(&operator).clear();
+    let failing = Failing::new(operator.clone());
+    failing.fault(Blake3Hash::hash(large.as_bytes()), Fault::Away);
+    let through = repo.branch("main").open().perform(&failing).await?;
+    let stack = through.stack().perform(&failing).await?;
+    let report = Report::default();
+    let save = stack.transaction().reporting(&report);
+    let save = save.assert(done(&["doc:2", "doc:9"])?).commit().publish();
+    save.perform(&failing).await?;
+    assert_ne!(failing.failed(), 0, "the effect asks for the value");
+    assert_eq!(report.entries(), [], "it waits, and left nothing out");
+
+    HeldCaches::of(&operator).clear();
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let report = Report::default();
+    let save = stack.transaction().reporting(&report);
+    let save = save.assert(note("doc:60")?).commit().publish();
+    save.perform(&operator).await?;
+    assert_eq!(report.entries(), [entry], "it ran");
+    Ok(())
+}
+
 on_both_providers! {
+    outgrown:
+        it_says_what_an_effect_that_waits_leaves_out_once_it_fires_on_a_volatile_replica,
+        it_says_what_an_effect_that_waits_leaves_out_once_it_fires_on_a_filesystem_replica;
     ends_another:
         it_waits_with_the_effect_that_ends_its_match_on_a_volatile_replica,
         it_waits_with_the_effect_that_ends_its_match_on_a_filesystem_replica;

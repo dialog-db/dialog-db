@@ -24,12 +24,13 @@ use crate::syntax::Syntax;
 
 use super::{Made, Parts, Refused, core, parts, refused, set, unnamed, wrong};
 
-const EMPTY: &str = "reads nothing and writes nothing: an effect is written `(rule (_ \
+const EMPTY: &str = "reads nothing and writes nothing: a rule that writes is `(rule (_ \
                      :todo/toggle! {:todo ?todo}) (?todo :todo/status ?s) (assert …))`, its parts \
                      in any order";
 
-const UNREAD: &str = "reads nothing, so nothing fires it: write the command or the fact it answers \
-                      beside what it writes, `(_ :todo/toggle! {:todo ?todo})`";
+const UNREAD: &str = "reads no command and no fact, and a rule writes while its conditions are met: \
+                      give it one beside what it writes, a command, `(_ :todo/toggle! {:todo \
+                      ?todo})`, or a fact it reads";
 
 /// `(rule part :key value… part…)` as the `induce` it is.
 ///
@@ -69,13 +70,13 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
         return Err(wrong(
             form,
             "uninstalls a definition: `(uninstall rule:…)` stands on its own in a document, and no \
-             effect does it",
+             rule does it",
         ));
     }
     if assert.is_empty() && retract.is_empty() {
         return Err(wrong(
             form,
-            "is an effect that writes nothing: among its parts stands what it writes, `(assert \
+            "is a rule that writes nothing: among its parts stands what it writes, `(assert \
              (?todo :todo/status ?next))` or `(retract …)`",
         ));
     }
@@ -157,7 +158,7 @@ fn miswritten(form: &Syntax) -> Error {
              (?todo :todo/status ?next :in :session))`"
         ),
         false => format!(
-            "{form} is no one fact: an effect writes one fact a `({word} …)`, so write each \
+            "{form} is no one fact: a rule writes one fact a `({word} …)`, so write each \
              in its own"
         ),
     })

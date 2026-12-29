@@ -23,6 +23,7 @@ use dialog_corpus::{Changes, Fact, Statement};
 use dialog_effects::memory::Current;
 use parking_lot::Mutex;
 
+use super::chain::Chain;
 use super::effect::{Effect, is_tick};
 use crate::placement::take_dispatched;
 use crate::{Channel, CommitError, PublishError, QueryLayer, Revision, Stack, StackEnv};
@@ -138,6 +139,8 @@ pub struct InvocationReport {
     ticks: u32,
     commands: Vec<Fact>,
     tick: Vec<Fact>,
+    /// What the chain of effects this dispatch answers for has asked.
+    chain: Chain,
 }
 
 impl Stack {
@@ -403,6 +406,7 @@ impl InvocationReport {
             ticks: 0,
             commands: Vec::new(),
             tick: Vec::new(),
+            chain: Chain::default(),
         }
     }
 
@@ -423,7 +427,14 @@ impl InvocationReport {
             ticks,
             commands,
             tick,
+            chain: Chain::default(),
         }
+    }
+
+    /// This report as that of a step of `chain`, which its
+    /// [`effect`](Self::effect) goes on with.
+    pub(crate) fn in_chain(self, chain: Chain) -> Self {
+        Self { chain, ..self }
     }
 
     /// The head the dispatch left the primary at: the revision it
@@ -471,6 +482,7 @@ impl InvocationReport {
             self.stack.clone(),
             self.revision.clone(),
             self.commands.iter().chain(&self.tick).cloned().collect(),
+            self.chain.clone(),
         )
     }
 }

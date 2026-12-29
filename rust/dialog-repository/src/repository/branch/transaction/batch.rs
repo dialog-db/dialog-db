@@ -2286,9 +2286,14 @@ where
         ))
         .await?;
     }
-    let uninstalled = withdraw::uninstalled_rules(&changes);
+    // An upgrade takes a body from an entity to install it elsewhere. It
+    // uninstalls nothing, and a body it leaves there stays.
+    let mut uninstalled = match written.restates() {
+        true => Vec::new(),
+        false => withdraw::uninstalled_rules(&changes),
+    };
     if !uninstalled.is_empty() {
-        Box::pin(withdraw::withdraw_uninstalled_rules(
+        uninstalled = Box::pin(withdraw::withdraw_uninstalled_rules(
             &view.to_source(),
             &uninstalled,
             &mut changes,
@@ -2361,6 +2366,7 @@ where
         Box::pin(withdraw::settle_retracted_rules(
             &view.to_source(),
             &retracted,
+            &uninstalled,
             &mut changes,
             env,
         ))
@@ -2609,7 +2615,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// it concludes, is refused, since its author can act on it here.
 ///
 /// So is one closing a cycle that makes a value deeper each time round
-/// (`RuleError::Deepens`), which reads would set a rule aside over. Every
+/// (`RuleError::Deepens`), which reads would set a rule aside over, and one a
+/// rule of which asks of a relation on it what the rows of a cycle do not keep
+/// (`RuleError::Unkept`). Every
 /// other cycle through an absence test is accepted, and a rule of it set
 /// aside.
 ///

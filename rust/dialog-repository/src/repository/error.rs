@@ -612,7 +612,7 @@ pub enum CommitError {
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
     #[error(
-        "Inductive rules did not settle within {0} rounds. An effect that writes a new value \
+        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
          over one it reads, as one that counts by adding one, has to read a command, or be a \
          rule that counts"
     )]

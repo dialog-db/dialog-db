@@ -171,6 +171,7 @@
 
 pub mod arrivals;
 pub mod backup;
+pub mod chain;
 pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
@@ -968,6 +969,9 @@ impl Stack {
         })
     }
 }
+
+#[cfg(test)]
+mod chain_tests;
 
 #[cfg(test)]
 mod session_rules_tests;
