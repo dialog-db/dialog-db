@@ -3822,26 +3822,10 @@ impl Election {
     }
 }
 
-/// Whether a `last` pick takes the candidate that stands as and comes from
-/// `one` over that of `other` by where they come from, `None` where that
-/// does not decide: `last` is the order a relation of one value elects by,
-/// so of two that stand equal the source is asked before the hash, as
-/// [`Election::resolve`] asks it. `max` and `min` rank values, and what they
-/// hold equal falls to the standing and the hash as before.
-fn last_by_source(
-    ranking: &Ranking,
-    one: (Option<&Standing>, Option<&RuleSource>),
-    other: (Option<&Standing>, Option<&RuleSource>),
-) -> Option<bool> {
-    if ranking.aggregate != Selective::Last || one.0 != other.0 {
-        return None;
-    }
-    match by_source(one.1, other.1) {
-        Ordering::Equal => None,
-        ranked => Some(ranked == Ordering::Greater),
-    }
-}
-
+/// A pick (`last`, `max`, `min`) chooses among every candidate of an
+/// entity by the standing and then the hash of the value, whatever gave
+/// each: where two stand equal it does not ask their sources, as
+/// [`Election::resolve`] does for a relation of one value (#2426).
 /// The candidate each entity's pick chooses among all of its
 /// candidates, in the order the entities were first seen. Where they hold
 /// their numbers as stored, `declared` is the type that reads them to be
@@ -3858,20 +3842,14 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) 
             hash_map::Entry::Occupied(slot) => {
                 let held = &mut picked[*slot.get()];
                 let incumbent = &candidates[*held];
-                let by_source = last_by_source(
-                    ranking,
-                    (candidate.standing.as_ref(), candidate.installed.as_ref()),
-                    (incumbent.standing.as_ref(), incumbent.installed.as_ref()),
-                );
-                if by_source.unwrap_or_else(|| {
-                    ranking.aggregate.prefers_as(
-                        &ranking.listed,
-                        declared,
-                        (&candidate.value, candidate.standing.as_ref()),
-                        (&incumbent.value, incumbent.standing.as_ref()),
-                    ) || (candidate.value == incumbent.value
-                        && candidate.standing > incumbent.standing)
-                }) {
+                if ranking.aggregate.prefers_as(
+                    &ranking.listed,
+                    declared,
+                    (&candidate.value, candidate.standing.as_ref()),
+                    (&incumbent.value, incumbent.standing.as_ref()),
+                ) || (candidate.value == incumbent.value
+                    && candidate.standing > incumbent.standing)
+                {
                     *held = index;
                 }
             }
@@ -3913,20 +3891,13 @@ fn pick_rows(
         match at.entry(this.identity_key()) {
             hash_map::Entry::Occupied(slot) => {
                 let incumbent = &picked[*slot.get()];
-                let by_source = last_by_source(
-                    ranking,
-                    (answer.standing.as_ref(), answer.installed.as_ref()),
-                    (incumbent.standing.as_ref(), incumbent.installed.as_ref()),
-                );
                 if held(incumbent).is_none_or(|best| {
-                    by_source.unwrap_or_else(|| {
-                        ranking.aggregate.prefers_as(
-                            &ranking.listed,
-                            declared,
-                            (value, answer.standing.as_ref()),
-                            (best, incumbent.standing.as_ref()),
-                        )
-                    })
+                    ranking.aggregate.prefers_as(
+                        &ranking.listed,
+                        declared,
+                        (value, answer.standing.as_ref()),
+                        (best, incumbent.standing.as_ref()),
+                    )
                 }) {
                     picked[*slot.get()] = answer;
                 }

@@ -1157,10 +1157,11 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                         // the source decides before the numbers do: what is
                         // stored over what a rule concludes, and the later
                         // rule over the earlier (`tie_tests`). Swapped, the
-                        // other number is that source's.
+                        // other number is that source's. A pick, `last`, asks
+                        // no source (#2426), so swapping changes nothing there.
                         let by_source =
                             matches!(sources, Sources::StoredAndConcluded | Sources::TwoRules);
-                        if by_source && matches!(policy, "one" | "last") {
+                        if by_source && policy == "one" {
                             continue;
                         }
                         let (swapped, _, _) = &held[beside * numbers.len() + at];
