@@ -19,6 +19,7 @@ use dialog_query::{
 };
 use serde_json::{Value as Json, json};
 use std::slice::from_ref;
+use std::sync::atomic::Ordering;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -336,7 +337,9 @@ async fn it_moves_a_rule_beside_one_of_this_release_no_commit_takes() -> Result<
 
 /// A read of a relation judges each stored body once, and does not work out
 /// what the upgrade would make of it. The read of `dialog.rule/error` does,
-/// of the rule it names alone where it names one.
+/// of the rule it names alone where it names one. What the crate's tests
+/// compare the answer about one rule with works out every rule's, and is off
+/// here (`RuleCache::uncompared`).
 #[dialog_common::test]
 async fn it_works_out_what_the_upgrade_does_only_where_it_is_said() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -346,6 +349,8 @@ async fn it_works_out_what_the_upgrade_does_only_where_it_is_said() -> Result<()
         .map(|at| Ok((named(&format!("r{at}"))?, older(&relay("x/v"))?)))
         .collect::<Result<_>>()?;
     land(&branch, &session, &bodies).await?;
+    let compared = branch.rule_cache();
+    compared.uncompared.store(true, Ordering::Relaxed);
 
     judged::take();
     assert_eq!(read(&branch, &session, "x/v", None).await?, []);
@@ -358,6 +363,7 @@ async fn it_works_out_what_the_upgrade_does_only_where_it_is_said() -> Result<()
     assert_eq!(judged::take(), 1, "the rewrite of the one asked for");
     let all = read(&branch, &session, "dialog.rule/error", None).await?;
     assert_eq!(all.len(), 5, "{all:?}");
+    assert!(all.contains(&one[0]), "what was said of it alone: {all:?}");
     assert_eq!(judged::take(), 4, "and of each other one");
     let again = read(&branch, &session, "dialog.rule/error", None).await?;
     assert_eq!(again, all);
