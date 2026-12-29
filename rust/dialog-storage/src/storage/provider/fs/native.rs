@@ -7,6 +7,7 @@
 use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle, Swap};
 use crate::resource::Resource;
 use async_stream::try_stream;
+use dialog_common::ConditionalSend;
 use dialog_effects::storage::{Directory, Location};
 use futures_util::lock::{Mutex as AsyncMutex, OwnedMutexGuard};
 use parking_lot::Mutex;
@@ -570,9 +571,9 @@ fn place_now(tmp: &Path, path: &Path) -> io::Result<()> {
 /// future that is dropped has done nothing, and the answer after it.
 pub(super) async fn swap<T, E, F>(handle: &FileSystemHandle, decide: F) -> Result<T, E>
 where
-    T: Send + 'static,
-    E: From<FileSystemError> + Send + 'static,
-    F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E> + Send + 'static,
+    T: ConditionalSend + 'static,
+    E: From<FileSystemError> + ConditionalSend + 'static,
+    F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E> + ConditionalSend + 'static,
 {
     let path: PathBuf = handle.try_into()?;
     let turn = turn(&lock_path(&path)).lock_owned().await;
