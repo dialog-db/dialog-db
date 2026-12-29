@@ -6,8 +6,11 @@
 //! [`arrive`](dialog_repository::helpers::arrive), the path a peer's data
 //! takes, which refuses nothing.
 
+use std::io::Cursor;
+
 use anyhow::{Result, anyhow};
 use dialog_corpus::{Changes, Composite, Entity, Value};
+use dialog_csv::{CsvExporter, CsvImporter};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::{
@@ -1746,5 +1749,61 @@ fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
             checked.diagnostics()
         );
     }
+    Ok(())
+}
+
+/// A space copied through a file answers by the names it had, and a value of
+/// the file that is no claim this release reads is set aside in the copy, as
+/// a peer's is.
+#[dialog_common::test]
+async fn it_reads_the_claims_of_a_copied_space() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let mut branches = Vec::new();
+    for _ in 0..2 {
+        let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+        branches.push(repo.branch("main").open().perform(&operator).await?);
+    }
+    let [space, copy] = &branches[..] else {
+        unreachable!("two are opened");
+    };
+    let operator = &operator;
+    let desk = |branch| Desk { branch, operator };
+    desk(space)
+        .submit(&format!("{CLAIMS} {LOUD} {MILK}"))
+        .await?;
+    // Of a type no release has: a peer of a later one may write such.
+    let mut later = stored("(concept :todo/shape :the app.todo/shape :as text)")?;
+    let parts = [
+        ("the", Value::Symbol("app.todo/shape".parse()?)),
+        ("type", Value::UnsignedInt(7)),
+    ];
+    let parts = parts.map(|(part, is)| (Value::String(part.into()), is));
+    later.value = Value::Composite(Composite::map(parts)?);
+    desk(space).arrive(|changes| later.assert(changes)).await?;
+
+    let mut file = Vec::new();
+    let export = space.export(CsvExporter::from(&mut file));
+    export.perform(operator).await?;
+    let rows = CsvImporter::from(Cursor::new(file));
+    let imported = copy.import(rows).perform(operator).await?;
+    let left: Vec<String> = imported.left_out.iter().map(ToString::to_string).collect();
+    assert!(
+        left.iter()
+            .all(|left| left.starts_with("dialog.db/revision of ")),
+        "{left:?}"
+    );
+    copy.refresh(operator).await?;
+
+    assert_eq!(
+        desk(copy).submit(TITLES).await?,
+        ["(todo:1 :todo/title \"milk\")"]
+    );
+    assert_eq!(
+        desk(copy).submit("(select (?t :todo/loud ?x))").await?,
+        ["(todo:1 :todo/loud \"milk\")"]
+    );
+    let shape = desk(copy).check("(select (?t :todo/shape ?x))").await?;
+    let aside: Vec<_> = shape.set_aside().iter().map(|aside| &aside.why).collect();
+    assert_eq!(aside, [&Aside::Unread]);
     Ok(())
 }
