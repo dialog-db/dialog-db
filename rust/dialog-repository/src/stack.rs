@@ -1022,6 +1022,9 @@ mod cold_layer_merge_tests;
 mod separate_stores_tests;
 
 #[cfg(test)]
+mod stopped_sync_tests;
+
+#[cfg(test)]
 mod variable_layer_tests;
 
 #[cfg(test)]
@@ -1047,6 +1050,12 @@ mod withdrawn_layers_tests;
 
 #[cfg(test)]
 mod layer_change_tests;
+
+#[cfg(test)]
+mod derived_entry_tests;
+
+#[cfg(test)]
+mod own_layer_tests;
 
 #[cfg(test)]
 mod typed_write_tests;

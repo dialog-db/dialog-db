@@ -36,7 +36,6 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
-use crate::repository::branch::upgrade::Left;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, is_body, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -656,8 +655,8 @@ impl RuleError {
 
     /// This, of a body of an earlier release, as `dialog.rule/error` says it:
     /// with what `Branch::upgrade_rules` does with the body, which it leaves
-    /// for `left`. Any other reads as it is displayed.
-    pub(crate) fn advised(&self, left: Option<&Left>) -> String {
+    /// for the reason `left`. Any other reads as it is displayed.
+    pub(crate) fn advised(&self, left: Option<&str>) -> String {
         match (self, left) {
             (RuleError::Older { format }, None) => format!(
                 "{}: the body is in format {format}, which `upgrade_rules` stores again as its \
@@ -1033,6 +1032,12 @@ pub(crate) mod judged {
     /// The bodies judged since the last take.
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
+    }
+
+    /// Count from `bodies` on: what a test judges to compare with an answer
+    /// is none of what the answer judged.
+    pub(crate) fn set(bodies: usize) {
+        COUNT.with(|count| count.set(bodies));
     }
 }
 

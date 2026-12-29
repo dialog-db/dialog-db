@@ -1140,7 +1140,7 @@ fn analyze_operands(
                             .as_ref()
                             .is_some_and(|from| from.primitive_part().contains(offending))
                 })
-                .map(|step| step.premise.clone());
+                .map(|step| step.premise.to_string());
             return Err(AnalysisError::HeadField {
                 field: field.to_string(),
                 declared: Box::new(declared),
@@ -1210,7 +1210,7 @@ fn analyze_operands(
                 Some(step.variable.as_str()) == term.name()
                     && step.to.primitive_part().contains(offending)
             })
-            .map(|step| step.premise.clone());
+            .map(|step| step.premise.to_string());
         return Err(AnalysisError::HeadField {
             variable: term.name().unwrap_or(&field).to_string(),
             field,

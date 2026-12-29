@@ -194,6 +194,48 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
             Pattern::List(ListPattern::tuple([var("a")]).with_run(Term::var("rest"))),
             More,
         ),
+        // A last item that may be absent says less than one that is there, and
+        // than a list that ends before it.
+        (
+            Pattern::tuple([x(), optional("a")]),
+            Pattern::tuple([x(), var("b")]),
+            Less,
+        ),
+        (
+            Pattern::tuple([x(), optional("a")]),
+            Pattern::tuple([x(), optional("b")]),
+            Level,
+        ),
+        (
+            Pattern::tuple([x(), optional("a")]),
+            Pattern::tuple([x()]),
+            Less,
+        ),
+        (
+            Pattern::tuple([x(), optional("a")]),
+            Pattern::tuple([y(), var("b")]),
+            Apart,
+        ),
+        (
+            Pattern::tuple([var("a"), optional("b")]),
+            Pattern::tuple([var("a"), var("b"), var("c")]),
+            Apart,
+        ),
+        (
+            Pattern::tuple([x(), optional("a")]),
+            Pattern::List(ListPattern::tuple([var("a"), var("b")]).with_run(Term::var("rest"))),
+            Unknown,
+        ),
+        (
+            Pattern::tuple([x(), optional("a")]),
+            Pattern::List(ListPattern::tuple([y()]).with_run(Term::var("rest"))),
+            Apart,
+        ),
+        (
+            constant(list(&[text("x")])),
+            Pattern::tuple([x(), optional("a")]),
+            More,
+        ),
         // A constant list is the list of its items.
         (
             constant(effect("assert", &[text("b")])),
