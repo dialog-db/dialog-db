@@ -41,6 +41,9 @@ What this changes for you:
 - A rule that was installed before there was anything to match is accepted, and
   keeps edits on the device where they are made. Without an `unless` it still
   runs for all that a pull brings, and writes over an edit that came with it.
+- On a device that has committed nothing yet, what the first pull brought counts
+  as what the rule ran for already, as it does for a rule with an `:on`. The
+  first commit there writes the label of those it names, and of nobody else.
 - A rule that also reads what Dialog records itself, such as the revision a
   branch stands at or the name of a rule, still writes over an edit at the next
   commit to what it reads, as those records change without running it. It needs

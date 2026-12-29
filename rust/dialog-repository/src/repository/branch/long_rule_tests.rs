@@ -267,8 +267,8 @@ async fn many_premises<S: PeerSpace>(
         .perform(session)
         .try_vec()
         .await?;
-    // What a branch holds before its first commit is what the peers that wrote
-    // it ran their rules over: the rule writes for what the commit brings.
+    // The branch committed nothing before: what it held then counts as what its
+    // rules ran over, and the rule writes for what the commit brings.
     assert_eq!(things(&rows), named(&["thing:3"]));
     Ok(())
 }

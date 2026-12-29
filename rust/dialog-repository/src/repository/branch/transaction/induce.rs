@@ -4954,6 +4954,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use super::oracle;
     use crate::Composite;
     use crate::helpers::{arrive, test_repo};
     use crate::repository::source::Live;
@@ -6660,14 +6661,14 @@ mod tests {
     }
 
     /// What a commit reads a rule's body for does not grow with the premises
-    /// it has about one entity: one of forty reads it as often as one of two.
+    /// it has about one entity: one of forty is read as often as one of two.
     #[dialog_common::test]
     async fn it_reads_a_body_no_more_often_for_more_premises() -> Result<()> {
         let var = |name: &str| json!({ "?": { "name": name } });
         let read = |the: String| {
             json!({
-                "assert": { "with": { "is": { "the": the, "as": "text:" } } },
-                "where": { "this": var("this"), "is": var("is") }
+                "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": var("is"), "in": "memory:" }
             })
         };
         let mut costs = Vec::new();
@@ -6706,8 +6707,8 @@ mod tests {
                 [Value::String("hello".into())]
             );
         }
-        assert!(costs[0] > 0, "the rule's body is read where the facts are");
-        assert_eq!(costs[0], costs[1]);
+        // In the state after the write and in the one before it.
+        assert_eq!(costs, [2, 2]);
         Ok(())
     }
 
