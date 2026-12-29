@@ -952,7 +952,10 @@ storing and syncing. That includes views" (#2041). Built
   one subject's value from one view and another's from the other, and an edit
   may turn either over. A drawn view is one view for every subject. Electing
   as the engine does takes a subscription that keeps every candidate and
-  replaces the subject's markup whole when the election turns.
+  replaces the subject's markup whole when the election turns. Until then
+  the page's warning says that a read as data may answer another of the
+  rules for some subjects (#2149,
+  `it_says_that_a_read_may_answer_another_view`).
 - **An open page follows its view** (#2148, `view/followed.rs`). The levels,
   the places and the mount of a view are fixed by its shape, so a page that is
   to show another view starts over: `Live::follow` keeps the select, watches

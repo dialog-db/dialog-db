@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A page that draws one of two views says that a read may answer the other
+
+[#2149](https://github.com/dialog-db/dialog-db/issues/2149)
+
+Where two rules conclude one view's relation, a page draws the view stored
+last for every subject, and a read of the relation as data answers each
+subject by the rule whose facts are newest. The two can differ. The warning
+the page already got named the rules and which is drawn. It now also says
+that a read may answer another of them for some subjects, or a subject the
+drawn view leaves out.
+
+What this changes for you:
+
+- The warning's text is longer. It still names the rule that is drawn and
+  the `(uninstall rule:…)` that leaves one view.
+- Nothing is drawn or answered differently.
+
+Why: the difference was known and nothing told the author of a page. With
+one view the page and a read agree, and the warning says how to get there.
+
 ### A deduction may read a command, and no message calls it a mistake
 
 [#2352](https://github.com/dialog-db/dialog-db/pull/2352)
