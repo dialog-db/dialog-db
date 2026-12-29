@@ -37,7 +37,8 @@ What this changes for you:
 
 - A select of a list or a record that a rule of the program builds compiles to
   `Step::Query`, and is answered and kept (`Live::standing`) as any other select
-  is. `Step::Subscribed` is a select of a view.
+  is. `Step::Subscribed` is a select of a page, `{:html …}`. A value of another
+  kind, `{:tui …}` too, is a record.
 - `Subscription::edits(&analyzer, &checked)` gives the subscription such a select
   had, for a program that keeps a list or a record a row at a time with
   `Live::watch`. It says what the rule alone concludes.
@@ -51,6 +52,10 @@ What this changes for you:
   rule refused the second, or answered it from the first one's rows.
 - A value that is not a number is left out of a list or a set, as every other
   program did, and no longer empties the set where the engine reads it.
+- Two rules that need each other's value, one of them gathering it, are refused
+  where the second is written, `ShapeError::Recursive`, as a rule that reads its own
+  value is. One order of writing them was refused before and the other was accepted
+  with no answer.
 - An `assert` under the name of such a rule, by a program that knows the rule, is
   still refused.
 - The first select of such a value by the program that wrote the rule, on a replica
@@ -62,11 +67,47 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 #### Compatibility and migration
 
-- A rule of a list or a record that holds the value of another such rule is stored
-  as it is written. A program that knew the other rule stored what that one reads
-  in its place. Such a rule stored by an earlier build answers as it did; stating it
-  again stores it beside the old one, until the old one is uninstalled.
-- An older build reads what this one stores. Nothing is rewritten.
+- Nothing is stored differently and nothing is rewritten. An older build reads
+  what this one stores, and answers as it did for the rules it knows.
+
+### Breaking: a record says which of its members may be missing
+
+[#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+A variable that only `(option ?note)` reads may hold nothing. A record that holds
+it has to say so too, with the same mark:
+
+```clj
+(rule (deduce (?item :grocery/card {:name ?name :note (option ?note)}))
+  (?item :grocery/name ?name) (?item :grocery/note (option ?note)))
+```
+
+What this changes for you:
+
+- A plain `?note` there is refused at the check. This holds for a record that a
+  rule concludes, asserts, retracts or builds with `=`, and for a command it
+  sends. The error is `Error::WritesUnmarked`, code `writes-unmarked`. It says to
+  write `:note (option ?note)`, or to add the premise `(text ?note)`, which keeps
+  only the rows that have one.
+- Where the member has to be there, the error says so. Such a rule used to be
+  accepted, and no command was sent for an item without a note.
+- `(?card = {:note ?note ... _})` is refused where the concept of `?card` types
+  `:note` as `(option …)`, as it is where the record is read:
+  `Error::ReadUnmarked`.
+- A variable that another premise reads plainly is there, and stays plain.
+
+Why: the member was left out, or the row or the command was lost, and nothing
+said so. A plain and a marked spelling are stored as two rules, so this is settled
+before a release stores either.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule stored with a plain variable there, a
+  peer's too, runs and answers as before. It is refused only when its text is
+  submitted again. The marked text is another rule, so uninstall the first.
+- A stored macro whose template writes a plain variable there is refused where it
+  is used. Write the macro again with the mark.
 
 ### Breaking: a page marks what may be missing, `(option ?note)` or `(option [:b ?note])`
 

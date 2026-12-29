@@ -809,3 +809,173 @@ async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()>
     }
     Ok(())
 }
+
+/// Two rules that need each other's value, one of them gathering it, are refused
+/// where the second is written, whichever that is and whether they stand in one
+/// document or two: no order answers them. Nothing of the second is stored.
+#[dialog_common::test]
+async fn it_refuses_two_rules_that_gather_each_other() -> Result<()> {
+    const CLAIMED: &str = "(concept :shop/name :the app.shop/name :as text)
+        (concept :shop/out :the app.shop/out :as any)
+        (concept :shop/two :the app.shop/two :as any)
+        (concept :shop/three :the app.shop/three :as any)";
+    let gathers = |head: &str, value: &str, read: &str| {
+        format!("(rule (deduce (?s {head} {value})) (?s :shop/name _) {read})")
+    };
+    let list = "[... (distinct ?v)]";
+    for rules in [
+        vec![
+            gathers(":shop/two", list, "(?s :shop/out ?v)"),
+            gathers(":shop/out", list, "(?s :shop/two ?v)"),
+        ],
+        // Through a third, and where one of them only holds the value.
+        vec![
+            gathers(":shop/two", list, "(?s :shop/out ?v)"),
+            gathers(":shop/three", list, "(?s :shop/two ?v)"),
+            gathers(":shop/out", list, "(?s :shop/three ?v)"),
+        ],
+        vec![
+            gathers(
+                ":shop/two",
+                "{:v ?v :c [... (distinct ?s)]}",
+                "(?s :shop/out {:k ?v})",
+            ),
+            gathers(
+                ":shop/out",
+                "{:k ?v :c [... (distinct ?s)]}",
+                "(?s :shop/two {:v ?v})",
+            ),
+        ],
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{CLAIMED} (assert (s:1 :shop/name \"Corner\"))"))
+            .await?;
+        let whole = notebook.check(&rules.join(" "));
+        let refusal = |checked: &Checked| {
+            let refused = checked.refusals().next();
+            refused.and_then(|said| said.refusal.clone())
+        };
+        let recursive = |refused: &Option<Error>| {
+            matches!(
+                refused,
+                Some(Error::Shape(ShapeError::Recursive { relation, .. }))
+                    if relation == "app.shop/out"
+            )
+        };
+        let refused = refusal(&whole);
+        assert!(recursive(&refused), "{rules:?}: {refused:?}");
+        let (last, before) = rules.split_last().unwrap();
+        for rule in before {
+            notebook.submit(rule).await?;
+        }
+        let refused = refusal(&notebook.check(last));
+        assert!(recursive(&refused), "{last}: {refused:?}");
+        assert!(notebook.submit(last).await.is_err(), "{last}");
+        let (rows, said) = notebook.submit("(select (?s :shop/out ?v))").await?;
+        assert_eq!((rows.len(), said.len()), (0, 0), "{said:?}");
+    }
+    Ok(())
+}
+
+/// A page draws what a record holds of another page as markup, and reads a
+/// member of a value a record holds, whoever wrote the page.
+#[dialog_common::test]
+async fn it_draws_what_a_record_holds_of_another_rule() -> Result<()> {
+    const CLAIMED: &str = "(concept :shop/name :the app.shop/name :as text)
+        (concept :item/shop :the app.item/shop :as entity)
+        (concept :item/name :the app.item/name :as text)
+        (concept :shop/out :the app.shop/out :as any)
+        (concept :shop/two :the app.shop/two :as any)
+        (concept :shop/three :the app.shop/three :as any)";
+    for (out, two, three, drawn) in [
+        (
+            "(rule (deduce (?s :shop/out {:html [:b ?t]})) (?s :shop/name ?t))",
+            "(rule (deduce (?s :shop/two {:in ?v :n ?t}))
+               (?s :shop/name ?t) (?s :shop/out {:html ?v}))",
+            "(?s :shop/two {:in ?h})",
+            "[:div [:b \"Corner\"]]",
+        ),
+        (
+            "(rule (deduce (?s :shop/out {:n [... (distinct ?n)] :t ?t}))
+               (?s :shop/name ?t) (?i :item/shop ?s) (?i :item/name ?n))",
+            "(rule (deduce (?s :shop/two {:in ?v :all [... (distinct ?i)]}))
+               (?s :shop/name _) (?i :item/shop ?s) (?s :shop/out ?v))",
+            "(?s :shop/two {:in {:t ?h}})",
+            "[:div \"Corner\"]",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!(
+                "{CLAIMED} (assert (s:1 :shop/name \"Corner\"))
+                 (assert (i:1 :item/shop s:1 :item/name \"Milk\"))"
+            ))
+            .await?;
+        notebook.submit(out).await?;
+        notebook.submit(two).await?;
+        let page = format!(
+            "(rule (deduce (?s :shop/three {{:html [:div ?h]}})) (?s :shop/name _) {three})"
+        );
+        notebook.submit(&page).await?;
+        let (rows, said) = notebook
+            .submit("(select (s:1 :shop/three {:html ?h}))")
+            .await?;
+        assert_eq!(
+            rows,
+            [format!("(s:1 :shop/three {{:html {drawn}}})")],
+            "{page}: {said:?}"
+        );
+        // It stays the program's own rule: nothing else writes its value, and
+        // defined again it takes the place of the first.
+        let written = notebook.submit("(assert (s:1 :shop/two {:in 1}))").await;
+        let refused = written.map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(refused, Err(Ok(Error::Unsupported(_)))),
+            "{two}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule that gathers from another's value what is never there, a field the
+/// value doesn't have or a layer it isn't in, is taken by the program that knows
+/// the other rule as by any other, and both find nothing.
+#[dialog_common::test]
+async fn it_finds_nothing_where_another_rule_holds_nothing() -> Result<()> {
+    const CLAIMED: &str = "(concept :list/name :the app.list/name :as text)
+        (concept :list/shape :the app.list/shape :as any)
+        (concept :list/again :the app.list/again :as any)";
+    for read in [
+        "(?l :list/shape {:zz ?v})",
+        "(?l :list/shape ?v :in :session)",
+    ] {
+        let mut opened = Notebook::open_branches(&["main", "main"])
+            .await?
+            .into_iter();
+        let (Some(mut author), Some(mut other)) = (opened.next(), opened.next()) else {
+            bail!("two notebooks");
+        };
+        author
+            .submit(&format!("{CLAIMED} (assert (l:1 :list/name \"L\"))"))
+            .await?;
+        author
+            .submit("(rule (deduce (?l :list/shape {:r [... (distinct ?n)]})) (?l :list/name ?n))")
+            .await?;
+        other.branch.refresh(&other.operator).await?;
+        other.submit(CLAIMED).await?;
+        let rule = format!(
+            "(rule (deduce (?l :list/again {{:got [... (distinct ?v)]}})) (?l :list/name _) {read})"
+        );
+        let refused = |checked: Checked| checked.refusals().next().map(|said| said.message.clone());
+        assert_eq!(refused(other.check(&rule)), None, "{read}, another program");
+        assert_eq!(refused(author.check(&rule)), None, "{read}, the author");
+        author.submit(&rule).await?;
+        other.branch.refresh(&other.operator).await?;
+        for (who, notebook) in [("author", &mut author), ("other", &mut other)] {
+            let (rows, said) = notebook.submit("(select (l:1 :list/again ?x))").await?;
+            assert_eq!(rows, Vec::<String>::new(), "{who} {read}: {said:?}");
+        }
+    }
+    Ok(())
+}

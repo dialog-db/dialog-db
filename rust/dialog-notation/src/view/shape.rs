@@ -2798,7 +2798,8 @@ impl Subscription {
     /// A select of a view naming a layer other than the primary is refused,
     /// [`ShapeError::InNoLayer`].
     ///
-    /// Only a view's value is answered so. A list or a record is read as any
+    /// Only a view's value is answered so, `{:html …}` ([`is_view`]). A list or
+    /// a record, `{:tui …}` too, is read as any
     /// relation is, from what its rule is stored as: a value asserted under its
     /// name, or another rule of it, is held against it then, on the device of
     /// its author as on every other (#2314). [`Self::edits`] gives the
@@ -2832,8 +2833,32 @@ impl Subscription {
                 shapes.insert(shaped.name.clone(), (**shaped).clone());
             }
         }
-        let asked = checked.analyzed().iter();
-        asked.filter_map(|tree| Self::read(tree, &shapes)).collect()
+        let asks = |tree: &&Syntax| {
+            let report = tree.operand().and_then(|operand| operand.items.first());
+            tree.applies() == Some("rule")
+                && report.is_some_and(|report| report.applies() == Some("report"))
+        };
+        let steps = checked.steps().iter();
+        let mut answered =
+            steps.filter(|step| matches!(step, crate::Step::Query(_) | crate::Step::Subscribed(_)));
+        let mut edits = Vec::new();
+        for tree in checked.analyzed().iter().filter(asks) {
+            let step = answered.next();
+            let Some(asked) = Self::read(tree, &shapes).transpose()? else {
+                continue;
+            };
+            // The name the select was written with, which its rows say.
+            let said = match step {
+                Some(crate::Step::Query(query)) => match query.said.as_slice() {
+                    [(relation, _)] => Some(relation.clone()),
+                    _ => None,
+                },
+                Some(crate::Step::Subscribed(view)) => view.said.clone(),
+                _ => None,
+            };
+            edits.push(Self { said, ..asked });
+        }
+        Ok(edits)
     }
 
     /// [`Self::of`], `None` where `tree` is no such select.

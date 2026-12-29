@@ -171,7 +171,7 @@ So "while there is a toggle, flip it" writes one flip for each tap, because the 
   (assert (?item :grocery/done ?flipped)))
 ```
 
-Dialog warns of it where it is defined. Applied to a list with an item to flip, the commit fails and nothing of it is stored. Where the items come later they are stored, and the rule is left out and writes nothing.
+Dialog warns of it where it is defined. Applied to a list with an item to flip, the commit fails and nothing of it is stored. Where the items come later they are stored, and the rule is set aside for them and writes nothing for them.
 
 ## What a rule wrote
 
