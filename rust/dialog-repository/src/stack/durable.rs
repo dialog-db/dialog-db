@@ -2976,13 +2976,18 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     let store = erased(env);
     let local = Local(store);
     let subject = durables.subject.clone();
-    let mut kept: Vec<(usize, Side)> = Vec::new();
-    for (index, (at, (revision, ..))) in sides.iter().enumerate() {
-        let seen = sides.iter().enumerate().any(|(other, (_, (_, known, _)))| {
-            other != index && known.context.observes(&revision.version())
-        });
-        if !seen {
-            kept.push((*at, sides[index].1.clone()));
+    // A side that another has seen adds nothing. Two can each say to have seen
+    // the other, where a peer lies or signed two trees under one version, so a
+    // side left out leaves none out itself: one is kept at least.
+    let mut kept: Vec<(usize, Side)> = sides;
+    let mut at = 0;
+    while at < kept.len() {
+        let version = kept[at].1.0.version();
+        let seen = (kept.iter().enumerate())
+            .any(|(other, (_, (_, known, _)))| other != at && known.context.observes(&version));
+        match seen {
+            true => drop(kept.remove(at)),
+            false => at += 1,
         }
     }
     kept.sort_by_key(|(_, (revision, ..))| revision.entity().to_string());

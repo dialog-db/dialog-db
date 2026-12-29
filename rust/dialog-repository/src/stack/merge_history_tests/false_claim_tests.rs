@@ -9,7 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 
-use dialog_corpus::history::RECORD_SIGNING_DOMAIN;
+use dialog_corpus::history::{RECORD_SIGNING_DOMAIN, Version};
 use dialog_corpus::{Datum, Key, State, fact_index_keys};
 use dialog_effects::authority::Attest;
 use ipld_core::ipld::Ipld;
@@ -53,6 +53,9 @@ async fn replant<S: PeerSpace>(
     crate::persist(&subject, &mut delta, operator).await?;
     let mut planted = stood.clone();
     planted.tree = TreeReference::from(*edited.root().as_bytes());
+    if planted.tree == stood.tree {
+        return Ok(());
+    }
     let mut changes = Changes::new();
     let [before, after] = [&stood, &planted].map(|revision| Pointer {
         layer: &layer,
@@ -63,7 +66,8 @@ async fn replant<S: PeerSpace>(
     let head = replica.stack.primary().revision();
     let pointed = replica.stack.pointing(changes, head);
     pointed.perform(operator).await?;
-    let stands = replica.stack.pointed(&layer).expect("the layer stands");
+    let stands = (replica.stack.pointed(&layer))
+        .ok_or_else(|| anyhow!("{} stands nowhere, not at {}", replica.name, planted.tree))?;
     assert_eq!(stands.tree, planted.tree, "it stands at the planted tree");
     Ok(())
 }
@@ -258,5 +262,144 @@ async fn it_merges_a_revision_that_descends_from_a_later_format() -> Result<()> 
             ["a1", "a2", "a3", "a4", "base", "c"]
         );
     }
+    Ok(())
+}
+
+/// Point `replica`'s layer at a revision in whose tree the record of `version`
+/// is gone. Whether it held one.
+async fn forget<S: PeerSpace>(
+    replica: &Replica,
+    operator: &Peer<S, Session>,
+    version: &Version,
+) -> Result<bool> {
+    let stood = replica.stack.pointed(&notes()).expect("the layer stands");
+    let store = crate::erased(operator);
+    let subject = replica.stack.primary().subject();
+    let tree = Index::at(subject, NodeHash::from(*stood.tree.hash()));
+    let manifest = tree.format_manifest(&store, &ArchiveDelta::zero()).await?;
+    let history = TreeHistory::new(tree, store);
+    let Some(record) = history.revision_record(version).await? else {
+        return Ok(false);
+    };
+    let gone = record.entries(&manifest)?.entries;
+    let gone = gone.into_iter().map(|(key, _)| key).collect();
+    replant(replica, operator, vec![], gone).await?;
+    Ok(true)
+}
+
+/// Three or four replicas write, retract, deliver and sync in random order,
+/// and meanwhile lie of one another: that a writer went further than it did,
+/// or by destroying the record of a commit. Once they stop moving, each has to
+/// read what was written and not retracted. What went wrong, if anything did.
+async fn any_schedule<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<Option<String>> {
+    let mut choices = Choices(seed.value());
+    let count = 3 + choices.below(2);
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, count).await?;
+    let mut written = BTreeSet::new();
+    let mut retracted = BTreeSet::new();
+    // The commits made, each by whom.
+    let mut commits: Vec<(usize, Version)> = Vec::new();
+    let mut steps = Vec::new();
+    let mut lies = 1 + choices.below(3);
+    for step in 0..24 {
+        let at = choices.below(count);
+        let replica = &replicas[at];
+        let name = &replica.name;
+        let others: Vec<_> = (commits.iter())
+            .filter(|(by, _)| *by != at)
+            .map(|(_, version)| *version)
+            .collect();
+        let stands = replica.stack.pointed(&notes()).is_some();
+        let outcome = match choices.below(12) {
+            0..=2 => {
+                let id = format!("{name}{step}");
+                steps.push(format!("{name}: +{id}"));
+                written.insert(id.clone());
+                let wrote = replica.write(operator, &id).await;
+                if let Some(stood) = replica.stack.pointed(&notes()) {
+                    commits.push((at, stood.version()));
+                }
+                wrote
+            }
+            3 | 4 => {
+                let held = replica.read(operator).await?;
+                if held.is_empty() {
+                    continue;
+                }
+                let id = held[choices.below(held.len())].clone();
+                steps.push(format!("{name}: -{id}"));
+                retracted.insert(id.clone());
+                replica.retract(operator, &id).await
+            }
+            5 | 6 if lies > 0 && stands && !others.is_empty() => {
+                lies -= 1;
+                // It lies in a revision of its own.
+                let id = format!("{name}{step}");
+                steps.push(format!("{name}: +{id}"));
+                written.insert(id.clone());
+                replica.write(operator, &id).await?;
+                let of = others[choices.below(others.len())];
+                if choices.below(2) == 0 {
+                    let forgot = forget(replica, operator, &of).await;
+                    steps.push(format!(
+                        "{name}: destroys {of}, {}",
+                        matches!(forgot, Ok(true))
+                    ));
+                    forgot.map(|_| ())
+                } else {
+                    let further = [1, 2, 5, 40][choices.below(4)];
+                    let edition = Edition::new(of.edition.value() + further);
+                    steps.push(format!("{name}: claims {further} past {of}"));
+                    lie(replica, operator, of.origin, edition).await
+                }
+            }
+            5..=8 => {
+                steps.push(format!("{name}: deliver"));
+                replica.deliver(operator).await
+            }
+            _ => {
+                steps.push(format!("{name}: sync"));
+                replica.sync(operator).await
+            }
+        };
+        if let Err(error) = outcome {
+            return Ok(Some(format!("{}: {error:#}", steps.join("; "))));
+        }
+    }
+    if let Err(error) = quiesce(&replicas, operator).await {
+        return Ok(Some(format!("{}: at the end: {error:#}", steps.join("; "))));
+    }
+    let expected: Vec<String> = written.difference(&retracted).cloned().collect();
+    let wrong = misreads(&replicas, &repository, operator, &expected).await?;
+    Ok((!wrong.is_empty()).then(|| format!("{}: {wrong:?}, not {expected:?}", steps.join("; "))))
+}
+
+/// The seeds of the schedules a run of the tests takes.
+const SCHEDULES: Range<u64> = 0..40;
+
+/// Whatever replicas claim of one another, and whatever records they destroy,
+/// no note is lost and none comes back.
+#[dialog_common::test]
+async fn it_keeps_every_surviving_write_of_a_layer_whatever_peers_lie() -> Result<()> {
+    let mut wrong = Vec::new();
+    for value in SCHEDULES {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        if let Some(failure) = any_schedule(&seed, &operator, &profile).await? {
+            wrong.push(format!("seed {value}: {failure}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} go wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
     Ok(())
 }

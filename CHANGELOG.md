@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A revision of a layer that claims to have seen commits nobody made hides none
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
+For [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
 
 Where several replicas move one durable layer, a sync merges the revisions they
 point it at. A peer could point it at one that says it has seen commits Bob had
@@ -31,9 +31,10 @@ What this changes for you:
 - Those commits are read by every replica that syncs, also where one had already
   taken such a revision over. The revision a merge mints no longer makes the claim,
   and a warning is logged.
-- A revision that descends from a record of a later format is not merged. It is
-  left beside the others and listed by `Stack::set_aside()`, as any that this
-  release cannot read.
+- Two revisions that each claim to have seen the other no longer stop a sync with a
+  panic.
+- A revision that descends from a record of a later format is merged, and what it
+  says of that commit's writer is not believed.
 - Every replica that merges has to have this.
 
 Compatibility and migration: nothing stored or synced is rewritten.
