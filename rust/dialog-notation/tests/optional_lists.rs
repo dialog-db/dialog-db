@@ -550,6 +550,49 @@ async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
     Ok(())
 }
 
+/// A rule that asserts and retracts the one value was stored before as one that
+/// marks it, and is stored now as one that reads it as there. The two stand
+/// beside each other in a branch and do what one of them does.
+#[dialog_common::test]
+async fn it_runs_beside_the_rule_an_older_release_stored() -> Result<()> {
+    let text = "(rule (_ :item/go! {:item ?i}) (?i :item/note (option ?note)) \
+                (assert (?i :item/copy (option ?note))) (retract (?i :item/note (option ?note))))";
+    let asked = "(select (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
+    let done = [r#"(i:1 :item/copy "oat")"#, "(i:2)"];
+    let old = compiled(text)?.into_iter().find_map(|step| match step {
+        Step::Induce(rule) => Some(rule),
+        _ => None,
+    });
+    let old = old.context("an effect")?;
+    for both in [false, true] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CONCEPTS).await?;
+        notebook.submit(FACTS).await?;
+        let mut changes = Changes::new();
+        (*old).clone().assert(&mut changes);
+        arrive(&notebook.branch, &notebook.operator, changes).await?;
+        if both {
+            let checked = check(
+                &Analyzer::new()?,
+                &notebook.branch,
+                &format!("{CONCEPTS}{text}"),
+                &notebook.operator,
+            )
+            .await?;
+            let new = checked.steps().iter().find_map(|step| match step {
+                Step::Induce(rule) => Some(rule.this()),
+                _ => None,
+            });
+            assert!(new.is_some_and(|new| new != old.this()), "{text}");
+            notebook.submit(text).await?;
+        }
+        notebook.submit("(:item/go! {:item i:1})").await?;
+        notebook.submit("(:item/go! {:item i:2})").await?;
+        assert_eq!(notebook.submit(asked).await?.0, done, "{both}");
+    }
+    Ok(())
+}
+
 /// Only the last part of a list may be missing: before the end, or beside the
 /// rows of others, what stands behind it would stand in its place. Such a list
 /// is refused, plain or marked, in what a rule makes and in what it or a select
@@ -620,13 +663,23 @@ async fn it_refuses_a_list_with_another_part_that_may_be_missing() -> Result<()>
             bail!("{text}: {found:?}");
         };
         assert_eq!(
-            (&**said, &**part, &**instead),
-            (list, "?note", record),
+            (&**said, &**part, instead.as_deref()),
+            (list, "?note", Some(record)),
             "{text}"
         );
         assert!(error.to_string().contains(record), "{error}");
         assert_eq!(notebook.branch.revision(), head, "{text}");
     }
+    // A constant has no name to stand under, so no record is written out.
+    let found = refusals(&rule("(?i :item/any [\"a\" (option ?note) ?name])", ""))?;
+    let [error @ Error::PartMissing(_, _, None)] = &found[..] else {
+        bail!("{found:?}");
+    };
+    assert!(
+        error.to_string().contains("Write a record, which"),
+        "{error}"
+    );
+    assert_eq!(notebook.branch.revision(), head);
     program
         .write(&format!(
             "(view/html (?i :item/view [:p ?note ?name]) {ITEM})"
@@ -665,8 +718,9 @@ async fn it_writes_a_list_that_ends_before_what_is_missing() -> Result<()> {
     Ok(())
 }
 
-/// The rules `text` is stored as by a program that refuses no list.
-fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
+/// What `text` compiles to in a program that refuses no list and takes no mark
+/// off.
+fn compiled(text: &str) -> Result<Vec<Step>> {
     let mut relations = phase::Relations::new();
     let forms = phase::read(&format!("{CONCEPTS}{text}"))?;
     let refused = phase::declare(&forms, &mut relations);
@@ -677,8 +731,13 @@ fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
     let core = phase::expand(form).map_err(|(_, error)| error)?;
     let core = core.context("a core form")?;
     let resolved = phase::resolve(&core, &relations).map_err(|(_, error)| error)?;
+    Ok(phase::compile(&resolved.primitive)?.steps)
+}
+
+/// The rules `text` is stored as by a program that refuses no list.
+fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
     let mut stored = Vec::new();
-    for step in phase::compile(&resolved.primitive)?.steps {
+    for step in compiled(text)? {
         match step {
             Step::Shaped(shaped) => stored.extend(shaped.stored.iter().cloned()),
             Step::Deduce(rule) => stored.push(*rule),

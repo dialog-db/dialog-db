@@ -147,9 +147,12 @@ into its place. A row was lost and nothing said so.
 
 - Nothing is rewritten. A rule stored with `[?name (option ?note)]` keeps its
   entity and now gives the shorter list too. An older release that reads it
-  still loses that row. In the rows after `...` the marked list is stored as
-  another rule than before. The stored one runs on and loses the row, so
-  uninstall it when you submit its text again.
+  still loses that row.
+- In the rows after `...`, a row with a list in it that marks a value, at any
+  depth, is stored as another rule than before: `(distinct [?n (option ?o)])`,
+  `(distinct {:n ?n :o [:k (option ?o)]})`, `{?n [:v (option ?o)]}`. The stored
+  one runs on and loses the row, so uninstall it when you submit its text again.
+  Rows that hold no list keep their entity.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
@@ -178,6 +181,9 @@ Why: `(option ?x)` means one thing wherever it stands.
 
 - Nothing is rewritten. Such a rule is stored as one that reads a note that is
   always there, `(?item :grocery/note ?note)`, which an older release reads.
+- One such rule was accepted before: an effect that asserts and retracts the
+  same marked value, on a command. Its text is stored as another rule now. The
+  stored one runs on, and both do the same, so nothing has to be uninstalled.
 
 ### Breaking: a record says which of its members may be missing
 
