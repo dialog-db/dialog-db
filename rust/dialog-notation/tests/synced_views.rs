@@ -3053,3 +3053,262 @@ async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
     assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
+
+/// What a peer stores as a view of `relation`: `body` under `rule`, and beside
+/// it `form`, if any.
+fn as_view(rule: &str, relation: &str, body: Value, forms: &[Value]) -> Result<Changes> {
+    let rule: Entity = rule.parse()?;
+    let on = dialog_query::rule::statement::on_entity(&relation.parse()?).context("on")?;
+    let mut changes = Changes::new();
+    let derives = dialog_query::rule::statement::derives_attr();
+    changes.associate(
+        derives,
+        rule.clone(),
+        Value::Entity(on),
+        dialog_corpus::Cardinality::Many,
+    );
+    Meta {
+        the: source_attr(),
+        of: rule.clone(),
+        is: body,
+    }
+    .assert(&mut changes);
+    for form in forms {
+        beside(&rule, form)?.assert(&mut changes);
+    }
+    Ok(changes)
+}
+
+/// The item's view, what a peer stores, and the list's view stored after it.
+#[dialog_common::test]
+async fn zz_a_peer_before_the_list() -> Result<()> {
+    let mut wrong = Vec::new();
+    for ((item, item_the), (list, list_the)) in [
+        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
+        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
+    ] {
+        for what in [
+            "nothing",
+            "no rule",
+            "no rule, no form",
+            "no body",
+            "a number",
+            "a true rule, a false form",
+        ] {
+            let (env, peer) = test_session_with_peer().await;
+            let repo = test_repo(&env, &peer).await;
+            let branch = repo.branch("main").open().perform(&env).await?;
+            let mut author = naming(&branch, &env).await?;
+            author.write(FACTS).await?;
+            let both = views(item, list);
+            let (item_view, list_view) = both.split_once("\n").context("two views")?;
+            let checked = author.write(item_view).await?;
+            let false_one = reading(form_of(&checked, item_the)?, list_the)?;
+            let changes = match what {
+                "nothing" => Changes::new(),
+                "no rule" => as_view("rule:junk", item_the, Value::Bytes(vec![1]), &[false_one])?,
+                "no rule, no form" => as_view("rule:junk", item_the, Value::Bytes(vec![1]), &[])?,
+                "no body" => as_view("rule:junk", item_the, Value::Bytes(vec![]), &[false_one])?,
+                "a number" => as_view("rule:junk", item_the, Value::UnsignedInt(1), &[false_one])?,
+                _ => {
+                    let text = format!("(view/html (?i {item} [:p ?t]) (?i :item/title ?t))");
+                    let other = author.check(&text).await?;
+                    let rule = other.steps().iter().find_map(|step| match step {
+                        Step::Shaped(shaped) => shaped.rule(),
+                        _ => None,
+                    });
+                    let rule = rule.context("a rule")?;
+                    let mut changes = Changes::new();
+                    rule.assert(&mut changes);
+                    beside(&rule.this(), &reading(form(&other)?, list_the)?)?.assert(&mut changes);
+                    changes
+                }
+            };
+            if what != "nothing" {
+                arrive(&branch, &env, changes).await?;
+            }
+            author.write(list_view).await?;
+            let reader = naming(&branch, &env).await?;
+            for (of, page, whole) in [
+                (
+                    "list",
+                    format!("(select (l:1 {list} {{:html ?html}}))"),
+                    format!("(select (l:1 {list} ?v) (l:1 :list/name _))"),
+                ),
+                (
+                    "item",
+                    format!("(select (i:1 {item} {{:html ?html}}))"),
+                    format!("(select (i:1 {item} ?v) (i:1 :item/title _))"),
+                ),
+            ] {
+                let shown = reader.ask(&page).await?;
+                let read = reader.ask(&whole).await?.0;
+                println!(
+                    "{item} {of} beside {what}: drawn {} rows {} read {} said {:?}",
+                    shown.1,
+                    shown.0.len(),
+                    read.len(),
+                    shown.2
+                );
+                if !shown.1 {
+                    wrong.push(format!("{item} {of}: {what}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    Ok(())
+}
+
+/// The list's view is stored again after the one that closes the circle, as an
+/// app of integration does at each start.
+#[dialog_common::test]
+async fn zz_the_list_is_stored_again() -> Result<()> {
+    let mut wrong = Vec::new();
+    for ((item, item_the), list) in [
+        ((":a/part", "app.a/part"), ":z/whole"),
+        ((":z/whole", "app.z/whole"), ":a/part"),
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = naming(&branch, &env).await?;
+        author.write(FACTS).await?;
+        let both = views(item, list);
+        let (item_view, list_view) = both.split_once("\n").context("two views")?;
+        author.write(item_view).await?;
+        author.write(list_view).await?;
+        let whole = format!("(select (l:1 {list} ?v) (l:1 :list/name _))");
+        let page = format!("(select (l:1 {list} {{:html ?html}}))");
+        let before = naming(&branch, &env).await?.ask(&page).await?;
+        let read = naming(&branch, &env).await?.ask(&whole).await?.0;
+
+        let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
+        let mut other = naming(&elsewhere, &env).await?;
+        other.write(&both).await?;
+        let second = other
+            .check(&format!(
+                "(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))"
+            ))
+            .await?;
+        let rule = second.steps().iter().find_map(|step| match step {
+            Step::Shaped(shaped) if shaped.name == item_the => shaped.rule(),
+            _ => None,
+        });
+        let rule = rule.context("the rule of the view")?;
+        let mut changes = Changes::new();
+        rule.assert(&mut changes);
+        beside(&rule.this(), &form_of(&second, item_the)?)?.assert(&mut changes);
+        arrive(&branch, &env, changes).await?;
+        for again in [false, true] {
+            if again {
+                // A peer's facts arrive as they are, held here or not.
+                let checked = other.check(list_view).await?;
+                let mut changes = Changes::new();
+                for step in checked.steps() {
+                    if let Step::Shaped(shaped) = step {
+                        let rule = shaped.rule().context("a rule")?;
+                        rule.assert(&mut changes);
+                    }
+                }
+                arrive(&branch, &env, changes).await?;
+            }
+            let reader = naming(&branch, &env).await?;
+            let now = reader.ask(&whole).await?.0;
+            let shown = reader.ask(&page).await?;
+            println!(
+                "{item} again {again}: read as before {}, drawn {} rows as before {}, said {:?}",
+                now == read,
+                shown.1,
+                shown.0 == before.0,
+                shown.2
+            );
+            if now != read || !shown.1 || shown.0 != before.0 {
+                wrong.push(format!("{item} again {again}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    Ok(())
+}
+
+/// A plain rule a peer stored first closes a circle with the list's view, which
+/// the engine sets aside as the later.
+#[dialog_common::test]
+async fn zz_a_rule_closes_the_circle() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
+    let mut other = naming(&elsewhere, &env).await?;
+    other.write(&views(":a/part", ":z/whole")).await?;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = naming(&branch, &env).await?;
+    author.write(FACTS).await?;
+    author
+        .write("(rule (deduce (?i :item/title \"again\")) (?i :item/list ?l) (?l :z/whole _))")
+        .await?;
+    let checked = other.check(&views(":a/part", ":z/whole")).await?;
+    let mut changes = Changes::new();
+    for step in checked.steps() {
+        if let Step::Shaped(shaped) = step {
+            let rule = shaped.rule().context("a rule")?;
+            rule.assert(&mut changes);
+            beside(&rule.this(), shaped.source.as_ref().context("form")?)?.assert(&mut changes);
+        }
+    }
+    arrive(&branch, &env, changes).await?;
+    let reader = naming(&branch, &env).await?;
+    let read = reader
+        .ask("(select (l:1 :z/whole ?v) (l:1 :list/name _))")
+        .await?;
+    let shown = reader.ask("(select (l:1 :z/whole {:html ?html}))").await?;
+    println!("read {read:?}\nshown {shown:?}");
+    assert_eq!(read.0.is_empty(), shown.0.is_empty());
+    Ok(())
+}
+
+/// Views that no rule is, each saying it reads the next of a ring.
+#[dialog_common::test]
+async fn zz_a_ring_of_many() -> Result<()> {
+    for (ring, many) in [(2, 1000), (100, 10), (200, 5), (200, 20)] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = naming(&branch, &env).await?;
+        author.write(FACTS).await?;
+        let own = author
+            .write("(view/html (?i :a/part [:li ?t]) (?i :item/title ?t))")
+            .await?;
+        let own = form(&own)?;
+        let name = |at: usize| match at % ring {
+            0 => "app.a/part".to_string(),
+            at => format!("app.r{at}/v"),
+        };
+        for at in 0..many {
+            let mut changes = Changes::new();
+            for of in 0..ring {
+                let form = reading(own.clone(), &name(of + 1))?;
+                let more = as_view(
+                    &format!("rule:j{at}x{of}"),
+                    &name(of),
+                    Value::Bytes(vec![1]),
+                    &[form],
+                )?;
+                changes.merge(more);
+            }
+            arrive(&branch, &env, changes).await?;
+        }
+        let reader = naming(&branch, &env).await?;
+        for _ in 0..2 {
+            let started = std::time::Instant::now();
+            let shown = reader.ask("(select (i:1 :a/part {:html ?html}))").await?;
+            println!(
+                "ring {ring} by {many}: {:?}, drawn {}, said {}",
+                started.elapsed(),
+                shown.1,
+                shown.2.iter().map(String::len).sum::<usize>()
+            );
+        }
+    }
+    Ok(())
+}
