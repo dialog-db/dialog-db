@@ -36,6 +36,64 @@ What this changes for you:
 
 Why: what a sync uploads should follow what changed, not how large the space is.
 
+### Breaking: a list or a record a rule builds reads alike on every device
+
+For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
+[#2337](https://github.com/dialog-db/dialog-db/issues/2337) and
+[#2278](https://github.com/dialog-db/dialog-db/issues/2278).
+
+```clj
+(assert (s:1 :shop/items "Tea"))
+
+(rule (deduce (?shop :shop/items [... (distinct ?name)]))
+  (?shop :shop/name _) (?item :item/shop ?shop) (?item :item/name ?name))
+
+(select (s:1 :shop/items ?items))
+```
+
+The program that wrote the rule read the list, and every other one the later of
+the two, `"Tea"`. Both now read the later, and `:shop/items*` gives both, as
+where a rule counts or takes the least.
+
+What this changes for you:
+
+- A select of a list or a record that a rule of the program builds compiles to
+  `Step::Query`, and is answered and kept (`Live::standing`) as any other select
+  is. `Step::Subscribed` is a select of a page, `{:html …}`. A value of another
+  kind, `{:tui …}` too, is a record.
+- `Subscription::edits(&analyzer, &checked)` gives the subscription such a select
+  had, for a program that keeps a list or a record a row at a time with
+  `Live::watch`. It says what the rule alone concludes.
+- The members of such a record come by name, `{:lists […] :name "Home"}`, not in
+  the order the rule writes them.
+- A select that names some members, `{:name ?n}`, is answered with the whole
+  record, as a select of any other record is. The program that wrote the rule
+  answered with the members named.
+- A rule collects what another rule collected, `[... (distinct ?v)]` or
+  `(count ?v)` of a list, whoever wrote either. The program that knew the first
+  rule refused the second, or answered it from the first one's rows.
+- A rule of a list or a record may ask for a part of another rule's list,
+  `[?first ... _]`, for a member its value doesn't have, or in a layer it isn't in,
+  and finds nothing in the last two. The program that knew the first rule refused
+  these.
+- A select of such a value with `_` for its entity is refused, as of any other:
+  write a variable, `(select (?all :todo/total {:n ?n}))`.
+- A value that is not a number is left out of a list or a set, as every other
+  program did, and no longer empties the set where the engine reads it.
+- An `assert` under the name of such a rule, by a program that knows the rule, is
+  still refused.
+- The first select of such a value by the program that wrote the rule, on a replica
+  that holds nothing, takes the round trips it took: the program asks for the
+  rules and the facts they read together. It makes more requests, 8 where it made
+  3 in the case measured.
+
+Why: what a program knew of a rule decided what the same facts and rules answered.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. An older build reads
+  what this one stores, and answers as it did for the rules it knows.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
@@ -3604,6 +3662,68 @@ not. One row, and a key that is there, are what a reader assumes.
 - The entity of a stored rule that reads a pattern with a constant
   `deduced` changes; rules that do not are unchanged. Nothing is
   rewritten, and no format number moves.
+
+### Breaking: a damaged head at a remote stops nobody, and a push replaces it
+
+[#1989](https://github.com/dialog-db/dialog-db/pull/1989), for [#1864](https://github.com/dialog-db/dialog-db/issues/1864).
+
+Anyone who may write to a remote can put any bytes where a branch's head is.
+A head that did not decode, or whose signature did not hold, made every pull
+and every push of that remote fail until somebody repaired it by hand. A head
+whose signature held, but whose tree said something impossible of what the head
+had seen, was adopted without being read, went on under the signature of whoever
+adopted it, and then made every pull that had to merge it fail, for good.
+
+A pull now sets a damaged head aside, and a push replaces it. What a head has
+seen is worked out from its signed revision records where its tree does not say
+it soundly, and the merge writes it down again.
+
+What this changes for you:
+
+- A pull that meets a damaged head answers `Ok(None)` and leaves the branch as
+  it was. It logs a warning, and `Branch::heads_set_aside()` lists the upstream,
+  the version of the bytes at the remote, whether the head itself or its context
+  is damaged (`Damage`) and what is wrong, until a pull takes a sound head from
+  there or a push replaces the damaged one.
+- Where this branch had itself adopted a head with such a context, that pull
+  mends it: it answers `Ok(Some(revision))` with a new head of its own, which
+  holds the same facts and a sound context.
+- A merge on top of such a head brings back nothing that was retracted. Where the
+  revision records do not tell all the head has seen, it reads the history of the
+  head once for that.
+- A push that meets a damaged head reads the remote a second time, and replaces
+  the head if the same bytes are still there. If the two reads differ it fails
+  and replaces nothing. Commits only the damaged head held are not at the remote
+  until their writer pushes again.
+- A head that another release wrote is never replaced. Pull and push refuse it
+  as before (`NewerFormat`, `UnknownField`), and as
+  `DialogCorpusError::OtherRelease` when it has a key or a field this release
+  does not know, or its context is malformed and a revision record it rests on
+  is another release's.
+- A revision record of a later format, or with a field this release does not
+  know, that does not verify is `DialogCorpusError::OtherRelease`. It was
+  `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
+  lands without skip links, as with any record that cannot be read.
+- A branch of the same replica is never set aside. A pull from one, and a push
+  to one, goes by the records there are, as the branch itself does.
+- `fetch().perform` of a remote branch fails with `FetchRemoteBranchError::Fact`
+  for a head it cannot take, and no longer records one.
+- A context that is malformed is `DialogCorpusError::MalformedContext`, which
+  was `InvalidKey`.
+
+Why: a peer must not be able to stop a replica with what it writes.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or sends changes shape, and nothing is rewritten on
+  upgrade. A head with a malformed context that a replica holds already is
+  mended by the first merge it makes.
+- An older release still stops at a damaged head, until a replica of this
+  release pushes to that remote.
+- A commit that this release makes on a head whose context is malformed keeps it
+  marked as such, with a tombstone in place of its own entry. An older release
+  cannot read that context, as it could not read the one before it, until a
+  replica of this release has merged the head.
 
 ### Which rule about syntax concluded is a relation of the form, `:syntax/origin*`
 
