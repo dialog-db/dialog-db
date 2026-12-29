@@ -166,7 +166,8 @@ async fn knows_what_it_holds<E: Writer>(space: Space<'_, E>) -> Result<()> {
 }
 
 /// A view of mine, changed since the space was last open: it is drawn as the
-/// text says now, and as it was once the text is changed back.
+/// text says now. The older text by itself changes nothing while it is stored,
+/// and is drawn again once the newer view is uninstalled.
 async fn draws_a_view_as_changed<E: Writer>(space: Space<'_, E>) -> Result<()> {
     let page = "(concept :task/page :the app.task/page :as {:html any})";
     space.submit(&format!("{NAMES} {page}")).await?;
@@ -174,13 +175,23 @@ async fn draws_a_view_as_changed<E: Writer>(space: Space<'_, E>) -> Result<()> {
     let as_list = "(view/html (?t :task/page [:li ?n]) (?t :task/name ?n))";
     let as_text = "(view/html (?t :task/page [:p ?n]) (?t :task/name ?n))";
     let read = "(select (?t :task/page ?page))";
-    for (view, drawn) in [(as_list, "li"), (as_text, "p"), (as_list, "li")] {
-        space.submit(view).await?;
+    let newer = space.rules(as_text).await?;
+    let [newer] = &newer[..] else {
+        bail!("one rule: {newer:?}");
+    };
+    let uninstall = format!("(uninstall {newer})");
+    for (text, drawn) in [
+        (as_list, "li"),
+        (as_text, "p"),
+        (as_list, "p"),
+        (&uninstall, "li"),
+    ] {
+        space.submit(text).await?;
         let rows = space.submit(read).await?;
         let [row] = &rows[..] else {
             bail!("one page: {rows:?}");
         };
-        assert!(row.contains(&format!("[:{drawn} ")), "{view}: {row}");
+        assert!(row.contains(&format!("[:{drawn} ")), "{text}: {row}");
     }
     Ok(())
 }
