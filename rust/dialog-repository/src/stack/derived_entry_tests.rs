@@ -36,6 +36,8 @@ use crate::{
     Branch, CommitError, Download, HeldCaches, LayerDeclaration, LayerType, Stack, session_layer,
 };
 
+mod layers;
+
 fn entity(text: &str) -> Entity {
     text.parse().expect("an entity")
 }
