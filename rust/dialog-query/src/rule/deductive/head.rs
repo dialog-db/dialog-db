@@ -43,9 +43,16 @@ pub struct Head {
 /// Whether `premise` binds a variable to a value that may be missing: an
 /// attribute or a field read where it may be, or a member of a record.
 fn may_leave_missing(premise: &Premise) -> bool {
-    let Premise::Assert(_) = premise else {
+    let Premise::Assert(proposition) = premise else {
         return false;
     };
+    // Most premises are concepts that say so themselves, and a schema is
+    // built anew each time it is asked for.
+    if let Proposition::Concept(query) = proposition
+        && query.always_present()
+    {
+        return false;
+    }
     let (schema, params) = (premise.schema(), premise.parameters());
     schema.iter().any(|(slot, field)| match params.slot(slot) {
         Some((_, Some(pattern))) => {
@@ -479,6 +486,44 @@ mod tests {
                 .map(|head| head.field.the().to_string())
                 .collect();
             assert_eq!(concluded, vec!["out/text"], "{count} {done}");
+        }
+        Ok(())
+    }
+
+    /// A premise that may leave a value missing is told from one that never
+    /// does: by a field that may be, by a term that takes nothing, and not by
+    /// a term that is no variable.
+    #[dialog_common::test]
+    fn it_tells_a_premise_that_may_leave_a_value_missing() -> anyhow::Result<()> {
+        use serde_json::{Value as Json, json};
+        let nothing =
+            json!({ "?": { "name": "v", "type": { "type": { "text": {}, "option": {} } } } });
+        let read = |field: Json, term: Json| -> anyhow::Result<Premise> {
+            // A concept has one field at least that is never missing, and one
+            // of a single field takes a term that takes nothing as a left join.
+            let with = match field.get("optional") {
+                Some(_) => json!({ "there": { "the": "doc/there", "as": "text:" }, "v": field }),
+                None => json!({ "v": field }),
+            };
+            Ok(Premise::Assert(serde_json::from_value(json!({
+                "assert": { "with": with },
+                "where": { "this": { "?": { "name": "this" } }, "v": term }
+            }))?))
+        };
+        let named = json!({ "?": { "name": "v" } });
+        let there = json!({ "the": "doc/v", "as": "text:" });
+        let untyped = json!({ "the": "doc/v" });
+        let missing = json!({ "the": "doc/v", "as": "text:", "optional": true });
+        for (field, term, may) in [
+            (&there, &named, false),
+            (&untyped, &named, false),
+            (&there, &json!("a"), false),
+            (&missing, &named, true),
+            (&missing, &json!("a"), false),
+            (&there, &nothing, true),
+        ] {
+            let premise = read(field.clone(), term.clone())?;
+            assert_eq!(may_leave_missing(&premise), may, "{field} {term}");
         }
         Ok(())
     }

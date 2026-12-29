@@ -2238,6 +2238,9 @@ impl TypeEnv {
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) {
+        // Printed once for all it narrows: the text of a premise costs more
+        // than typing by it.
+        let mut printed: Option<String> = None;
         ctx.each_moved(|ctx, name, var_id| {
             let kind = Self::resolve(ctx, var_id);
             let previous = current.get(name);
@@ -2246,7 +2249,7 @@ impl TypeEnv {
             }
             narrowings.push(Narrowing {
                 variable: name.to_string(),
-                premise: premise.to_string(),
+                premise: printed.get_or_insert_with(|| premise.to_string()).clone(),
                 from: previous.cloned(),
                 to: kind.clone(),
             });
