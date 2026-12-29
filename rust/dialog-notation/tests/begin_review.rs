@@ -760,6 +760,7 @@ async fn random_joins() -> Result<()> {
     let mut disordered = BTreeMap::<String, usize>::new();
     let mut reads = 0;
     let mut live_rows = 0;
+    let (mut polls, mut full) = (0, 0);
     for seed in env("FROM", 1)..env("TO", 6) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..5 {
@@ -1118,6 +1119,8 @@ async fn random_joins() -> Result<()> {
                         );
                     }
                     live_rows += fresh.len();
+                    polls += 1;
+                    full += usize::from(!fresh.is_empty());
                 }
                 let changes = more(&mut rng, &mut known, 1 + size / 20)?;
                 match step % 3 {
@@ -1150,11 +1153,15 @@ async fn random_joins() -> Result<()> {
                 }
             }
         }
-        println!("LIVE {seed} rows={live_rows}");
+        println!("LIVE {seed} rows={live_rows} polls={polls} with rows={full}");
         println!(
             "DONE {seed} layers={layers} size={size} reads={reads} wrong={wrong} disordered={disordered:?}"
         );
     }
+    assert!(
+        full * 4 > polls,
+        "live queries had rows in {full} of {polls} polls"
+    );
     assert_eq!(wrong, 0);
     Ok(())
 }
