@@ -364,7 +364,7 @@ async fn it_waits_for_the_cell_alone_to_save_what_is_there() -> Result<()> {
     let rules = many_rules()?;
     for order in Order::ALL {
         let (branch, env) = cold(rules.clone()).await?;
-        let env = env.on_demand();
+        let env = env.on_demand().await;
         assert_eq!(
             last_tag(&branch, &env, "id:2900").await?,
             [tag("newer", 2900)]
@@ -400,7 +400,7 @@ async fn it_fetches_the_rules_only_to_save_what_is_stored() -> Result<()> {
         let mut fetched = Vec::new();
         for saved in [None, Some(tag("third", 0)), Some(tag("newer", 1500))] {
             let (branch, env) = cold(rules.clone()).await?;
-            let env = env.on_demand();
+            let env = env.on_demand().await;
             tags(&branch, &env, ITEM).await?;
             if let Some(value) = saved {
                 let mut changes = Changes::new();
