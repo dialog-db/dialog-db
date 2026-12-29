@@ -1276,7 +1276,7 @@ async fn it_looks_up_the_words_of_all_documents_together() -> Result<()> {
                 let (reader, branch) = origin.replica().await?;
                 let env = match ahead {
                     true => Counting::new(reader),
-                    false => Counting::new(reader).on_demand(),
+                    false => Counting::new(reader).on_demand().await,
                 };
                 let mut analyzer = Analyzer::new()?;
                 let told = landed(&mut analyzer, &branch, texts, &env);
@@ -1357,7 +1357,7 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                     let (reader, branch) = origin.replica().await?;
                     let env = match ahead {
                         true => Counting::new(reader),
-                        false => Counting::new(reader).on_demand(),
+                        false => Counting::new(reader).on_demand().await,
                     };
                     let mut analyzer = Analyzer::new()?;
                     let told = landed(&mut analyzer, &branch, &texts, &env);
@@ -1376,7 +1376,7 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                 );
                 // Eight blocks of the rules at most, and the way to them.
                 let (reader, branch) = origin.replica().await?;
-                let env = Counting::new(reader).on_demand();
+                let env = Counting::new(reader).on_demand().await;
                 let mut analyzer = Analyzer::new()?;
                 let declared = check(&analyzer, &branch, names, &env).await?;
                 analyzer.applied(&declared);
