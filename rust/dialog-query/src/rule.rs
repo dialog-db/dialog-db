@@ -76,7 +76,7 @@ pub use deductive::descriptor::DeductiveRuleDescriptor;
 pub use inductive::InductiveRule;
 pub use inductive::descriptor::InductiveRuleDescriptor;
 pub use premises::*;
-pub use types::{DeadOptionality, Narrowing, TypeEnv};
+pub use types::{DeadOptionality, Narrowing, Source, TypeEnv};
 pub use when::*;
 use write::Polarity;
 pub use write::{Deduce, DeduceDescriptor, Induce, InduceDescriptor, Write, Writes};
