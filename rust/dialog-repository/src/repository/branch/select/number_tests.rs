@@ -1902,3 +1902,134 @@ async fn it_reads_the_newest_claim_across_branches_of_two_formats() -> Result<()
     }
     Ok(())
 }
+
+/// Three branches read together answer what they would if each were in the
+/// format of this release, whichever of them an earlier one wrote and in
+/// whichever order they are joined: read as one value or as many, of one
+/// cell or of all, by a value, and beside a retraction laid over them.
+#[dialog_common::test]
+async fn it_reads_branches_of_two_formats_as_branches_of_one() -> Result<()> {
+    use dialog_corpus::Changes;
+    use dialog_query::attribute::Relation as Named;
+    use dialog_query::query::PremiseQuery;
+    use dialog_query::types::Any;
+    use dialog_query::{AttributeQuery, Premise, Proposition};
+
+    let tag: Relation = "doc/tag".parse()?;
+    let values = [
+        Value::UnsignedInt(5),
+        Value::SignedInt(-3),
+        Value::Float(1.5),
+        Value::Float(-7.25),
+        Value::UnsignedInt(40),
+        Value::Symbol("doc/tag".parse()?),
+        Value::Record(vec![7]),
+        Value::String("five".into()),
+    ];
+    let docs: [Entity; 2] = ["doc:1".parse()?, "doc:2".parse()?];
+    let (operator, repo, _) = open().await?;
+    let mut branches = Vec::new();
+    for name in ["one", "two", "three"] {
+        branches.push(repo.branch(name).open().perform(&operator).await?);
+    }
+    // Three rounds of claims over the branches by turns, so that each holds
+    // older and newer copies of what the others do.
+    for step in 0..24 {
+        let written = Instruction::Assert(
+            Fact {
+                the: tag.clone(),
+                of: docs[step / 3 % 2].clone(),
+                is: values[step * 5 % values.len()].clone(),
+            },
+            Cardinality::Many,
+        );
+        commit(&branches[step * 7 % 3], vec![written], &operator).await?;
+    }
+
+    let mut expected = None;
+    for old in 0..8 {
+        for (at, branch) in branches.iter().enumerate() {
+            let encoding = if old >> at & 1 == 1 { 0 } else { NUMBER_BAND };
+            branch.rekey_storage(encoding).perform(&operator).await?;
+            branch.refresh(&operator).await?;
+        }
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut answers = Vec::new();
+            for retracted in [None, Some(&values[0])] {
+                for cardinality in [Cardinality::One, Cardinality::Many] {
+                    for of in [Term::var("of"), Term::from(docs[0].clone())] {
+                        for is in [
+                            Term::<Any>::var("tag"),
+                            Term::<Any>::Constant(values[2].clone()),
+                        ] {
+                            let read = AttributeQuery::new(
+                                Term::<Named>::from(Named::from(tag.clone())),
+                                of.clone(),
+                                is.clone(),
+                                Term::blank(),
+                                Some(cardinality),
+                            );
+                            let asked: Vec<&str> = [("of", of.name()), ("tag", is.name())]
+                                .into_iter()
+                                .filter_map(|(name, asked)| asked.map(|_| name))
+                                .collect();
+                            if asked.is_empty() {
+                                continue;
+                            }
+                            let query = PremiseQuery::new(
+                                vec![Premise::Assert(Proposition::from(read))],
+                                asked.clone(),
+                            )?;
+                            let mut lines = branches[order[0]].query();
+                            for at in &order[1..] {
+                                lines = lines.join(&branches[*at]);
+                            }
+                            if let Some(value) = retracted {
+                                let laid: Changes = docs
+                                    .iter()
+                                    .map(|doc| {
+                                        Instruction::Retract(Fact {
+                                            the: tag.clone(),
+                                            of: doc.clone(),
+                                            is: value.clone(),
+                                        })
+                                    })
+                                    .collect();
+                                lines = lines.join(laid);
+                            }
+                            let rows = lines.select(query).perform(&operator).try_vec().await?;
+                            let mut found: Vec<String> = rows
+                                .iter()
+                                .map(|row| {
+                                    let row: Vec<_> =
+                                        asked.iter().map(|name| row.get(name)).collect();
+                                    format!("{row:?}")
+                                })
+                                .collect();
+                            found.sort();
+                            answers.push(found);
+                        }
+                    }
+                }
+            }
+            assert!(answers.iter().any(|found| found.len() > 5));
+            match &expected {
+                None => expected = Some(answers),
+                Some(expected) => {
+                    assert_eq!(
+                        &answers, expected,
+                        "branches {old:03b} in the older format, joined as {order:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

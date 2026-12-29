@@ -30,18 +30,24 @@ What this changes for you:
 
 - A query over joined branches, or over the layers of a stack, answers the
   same whichever of them is migrated and in whichever order they are
-  joined.
-- Where formats differ, the numbers, symbols and records of one cell of a
-  branch in the other format are held together while they are put in order,
-  so a read that stops within them has read all of them. Text and entities
-  are not, and a read over branches of one format is unchanged.
-- The first page of a list of about a thousand numbers or more on a branch in
-  the older format takes one round trip more where nothing of it is held, and
-  only where the other branch is read first. Every other read takes as many as
-  before. `Branch::migrate_storage` ends it.
+  joined. `5` and `5.0`, two claims of the older format, are one in such a
+  read, as they are once the branch is migrated. Before, that depended on
+  which branch came first.
+- The numbers, symbols and records of one cell of a branch in the older
+  format are held in memory while they are put in order, so a read that
+  stops within them has read all of them. The first page of a list of about
+  a thousand numbers or more on such a branch waits for the network once
+  more, whatever the list's length, and fetches the whole list.
+  `Branch::migrate_storage` ends both. Text and entities, reads of a
+  collection's greatest keys, and branches of one format are as before.
 
 Why: branches are migrated one at a time, so a space from v0.2.0 or before
 is read in both formats until the last of them is.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and there is nothing to run. An older release
+  reading such a mix still answers as it did.
 
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
@@ -5983,14 +5989,8 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
-<<<<<<< HEAD
 - A body accepted in more orders (#1571) is stored as any rule is. Nothing
   is rewritten, and there is nothing to run.
-=======
-- Reading a migrated branch beside one that is not yet migrated answers
-  rightly (#1282). Nothing is rewritten, and there is nothing to run. An
-  older release reading such a mix still answers as it did.
->>>>>>> 5b3a1318 (fix(repository): branches of two storage formats read together answer the newest claim)
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
   hold the earlier form of a reader beside the new one: both answer, and

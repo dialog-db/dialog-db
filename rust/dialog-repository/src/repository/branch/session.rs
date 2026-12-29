@@ -1197,23 +1197,28 @@ struct SessionLayers {
 /// match exactly as the trees' own rows do. Lines written under different
 /// manifests are still read together rather than refused: each line's rows
 /// are filtered with tombstones keyed under its own manifest, and the merge
-/// derives every row's key from its fields under the first line's
-/// ([`MergeKeys::Fields`]), with each run of a line under another manifest
-/// put in its order ([`Format::aligned`]): a slower path that keeps
-/// retracts, dedup and which copy of a claim is newest exact across formats.
+/// derives every row's key from its fields under the manifest of the newest
+/// value encoding among them ([`MergeKeys::Fields`]), with each run of a
+/// line under another manifest put in its order ([`Format::aligned`]): a
+/// slower path that keeps retracts, dedup and which copy of a claim is
+/// newest exact across formats, whichever line comes first.
 struct Format {
-    /// The manifest overlay rows and merge keys are taken under: the lines'
-    /// shared manifest, or the first line's when they differ.
+    /// The first line's manifest, which what a read demands is recorded
+    /// under: the primary is the line whose moves are held against it.
     manifest: Manifest,
+    /// The manifest overlay rows and merge keys are taken under: the lines'
+    /// shared manifest, or when they differ that of the first line in the
+    /// newest value encoding among them.
+    merged: Manifest,
     /// How the merge keys rows: off stored bytes when every line shares
-    /// `manifest`, from fields when they do not.
+    /// one manifest, from fields when they do not.
     keys: MergeKeys,
     /// Per line, in line order: its manifest and the tombstone sets its
     /// streams are filtered with.
     lines: Vec<LineFormat>,
     /// Per memory layer, in the order [`QueryEnv::memories`] gives them:
     /// every fact the per-query changes retract, and the staged layers
-    /// bound for that memory layer, keyed under `manifest`. What the
+    /// bound for that memory layer, keyed under `merged`. What the
     /// layer's stream is filtered with. Empty when nothing is hidden in
     /// any memory layer, so a read that hides nothing there allocates
     /// nothing for it.
@@ -1225,11 +1230,16 @@ impl Format {
     /// takes them: as they are where the line's tree orders values as the
     /// merge does, and otherwise with each run put in its order
     /// ([`runs_in_order`]).
+    ///
+    /// A descending read takes them as they are in any case. It is a read
+    /// of a collection's greatest keys, which looks at no value and at no
+    /// version, and its lines are read a leaf at a time: to hold a long
+    /// cell there would wait once for each of its leaves.
     fn aligned<'a>(&self, rows: FactStream<'a>, line: &LineFormat, order: Order) -> FactStream<'a> {
-        if order_alike(&line.manifest, &self.manifest) {
+        if order == Order::Descending || order_alike(&line.manifest, &self.merged) {
             return rows;
         }
-        runs_in_order(rows, &line.manifest, self.manifest.clone(), order)
+        runs_in_order(rows, &line.manifest, self.merged.clone())
     }
 }
 
@@ -1971,6 +1981,15 @@ impl QueryEnv<'_> {
                 // With no line there is no tree, and the overlay is read
                 // as a new tree would order it.
                 let manifest = lines.first().cloned().unwrap_or_default();
+                // Lines that key values otherwise merge under the newest
+                // encoding, whichever comes first: what a read answers, and
+                // which line is put in order, is not the join's order.
+                let encoding = lines.iter().map(|line| line.value_encoding).max();
+                let merged = lines
+                    .iter()
+                    .find(|line| Some(line.value_encoding) == encoding)
+                    .unwrap_or(&manifest)
+                    .clone();
                 let keys = if lines.iter().all(|line| *line == manifest) {
                     MergeKeys::Stored
                 } else {
@@ -2010,12 +2029,12 @@ impl QueryEnv<'_> {
                 // any keeps none.
                 let mut memories: Vec<Hidden> = Vec::new();
                 if !self.memories().is_empty() {
-                    let changes = self.overlay.tombstones(&manifest);
+                    let changes = self.overlay.tombstones(&merged);
                     for (index, (name, _)) in self.memories().iter().enumerate() {
                         let mut hidden = Hidden::default().facts(changes.clone());
                         for layer in layers {
                             if layer.layer() == Some(name) {
-                                hidden = hidden.facts(layer.tombstones(&manifest));
+                                hidden = hidden.facts(layer.tombstones(&merged));
                             }
                         }
                         if hidden.is_empty() {
@@ -2029,6 +2048,7 @@ impl QueryEnv<'_> {
                 }
                 Ok(Format {
                     manifest,
+                    merged,
                     keys,
                     lines,
                     memories,
@@ -2433,6 +2453,10 @@ impl<'a> QueryEnv<'a> {
     /// `Env` is the environment of the read that asks for it, and takes no
     /// other part: being generic over it, the reverse read compiles where
     /// that read is made (see [`select_ordered`](Self::select_ordered)).
+    ///
+    /// Over lines of different formats, the values of one cell come in no
+    /// order, and a claim two lines hold may come with its older version:
+    /// it is for a read of the cells and not of what stands in them.
     pub(crate) fn select_reverse<Env: ?Sized + 'static>(
         &self,
         selector: Selector<Constrained>,
@@ -2489,8 +2513,8 @@ impl<'a> QueryEnv<'a> {
                 return Ok(A::rows(in_order(rows, order).await?));
             }
             let format = self.format().await?;
-            let manifest = format.manifest.clone();
-            self.record_demand(&input, &manifest);
+            self.record_demand(&input, &format.manifest);
+            let manifest = format.merged.clone();
             let wanted = input.layer().cloned();
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
@@ -2564,7 +2588,7 @@ impl<'a> QueryEnv<'a> {
                 if let Some(unread) = source.unread() {
                     return Err(unread);
                 }
-                self.record_line(index, &manifest);
+                self.record_line(index, &format.manifest);
                 let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
                 if succeeds {
