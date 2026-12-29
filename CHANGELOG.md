@@ -1071,6 +1071,8 @@ What this changes for you:
 - A retraction takes out the value it names on every replica, and no other. The
   replicas end with one tree.
 - Two retractions in one commit, of the text and of the entity, are both kept.
+- A merge no longer loses the retraction of a whole number written as a float, such
+  as `4.0`. One recorded by an earlier build still can be lost.
 - `coverage_key` and `Record::coverage_entry` take the `Manifest` of the tree, as
   `history_key` and `Record::into_entry` do.
 
