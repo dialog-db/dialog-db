@@ -14,7 +14,9 @@ use dialog_notation::apply::{ApplyError, Writer};
 use dialog_notation::compiler::check;
 use dialog_notation::live::Reader;
 use dialog_notation::store::Read as _;
-use dialog_notation::{Analyzer, Checked, Error, Meta, Segment, Step, answer, apply, landed};
+use dialog_notation::{
+    Analyzer, Checked, Error, Meta, Segment, Step, answer, apply, check_on, landed,
+};
 use dialog_notation::{told_by, try_apart};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::attribute::query::all::AttributeQueryAll;
@@ -111,6 +113,42 @@ async fn rows<E: Reader>(
     }
     rows.sort();
     Ok(rows)
+}
+
+/// A rule whose author knew that every shop has a note is told as it was
+/// written, though another document says since that one may have none. Text
+/// written from then on is held to that.
+#[dialog_common::test]
+async fn it_tells_a_plain_read_of_what_may_have_no_value_since() -> Result<()> {
+    const NOTE: &str = "(concept :shop/note :the app.shop/note :as text)
+        (concept :shop/shown :the app.shop/shown :as text)";
+    const SHOWN: &str = "(rule (deduce (?s :shop/shown ?n)) (?s :shop/note ?n))";
+    const MARKED: &str = "(concept :shop/note :the app.shop/note :as (option text))";
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    land(&branch, &[&[NOTE, SHOWN], &[MARKED]], &operator).await?;
+    for documents in [[NOTE, SHOWN, MARKED], [MARKED, SHOWN, NOTE]] {
+        let mut analyzer = Analyzer::new()?;
+        let told = landed(&mut analyzer, &branch, &documents, &operator).await?;
+        for checked in &told {
+            assert_eq!(refusals(checked), [], "{documents:?}");
+        }
+        let write = "(assert (shop:market :shop/note \"cash only\"))";
+        let checked = taken(check(&analyzer, write))?;
+        apply(&mut analyzer, &branch, &checked, &operator).await?;
+        let shown = rows(
+            &analyzer,
+            &branch,
+            "(select (?s :shop/shown ?n))",
+            &operator,
+        )
+        .await?;
+        assert_eq!(shown, ["(shop:market :shop/shown \"cash only\")"]);
+        let read = check(&analyzer, "(select (?s :shop/shown _) (?s :shop/note ?n))");
+        assert!(matches!(refusals(&read)[..], [Error::ReadUnmarked(_)]));
+    }
+    Ok(())
 }
 
 /// Forms a peer's claims give two readings each, that the branch holds the
