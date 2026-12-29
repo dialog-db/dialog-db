@@ -159,7 +159,7 @@ where
                 .await
                 .map_err(failed)?
         {
-            reference.renew(self).await.map_err(failed)?;
+            reference.renew_unheaded(self).await.map_err(failed)?;
         }
 
         // The branch itself goes first: its cell is the truth, and the

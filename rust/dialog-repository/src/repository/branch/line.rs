@@ -127,6 +127,19 @@ impl BranchReference {
         store(&self.line(), line, env).await
     }
 
+    /// Give a branch without a head a line of its own, where an earlier one of
+    /// its name went without leaving it one. The copy of the line is written
+    /// with it, since the one held may be of a line that is used up, and goes
+    /// with what the earlier branch last synced.
+    pub async fn renew_unheaded<Env>(&self, env: &Env) -> Result<(), CommitError>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
+    {
+        let line = Entity::new()?;
+        store(&self.line(), line.clone(), env).await?;
+        store(&self.bases(), Bases::of_line(line), env).await
+    }
+
     /// Take away what a branch whose head is gone leaves in its cells, but
     /// for the line the next one of its name mints on.
     pub async fn clear<Env>(&self, env: &Env) -> Result<(), CommitError>

@@ -1188,9 +1188,12 @@ may be given out twice.
   0.5, and nothing is written for it. Nothing stored is rewritten.
 - A peer of 0.5 reads the revisions of a branch made again as those of one more
   writer.
-- A branch that 0.5 deleted left no such name behind. If this release makes it
-  again, its commits can still take names the deleted one used, as in 0.5. Use
-  another name there.
+- A branch that 0.5 deleted is told by the list of branches, which remembers that
+  it was there: made again by this release, it gets a new writer as well. Two
+  cases are left as they were in 0.5, and another name avoids both. A branch that
+  was only opened and written, and never made with the `create` command, was never
+  in that list. And 0.5 itself still counts on for the old writer when it makes
+  the branch again.
 
 ### Breaking: the parts of an `effect` stand in any order
 
