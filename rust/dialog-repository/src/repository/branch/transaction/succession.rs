@@ -57,6 +57,7 @@ use dialog_query::{
 };
 use futures_util::TryStreamExt;
 use futures_util::future::{try_join, try_join_all};
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
@@ -270,20 +271,29 @@ impl ReadSettlement {
         };
         let mut settlement = CellSettlement::default();
         for value in cell.line.iter().chain(held.iter()) {
-            if !live.contains(&value) && !settlement.succeeded.iter().any(|gone| gone.is == *value)
+            if !holds(&live, value)
+                && !settlement
+                    .succeeded
+                    .iter()
+                    .any(|gone| gone.is.same_number(value))
             {
                 settlement.succeeded.push(fact(value));
             }
         }
         for value in &held {
-            if !cell.line.contains(value) || !live.contains(&value) {
+            if !holds(&cell.line, value) || !holds(&live, value) {
                 continue;
             }
-            if cell.restaged.contains(value) {
-                if !settlement.replaced.iter().any(|gone| gone.is == *value) {
+            if holds(&cell.restaged, value) {
+                let replaced = &mut settlement.replaced;
+                if !replaced.iter().any(|gone| gone.is.same_number(value)) {
                     settlement.replaced.push(fact(value));
                 }
-            } else if !settlement.held.iter().any(|kept| kept.is == *value) {
+            } else if !settlement
+                .held
+                .iter()
+                .any(|kept| kept.is.same_number(value))
+            {
                 settlement.held.push(fact(value));
             }
         }
@@ -767,6 +777,14 @@ async fn derived_candidates(
         .collect())
 }
 
+/// Whether one of `values` is `value`. A number is one claim of its cell
+/// whatever type it is written in: the store reads a signed 1 back as the
+/// natural it is, under the same key.
+fn holds(values: &[impl Borrow<Value>], value: &Value) -> bool {
+    let mut values = values.iter();
+    values.any(|held| held.borrow().same_number(value))
+}
+
 /// One cell's live claims as the writes replayed so far leave them,
 /// the values the line held before any of them, what the writes
 /// settled to, in order, and the values the writes staged afresh.
@@ -812,7 +830,7 @@ impl Cell {
         let written = self.write(change, derived, edition)?;
         if let Some(value) = change.asserted()
             && !written.is_empty()
-            && !self.restaged.contains(value)
+            && !holds(&self.restaged, value)
         {
             self.restaged.push(value.clone());
         }
@@ -824,7 +842,7 @@ impl Cell {
     /// assertion of it, leaves nothing.
     fn squashed(self) -> Vec<Change> {
         let line = self.line;
-        squash(self.settled, &|value| line.contains(value))
+        squash(self.settled, &|value| holds(&line, value))
     }
 
     /// Replay one write: an assertion under many adds a claim, standing
@@ -850,12 +868,12 @@ impl Cell {
         };
         Ok(match change {
             Change::Assert(value, Cardinality::Many) => {
-                self.live.retain(|claim| claim.value != *value);
+                self.live.retain(|claim| !claim.value.same_number(value));
                 self.live.push(staged(value));
                 vec![change.clone()]
             }
             Change::Retract(value) => {
-                self.live.retain(|claim| claim.value != *value);
+                self.live.retain(|claim| !claim.value.same_number(value));
                 vec![change.clone()]
             }
             // The commit and a read name the facts it takes before they
@@ -881,7 +899,10 @@ impl Cell {
                     .live
                     .iter()
                     .chain(derived.iter().filter(|candidate| {
-                        !self.live.iter().any(|claim| claim.value == candidate.value)
+                        !self
+                            .live
+                            .iter()
+                            .any(|claim| claim.value.same_number(&candidate.value))
                     }))
                     .filter(|candidate| candidate.value.stratum() == stratum)
                     .collect();
@@ -918,7 +939,7 @@ impl Cell {
                 // asserted again: the tree folds the commit's version into
                 // it, so it stands past the claim it succeeds.
                 self.live
-                    .retain(|claim| !(claim.claim && claim.value == *value));
+                    .retain(|claim| !(claim.claim && claim.value.same_number(value)));
                 self.live.push(staged(value));
                 settled.push(Change::Assert(value.clone(), Cardinality::Many));
                 settled
@@ -1542,6 +1563,87 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         assert_eq!(stored(&branch, &operator, &alice).await?, vec![10]);
         assert_eq!(stored(&branch, &operator, &bob).await?, vec![25]);
+        Ok(())
+    }
+
+    /// A whole number a cell holds, written again as a signed one, reads as
+    /// itself through the transaction and after it. The store reads a signed
+    /// 1 back as the natural 1, which is the same claim: it is neither
+    /// succeeded by the write nor lost where the transaction takes it back
+    /// first, under either cardinality.
+    #[dialog_common::test]
+    async fn it_keeps_a_whole_number_written_again() -> Result<()> {
+        use futures_util::TryStreamExt;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let cardinalities = [Cardinality::One, Cardinality::Many];
+        for (at, cardinality) in cardinalities.into_iter().enumerate() {
+            let branch = repo.branch(format!("main-{at}"));
+            let branch = branch.open().perform(&operator).await?;
+            let count = |of: &str, value: i128| -> Result<AttributeStatement> {
+                Ok(AttributeStatement {
+                    of: of.parse()?,
+                    is: Value::SignedInt(value),
+                    cardinality: Some(cardinality),
+                    ..salary(&"id:any".parse()?, 0)
+                })
+            };
+            let items = ["id:again", "id:back", "id:gone", "id:less"];
+            let mut first = branch.transaction();
+            for of in items {
+                let value = if of == "id:less" { -1 } else { 1 };
+                first = first.assert(count(of, value)?);
+            }
+            first.commit().publish().perform(&operator).await?;
+
+            let transaction = branch
+                .transaction()
+                .assert(count("id:again", 1)?)
+                .retract(count("id:back", 1)?)
+                .assert(count("id:back", 1)?)
+                .assert(count("id:gone", 1)?)
+                .retract(count("id:gone", 1)?)
+                .assert(count("id:less", -1)?);
+            let kept = [("id:again", 1), ("id:back", 1), ("id:less", -1)];
+            let kept = kept.map(|(of, value)| (of.to_string(), value));
+            for spelled in ["one", "many"] {
+                let predicate: ConceptDescriptor =
+                    serde_json::from_value(serde_json::json!({ "with": {
+                        "salary": { "the": "org/salary", "as": "integer:", "cardinality": spelled }
+                    }}))?;
+                let mut terms = Parameters::new();
+                terms.insert("this".to_string(), Term::<Any>::var("this"));
+                terms.insert("salary".to_string(), Term::<Any>::var("salary"));
+                let query = ConceptQuery { predicate, terms };
+                let rows: Vec<ConceptConclusion> = transaction
+                    .query()
+                    .select(query)
+                    .perform(&operator)
+                    .try_vec()
+                    .await?;
+                let mut read: Vec<(String, i64)> = rows
+                    .iter()
+                    .map(|row| Ok((row.entity().to_string(), row.get::<i64>("salary")?)))
+                    .collect::<Result<_>>()?;
+                read.sort();
+                assert_eq!(
+                    read, kept,
+                    "written under {cardinality:?}, read as {spelled}"
+                );
+            }
+
+            transaction.commit().publish().perform(&operator).await?;
+            for of in items {
+                let selector = Selector::new()
+                    .the("org/salary".parse()?)
+                    .of(of.parse::<Entity>()?);
+                let rows = branch.claims().select(selector).perform(&operator).await?;
+                let rows: Vec<_> = TryStreamExt::try_collect(rows).await?;
+                let held = kept.iter().filter(|(kept, _)| kept == of).count();
+                assert_eq!(rows.len(), held, "{of} after the commit, {cardinality:?}");
+            }
+        }
         Ok(())
     }
 
