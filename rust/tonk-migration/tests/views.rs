@@ -284,3 +284,28 @@ fn it_names_the_library() {
         "{text}"
     );
 }
+
+/// The library's text is declared beside a space's own, so a short name of
+/// it is not given to another concept, claim or view.
+#[test]
+fn it_takes_no_name_of_the_library() {
+    let mut space = doors("ui", "<b>{name}</b>");
+    // `:hub-view/ui` is the library's `xyz.tonk.hub.view/ui`.
+    space.names = BTreeMap::from([("hub".into(), "concept:door".into())]);
+    let text = shown(&space).expect("a text").text;
+    assert!(
+        text.starts_with("(concept :door-hub-view/ui :the xyz.house.door.hub.view/ui :as"),
+        "{text}"
+    );
+    // `xyz.tonk/hub` is the library's, and this is another concept of it.
+    for (address, id) in [
+        ("the:name", "xyz.tonk.hub/name"),
+        ("the:sign", "xyz.tonk.hub/sign"),
+    ] {
+        space
+            .attributes
+            .insert(address.into(), attribute(id, "text:", "last:"));
+    }
+    let text = shown(&space).expect("a text").text;
+    assert!(text.contains(":tonk/hub-own {:name ?name}"), "{text}");
+}

@@ -28,6 +28,16 @@ pub(crate) struct Claim {
     pub among: Vec<String>,
 }
 
+impl Claim {
+    /// What it is declared as: for a collection its domain alone.
+    fn full(&self) -> &str {
+        match self.keyed {
+            true => self.long.trim_end_matches("/at"),
+            false => &self.long,
+        }
+    }
+}
+
 /// A field of a concept or a command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Field {
@@ -59,6 +69,9 @@ struct Library {
     relations: BTreeMap<String, (String, String)>,
     /// The concepts and commands by their name in 0.5.
     concepts: BTreeMap<String, Known>,
+    /// The full name of each of its short ones, views too. They are declared
+    /// where a space's own text is read.
+    taken: BTreeMap<String, String>,
 }
 
 /// A concept or a command of the library.
@@ -94,6 +107,7 @@ impl Names {
             .filter(|(_, address)| space.library.contains(*address))
             .filter_map(|(name, address)| Some((address, library.concepts.get(name)?)))
             .collect();
+        let taken = library.taken.clone();
         let library = library.relations.clone();
         for (address, concept) in &space.concepts {
             let mut record = record(space, address, concept);
@@ -101,6 +115,13 @@ impl Names {
                 record.short = known.short.clone();
                 record.full = known.full.clone();
                 record.held = Some(known.fields.clone());
+            } else if let Ok(record) = &mut record
+                && taken.values().any(|full| *full == record.full)
+            {
+                // A space's own beside the library's of the same name: a
+                // read of the name alone would fit both.
+                record.full += "-own";
+                record.short += "-own";
             }
             match concept.command {
                 true => names.commands.insert(address.clone(), record),
@@ -173,7 +194,7 @@ impl Names {
                 );
             }
         }
-        names.part();
+        names.part(&taken);
         names
     }
 
@@ -234,26 +255,31 @@ impl Names {
     }
 
     /// Give each short name to one relation: where two would share it, both
-    /// take one more part of their domain.
-    fn part(&mut self) {
+    /// take one more part of their domain. The library's keep their own.
+    fn part(&mut self, taken: &BTreeMap<String, String>) {
         for parts in 2..8 {
             let mut held: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
             for claim in self.claims.values().chain(self.views.values()) {
                 held.entry(claim.short.clone())
                     .or_default()
-                    .insert(claim.long.clone());
+                    .insert(claim.full().to_string());
             }
             for record in self.records() {
                 held.entry(record.short.clone())
                     .or_default()
                     .insert(record.full.clone());
             }
+            for (short, relations) in &mut held {
+                relations.extend(taken.get(short).cloned());
+            }
             held.retain(|_, relations| relations.len() > 1);
             if held.is_empty() {
                 return;
             }
             for claim in self.claims.values_mut().chain(self.views.values_mut()) {
-                if held.contains_key(&claim.short) {
+                if held.contains_key(&claim.short)
+                    && taken.get(&claim.short).map(String::as_str) != Some(claim.full())
+                {
                     claim.short = tail(&claim.long, parts);
                 }
             }
@@ -263,7 +289,9 @@ impl Names {
                 .chain(self.commands.values_mut())
                 .flatten()
             {
-                if held.contains_key(&record.short) {
+                if held.contains_key(&record.short)
+                    && taken.get(&record.short) != Some(&record.full)
+                {
                     record.short = tail(&record.full, parts);
                 }
             }
