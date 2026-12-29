@@ -75,7 +75,7 @@ impl Side {
         if !self.context.observes(&other.head.version()) {
             return Vec::new();
         }
-        (other.context.iter())
+        (other.context.writers())
             .map(|(origin, claimed)| Unseen {
                 origin: *origin,
                 seen: self.context.get(origin).map(|seen| seen.edition),
@@ -138,7 +138,7 @@ impl Side {
     /// The last commit this side claims to have seen of each writer but its
     /// own, where that goes past what was `checked`.
     fn open(&self, checked: &Context) -> Vec<Version> {
-        (self.context.iter())
+        (self.context.writers())
             .filter(|(origin, _)| **origin != self.head.origin())
             .map(|(origin, claimed)| Version::new(*origin, claimed.edition))
             .filter(|version| !checked.observes(version))
@@ -409,16 +409,24 @@ pub(crate) struct Doubted {
     pub(super) theirs: Option<Doubts>,
     /// The claims that are not believed.
     pub(super) claims: Vec<ClaimSetAside>,
+    /// Whether the upstream's head gave a claim up before
+    /// ([`Context::gave_up`]).
+    pub(super) gave_up: bool,
 }
 
 impl Doubted {
-    /// `ours` and `theirs`, of two revisions of a layer.
-    pub(crate) fn of(ours: &Option<Doubts>, theirs: &Option<Doubts>) -> Self {
+    /// Of two revisions of a layer, where `ours` are the claims of the one
+    /// merged into that are not believed.
+    pub(crate) fn of(ours: &Option<Doubts>) -> Self {
         Self {
             ours: ours.clone(),
-            theirs: theirs.clone(),
-            claims: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// This, of an upstream whose context says that it `gave_up` a claim.
+    pub(crate) fn after(self, gave_up: bool) -> Self {
+        Self { gave_up, ..self }
     }
 }
 
@@ -459,6 +467,12 @@ impl Doubts {
             }
         }
         believed
+    }
+
+    /// The writers not believed to have written anything the head has seen.
+    pub(super) fn unknown(&self) -> impl Iterator<Item = &Origin> {
+        let unknown = self.lines.iter().filter(|(_, settled)| settled.is_none());
+        unknown.map(|(origin, _)| origin)
     }
 
     /// Whether `version` is one the head has only its own word for.
@@ -576,6 +590,7 @@ impl Twins {
             ours,
             theirs,
             claims,
+            gave_up: false,
         }
     }
 
@@ -637,7 +652,7 @@ impl Twins {
         let (ours, theirs) = (&self.ours, &self.theirs);
         let shared: Vec<_> = ours
             .context
-            .iter()
+            .writers()
             .filter_map(|(origin, our)| {
                 let their = theirs.context.get(origin)?;
                 Some((*origin, our.edition.min(their.edition)))

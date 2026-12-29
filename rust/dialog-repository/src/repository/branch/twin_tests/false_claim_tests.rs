@@ -223,6 +223,66 @@ async fn it_does_not_push_over_a_head_it_only_claims_to_have_seen() -> Result<()
     Ok(())
 }
 
+/// What is retracted stays so where the claim to have seen it was given up in
+/// an earlier merge than the one that brings it: the head that gave it up says
+/// so, to whoever builds on it, and no longer once the writer's own head came.
+#[dialog_common::test]
+async fn it_keeps_a_retraction_past_the_merge_that_gives_its_claim_up() -> Result<()> {
+    for only in [false, true] {
+        let case = format!("the writer's only commit: {only}");
+        let world = World::new(4).await?;
+        let bob = world.replica("bob", volatile().await?).await?;
+        let mut ann = world.replica("ann", volatile().await?).await?;
+        let carol = world.replica("carol", volatile().await?).await?;
+        let peer = world.replica("peer", volatile().await?).await?;
+        let mut dan = world.replica("dan", volatile().await?).await?;
+        let mut eve = world.replica("eve", volatile().await?).await?;
+        let first = if only { &carol } else { &bob };
+        first.write("base").await?;
+        first.push(0).await?;
+        for replica in [&carol, &eve, &bob] {
+            replica.pull(0).await?;
+        }
+        bob.write("x").await?;
+        let version = bob.branch.revision().context("a head")?.version();
+        bob.push(1).await?;
+        peer.pull(1).await?;
+        peer.write("peer").await?;
+        peer.forget(version, Forged::Gone).await?;
+        peer.push(2).await?;
+
+        // Ann takes the claim over, retracts what it is of, and gives it up as
+        // she merges Carol.
+        ann.pull(2).await?;
+        ann.retract("x").await?;
+        assert_eq!(ann.notes().await?, ["base", "peer"], "{case}");
+        carol.write("carol").await?;
+        carol.push(0).await?;
+        ann.pull(0).await?;
+
+        // Dan takes her head as it is, and Eve merges it.
+        ann.push(3).await?;
+        dan.pull(3).await?;
+        eve.write("eve").await?;
+        eve.pull(3).await?;
+        for (who, replica, expected) in [
+            ("ann", &mut ann, &["base", "carol", "peer"][..]),
+            ("dan", &mut dan, &["base", "carol", "peer"][..]),
+            ("eve", &mut eve, &["base", "carol", "eve", "peer"][..]),
+        ] {
+            let case = format!("{case}, {who}");
+            assert_eq!(replica.notes().await?, expected, "{case}");
+            assert!(replica.region().await?.context.gave_up(), "{case}");
+            replica.reopen().await?;
+            replica.pull(1).await?;
+            assert_eq!(replica.notes().await?, expected, "{case}");
+            let context = replica.region().await?.context;
+            assert!(!context.gave_up(), "{case}: nothing is left to say");
+        }
+    }
+    Ok(())
+}
+
 /// A record that its writer did not sign, or of a later format, vouches for no
 /// claim. Where a peer puts one for a commit that the writer has yet to make,
 /// that commit is read all the same, whether the claim comes with it or not.

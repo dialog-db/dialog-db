@@ -250,6 +250,44 @@ impl<'de> Deserialize<'de> for Context {
 }
 
 impl Context {
+    /// The origin under which a context says that a claim was given up: see
+    /// [`gave_up`](Self::gave_up). No key and branch hash to it.
+    pub const GAVE_UP: Origin = Origin(*b"dialog/context: a claim given up");
+
+    /// Whether the head this context is of gave a claim up, and its tree
+    /// records that a commit it no longer says it has seen was retracted or
+    /// replaced.
+    ///
+    /// A context leaves out a writer whose commits a head could not vouch for.
+    /// Of such a writer, "not observed" no longer means "news": the claim may
+    /// be one the head covered. So a merge with such a head goes by the
+    /// coverage records as well. It is an entry like any other, of an origin
+    /// nobody writes under, so a release that does not know it carries it on.
+    pub fn gave_up(&self) -> bool {
+        self.observes_origin(&Self::GAVE_UP)
+    }
+
+    /// Say whether a claim was given up (see [`gave_up`](Self::gave_up)).
+    pub fn set_gave_up(&mut self, gave_up: bool) {
+        match (gave_up, self.gave_up()) {
+            (true, false) => {
+                let (edition, count) = (Edition::GENESIS, 0);
+                self.set(Self::GAVE_UP, Watermark { edition, count });
+            }
+            (false, true) => {
+                let writers = self.writers().map(|(origin, seen)| (*origin, *seen));
+                *self = writers.collect();
+            }
+            _ => {}
+        }
+    }
+
+    /// The entries of the writers this context has seen: all but the one that
+    /// says a claim was given up.
+    pub fn writers(&self) -> impl Iterator<Item = (&Origin, &Watermark)> {
+        self.iter().filter(|(origin, _)| **origin != Self::GAVE_UP)
+    }
+
     /// This context as far as a head at `edition` can have seen it: see
     /// [`Watermark::believed_of`].
     pub fn believed_of(mut self, edition: Edition) -> Context {
@@ -758,5 +796,30 @@ mod tests {
             assert_eq!(seen, watermark(believed, counted));
             seen.check().expect("what is believed holds");
         }
+    }
+
+    #[test]
+    fn it_says_that_a_claim_was_given_up_beside_the_writers() {
+        let origin = Origin([7; 32]);
+        let edition = Edition::new(3);
+        let mut context = Context::new();
+        context.record(Version::new(origin, edition));
+        let seen = context.clone();
+        assert!(!context.gave_up());
+
+        context.set_gave_up(true);
+        assert!(context.gave_up());
+        assert_ne!(context, seen);
+        let writers: Vec<_> = context.writers().map(|(origin, _)| *origin).collect();
+        assert_eq!(writers, [origin]);
+        assert!(
+            context
+                .iter()
+                .all(|(_, watermark)| watermark.check().is_ok())
+        );
+        assert_eq!(context.divergence(&seen), 0, "it is no commit to send");
+
+        context.set_gave_up(false);
+        assert_eq!(context, seen);
     }
 }

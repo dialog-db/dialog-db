@@ -630,12 +630,13 @@ mod tests {
     use dialog_storage::resource::Resource as _;
     use parking_lot::Mutex;
 
-    use super::{Hydrate, HydrationRequest, RemoteFallback};
+    use super::{Hydrate, HydrationLane, HydrationRequest, HydrationRoute, RemoteFallback, Routes};
     use crate::{Branch, Index, Repository, Resolved, Route, SiteAddress, Tracking};
     use dialog_corpus::{Cardinality, Fact, Instruction, Value};
     use dialog_effects::blob::Load as BlobLoad;
     use dialog_search_tree::DialogSearchTreeError;
     use dialog_storage::DialogStorageError;
+    use futures_util::future::try_join_all;
     use futures_util::stream;
 
     /// An env that answers every hydration with "not found" and keeps the
@@ -811,6 +812,54 @@ mod tests {
             "hydration wrote it back locally"
         );
         drop(repo);
+        Ok(())
+    }
+
+    /// Two readers ask for one block at once, each of another remote. That it
+    /// is absent at the first says nothing of the second, whichever answers
+    /// first: a reader that has been told by the first goes on to the second.
+    #[dialog_common::test]
+    async fn it_does_not_take_one_remotes_answer_for_anothers() -> Result<()> {
+        let Tracked {
+            env,
+            repo,
+            branch,
+            site,
+        } = tracked().await?;
+        let block = Buffer::from(b"a block one remote holds".to_vec());
+        let index = branch.archive().index();
+        index.put(block.clone()).perform(&site).await?;
+        let location = Location::new(Directory::Temp, unique_name("empty-remote"));
+        let empty = FileSystem::open(&location).await?;
+        let credential = repo.credential().clone();
+        let key = repo.did().credential().key("self");
+        key.save(credential).perform(&empty).await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let empty = connect("empty", address, repo.did(), &env).await?;
+        let _loan = super::super::routes::lend(
+            branch.routes(),
+            branch.of(),
+            &RemoteFallback::Remote(empty),
+        );
+        let routes = Routes::of(&env).to(&repo.did());
+        assert_eq!(routes.len(), 2, "the empty one, then the one tracked");
+        let asked = routes.into_iter().map(|route| {
+            let HydrationRoute::Remote { address, subject } = route else {
+                unreachable!("both are connected")
+            };
+            let request = HydrationRequest {
+                address,
+                subject,
+                catalog: index.clone(),
+                digest: block.blake3_hash().clone(),
+                lane: HydrationLane::Block,
+                priority: Priority::Demand,
+            };
+            Provider::<Hydrate>::execute(&env, request)
+        });
+        let answers = try_join_all(asked).await?;
+        let held = Some(Arc::new(block.as_ref().to_vec()));
+        assert_eq!(answers, [None, held]);
         Ok(())
     }
 

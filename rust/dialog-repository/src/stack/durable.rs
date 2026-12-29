@@ -2358,7 +2358,7 @@ async fn rivals(
 
 /// Whether `context` has seen every revision `other` has.
 fn covers(context: &Context, other: &Context) -> bool {
-    other.iter().all(|(origin, watermark)| {
+    other.writers().all(|(origin, watermark)| {
         context.observes(&Version {
             origin: *origin,
             edition: watermark.edition,
@@ -2418,15 +2418,14 @@ pub(crate) async fn integrate_difference(
 /// replica does not hold is passed over, and what `theirs` holds there is
 /// read whole. Where the head of either side does not publish its context
 /// ([`Known::sound`]), all that `theirs` holds is read, once: the merge minted
-/// publishes one again. `believed` is whether every claim of the sides being
-/// merged is: a side that is not taken at its word may have seen a writer it
-/// is no longer said to have seen, so two sides are not told to never have met.
+/// publishes one again. A side that is not believed, or gave a claim up in an
+/// earlier merge ([`Context::gave_up`]), may have seen a writer it is no
+/// longer said to have seen, so what it and the other cover is read as well.
 async fn merge_two<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     lineage: &Entity,
     (ours, ours_context, ours_doubts): Side,
     (theirs, theirs_context, theirs_doubts): Side,
-    believed: bool,
     contexts: &ContextCache,
     store: &dyn TreeEnv,
     env: &Env,
@@ -2452,15 +2451,17 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     // holds: comparing the trees rests on its leaving nothing out, and so
     // does telling that the two sides never met.
     let both_sound = ours_context.sound && theirs_context.sound;
-    let strangers = believed
-        && both_sound
+    let their_claim_given_up = theirs_context.context.gave_up() || theirs_doubts.is_some();
+    let strangers = both_sound
+        && !their_claim_given_up
+        && ours_doubts.is_none()
         && unacquainted(&ours_context.context, &theirs_context.context);
     let empty = Index::empty_in(subject.clone());
     let own = local.clone();
     // What theirs holds of a writer beyond what it is believed to have seen
     // is merged all the same: the layer has no other copy of it once the
     // claim that names their revision is retracted.
-    let doubted = Doubted::of(&ours_doubts, &None);
+    let doubted = Doubted::of(&ours_doubts).after(their_claim_given_up);
     let merging = async {
         if strangers || !both_sound {
             integrate::<CommitError>(
@@ -3065,7 +3066,6 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             return Ok(Ok((stands, dropped)));
         }
     }
-    let believed = kept.iter().all(|(_, (_, _, doubts))| doubts.is_none());
     let (base, mut acc) = kept.remove(first);
     // The sides merged into `acc` so far, each with its tree.
     let mut taken: Vec<(usize, TreeReference)> = vec![(base, acc.0.tree.clone())];
@@ -3076,7 +3076,6 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             lineage,
             acc.clone(),
             next.clone(),
-            believed,
             contexts,
             store,
             env,
@@ -3084,8 +3083,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
         acc = match Box::pin(merging).await {
             Ok(side) => side,
             Err(error) => {
-                let locally =
-                    merge_two(durables, lineage, acc, next, believed, contexts, &local, env);
+                let locally = merge_two(durables, lineage, acc, next, contexts, &local, env);
                 match judge(error, Box::pin(locally)).await? {
                     Ok(side) => side,
                     // The side that does not read through is the one
