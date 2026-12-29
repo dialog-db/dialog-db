@@ -5173,7 +5173,8 @@ What this changes for you:
   after a pull of the primary alone one round trip more than the poll that missed
   the rule, and after `Stack::sync` none.
 - A note that a faulty peer wrote wrong, or that an older release did not
-  write, can hide a rule for a while.
+  write, can hide a rule for a while, and so can a layer's pointer that a peer
+  moved to another tree under the revision it named before.
   `Stack::settle` looks into it once it has delivered, without waiting for it,
   and schedules a poll where a rule was hidden. A host that settles only when
   something happens to it waits for that with the new `Stack::poll_due`, or it
