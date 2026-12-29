@@ -13,6 +13,7 @@ use dialog_corpus::{Measure, Measuring, Selector};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use futures_util::stream;
 use std::collections::BTreeSet;
+use std::slice;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -294,7 +295,7 @@ async fn it_leaves_the_relation_where_few_rows_came_with_its_index() -> anyhow::
         assert_eq!(way, few);
         let found = found.expect("the rows that were read to tell");
         assert_eq!(Selection::try_vec(found).await?, ready, "handed on whole");
-        assert_eq!(env.asked(), [range.clone()], "{held} rows");
+        assert_eq!(env.asked(), slice::from_ref(&range), "{held} rows");
     }
     Ok(())
 }

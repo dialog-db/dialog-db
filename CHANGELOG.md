@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule that adds to a number it reads gets a warning
+
+[#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
+
+A rule can count by hand: it reads a number, adds 1 and asserts the result. Where
+a stored fact has it run, each device that fact reaches adds for itself. So one
+item may be counted once a device, and where two devices add at once a read finds
+the total of one.
+
+What this changes for you:
+
+- Such a rule gets a warning that says so. Where the rule does nothing but add 1
+  for each thing it finds, the warning shows the rule to write instead, made of its
+  own conditions: `(rule (deduce (shop:corner :shop/size (count ?item))) (?item
+  :grocery/name _))`.
+- Where the rule's own write also meets its conditions again, one warning says
+  both. It still holds the text of `diagnostic::REFIRES`, and no longer proposes a
+  command there.
+- A rule that reads a command gets none, nor does one that keeps its number in
+  `:session`. Nothing is refused, and a rule that a peer stored runs as it did.
+
+Compatibility and migration: nothing stored changes.
+
+Why: no rule of one device can know that another has counted a fact already. A
+rule that deduces the count stores nothing, so it is right on all of them.
+
 ### A value stored where a rule counts gets a warning
 
 [#2369](https://github.com/dialog-db/dialog-db/pull/2369), for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
@@ -385,7 +411,7 @@ match is a mistake that showed only as an edit that did not stay.
 
 ### An `unless` over many rows asks for nothing the replica holds
 
-For [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
+[#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
 
 From 16 rows on, an `unless` reads its relation once for all of them. It did so
 too where the replica had just fetched, with each row, the fact the `unless`
@@ -2473,6 +2499,38 @@ the app reads in place cannot be told from one that failed.
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
 
+### A definition is lowered to the rule the engine runs
+
+[#1703](https://github.com/dialog-db/dialog-db/pull/1703), for
+[#1663](https://github.com/dialog-db/dialog-db/issues/1663) and
+[#1936](https://github.com/dialog-db/dialog-db/issues/1936).
+
+`Definition::lower` gives the `DeductiveRule` or `InductiveRule` that a
+primitive form says, or a `LowerError` that says why there is none. Nothing
+calls it yet, so no stored rule, identity or answer changes.
+
+What this changes for you:
+
+- A rule with a difference or a quotient of numbers has a definition.
+  `Definition::try_from(&rule)` refused it with `Unsayable::Type`.
+- Only a quotient of whole numbers built in Rust is refused, with
+  `Unsayable::WholeQuotient`, and nothing an author can write is: the quotient
+  of the notation divides whole numbers too, and reads each as a float.
+- What only a rule about syntax says is refused with `LowerError::OfSyntax`,
+  since a compile runs such a rule and no query does: `:names`, a read of every
+  value at once as `(?p :app/tag* (count ?n))`, the kind of a node as `(keyword
+  ?part)`, a set of parts as `#{(assert ?fact)}`, `...` before a part as
+  `(app/do ... (assert ?fact) ?last)`, and an entry of any key as `{?key ?value}`.
+- A deduction whose definition names a layer, or a variable its premises bind,
+  is lowered to one that concludes there. A channel, a name that is no layer
+  and a variable that holds no entity are refused, `LowerError::Misplaced`.
+- A definition holds `4.0` as `4`, so arithmetic on two constants past 2^53 is
+  exact once it is lowered: `({:of 9007199254740993 :subtract 4.0}
+  math-difference ?x)` gives 9007199254740989, and gives 9007199254740988 as it
+  is compiled today.
+
+Why: a rule is to be stored as its definition, and what is stored has to run.
+
 ### Breaking: a peer whose directory was moved or copied opens its own spaces
 
 [#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).
@@ -3694,6 +3752,25 @@ come of two forms in one compile, and an error about one form would
 otherwise name a rule that fired for the other. A rule cannot conclude its
 own entity (the entity is the hash of its own form), so the compiler
 supplies it.
+
+### An effect on a derived relation looks its rows up together
+
+[#2243](https://github.com/dialog-db/dialog-db/pull/2243), for [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
+
+An effect can fire on a relation that a rule derives from other documents, such
+as a label that is the title of a linked one. When a title changes, the commit
+looks up who links to it, and past 64 of them it reads the relation whole. Each
+lookup waited for the one before it. They are now asked for together.
+
+What this changes for you:
+
+- The first commit after a pull waits less on a replica that holds little of the
+  space. Over 6,000 documents, where 50 link to the one that changed, it takes 4
+  to 6 round trips instead of 40, and where 100 do, 17 to 19 instead of 67. It
+  fetches the same blocks.
+- What an effect does is unchanged.
+
+Why: a round trip is what a person waits for.
 
 ### Breaking: a range of values under one attribute passes over blocks that hold only the others
 
@@ -8490,6 +8567,47 @@ What this changes for you:
 
 Why: a row that says nothing of the value learned that it is missing, so
 which premise ran first decided whether there was an answer.
+
+### A concept asked for a number finds what its rule reads down to it
+
+[#1997](https://github.com/dialog-db/dialog-db/pull/1997)
+
+A rule that reads a size of 4.3 as the natural 4 concludes the size 4. A read
+of several fields that asked for the size 4 left that item out, though the
+same read gave it the size 4 when it asked for no size.
+
+What this changes for you:
+
+- A concept of several fields that one rule concludes, asked for a number,
+  answers every row that holds the number when none is asked for. A live query
+  does the same.
+- It still reads only the numbers its type reads as the one asked for. A
+  decimal written with its places (`4.36` as a `decimal2`) is the exception
+  where the rule reads the number through another type (`natural`, or a decimal
+  of other places) or computes it: it is looked for among all the rows the rule
+  concludes.
+- A rule that reads a `number:` or a `decimal:` and concludes a sized whole
+  number, `natural:8`, reads the number through that type once its body holds,
+  as it does one read as `any` or a `float:`: a stored 4.3 is concluded as 4,
+  and a 300 is not concluded. They were concluded as 4.3 and 300, so a read of
+  4, also through a second rule, did not find the first. Only a rule built in
+  Rust reads a `number:`. An effect writes what it did. Nothing stored is
+  rewritten: a stored rule answers so from the upgrade on.
+- A rule that writes one number into two fields of different types (`w/n` as a
+  `decimal:`, `w/b` as a `natural64`) gives each field the number as its own
+  type reads it, whichever is written first: a stored 4.3 is 4.3 in `w/n` and 4
+  in `w/b`, and a stored -4 is in `w/n` alone. The first field took the second
+  one's type, so it held 4 and lost the -4. Such a rule is taken where the
+  rule of each write alone is: some were refused for the order they were
+  written in, and some were taken of which one half could not be read. An
+  effect of two writes is as it was.
+- A rule that ties the number it reads to the one it writes, `?m == ?n`, is
+  asked for a number as one that names it once. Asked for 4, it left out the
+  4.3 it concludes as 4; asked for 4.3, where the number is read as a
+  `natural8`, it gave every 4.
+
+Why: the number was put into the rule's body as one written there, which is
+met by the number stored. What is asked for is the number the rule concludes.
 
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 

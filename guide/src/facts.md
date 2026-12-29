@@ -114,7 +114,7 @@ After a quote, `'(shop/buy ?item)`, a variable stands for itself. An answer show
 
 Numbers in Dialog have one universal representation, and it can hold a number of any precision. There is no stored integer `2` next to a stored float `2.0`. There is the number two, and `2`, `2.0` and `+2` are three ways of writing it. NaN is not a number, and Dialog refuses it wherever a value comes in.
 
-A calculation is meant to be exact in the same way: the types of its inputs and its result decide what is read and what is kept, not how it is computed. Types like `integer:`, `decimal:` and `float:` say how an attribute reads the numbers in its relation.
+Types like `integer:`, `decimal:` and `float:` say how an attribute reads the numbers in its relation.
 
 | Type | How it interprets a number |
 |---|---|
@@ -126,13 +126,22 @@ A calculation is meant to be exact in the same way: the types of its inputs and 
 | `float:` | as the nearest 64-bit float |
 | `natural:8` to `natural:128`, `integer:8` to `integer:128` | the same, fitted to a width |
 
-> ℹ️ A float has no size. For fewer digits, use a decimal with the places you need. Sums of floats are still rounded along the way, which is to change ([#1506](https://github.com/dialog-db/dialog-db/issues/1506)).
+> ℹ️ A float has no size. For fewer digits, use a decimal with the places you need.
 
 A type has a range, and a number outside it does not fit the attribute's definition. For that attribute the number does not exist, even though it exists in the relation and another attribute over the same relation may read it. Through `natural:8`, a stored `300` or `-1` is simply not there.
 
 A number inside the range is viewed at the precision of the type. A relation holding `4.3` is observed as `4` by an attribute that reads it as `integer:`, and as `4.3` by one that reads it as `float:`. An integer attribute rounds down, so it reads `-4.3` as `-5`.
 
 > ℹ️ Writes go through the same lens. Under cardinality one, asserting `4` through an `integer:` attribute does nothing when the value observed through that attribute is already `4`, so a stored `4.3` stays `4.3`. Asserting `5` replaces the `4.3` with `5`.
+
+A calculation takes its inputs as their types read them. Whole numbers and decimals are added, subtracted and multiplied exactly. Floats are rounded at each step to the nearest 64-bit float, and the next step starts from the rounded number:
+
+| | with `decimal:` | with `float:` |
+|---|--:|--:|
+| `0.1` + `0.2` | `0.3` | `0.30000000000000004` |
+| `10000000000000000` + `1` − `10000000000000000` | `1` | `0` |
+
+So an amount of money is a decimal, and a measured temperature can be a float.
 
 A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division by zero has none.
 
