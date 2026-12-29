@@ -27,7 +27,9 @@ use dialog_query::constraint::LessThan;
 use dialog_query::optional::OptionalAttributeQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeduceDescriptor;
-use dialog_query::{AttributeQuery, Constraint, Entity, Premise, Proposition, Term, the};
+use dialog_query::{
+    AttributeQuery, ConceptQuery, Constraint, Entity, Parameters, Premise, Proposition, Term, the,
+};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 #[cfg(not(target_arch = "wasm32"))]
@@ -414,6 +416,68 @@ async fn it_looks_up_many_rows_together_on_demand() -> Result<()> {
     for (rows, rounds) in counts.into_iter().flatten().flatten() {
         assert_eq!(rows, CARDS);
         assert!(rounds.len() <= 9, "{rounds:?}");
+    }
+    Ok(())
+}
+
+/// A concept of two fields and a comparison that most cards pass reads the
+/// fields side by side, as without the comparison, and not one card after
+/// another by its number (#2265). One that few pass reads those few.
+#[dialog_common::test]
+async fn it_waits_for_a_filtered_concept_no_longer_than_for_the_whole() -> Result<()> {
+    const MANY: u32 = 6_000;
+    let mut facts = Vec::new();
+    for at in 0..MANY {
+        let of: Entity = format!("id:{at:08x}").parse()?;
+        for (the, is) in [("deal/price", at), ("deal/stock", at * 13 % 977)] {
+            let (the, is) = (the.parse()?, Value::UnsignedInt(is.into()));
+            let fact = Fact {
+                the,
+                of: of.clone(),
+                is,
+            };
+            facts.push(Instruction::Assert(fact, Cardinality::One));
+        }
+    }
+    let below = |most: Option<u32>| -> Result<PremiseQuery> {
+        let predicate = serde_json::from_value(json!({ "with": {
+            "price": { "the": "deal/price", "as": "natural:" },
+            "stock": { "the": "deal/stock", "as": "natural:" }
+        }}))?;
+        let mut terms = Parameters::new();
+        // The fields under names of the query's own.
+        for (field, name) in [("this", "deal"), ("price", "cost"), ("stock", "left")] {
+            terms.insert(field.into(), Term::var(name));
+        }
+        let concept = ConceptQuery { predicate, terms };
+        let mut premises = vec![Premise::Assert(Proposition::Concept(concept))];
+        if let Some(most) = most {
+            let passes = LessThan::new(Term::var("cost"), Term::constant(most));
+            premises.push(Premise::Assert(Proposition::Constraint(
+                Constraint::LessThan(passes),
+            )));
+        }
+        Ok(PremiseQuery::new(premises, ["deal", "cost", "left"])?)
+    };
+    let peers = || async { Ok(test_session_with_peer().await) };
+    let queries = [below(None)?, below(Some(4_800))?, below(Some(60))?];
+    let rule = derives("made/price", "deal/price")?;
+    let held = facts.into_iter().collect();
+    let counts = counted(peers, held, rule, &queries, &[Order::Together]).await?;
+    let [whole, most, few] = &counts[..] else {
+        anyhow::bail!("three reads: {counts:?}");
+    };
+    for (ahead, whole) in whole.iter().enumerate() {
+        let [(rows, whole), (passed, wide), (left, narrow)] =
+            [&whole[0], &most[ahead][0], &few[ahead][0]];
+        assert_eq!([*rows, *passed, *left], [MANY as usize, 4_800, 60]);
+        assert!(wide.len() <= whole.len() + 1, "{wide:?} for {whole:?}");
+        let requests = |rounds: &[usize]| rounds.iter().sum::<usize>();
+        assert!(narrow.len() <= whole.len() + 1, "{narrow:?} for {whole:?}");
+        assert!(
+            2 * requests(narrow) < requests(whole),
+            "{narrow:?} for {whole:?}"
+        );
     }
     Ok(())
 }

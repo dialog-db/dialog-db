@@ -55,6 +55,12 @@ const MERGE_NUMBER_BALANCE: usize = 20;
 /// times the faster.
 const MERGE_FETCHING_BALANCE: usize = 256;
 
+/// The estimate up to which a range by value is looked up by its rows, unless
+/// it is most of the relation. 1,024 entities are looked up at once, and an
+/// estimate says a few times what is in the range: it counts the facts of
+/// other relations that hold the same values.
+const LOOKED_UP: u64 = 4 * 1024;
+
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
 /// replica may hold the leaves of these rows alone, and the loop then fetches
@@ -631,6 +637,60 @@ impl Conjunction {
             }
         }
         true
+    }
+
+    /// Whether a range this plan reads by value leaves so many rows that
+    /// `whole`, the same plan without it, answers sooner by a merge.
+    ///
+    /// Rows found by their value come in no order of their entity, so every
+    /// other field is looked up for each of them, so many at a time and each
+    /// time a round trip. The merge reads the fields side by side.
+    pub(crate) async fn ranges_widely<'a, Env>(
+        &self,
+        whole: &Self,
+        base: &Match,
+        env: &'a Env,
+    ) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        // One entity asked for is looked up whatever its other values are.
+        let merged = whole.merge_variable();
+        if self.steps.len() < 2 || merged.is_none_or(|by| base.value_of(&by).is_some()) {
+            return false;
+        }
+        let scans = |plan: &Self, ranged: bool| -> Vec<_> {
+            let scans = plan.steps.iter().filter_map(|step| match step {
+                Plan::Scan(_, query) => Some(query),
+                _ => None,
+            });
+            scans
+                .filter(|query| !ranged || query.is_ranged())
+                .map(|query| query.resolved_selector(base))
+                .collect()
+        };
+        let sizes = async |selectors: Vec<Result<Selector<Constrained>, EvaluationError>>| {
+            let sizes = selectors.into_iter().map(async |selector| {
+                let estimate = Provider::<Estimate>::execute(env, selector.ok()?);
+                estimate.await.ok().flatten()
+            });
+            join_all(sizes)
+                .await
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+        };
+        let (ranged, whole) =
+            future::join(sizes(scans(self, true)), sizes(scans(whole, false))).await;
+        // Where a size is not known the range is kept.
+        let (Some(ranged), Some(whole)) = (ranged, whole) else {
+            return false;
+        };
+        let Some(range) = ranged.into_iter().min() else {
+            return false;
+        };
+        let widest = whole.into_iter().max().unwrap_or(u64::MAX);
+        let within = |balance: usize| widest <= range.saturating_mul(balance as u64);
+        within(MERGE_COST_BALANCE) || (range > LOOKED_UP && within(MERGE_NUMBER_BALANCE))
     }
 
     /// Whether what the loop would look up for the first rows of `narrow`,

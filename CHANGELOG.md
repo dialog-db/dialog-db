@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A filter most of a list passes reads the list as without the filter
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
+
+A comparison with a constant on one field of a concept, such as `(?price <
+4000)`, was always read by the range of the field's values. The rows then come
+in the order of the values, so the concept's other fields were looked up for
+one batch of rows after another, each a round trip. Where the range leaves
+many rows, the fields are now read side by side, and the comparison filters
+them.
+
+What this changes for you:
+
+- On a replica that holds nothing yet, 16,000 of 20,000 things that pass such a
+  filter take 4 or 5 round trips where they took 42 (0.5.1 took 5).
+- A filter that few things pass is still read by its range. It sends up to two
+  requests more, beside the others.
+- Which answers a query gives does not change. Rows may come in another order.
+
+Why: 0.5.1 read every filter this way, and a list with a loose filter opened
+much slower than there.
+
+Compatibility and migration: nothing stored changes, and no API does.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).

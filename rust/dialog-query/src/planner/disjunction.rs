@@ -1,7 +1,7 @@
 use core::pin::Pin;
 
 use crate::concept::query::nesting::Descent;
-use crate::selection::Selection;
+use crate::selection::{Match, Selection};
 use crate::stream::{fork_stream, stream_select};
 use crate::try_stream;
 use crate::type_system::Type as Kind;
@@ -67,6 +67,24 @@ impl Disjunction {
             Self::Solo(first) => Self::Solo(first.bounded(bounds)),
             Self::Duet(first, second) => Self::Duet(first.bounded(bounds), second.clone()),
             Self::Or(rest, last) => Self::Or(Box::new(rest.bounded(bounds)), last.clone()),
+        }
+    }
+
+    /// Whether the first alternative, the one [`bounded`](Self::bounded)
+    /// ranges, does better as `whole` has it. See
+    /// [`Conjunction::ranges_widely`].
+    pub(crate) async fn ranges_widely<'a, Env>(
+        &self,
+        whole: &Self,
+        base: &Match,
+        env: &'a Env,
+    ) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        match (self.conjunctions().first(), whole.conjunctions().first()) {
+            (Some(ranged), Some(whole)) => ranged.ranges_widely(whole, base, env).await,
+            _ => false,
         }
     }
 

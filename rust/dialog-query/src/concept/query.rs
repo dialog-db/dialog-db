@@ -60,7 +60,7 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
 use exit::{Exit, Exiting};
-use futures_util::future::{Either, try_join};
+use futures_util::future::{Either, select, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -648,6 +648,9 @@ enum Alternative {
     /// The rows of the stored scan, or of a rule evaluated in scope.
     Rows(Vec<Match>),
 }
+
+/// How many rows a range is read ahead of the choice to read it.
+const BEGUN_ROWS: usize = 1024;
 
 impl ConceptQuery {
     /// This application with each constant conformed to the type its
@@ -1367,16 +1370,15 @@ impl ConceptQuery {
                     let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
                     app.read_each_row(rules, rows, env, ranges, narrowing, descent)
                 } else {
-                    let plan = app.ranged_plan(
-                        &rules,
-                        &seeds,
-                        &first,
-                        &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
-                        narrowing.as_deref(),
-                    );
-                    let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
-                    let rows = stream::iter([Ok(first)]).chain(selection);
-                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                    let bounds = app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen);
+                    if bounds.is_empty() {
+                        let plan = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+                        let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+                        let rows = stream::iter([Ok(first)]).chain(selection);
+                        app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                    } else {
+                        app.read_compared(rules, first, Box::pin(selection), bounds, env, narrowing, descent)
+                    }
                 };
                 for await merged in read {
                     yield merged?;
@@ -1518,6 +1520,74 @@ impl ConceptQuery {
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
+            }
+        })
+    }
+
+    /// The rows of this read for `first` and for those of `rest`, where a
+    /// comparison with a constant bounds a field ([`bounds`](Self::bounds)).
+    ///
+    /// Read by the range of its values, or whole where the range leaves many
+    /// rows ([`Disjunction::ranges_widely`]): the comparison filters them
+    /// either way. The range is begun beside the question, so that one few
+    /// rows are in waits for no answer.
+    ///
+    /// A read that elects or widens does not come here.
+    #[allow(clippy::too_many_arguments)]
+    fn read_compared<'a, Env>(
+        &self,
+        rules: ConceptRules,
+        first: Match,
+        rest: Pin<Box<dyn Selection + 'a>>,
+        bounds: Vec<(String, Kind)>,
+        env: &'a Env,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let app = self.clone();
+        Box::pin(try_stream! {
+            let seeds = app.seeds(false);
+            let ranged = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+            let whole = app.ranged_plan(&rules, &seeds, &first, &[], narrowing.as_deref());
+            let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+            let reading = || Reading { elect: None, widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None };
+
+            let asking = extract_parameters(&first, &seeds)
+                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            // What the range takes of the rows is kept for the other read.
+            let (rows, kept) = fork_stream(stream::iter([Ok(first)]).chain(rest));
+            let mut begun = app.through(&ranged, rows, env, reading(), descent.clone());
+            let mut found = Vec::new();
+            let wide = {
+                let mut asked = Box::pin(ranged.ranges_widely(&whole, &asking, env));
+                loop {
+                    if found.len() >= BEGUN_ROWS {
+                        break asked.await;
+                    }
+                    match select(begun.next(), &mut asked).await {
+                        Either::Left((Some(row), _)) => found.push(row),
+                        // All of the range is read.
+                        Either::Left((None, _)) => break false,
+                        Either::Right((wide, _)) => break wide,
+                    }
+                }
+            };
+            if wide {
+                drop((begun, found));
+                for await merged in app.through(&whole, kept, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
+            drop(kept);
+            for merged in found {
+                yield merged?;
+            }
+            for await merged in begun {
+                yield merged?;
             }
         })
     }
