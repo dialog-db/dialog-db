@@ -275,9 +275,8 @@ impl Node {
 /// a map in one.
 ///
 /// The variables are named as the engine names those of a rule it stores
-/// ([`labelling`]). `None` for a rule that has more ways to be spelled
-/// than that search tells apart
-/// ([`SEARCH_BOUND`](dialog_query::rule::canonical::SEARCH_BOUND)).
+/// ([`labelling`]). `None` for a rule that takes that search more steps
+/// than it is given ([`SEARCH_BOUND`](dialog_query::rule::canonical::SEARCH_BOUND)).
 pub(super) fn spelled(parts: &[Vec<&Syntax>], kept: &Kept) -> Result<Option<String>, Error> {
     let mut bags = 0;
     let mut nodes: Vec<(usize, Node)> = Vec::new();

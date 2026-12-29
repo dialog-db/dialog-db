@@ -8,9 +8,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 
-use dialog_query::TypeError;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::rule::canonical::{Atom, labelling};
+use dialog_query::rule::canonical::{Atom, SEARCH_BOUND, labelling};
+use dialog_query::{DeductiveRule, TypeError};
 
 /// An atom of `shape` naming `slots`, each a key and the variable
 /// under it.
@@ -307,20 +307,15 @@ fn triples(system: &[[usize; 3]], order: &dyn Fn(usize) -> usize) -> Vec<Atom> {
         .collect()
 }
 
-/// A Steiner triple system on fifteen points: refinement tells no
-/// point apart from another until three are fixed, and few permutations
-/// of the points keep it, so it has more forms to choose from than the
-/// bound. There is no labelling, whatever the points are named: every naming
-/// finds as many.
+/// A Steiner triple system on 27 points: refinement tells no point apart from
+/// another until several are fixed, and few permutations of the points keep
+/// it, so telling them apart takes more steps than the bound. There is no
+/// labelling, whatever the points are named.
 #[dialog_common::test]
 fn it_gives_no_labelling_past_its_bound() {
-    let system = steiner(15, 0x5eed);
-    assert_eq!(system.len(), 35);
-    for order in [
-        |at: usize| at,
-        |at: usize| 14 - at,
-        |at: usize| (at * 7 + 3) % 15,
-    ] {
+    let system = steiner(27, 0x5eed);
+    assert_eq!(system.len(), 117);
+    for order in [|at: usize| at, |at: usize| (at * 7 + 3) % 27] {
         assert_eq!(labelled(&triples(&system, &order)), None);
     }
 }
@@ -329,53 +324,78 @@ fn it_gives_no_labelling_past_its_bound() {
 /// alike, the points its variables, beside a premise binding the head.
 /// Refinement tells the fields of a premise apart only by the points
 /// they hold, so the rule is the triple system, and it is refused as it
-/// compiles, whatever its points are named and its premises ordered: 35
-/// premises over 15 variables. (The triple systems on 7, 9 and 13 points
-/// compile.)
+/// compiles, whatever its points are named and its premises ordered: 117
+/// premises over 27 variables. (The triple systems on up to 25 points
+/// compile, see `it_compiles_a_triple_system_to_one_identity`.)
 #[dialog_common::test]
-fn it_refuses_a_rule_whose_leaves_spell_past_its_bound() {
-    let system = steiner(15, 0x5eed);
-    let rule = |order: &dyn Fn(usize) -> usize, reversed: bool| {
-        let var = |name: String| serde_json::json!({ "?": { "name": name } });
-        let field = serde_json::json!({ "the": "p/c", "as": "entity:" });
-        let mut when: Vec<serde_json::Value> = system
-            .iter()
-            .map(|points| {
-                serde_json::json!({
-                    "assert": { "with": { "a": field, "b": field, "c": field } },
-                    "where": {
-                        "this": { "?": {} },
-                        "a": var(format!("p{:02}", order(points[0]))),
-                        "b": var(format!("p{:02}", order(points[1]))),
-                        "c": var(format!("p{:02}", order(points[2])))
-                    }
-                })
-            })
-            .collect();
-        if reversed {
-            when.reverse();
-        }
-        when.push(serde_json::json!({
-            "assert": { "with": { "k": { "the": "p/k", "as": "entity:" } } },
-            "where": { "this": var("this".into()), "k": var("x".into()) }
-        }));
-        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
-            "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
-            "when": when
-        }))
-        .expect("descriptor parses");
-        descriptor.compile()
-    };
+fn it_refuses_a_rule_too_symmetric_to_search() {
+    let system = steiner(27, 0x5eed);
     for refused in [
-        rule(&|at| at, false),
-        rule(&|at| 14 - at, true),
-        rule(&|at| (at * 7 + 3) % 15, false),
+        paired_once(&system, &|at| at, false),
+        paired_once(&system, &|at| (at * 7 + 3) % 27, true),
     ] {
         assert!(
-            matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
+            matches!(
+                refused,
+                Err(TypeError::Unlabellable {
+                    bound: SEARCH_BOUND
+                })
+            ),
             "{refused:?}"
         );
     }
+}
+
+/// The triple system on 15 points, 35 premises, was refused: it has more than
+/// a thousand forms. It compiles, to one identity however it is written, and
+/// another system on as many points to another.
+#[dialog_common::test]
+fn it_compiles_a_triple_system_to_one_identity() {
+    let this = |seed: u64, order: &dyn Fn(usize) -> usize, reversed: bool| {
+        let rule = paired_once(&steiner(15, seed), order, reversed);
+        rule.expect("compiles").this()
+    };
+    let known = this(0x5eed, &|at| at, false);
+    assert_eq!(known, this(0x5eed, &|at| 14 - at, true));
+    assert_eq!(known, this(0x5eed, &|at| (at * 7 + 3) % 15, false));
+    assert_ne!(known, this(7, &|at| at, false));
+}
+
+/// The rule of the triples of `system`, its points named after `order`.
+fn paired_once(
+    system: &[[usize; 3]],
+    order: &dyn Fn(usize) -> usize,
+    reversed: bool,
+) -> Result<DeductiveRule, TypeError> {
+    let var = |name: String| serde_json::json!({ "?": { "name": name } });
+    let field = serde_json::json!({ "the": "p/c", "as": "entity:" });
+    let mut when: Vec<serde_json::Value> = system
+        .iter()
+        .map(|points| {
+            serde_json::json!({
+                "assert": { "with": { "a": field, "b": field, "c": field } },
+                "where": {
+                    "this": { "?": {} },
+                    "a": var(format!("p{:02}", order(points[0]))),
+                    "b": var(format!("p{:02}", order(points[1]))),
+                    "c": var(format!("p{:02}", order(points[2])))
+                }
+            })
+        })
+        .collect();
+    if reversed {
+        when.reverse();
+    }
+    when.push(serde_json::json!({
+        "assert": { "with": { "k": { "the": "p/k", "as": "entity:" } } },
+        "where": { "this": var("this".into()), "k": var("x".into()) }
+    }));
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+        "when": when
+    }))
+    .expect("descriptor parses");
+    descriptor.compile()
 }
 
 /// `copies` disjoint rings of six variables, each joined by two

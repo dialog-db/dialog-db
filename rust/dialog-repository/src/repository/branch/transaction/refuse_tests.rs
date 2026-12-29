@@ -20,8 +20,8 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::body::TERMS_FORMAT;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
@@ -560,50 +560,19 @@ async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
     Ok(())
 }
 
-/// Every two of fifteen points in exactly one triple.
-const TRIPLES: [[usize; 3]; 35] = [
-    [0, 1, 8],
-    [0, 2, 4],
-    [0, 3, 6],
-    [0, 5, 11],
-    [0, 7, 10],
-    [0, 9, 12],
-    [0, 13, 14],
-    [1, 2, 7],
-    [1, 3, 11],
-    [1, 4, 12],
-    [1, 5, 14],
-    [1, 6, 9],
-    [1, 10, 13],
-    [2, 3, 12],
-    [2, 5, 6],
-    [2, 8, 11],
-    [2, 9, 13],
-    [2, 10, 14],
-    [3, 4, 10],
-    [3, 5, 8],
-    [3, 7, 13],
-    [3, 9, 14],
-    [4, 5, 13],
-    [4, 6, 7],
-    [4, 8, 14],
-    [4, 9, 11],
-    [5, 7, 12],
-    [5, 9, 10],
-    [6, 8, 13],
-    [6, 10, 11],
-    [6, 12, 14],
-    [7, 8, 9],
-    [7, 11, 14],
-    [8, 10, 12],
-    [11, 12, 13],
-];
+/// Every two of 27 points in exactly one triple: three letters each, `a` to
+/// `{`.
+const TRIPLES: &str = "abwacradmaepafkaguahvaioajxalnaqyastaz{bcgbdhbenbfqbimbjobkyblpbrvbszbtubx\
+     {cdqcetcfzchpcikcjmcl{cnycoucsvcwxde{dfydgidjtdkudlvdnwdordpsdxzefoegmehkeilejreqxesuevweyz\
+     fgvfhxfijflwfmnfptfrufs{ghzgjygklgnsgoxgpwgq{grthiyhjqhlthm{hnrhoshuwinvip{iqrisxitwiuzjks\
+     jlujnpjvzjw{kmxknokpzkqvkrwkt{lmolqslrzlxympvmqtmrsmuymwznqzntxnu{opyoqwotzov{pquprxry{swy\
+     tvyuvx";
 
 /// A body too symmetric to name canonically: `out/n(this) := n` from
-/// `g/root(this) = n` beside fifteen variables, every two of them read
-/// together by exactly one premise ([`TRIPLES`]). They look alike until three
-/// are told apart, and few renamings keep the body, so there are more ways to
-/// number them than the canonical labelling compares (#1219).
+/// `g/root(this) = n` beside 27 variables, every two of them read together by
+/// exactly one premise ([`TRIPLES`]). They look alike until several are told
+/// apart, and few renamings keep the body, so telling them apart takes more
+/// steps than the canonical labelling has (#1219).
 fn too_symmetric() -> Result<Vec<u8>> {
     let var = |name: String| json!({ "?": { "name": name } });
     let mut when = vec![json!({
@@ -611,7 +580,10 @@ fn too_symmetric() -> Result<Vec<u8>> {
         "where": { "this": var("this".into()), "n": var("n".into()) }
     })];
     let field = json!({ "the": "g/point", "as": "entity:" });
-    when.extend(TRIPLES.iter().map(|[a, b, c]| {
+    let points: Vec<char> = TRIPLES.chars().collect();
+    assert_eq!(points.len(), 117 * 3);
+    when.extend(points.chunks(3).map(|points| {
+        let [a, b, c] = [points[0], points[1], points[2]];
         json!({
             "assert": { "with": { "a": field, "b": field, "c": field } },
             "where": {
@@ -659,6 +631,68 @@ async fn reported(
             _ => None,
         })
         .collect())
+}
+
+/// `out/x(this)` is the set of 400 variables, each some `log/kept`. No
+/// structure tells one from another.
+fn four_hundred_alike() -> Result<DeductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let reads = |the: &str, of: Json, is: Json| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": of, "is": is }
+        })
+    };
+    let names: Vec<String> = (0..400).map(|at| format!("a{at}")).collect();
+    let members: Vec<Json> = names.iter().map(|name| var(name)).collect();
+    let kept = members
+        .iter()
+        .map(|member| reads("log/kept", json!({ "?": {} }), member.clone()));
+    let mut when = vec![reads("log/v", var("this"), var("v"))];
+    when.extend(kept);
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "out/x", "cardinality": "many" },
+            "of": var("this"),
+            "is": { "match": { "members": members } }
+        }],
+        "when": when
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A rule a peer wrote that holds 400 variables nothing tells apart leaves the
+/// branch working: it opens, the rule is read and not set aside, and the fact
+/// beside it reads as before. The search for the names of its variables went
+/// one call deeper for each, which ended the process at some 390 of them on
+/// the 2 MiB a thread has, a test's included. A branch can't set aside a rule
+/// that ends the process.
+#[dialog_common::test]
+async fn it_opens_a_branch_holding_a_peers_rule_of_four_hundred_alike_variables() -> Result<()> {
+    let (operator, branch) = branch().await?;
+    let rule = four_hundred_alike()?;
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.this(),
+        Value::Bytes(rule.encode()),
+        Cardinality::Many,
+    );
+    arrive(&branch, &operator, changes).await?;
+    assert_eq!(written(&branch, &operator).await?, (1, false));
+    for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+        let reported = reported(&branch, &operator, attribute).await?;
+        assert!(reported.is_empty(), "{reported:?}");
+    }
+    let label: Vec<_> = branch
+        .claims()
+        .select(Selector::new().of("doc:1".parse()?))
+        .perform(&operator)
+        .await?
+        .collect()
+        .await;
+    assert_eq!(label.len(), 1, "the fact beside it reads as before");
+    Ok(())
 }
 
 /// A body too symmetric to name is refused at its writer's commit as

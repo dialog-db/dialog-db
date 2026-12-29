@@ -71,16 +71,11 @@ use crate::term::Term;
 use crate::types::Any;
 use crate::{Entity, Environment};
 
-/// The most forms [`labelling`] chooses the least of for one part of a rule.
-/// A rule with a part of more has no canonical spelling, and every writing of
-/// it is refused alike.
-pub const SEARCH_BOUND: usize = 1024;
-
 mod numbering;
 mod together;
 
 use numbering::Joined;
-pub use numbering::labelling;
+pub use numbering::{SEARCH_BOUND, labelling};
 use together::Together;
 
 /// The placeholder every variable is renamed to when a premise's
@@ -436,24 +431,15 @@ pub(crate) fn canonicalize(
         let shape = encode_premise(shape).ok_or_else(|| TypeError::TypeInference {
             reason: format!("a premise with no wire form: {premise}"),
         })?;
-        // A variable inside a map or a list of terms occurs
-        // in the premise as any other does, at its place in the
-        // pattern.
-        let parameters = premise.parameters();
-        let mut slots = if parameters.has_shapes() {
-            let addressed = parameters.addressed();
-            slots(addressed.iter().map(|(key, term)| (key, *term)), &locals)
-        } else {
-            slots(parameters.iter(), &locals)
-        };
-        if let Some(classes) = classes {
-            class_slots(&mut slots, classes);
-        }
-        if interchangeable(premise, true)? {
-            one_side(&mut slots);
-        }
-        together.premise(premise, classes, &mut slots)?;
-        atoms.push(Atom { shape, slots });
+        atoms.push(premise_atom(
+            shape,
+            premise,
+            classes,
+            Keyed::Identity,
+            true,
+            &locals,
+            &mut together,
+        )?);
     }
     for (field, spec) in reduce {
         let shape = encode(&(
@@ -723,23 +709,16 @@ fn respell(
             .ok_or_else(|| TypeError::TypeInference {
                 reason: format!("a premise with no wire form: {premise}"),
             })?;
-        let parameters = premise.parameters();
-        let mut slots = if parameters.has_shapes() {
-            let addressed = parameters.addressed();
-            slots(addressed.iter().map(|(key, term)| (key, *term)), &locals)
-        } else {
-            slots(parameters.iter(), &locals)
-        };
         let classes = classes.get(at).and_then(Option::as_ref);
-        if let Some(classes) = classes {
-            class_slots(&mut slots, classes);
-        }
-        if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise, this)?
-        {
-            one_side(&mut slots);
-        }
-        together.premise(premise, classes, &mut slots)?;
-        atoms.push(Atom { shape, slots });
+        atoms.push(premise_atom(
+            shape,
+            premise,
+            classes,
+            keyed,
+            this,
+            &locals,
+            &mut together,
+        )?);
     }
     let attributes: Vec<Vec<u8>> = plain
         .iter()
@@ -1004,12 +983,65 @@ fn nameless(side: &Term<Any>, subject: bool) -> Result<Vec<u8>, TypeError> {
     encode(&rename_term(side, &holes))
 }
 
-/// `slots`, those of an equality, with neither side told from the other.
-fn one_side(slots: &mut [(String, String)]) {
-    for (key, _) in slots.iter_mut() {
-        *key = "side".to_string();
+/// What the labelling reads of `premise`: its `shape`, which says all but which
+/// variables it holds, and a slot for each of `locals` it holds.
+///
+/// A slot's key says what the shape leaves open of it. Whatever two spellings
+/// of a premise may order differently shares a key, since the order it was
+/// given in must decide nothing. And whatever tells two slots of one key apart
+/// is said beside them, since otherwise two premises would read alike that are
+/// not. This is the one place both are decided. Three things of a premise are
+/// spelled in no order:
+///
+/// - Fields and layer slots only their variables tell apart share their class
+///   ([`class_slots`]). Which slots belong to one of them is told by a variable
+///   made for each ([`Together`]).
+/// - So do the members of a set, and what is inside them.
+/// - The sides of an equality share a key where only their variables tell them
+///   apart. In a spelling that is [exact](Keyed::Exactly) the shape holds the
+///   sides of any equality in no order, so there each side that can be told
+///   from the other is keyed by what it is. The identity spells such an
+///   equality in one order ([`oriented`]), and `this` and `is` tell its sides.
+///
+/// `it_reads_two_premises_alike_only_where_they_are_one` holds every kind of
+/// premise to it.
+fn premise_atom(
+    shape: Vec<u8>,
+    premise: &Premise,
+    classes: Option<&Rename>,
+    keyed: Keyed,
+    subject: bool,
+    locals: &[String],
+    together: &mut Together,
+) -> Result<Atom, TypeError> {
+    // A variable inside a map or a list of terms occurs in the premise as any
+    // other does, at its place in the pattern.
+    let parameters = premise.parameters();
+    let mut slots = if parameters.has_shapes() {
+        let addressed = parameters.addressed();
+        slots(addressed.iter().map(|(key, term)| (key, *term)), locals)
+    } else {
+        slots(parameters.iter(), locals)
+    };
+    if let Some(classes) = classes {
+        class_slots(&mut slots, classes);
     }
-    slots.sort();
+    if let Some((this, is)) = sides(premise) {
+        if interchangeable(premise, subject)? {
+            for (key, _) in &mut slots {
+                *key = "side".to_string();
+            }
+            slots.sort();
+        } else if keyed == Keyed::Exactly {
+            for (key, _) in &mut slots {
+                let side = if key == "this" { this } else { is };
+                *key = format!("side {:?}", nameless(side, subject)?);
+            }
+            slots.sort();
+        }
+    }
+    together.premise(premise, classes, &mut slots)?;
+    Ok(Atom { shape, slots })
 }
 
 /// The two sides of `premise`, an equality of two terms.
@@ -1543,8 +1575,7 @@ impl Body {
     /// Where each variable stands. Under any other names, or with the
     /// premises listed in another order, each place goes to the same variable
     /// or to one that swaps with it under a renaming that leaves the body what
-    /// it is. `None` where [`labelling`] finds more ways to number a branch
-    /// than it tries.
+    /// it is. `None` where [`labelling`] gives a branch up.
     ///
     /// The variables refining tells from every other are fixed, and without
     /// them the rest falls into branches, which share none. So each branch is
@@ -1735,6 +1766,11 @@ fn initial(occurrences: &Occurrences<'_>) -> Vec<Colour> {
         .collect()
 }
 
+/// The most slots of an atom [`refine`] reads anew for each variable in it. Of
+/// a wider one each reads a hash made once, so that a set of ten thousand
+/// variables is not read ten thousand times a round.
+const WIDE: usize = 256;
+
 /// Refine colours by the colours of the variables each occurrence
 /// sits beside, until the partition stops splitting. A colour only
 /// ever folds its own history in, so classes never merge. A name an
@@ -1756,8 +1792,13 @@ fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>) -> Vec<Colour
             .map(|(of, own)| {
                 occurring.clear();
                 for (index, slot) in of {
-                    let neighbours = around[*index]
-                        .get_or_insert_with(|| neighbours(occurrences, *index, &colours));
+                    let neighbours = around[*index].get_or_insert_with(|| {
+                        let held = neighbours(occurrences, *index, &colours);
+                        match held.len() > WIDE {
+                            true => vec![hash_all(&held)],
+                            false => held,
+                        }
+                    });
                     let mut hasher = occurrences.start(*index, *slot);
                     for colour in neighbours.iter() {
                         absorb(&mut hasher, colour);
@@ -2891,7 +2932,8 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, TypeError> {
     })
 }
 
-/// The labeled variables among `parameters`, by key, in key order.
+/// The labeled variables among `parameters`, by key, in key order. `locals`,
+/// the variables to label, are sorted.
 fn slots<'a>(
     parameters: impl Iterator<Item = (&'a String, &'a Term<Any>)>,
     locals: &[String],
@@ -2899,10 +2941,8 @@ fn slots<'a>(
     let mut slots: Vec<(String, String)> = parameters
         .filter_map(|(key, term)| {
             let name = term.name()?;
-            locals
-                .iter()
-                .any(|local| local == name)
-                .then(|| (key.clone(), name.to_string()))
+            let local = locals.binary_search_by(|local| local.as_str().cmp(name));
+            local.is_ok().then(|| (key.clone(), name.to_string()))
         })
         .collect();
     slots.sort();
@@ -3801,3 +3841,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod atom_tests;
