@@ -582,8 +582,8 @@ impl ConceptRules {
                     .iter()
                     .filter(|rule| rule.reduce().is_empty())
                     .map(|rule| match rule.origin() {
-                        Some(origin) => self.recall(rule, origin, &scope),
-                        None => self
+                        Some(origin) if origin.shares_body() => self.recall(rule, origin, &scope),
+                        _ => self
                             .plan_cache
                             .get_or_plan(rule, adornment, || self.planned(rule, &scope)),
                     }),
@@ -629,8 +629,8 @@ impl ConceptRules {
         let rules = admitted.iter().filter_map(|place| {
             let rule = self.installed.get(guards.installed_at(*place)?)?;
             let plan = match rule.origin() {
-                Some(origin) => self.recall(rule, origin, &scope),
-                None => self
+                Some(origin) if origin.shares_body() => self.recall(rule, origin, &scope),
+                _ => self
                     .plan_cache
                     .get_or_plan(rule, adornment, || self.planned(rule, &scope)),
             };
