@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A cold read asks every layer ahead at once
+
+[#2461](https://github.com/dialog-db/dialog-db/pull/2461), part of [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+What a read is about to need is fetched ahead of it. Over a stack of layers that
+went one layer after another, so what it needed from the last layer waited for
+the round trips of the others.
+
+What this changes for you:
+
+- A cold read over several layers takes fewer round trips: over three layers, 240
+  of 640 reads measured take fewer and none takes more, 7,388 in all for 8,040.
+  Over one layer nothing changes.
+- It may fetch blocks of a layer it never reaches: 2.6% more blocks over those
+  640 reads, and in the worst of them 40 for 17.
+- Two reads that run beside each other take fewer round trips too, but for a few
+  that take one more: 16 of 3,840, where more is asked for ahead at once than the
+  64 blocks a remote is asked for at a time.
+
+Compatibility and migration: nothing stored changes.
+
+Why: a person waits for round trips, one after another, far longer than for a few
+blocks more beside each other.
+
 ### A command invoked again after another one is the one that holds
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
