@@ -2026,8 +2026,8 @@ pub(in crate::repository::branch) fn refuse_unwritable_value(
 /// Asked to `tell`, it puts there what it found of the facts the link's own
 /// writes retract, once it has minted them.
 ///
-/// Where the link woke or installed a rule, `names` is told the revision it mints beside
-/// its blocks: that of a link published at once, not of one staged, which may
+/// Where the link woke or installed a rule, or is the first of its branch, `names`
+/// is told the revision it mints beside its blocks: that of a link published at once, not of one staged, which may
 /// never be a head.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn mint_link<Env>(
@@ -2650,17 +2650,19 @@ where
                     .map(|deferred| (deferred, &mut aside)),
                 rebuild: None,
                 keeps_level: false,
-                entry: names.filter(|_| writes).map(|names| Before {
-                    names,
-                    owing: owing.clone(),
-                    wrote: durables
-                        .iter()
-                        .filter_map(|stood| {
-                            let revision = stood.revision.as_ref()?;
-                            Some((stood.layer.clone(), revision.tree.clone()))
-                        })
-                        .collect(),
-                }),
+                entry: names
+                    .filter(|names| writes || names.inherits())
+                    .map(|names| Before {
+                        names,
+                        owing: owing.clone(),
+                        wrote: durables
+                            .iter()
+                            .filter_map(|stood| {
+                                let revision = stood.revision.as_ref()?;
+                                Some((stood.layer.clone(), revision.tree.clone()))
+                            })
+                            .collect(),
+                    }),
             }
             .perform(env, |_, _| line)
         ),
