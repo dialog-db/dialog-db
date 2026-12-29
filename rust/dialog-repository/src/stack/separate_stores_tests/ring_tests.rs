@@ -428,6 +428,85 @@ async fn it_sets_one_rule_aside_on_replicas_that_start_apart() -> Result<()> {
     starts_apart(apart(&seed, peers).await?, [starts[0], starts[2]]).await
 }
 
+/// Two cycles that share no value: under the kind "x" two rules turn the tag
+/// between "a" and "b", and under "y" two others do. Each replica writes a kind
+/// of its own and breaks that cycle, so the two set aside different rules. Once
+/// they sync both read one kind and one tag. Nothing a person wrote is lost: the
+/// two kinds were written apart and both stand, as without any rule, and one of
+/// them is elected.
+async fn settles_apart<S: PeerSpace>(replicas: Vec<Apart<S>>, other_first: bool) -> Result<()> {
+    const NOTE: &str = "doc/note";
+    let (a, b) = pair(replicas);
+    let case = format!("other first {other_first}");
+    let turns = |kind: &str, from: &str, to: &str| -> Result<InductiveRule> {
+        Ok(serde_json::from_value(json!({
+            "assert!": field(TAG),
+            "when": [
+                { "assert": field(TAG), "where": { "this": var("this"), "it": from } },
+                { "assert": field(KIND), "where": { "this": var("this"), "it": kind } },
+                { "assert": "==", "where": { "this": var("it"), "is": to } }
+            ]
+        }))?)
+    };
+    let first = [turns("x", "a", "b")?, turns("x", "b", "a")?];
+    let second = [turns("y", "a", "b")?, turns("y", "b", "a")?];
+    for rule in first.iter().chain(&second) {
+        a.commit(rules(from_ref(rule))).await?;
+    }
+    for replica in [&a, &b] {
+        replica.sync(Download::QueriedRanges).await?;
+    }
+    let write = |of: &str, facts: &[(&str, &str)], cardinality| -> Result<Changes> {
+        let mut changes = Changes::new();
+        for (the, is) in facts {
+            let is = Value::String((*is).into());
+            changes.associate(the.parse()?, of.parse()?, is, cardinality);
+        }
+        Ok(changes)
+    };
+    for (replica, kind, ring) in [(&a, "x", &first), (&b, "y", &second)] {
+        let mut changes = write("doc:1", &[(TAG, "a"), (KIND, kind)], Cardinality::One)?;
+        write("doc:1", &[(NOTE, kind)], Cardinality::Many)?.assert(&mut changes);
+        replica.commit(changes).await?;
+        let goes = BTreeSet::from([ring[1].this()]);
+        assert_eq!(replica.aside(), goes, "{case}: {}", replica.name);
+        assert_eq!(replica.holds(TAG).await?, ["b"], "{case}");
+        assert_eq!(replica.holds(KIND).await?, [kind], "{case}");
+    }
+    match other_first {
+        true => rests(&b, &a, &case).await?,
+        false => rests(&a, &b, &case).await?,
+    }
+    let known = BTreeSet::from([first[1].this(), second[1].this()]);
+    for replica in [&a, &b] {
+        assert!(replica.aside().is_subset(&known), "{case}");
+        assert_eq!(replica.holds(TAG).await?, ["b"], "{case}");
+        assert_eq!(replica.holds(KIND).await?.len(), 1, "{case}");
+        assert_eq!(replica.holds(KIND).await?, b.holds(KIND).await?, "{case}");
+        let kinds = replica.values(KIND, Cardinality::Many).await?;
+        assert_eq!(kinds, ["x", "y"], "{case}: both writes stand");
+        let notes = replica.values(NOTE, Cardinality::Many).await?;
+        assert_eq!(notes, ["x", "y"], "{case}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_alike_once_replicas_that_broke_two_cycles_sync() -> Result<()> {
+    for (at, other_first) in [false, true].into_iter().enumerate() {
+        let seed = Seed::new(1470 + at as u64);
+        let _entropy = seed.entropy();
+        let replicas = apart(&seed, volatile_peers(&seed, 2).await).await?;
+        settles_apart(replicas, other_first).await?;
+        let seed = Seed::new(1475 + at as u64);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let peers = filesystem_peers(&seed, 2, root.path()).await?;
+        settles_apart(apart(&seed, peers).await?, other_first).await?;
+    }
+    Ok(())
+}
+
 /// One more than what `from` holds, while that is under `bound`, in `to`.
 fn counts(from: &str, to: &str, bound: u64) -> Result<InductiveRule> {
     let number = |the: &str| json!({ "with": { "n": { "the": the, "as": "integer:", "cardinality": "one" } } });

@@ -3280,7 +3280,9 @@ What this changes for you:
   where it copies it to another entity of the same relation. Before, it could be
   set aside with them, or both rules of a cycle could.
 - Where the same rules have two cycles that share no value, and the values of two
-  replicas lead into one each, each replica sets aside a rule of its own cycle.
+  replicas lead into one each, each replica sets aside a rule of its own cycle. Once
+  they sync both read the same value and come to rest, and no fact written on
+  either is lost. A replica may then report both rules, its own from before.
 - A commit that installs a rule closing a cycle with a rule already there, and
   whose rounds do not settle, is refused, `CommitError::InductionDivergence`,
   and nothing is written: the rule would be the one set aside. Before, the other
