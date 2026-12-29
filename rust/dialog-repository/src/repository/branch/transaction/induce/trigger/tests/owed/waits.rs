@@ -270,8 +270,9 @@ fn climb(the: &str, is: &str) -> serde_json::Value {
 }
 
 /// A recursion that makes one more `probe/climb` of each that has a
-/// `probe/step`, and `doc:1`, which has one of the first and none of the other.
-/// A test can have it raise ([`fail_recursion`]).
+/// `probe/step`, whichever, so that nothing but the facts bounds it, and
+/// `doc:1`, which has one of the first and none of the other. A test can have
+/// it raise ([`fail_recursion`]).
 fn climbs() -> Result<Changes> {
     let rule: DeductiveRule = serde_json::from_value(json!({
         "deduce": { "with": {
@@ -279,7 +280,7 @@ fn climbs() -> Result<Changes> {
         } },
         "when": [
             climb("probe/climb", "n"),
-            climb("probe/step", "n"),
+            climb("probe/step", "step"),
             {
                 "assert": "math/sum",
                 "where": {
