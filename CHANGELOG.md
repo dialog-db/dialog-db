@@ -20951,7 +20951,8 @@ so a write must not remove a claim of a relation it does not write.
 
 ### A join of written values begins with the one that few things have
 
-For [#2292](https://github.com/dialog-db/dialog-db/issues/2292).
+[#2439](https://github.com/dialog-db/dialog-db/pull/2439), for
+[#2292](https://github.com/dialog-db/dialog-db/issues/2292).
 
 `(select (?p :shop/sells "salt") (?p :shop/city "Oslo"))` finds the shops that
 have one of the two values, and looks each of them up for the other. It began
