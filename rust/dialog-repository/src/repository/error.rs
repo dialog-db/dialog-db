@@ -1189,6 +1189,22 @@ pub enum ResolveError {
     #[error("Decode error: {0}")]
     Decode(String),
 
+    /// What this replica keeps of a cell does not decode: its file is empty
+    /// after a power cut, for one. Nothing is read or written in its place, as
+    /// that would lose what it named without a word. The other branches of
+    /// the repository still open.
+    #[error(
+        "The cell {cell} kept here is damaged, or of a form this release does not know: {reason}"
+    )]
+    Damaged {
+        /// The cell, by its space and name: `branch/main/revision` is the head
+        /// of the branch `main`. A replica on a file system keeps it in the
+        /// file of that path under the repository's `memory`.
+        cell: String,
+        /// Why it does not decode.
+        reason: String,
+    },
+
     /// The branch's head is at a format level past what this release
     /// reads: a newer release wrote it, and its tree is not read here.
     #[error(
