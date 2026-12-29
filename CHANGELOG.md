@@ -7053,10 +7053,6 @@ What this changes for you:
 - An effect that writes into the primary waits for every layer, whatever it
   reads: a rule of any of them may conclude what it writes. One that reads and
   writes layers that read alone fires as usual.
-- A save on the branch alone, without a stack, does not leave an effect waiting
-  yet. One that needs a layer to act, or another effect that needs one to end
-  its match, is set aside for it and reported, and does not act later
-  ([#2102](https://github.com/dialog-db/dialog-db/issues/2102)).
 - A save is still refused with that error, and writes nothing, where no later
   commit could make up for it: where the effect is woken by a command or by a
   write into a session layer, or writes into one or sends a command, and where
