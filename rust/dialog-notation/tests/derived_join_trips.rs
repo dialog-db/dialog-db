@@ -36,19 +36,20 @@ const SIZE: usize = 2_000;
 const BELOW: usize = 200;
 
 const CLAIMS: &str = "
-(claim (:c/k natural) :eg.c/k)
-(claim (:c/a* natural) :eg.c/a)
-(claim (:c/b* natural) :eg.c/b)
-(claim (:c/far entity) :eg.c/far)
-(claim (:m/a* natural) :eg.m/a)
-(claim (:m/b* natural) :eg.m/b)
-(deduce (?x :m/a* ?a) (?x :c/a* ?a))
-(deduce (?x :m/b* ?b) (?x :c/b* ?b))
+(concept :c/k :the eg.c/k :as natural)
+(concept :c/a :the eg.c/a :as natural)
+(concept :c/b :the eg.c/b :as natural)
+(concept :c/far :the eg.c/far :as entity)
+(concept :m/a :the eg.m/a :as natural)
+(concept :m/b :the eg.m/b :as natural)
+(rule (deduce (?x :m/a* ?a)) (?x :c/a* ?a))
+(rule (deduce (?x :m/b* ?b)) (?x :c/b* ?b))
 ";
 
 type Operator = Peer<VolatileSpace, Session>;
 
 struct Site {
+    claims: &'static str,
     address: SiteAddress,
     vault: Did,
     repository: Repository<dialog_credentials::SignerCredential>,
@@ -93,8 +94,69 @@ fn entries(changes: &mut Changes, at: usize) -> Result<()> {
     Ok(())
 }
 
-/// A served repository of `layers` layers.
+/// A served repository of [`CLAIMS`] and `layers` layers of [`entries`].
 async fn site(layers: usize) -> Result<Site> {
+    let held = (0..layers)
+        .map(|at| {
+            let mut changes = Changes::new();
+            entries(&mut changes, at)?;
+            Ok(changes)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    served(CLAIMS, held).await
+}
+
+/// How many messages the lists here hold, and the trips each of the three
+/// reads of one may wait for, on demand and ahead.
+const LISTS: [(usize, [[u64; 2]; 3]); 2] = [
+    (600, [[3, 2], [7, 6], [7, 6]]),
+    (2_500, [[6, 5], [9, 8], [9, 8]]),
+];
+
+const LIST_CLAIMS: &str = "
+(concept :l/at :the eg.l/at :as natural)
+(concept :l/mood :the eg.l/mood :as natural)
+(concept :l/text :the eg.l/text :as text)
+(concept :l/answers :the eg.l/answers :as entity)
+(concept :l/from :the eg.l/from :as natural)
+(concept :l/to :the eg.l/to :as natural)
+(concept :d/mood :the eg.d/mood :as natural)
+(concept :page/mood :the eg.page/mood :as natural)
+(rule (deduce (?m :d/mood ?x)) (?m :l/mood ?x))
+(rule (deduce (page:0 :page/mood (max ?x)))
+  (window:0 :l/from ?from) (window:0 :l/to ?to)
+  (?m :l/at ?at) (?at >= ?from) (?at < ?to) (?m :l/mood ?x))
+";
+
+/// A served list of `messages`, each with a mood and answering any other, and
+/// a window over six of them.
+async fn list(messages: usize) -> Result<Site> {
+    let mut changes = Changes::new();
+    let mut put = |the: &str, of: Entity, is: Value| -> Result<()> {
+        changes.associate_in(layer(0)?, the.parse()?, of, is, Cardinality::One);
+        Ok(())
+    };
+    let number = |n: usize| Value::UnsignedInt(n as u128);
+    let message = |at: usize| format!("m:{at}").parse::<Entity>();
+    put("eg.l/from", "window:0".parse()?, number(2))?;
+    put("eg.l/to", "window:0".parse()?, number(8))?;
+    for at in 0..messages {
+        let answered = message(at * 7_919 % messages)?;
+        put("eg.l/at", message(at)?, number(at))?;
+        put("eg.l/mood", message(at)?, number(at * 31 % 6))?;
+        put("eg.l/answers", message(at)?, Value::Entity(answered))?;
+        put(
+            "eg.l/text",
+            message(at)?,
+            Value::String(format!("{at:.<200}")),
+        )?;
+    }
+    served(LIST_CLAIMS, vec![changes]).await
+}
+
+/// A served repository of `claims` and what each layer holds.
+async fn served(claims: &'static str, held: Vec<Changes>) -> Result<Site> {
+    let layers = held.len();
     let seed = Seed::new(1_842 + layers as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -135,14 +197,17 @@ async fn site(layers: usize) -> Result<Site> {
     upstream.set_upstream(served).perform(&operator).await?;
 
     let mut author = Analyzer::new()?;
-    let checked = check(&author, CLAIMS);
+    let checked = check(&author, claims);
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
     let mut own = Changes::new();
     for at in 1..layers {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
     }
-    entries(&mut own, 0)?;
+    let mut held = held.into_iter();
+    held.next()
+        .context("what the primary holds")?
+        .assert(&mut own);
     upstream
         .transact(async |transaction| {
             Ok::<_, dialog_repository::CommitError>(transaction.integrate(own.clone()))
@@ -153,8 +218,8 @@ async fn site(layers: usize) -> Result<Site> {
     let stack = upstream.stack().perform(&operator).await?;
     if layers > 1 {
         let mut changes = Changes::new();
-        for at in 1..layers {
-            entries(&mut changes, at)?;
+        for more in held {
+            more.assert(&mut changes);
         }
         stack.assert(changes).perform(&operator).await?;
     }
@@ -163,6 +228,7 @@ async fn site(layers: usize) -> Result<Site> {
         .perform(&operator)
         .await?;
     Ok(Site {
+        claims,
         address,
         vault,
         repository,
@@ -238,7 +304,7 @@ impl Replica {
             .context("the replica adopts the head")?;
         let stack = branch.stack().perform(&session).await?;
         let mut analyzer = Analyzer::new()?;
-        let told = check(&analyzer, CLAIMS);
+        let told = check(&analyzer, site.claims);
         analyzer.applied(&told);
         Ok(Self {
             stack,
@@ -301,6 +367,37 @@ async fn it_joins_a_derived_relation_in_few_trips() -> Result<()> {
                 let stored = cold(&site, ahead, &asked.replace('%', ":c/a*"), rows).await?;
                 if derived.trips.max(stored.trips) > limit || derived.blocks != stored.blocks {
                     dearer.push((layers, asked, ahead, derived, stored));
+                }
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:#?}");
+    Ok(())
+}
+
+/// A list that shows a field of what each row points at, where a rule derives
+/// the field, waits for no more trips than the same list of the stored field,
+/// however long it is. The second and third read a page that gathers the moods
+/// of a window, beside every message. Read one row after another they waited
+/// for nearly each leaf: 43 trips, 40 and 40 over 2,500 messages.
+#[tokio::test(start_paused = true)]
+async fn it_reads_a_list_of_a_derived_field_in_few_trips() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut dearer = Vec::new();
+    for (messages, limits) in LISTS {
+        let site = list(messages).await?;
+        for ((asked, rows), limits) in [
+            ("(select (?m :l/answers ?p) (?p :d/mood ?x))", messages),
+            ("(select (?p :page/mood ?any) (?m :l/answers ?p))", 0),
+            ("(select (?m :l/answers ?p) (?p :page/mood ?x))", 0),
+        ]
+        .into_iter()
+        .zip(limits)
+        {
+            for (ahead, limit) in [false, true].into_iter().zip(limits) {
+                let cost = cold(&site, ahead, asked, rows).await?;
+                if cost.trips > limit {
+                    dearer.push((messages, asked, ahead, cost));
                 }
             }
         }

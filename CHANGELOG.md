@@ -1375,16 +1375,18 @@ What this changes for you:
 
 - A cold read that looks a derived relation up by entities another premise
   finds takes fewer round trips, read on demand and where the storage fetches
-  ahead: `(select (?x :c/far ?y) (?y :m/a* ?a))` over 2,000 entities took 26
-  and takes 6 and 5. It fetches the same blocks and answers the same.
+  ahead. A list of 2,500 messages, each beside the derived mood of the one it
+  answers, `(select (?m :l/answers ?p) (?p :d/mood ?x))`, took 43 and takes 6
+  and 5. The wait grew with the list, and no longer does. It fetches the same
+  blocks and answers the same.
 - A cold range beside a read that looks ahead goes on past its first rows one
   round trip sooner on demand, over a stored relation too.
 - A read that names its layer fetches ahead from that layer alone. It fetched
   from every layer of the stack before, a read of a stored relation too.
 - A few cold reads that join a range to a derived relation in one layer of
   several take one round trip more, such as `(select (?x :c/k ?k) (?k < 200)
-  (?x :m/a* ?a :in memory:layer-1))`, 5 for 4: a block they need used to come
-  along with what was fetched from the layers they do not name.
+  (?x :m/a* ?a :in memory:layer-1))`, 5 for 4 or 6 for 5: a block they need
+  used to come along with what was fetched from the layers they do not name.
 
 Why: a rule between a read and what is stored should not make the read wait
 for each leaf in turn.

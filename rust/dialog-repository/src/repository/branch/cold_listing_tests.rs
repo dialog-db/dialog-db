@@ -168,10 +168,7 @@ async fn cold_read(states: Option<&[String]>, ahead: bool) -> Result<(usize, u64
             ))
         })
         .collect::<Result<Changes>>()?;
-    let (branch, env) = Upstream::new(vec![held], &[])
-        .await?
-        .replica(ahead)
-        .await?;
+    let (branch, env) = Upstream::new(vec![held], &[]).await?.replica(ahead).await?;
     let state = match states {
         None => Term::var("state"),
         Some(states) => {
