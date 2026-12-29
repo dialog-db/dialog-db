@@ -1,9 +1,9 @@
 //! Rules a peer stored that this release's notation refuses where they are
 //! written, since they can never do what they say (#1849, #1274): one whose
-//! premises tie a variable to two values, one whose `unless` leaves nothing
-//! out, and one whose `coalesce` has nothing to fall back to. Each is held, is
+//! premises tie a variable to two values, one whose `unless` asks for a value
+//! of another type, and one whose `coalesce` has nothing to fall back to. Each is held, is
 //! no error, and changes no other answer: the first never fires, the second
-//! concludes for every row, and the third for each that needs no fallback.
+//! leaves out only what holds the value all the same, and the third for each that needs no fallback.
 //! `dialog.rule/warning` (#1228) tells the last two, and a claim declared
 //! again under another type moves what it tells of the second.
 
@@ -174,7 +174,7 @@ async fn never_holds_scenario<S: PeerSpace>(
         &[tie("k", json!(4.0))],
         json!({ "this": this, "n": k }),
     )?;
-    let unmatched = [
+    let mistyped = [
         ("mail/unread", &concluded),
         ("mail/through", &through),
         ("mail/written", &written),
@@ -188,7 +188,7 @@ async fn never_holds_scenario<S: PeerSpace>(
     let mut changes = Changes::new();
     (&never).assert(&mut changes);
     (&always).assert(&mut changes);
-    for (_, rule) in unmatched {
+    for (_, rule) in mistyped {
         rule.assert(&mut changes);
     }
     (&matching).assert(&mut changes);
@@ -234,32 +234,44 @@ async fn never_holds_scenario<S: PeerSpace>(
         read("mail/always").await?.contains(&both[1]),
         "the effect beside it fires"
     );
-    for (attribute, _) in unmatched {
+    for (attribute, _) in mistyped {
         assert_eq!(
             read(attribute).await?,
             both,
-            "{attribute} leaves nothing out"
+            "{attribute}: nothing holds a `3.5` yet"
         );
     }
     assert_eq!(read("mail/matching").await?, both);
+    // A `3.5` that is stored all the same is found, and the rules are told of
+    // as before: the warning does not say what a rule leaves out.
+    let count = dialog_query::the!("doc/count")
+        .of("doc:2".parse::<Entity>()?)
+        .is(3.5);
+    let mut changes = Changes::new();
+    count.assert(&mut changes);
+    arrive(&local, session, changes).await?;
+    for (attribute, rule) in mistyped {
+        let left = if rule.this() == subject.this() { 2 } else { 1 };
+        assert_eq!(read(attribute).await?, both[..left], "{attribute}");
+    }
     let told = warned(&mut live, &local, session).await?;
-    let mut expected: Vec<Entity> = unmatched.iter().map(|(_, rule)| rule.this()).collect();
+    let mut expected: Vec<Entity> = mistyped.iter().map(|(_, rule)| rule.this()).collect();
     expected.sort();
     let rules: Vec<Entity> = told.iter().map(|(rule, _)| rule.clone()).collect();
     assert_eq!(rules, expected, "{told:?}");
     for (rule, why) in told {
         let says = match rule == subject.this() {
-            true => "unmatched: `unless` asks for doc/count of 4, which is no entity,",
-            false => "unmatched: `unless` asks for doc/count with 3.5, which is no integer,",
+            true => "mistyped: `unless` asks for doc/count of 4, which is no entity",
+            false => "mistyped: `unless` asks for doc/count with 3.5, which is no integer",
         };
-        assert!(why.starts_with(says), "{why}");
+        assert_eq!(why, says);
     }
     Ok(())
 }
 
-/// A claim declared again under a type that holds no `3.5` makes the `unless`
-/// of a rule accepted before one that never matches: it is told, and the rule
-/// answers as it says. While a claim that holds one stands too, it is not.
+/// A claim declared again under a type that has no `3.5` makes the `unless` of
+/// a rule accepted before ask for a value of another type: it is told, and the
+/// rule answers as it says, leaving out the `3.5` stored before. While a claim that holds one stands too, it is not.
 async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let ratio = |kind: Type| {
         AttributeDescriptor::new(
@@ -280,6 +292,17 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     entitled(&branch, session, "doc:1", "hello").await?;
+    entitled(&branch, session, "doc:2", "there").await?;
+    let stored = dialog_query::the!("doc/ratio")
+        .of("doc:2".parse::<Entity>()?)
+        .is(3.5);
+    branch
+        .transaction()
+        .assert(stored)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
     let hello = vec![("doc:1".parse::<Entity>()?, "hello".to_string())];
     let mut live = branch.subscribe(texts_of("dialog.rule/warning")?);
     branch
@@ -315,7 +338,7 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     let told = warned(&mut live, &branch, session).await?;
     assert!(
         matches!(told.as_slice(), [(of, why)] if *of == rule.this()
-            && why.starts_with("unmatched: `unless` asks for doc/ratio with 3.5, which is no integer,")),
+            && why == "mistyped: `unless` asks for doc/ratio with 3.5, which is no integer"),
         "{told:?}"
     );
     assert_eq!(texts(&branch, session, "mail/uneven").await?, hello);

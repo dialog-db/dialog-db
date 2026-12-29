@@ -1070,19 +1070,21 @@ page needs one text to match.
 
 [#2333](https://github.com/dialog-db/dialog-db/pull/2333), for [#1228](https://github.com/dialog-db/dialog-db/issues/1228).
 
-The check refuses an `unless` that can never match, `(unless (?n :n/int ?k)) (?k
-= 3.5)`. A peer's rule arrives already written, and a claim can be declared again
-under another type below a rule that stands. Such a rule runs, its `unless`
-leaving nothing out, and nothing said so. Nor did anything of a rule whose
-`coalesce` falls back to its own source or to a blank, `({:source ?a :fallback
-?a} coalesce ?b)`, which leaves out each row whose source has no value.
+The check refuses an `unless` asking for a value its relation's type does not
+have, `(unless (?n :n/int ?k)) (?k = 3.5)`. A peer's rule arrives already
+written, and a claim can be declared again under another type below a rule that
+stands. Such a rule runs, its `unless` leaving out only what holds a `3.5` all
+the same, and nothing said so. Nor did anything of a rule whose `coalesce` falls
+back to its own source or to a blank, `({:source ?a :fallback ?a} coalesce ?b)`,
+which leaves out each row whose source has no value.
 
 What this changes for you:
 
 - New: `dialog.rule/warning`, one text for each such `unless` and `coalesce`, on
-  the rule's entity. Of an `unless` it begins with `unmatched`, and says the
-  relation, the value and the type that does not hold it. Of a `coalesce` it
-  begins with `no-fallback`, and says the relation its source is read from.
+  the rule's entity. Of an `unless` it begins with `mistyped`, and says the
+  relation, the value and the type it is none of, and not what the rule leaves
+  out. Of a `coalesce` it begins with `no-fallback`, and says the relation its
+  source is read from.
 - Such a rule is not set aside for it. It is under none of `dialog.rule/invalid`,
   `dialog.rule/error` and `dialog.rule/quarantined`, and answers as before.
 - A subscription to `dialog.rule/dormant` follows a revocation and a new
@@ -4570,7 +4572,8 @@ not in the next.
 #### Compatibility and migration
 
 - Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
-  before. `dialog.rule/warning` names one whose `unless` can never match
+  before. `dialog.rule/warning` names one whose `unless` asks for a value
+  of another type
   ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
 ### A write reads the nodes its buffered writes go to together

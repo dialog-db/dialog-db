@@ -5144,9 +5144,9 @@ impl<'a> QueryEnv<'a> {
 
     /// Every rule the layers hold that says something its author all but
     /// certainly did not mean, with what, sorted by rule: a `coalesce` with no
-    /// value to fall back to, or an `unless` that never matches, asking for a
-    /// value no value of the type it reads is, or none of a type the relation
-    /// is declared with on the primary. The rule is evaluated as it says. The
+    /// value to fall back to, or an `unless` asking for a value that is none of
+    /// the type it reads, or of any type the relation is declared with on the
+    /// primary. The rule is evaluated as it says. The
     /// declarations are read for the relations such an `unless` names alone,
     /// so a branch whose rules hold none reads nothing.
     pub(crate) async fn warnings(&self) -> Result<Vec<(Entity, Warning)>, EvaluationError> {
@@ -5164,7 +5164,7 @@ impl<'a> QueryEnv<'a> {
             }
             for read in analysis.negated_constants() {
                 match read.misread() {
-                    Some(why) => warnings.push((entity.clone(), Warning::Unmatched(why))),
+                    Some(why) => warnings.push((entity.clone(), Warning::Mistyped(why))),
                     None => undecided.push((entity.clone(), read)),
                 }
             }
@@ -5185,7 +5185,7 @@ impl<'a> QueryEnv<'a> {
         for (entity, read) in undecided {
             let kinds = declared.get(&read.the.to_string());
             if let Some(why) = kinds.and_then(|kinds| read.undeclared(kinds)) {
-                warnings.push((entity, Warning::Unmatched(why)));
+                warnings.push((entity, Warning::Mistyped(why)));
             }
         }
         // A rule that says one thing of two reads says it once.

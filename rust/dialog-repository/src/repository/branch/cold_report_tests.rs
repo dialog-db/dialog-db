@@ -95,7 +95,7 @@ fn counted(count: &str, changes: &mut Changes) -> Result<()> {
 /// no rule derives and one the index does not list as reading what it needs,
 /// one refused for the layer variable its source map names, bound to a text, a body that is
 /// no rule, two source maps that do not read, an effect on a relation that
-/// [`revoked`] puts to sleep, one whose `unless` never matches by the
+/// [`revoked`] puts to sleep, one whose `unless` asks for no value of the
 /// declaration that stands beside the revocations, and two rules about syntax, of which the index
 /// lists the second under another operator than its own.
 fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {

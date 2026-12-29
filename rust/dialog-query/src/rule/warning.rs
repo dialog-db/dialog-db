@@ -1,9 +1,14 @@
 //! What a rule says that its author all but certainly did not mean.
 //!
-//! An `unless` of a read that holds no such value leaves nothing out, and a
+//! An `unless` asks for a value that is none of the type it reads, and a
 //! `coalesce` that falls back to its own source has nothing to fall back to.
 //! Such a rule means something and runs, so a replica holding one says so
 //! (`dialog.rule/warning`) and sets nothing aside.
+//!
+//! What is said of the `unless` is what the rule and the declarations show,
+//! and not what it leaves out: a relation can hold a `3.5` all the same,
+//! written before it was declared an integer or by a peer that declares it
+//! otherwise, and the `unless` finds it.
 
 use super::analyzer::AnalyzedRule;
 use crate::attribute::The;
@@ -49,52 +54,52 @@ impl NegatedConstant {
         self.value.clone().conform(kind).data_type() == kind.storage()
     }
 
-    /// Why the `unless` never matches, where the relation is read as the
-    /// rule reads it; `None` where it can.
-    pub fn misread(&self) -> Option<Unmatched> {
-        self.never(self.kind?)
+    /// That the value is none of the type the rule reads the relation as;
+    /// `None` where it is one.
+    pub fn misread(&self) -> Option<Mistyped> {
+        self.unfit(self.kind?)
     }
 
-    /// Why the `unless` never matches, the relation declared as `declared`
-    /// says, one type for each declaration, `None` in it one of any value;
-    /// `None` where some declaration can hold the value, or there is none.
-    pub fn undeclared(&self, declared: &[Option<Type>]) -> Option<Unmatched> {
+    /// That the value is none of any type the relation is declared with:
+    /// `declared` has one for each declaration, `None` in it one of any value.
+    /// `None` where a declaration has the value, or there is none.
+    pub fn undeclared(&self, declared: &[Option<Type>]) -> Option<Mistyped> {
         if self.subject || declared.is_empty() {
             return None;
         }
         let mut why = None;
         for kind in declared {
-            let never = self.never((*kind)?)?;
-            why.get_or_insert(never);
+            let unfit = self.unfit((*kind)?)?;
+            why.get_or_insert(unfit);
         }
         why
     }
 
-    fn never(&self, kind: Type) -> Option<Unmatched> {
-        (!self.fits(kind)).then(|| Unmatched {
+    fn unfit(&self, kind: Type) -> Option<Mistyped> {
+        (!self.fits(kind)).then(|| Mistyped {
             read: self.clone(),
             kind,
         })
     }
 }
 
-/// An `unless` that never matches: the read it negates, and the type that
-/// holds no such value.
+/// An `unless` that asks for a value of another type than the relation's: the
+/// read it negates, and the type the value is none of.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Unmatched {
+pub struct Mistyped {
     /// The read under `unless`.
     pub read: NegatedConstant,
     /// The type the value is none of.
     pub kind: Type,
 }
 
-impl Display for Unmatched {
+impl Display for Mistyped {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        let Unmatched { read, kind } = self;
+        let Mistyped { read, kind } = self;
         let place = if read.subject { "of" } else { "with" };
         write!(
             f,
-            "unmatched: `unless` asks for {} {place} {}, which is no {}, so it leaves nothing out",
+            "mistyped: `unless` asks for {} {place} {}, which is no {}",
             read.the,
             serde_json::to_string(&read.value).map_err(|_| FmtError)?,
             kind.uri().trim_end_matches(':'),
@@ -134,8 +139,8 @@ impl Display for EmptyFallback {
 /// the rule runs: a row of `dialog.rule/warning`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Warning {
-    /// An `unless` that never matches.
-    Unmatched(Unmatched),
+    /// An `unless` that asks for a value of another type than the relation's.
+    Mistyped(Mistyped),
     /// A `coalesce` with no value to fall back to.
     EmptyFallback(EmptyFallback),
 }
@@ -143,7 +148,7 @@ pub enum Warning {
 impl Display for Warning {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         match self {
-            Warning::Unmatched(why) => Display::fmt(why, f),
+            Warning::Mistyped(why) => Display::fmt(why, f),
             Warning::EmptyFallback(why) => Display::fmt(why, f),
         }
     }
