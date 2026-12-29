@@ -46,8 +46,10 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::declaration::{identifier_attr, revoked_attr};
 use dialog_query::attribute::{AttributeDescriptor, Declaration, DeclarationError, The};
+use dialog_query::concept::query::ConceptQuery;
+use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
-use dialog_query::{InductiveRule, Type};
+use dialog_query::{Any, ConceptConclusion, InductiveRule, Parameters, Term, Type};
 use futures_util::TryStreamExt as _;
 use serde_json::json;
 
@@ -137,30 +139,21 @@ async fn values<S: PeerSpace>(
     Ok(facts.into_iter().map(|fact| fact.is).collect())
 }
 
-/// The effects `branch` reports dormant, each with its trigger, sorted,
-/// as `dialog.rule/dormant` answers them through a query.
-async fn dormant<S: PeerSpace>(
-    branch: &Branch,
-    session: &Peer<S, Session>,
-) -> Result<Vec<(Entity, Value)>> {
-    use dialog_query::concept::query::ConceptQuery;
-    use dialog_query::query::Output as _;
-    use dialog_query::{Any, Parameters, Term};
-    branch.refresh(session).await?;
+/// The read of `dialog.rule/dormant`, of every rule.
+fn dormancy() -> Result<ConceptQuery> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::<Any>::var("this"));
     terms.insert("trigger".into(), Term::<Any>::var("trigger"));
-    let rows = branch
-        .query()
-        .select(ConceptQuery {
-            predicate: serde_json::from_value(json!({ "with": {
-                "trigger": { "the": "dialog.rule/dormant", "as": "symbol:" }
-            }}))?,
-            terms,
-        })
-        .perform(session)
-        .try_vec()
-        .await?;
+    Ok(ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": {
+            "trigger": { "the": "dialog.rule/dormant", "as": "symbol:" }
+        }}))?,
+        terms,
+    })
+}
+
+/// Each effect `rows` report dormant with its trigger, sorted.
+fn asleep(rows: &[ConceptConclusion]) -> Result<Vec<(Entity, Value)>> {
     let mut found = rows
         .iter()
         .map(|row| {
@@ -172,6 +165,18 @@ async fn dormant<S: PeerSpace>(
         .collect::<Result<Vec<_>>>()?;
     found.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
+}
+
+/// The effects `branch` reports dormant, each with its trigger, sorted,
+/// as `dialog.rule/dormant` answers them through a query.
+async fn dormant<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(Entity, Value)>> {
+    branch.refresh(session).await?;
+    let query = branch.query();
+    let read = query.select(dormancy()?);
+    asleep(&read.perform(session).try_vec().await?)
 }
 
 /// Pull `remote` into `local`, the branch named `main` of `repo`, and
@@ -235,6 +240,51 @@ async fn plained<S: PeerSpace>(
     Ok(!values(branch, session, "derived/plain", doc)
         .await?
         .is_empty())
+}
+
+/// A subscription to `dialog.rule/dormant` follows a revoke and a declaration,
+/// which are written on another entity than the effect's.
+async fn live_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let effect = effect()?;
+    let sleeps = vec![(effect.this(), symbol("doc/title"))];
+    branch
+        .transaction()
+        .declare(&title()?)?
+        .assert(effect)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut live = branch.subscribe(dormancy()?);
+    live.poll(session).await?;
+    assert_eq!(asleep(live.results())?, Vec::new());
+
+    for turn in 0..2 {
+        branch
+            .transaction()
+            .revoke(&title()?)?
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        live.poll(session).await?;
+        assert_eq!(asleep(live.results())?, sleeps, "revoked, turn {turn}");
+        assert_eq!(dormant(&branch, session).await?, sleeps);
+
+        branch
+            .transaction()
+            .declare(&title()?)?
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        live.poll(session).await?;
+        assert_eq!(asleep(live.results())?, Vec::new(), "declared, turn {turn}");
+        assert_eq!(dormant(&branch, session).await?, Vec::new());
+    }
+    Ok(())
 }
 
 /// A revoke puts the effect to sleep, a declaration wakes it, and its
@@ -1067,6 +1117,12 @@ on_both!(
     it_counts_a_revocation_from_its_link_on_a_volatile_branch,
     it_counts_a_revocation_from_its_link_on_a_filesystem_branch,
     chain_scenario
+);
+
+on_both!(
+    it_tells_a_subscription_of_sleep_and_wake_on_a_volatile_branch,
+    it_tells_a_subscription_of_sleep_and_wake_on_a_filesystem_branch,
+    live_scenario
 );
 
 #[dialog_common::test]

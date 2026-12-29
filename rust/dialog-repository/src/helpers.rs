@@ -1,5 +1,5 @@
-use dialog_corpus::PreloadRequest;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
+use dialog_corpus::{FetchBudget, Speculation};
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
@@ -326,9 +326,6 @@ pub struct Counting<P> {
     remote: Option<crate::Routes>,
     gate: Arc<Gate>,
     fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
-    /// Whether hints of what to fetch ahead are taken by nobody
-    /// ([`Counting::on_demand`]).
-    on_demand: bool,
     /// How many block reads were asked for, where some are answered late
     /// ([`Counting::late`]).
     late: Option<Arc<AtomicU64>>,
@@ -497,7 +494,6 @@ impl<P: CountedLoads> Counting<P> {
             remote: None,
             gate: Arc::default(),
             fetched: Arc::new(Mutex::new(Vec::new())),
-            on_demand: false,
             late: None,
             loads: Loads {
                 block: load_block::<P>,
@@ -614,10 +610,19 @@ impl<P> Counting<P> {
         self.gate.rounds_so_far()
     }
 
-    /// Take no hint of what to fetch ahead: what is fetched is what is
-    /// read, the same on every run.
-    pub fn on_demand(mut self) -> Self {
-        self.on_demand = true;
+    /// Fetch nothing ahead of what is read: the wrapped peer's fetch budget
+    /// becomes zero, and stays so for every other handle of that peer.
+    ///
+    /// Refusing each hint instead is a state no peer is in: a read hears that
+    /// hints are taken, offers its next rows as hints, and looks ahead no
+    /// more once the first is refused. At a budget of zero it hears that they
+    /// are not, and asks for the rows it holds itself, together.
+    pub async fn on_demand(self) -> Self
+    where
+        P: Provider<Speculation>,
+    {
+        let queue = Provider::<Speculation>::execute(&self.inner, ()).await;
+        queue.set_budget(FetchBudget::ZERO);
         self
     }
 
@@ -715,8 +720,6 @@ where
         } else if let Some(write) = slot.downcast_mut::<Option<nodes::Write<CorpusNode>>>() {
             let write = write.take().expect("the input is taken once");
             return (self.loads.write)(self, write).map(answered::<C>);
-        } else if self.on_demand && slot.is::<Option<PreloadRequest>>() {
-            return Resume::now(answered::<C>(false));
         }
         let input = input.expect("the input is taken only by a load");
         Resume::later(self.counted(input))
