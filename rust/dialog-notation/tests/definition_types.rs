@@ -117,7 +117,7 @@ const READERS: [&[&str]; 4] = [
     &[
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
-        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/r* {:m (option ?v)})) (?x :app-k/b* {:m (option ?v)}))",
     ],
     &[
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",
@@ -133,7 +133,7 @@ const MEMBERS: [&[&str]; 7] = [
     // beside one that may not.
     &[
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :c/any ?v))",
-        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/b* {:m (option ?v)})) (?x :app-k/b* {:m (option ?v)}))",
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
     ],
     // A definition that reads its member as two number types.
@@ -466,7 +466,7 @@ const SHAPES: [&[&str]; 7] = [
     &[
         "(rule (deduce (?x :app-k/b* {:m ?v :n ?v})) (?x :c/any ?v))",
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/i ?v))",
-        "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m _ :n (option ?v)}))",
+        "(rule (deduce (?x :app-k/r* {:m (option ?v)})) (?x :app-k/b* {:m _ :n (option ?v)}))",
     ],
     &[
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/any ?v))",

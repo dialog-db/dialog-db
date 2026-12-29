@@ -20,12 +20,14 @@
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{AtHand, Estimate, Lookahead, Preload, Select, SelectIn};
+use dialog_corpus::{AtHand, EachAtHand, Estimate, Lookahead, Preload, Select, SelectIn};
 use dialog_effects::{archive, blob};
 use dialog_search_tree::nodes;
 
 use crate::recall::BodyMemo;
-use crate::source::{AsideEpoch, DerivesRelation, SelectRules, SetAside, Settled, Unsettled};
+use crate::source::{
+    AsideEpoch, DerivesRelation, PassedOver, SelectRules, SetAside, Settled, Unsettled,
+};
 
 /// The full provider bundle premise evaluation requires. Blanket
 /// implemented: any environment providing the effects is a `Scope`.
@@ -41,6 +43,7 @@ pub trait Scope<'a>:
     + Provider<AsideEpoch>
     + Provider<Settled>
     + Provider<Unsettled>
+    + Provider<PassedOver>
     + Provider<archive::Load>
     + Provider<nodes::Read<CorpusNode>>
     + Provider<nodes::Preload<CorpusNode>>
@@ -50,6 +53,7 @@ pub trait Scope<'a>:
     + Provider<Lookahead>
     + Provider<Estimate>
     + Provider<AtHand>
+    + Provider<EachAtHand>
     + BodyMemo
     + Holds
     + ConditionalSync
@@ -65,6 +69,7 @@ impl<'a, T> Scope<'a> for T where
         + Provider<AsideEpoch>
         + Provider<Settled>
         + Provider<Unsettled>
+        + Provider<PassedOver>
         + Provider<archive::Load>
         + Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>
@@ -74,6 +79,7 @@ impl<'a, T> Scope<'a> for T where
         + Provider<Lookahead>
         + Provider<Estimate>
         + Provider<AtHand>
+        + Provider<EachAtHand>
         + BodyMemo
         + Holds
         + ConditionalSync

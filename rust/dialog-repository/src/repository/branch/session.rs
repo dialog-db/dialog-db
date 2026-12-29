@@ -14,8 +14,8 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{CorpusNode, selector_range};
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
-    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
+    AtHand, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream, FactView,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
     PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
@@ -36,7 +36,7 @@ use dialog_query::session::{
     Deepening, ProgramAnalysis, Quarantine, QuarantineReason, Tested, TypedCycle,
 };
 use dialog_query::source::{
-    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled,
+    AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
 use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
@@ -62,6 +62,7 @@ use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::select::line_manifest;
 use crate::repository::branch::transaction::DurableLayer;
+use crate::repository::branch::upgrade::left_behind;
 use crate::repository::ephemeral::Window;
 use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
@@ -704,7 +705,7 @@ pub(crate) async fn refuse_laid(
     (rule, body, reason): RefusedLaid,
     laid: Ephemeral,
     lines: Vec<Source>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> EvaluationError {
     let map = reason.stored_variable().and_then(|name| {
         let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
@@ -1023,7 +1024,7 @@ impl<T> Capabilities for T where
 
 /// A read's capabilities, erased: the type every query environment
 /// holds its environment as.
-pub(crate) type Erased = dyn Capabilities;
+pub(crate) type Erased<'a> = dyn Capabilities + 'a;
 
 pub(crate) struct QueryEnv<'a> {
     /// Owned (cheaply cloned: shared caches) so the env's only
@@ -1093,7 +1094,7 @@ pub(crate) struct QueryEnv<'a> {
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 }
 
 /// What a query asks for ahead of reading it.
@@ -1227,7 +1228,7 @@ impl<'a> QueryEnv<'a> {
     /// A runtime env over `sources` alone (see [`layered`](Self::layered)):
     /// what the tests build directly.
     #[cfg(test)]
-    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::layered(sources, None, overlay, env, Report::default(), false)
     }
 
@@ -1256,7 +1257,7 @@ impl<'a> QueryEnv<'a> {
         sources: Vec<Source>,
         layered: Option<Arc<SessionLayers>>,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -1295,7 +1296,7 @@ impl<'a> QueryEnv<'a> {
 
     /// A runtime env over `composite`: its lines and its memory layers
     /// (see [`layered`](Self::layered)).
-    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::composed(composite, overlay, env, Report::default(), false)
     }
 
@@ -1306,7 +1307,7 @@ impl<'a> QueryEnv<'a> {
     pub(crate) fn reporting(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         report: Report,
     ) -> Self {
         Self::composed(composite, overlay, env, report, true)
@@ -1315,7 +1316,7 @@ impl<'a> QueryEnv<'a> {
     fn composed(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -2105,7 +2106,7 @@ impl Clone for QueryEnv<'_> {
 /// built in its box ([`Select::execute_boxed`](crate::Select)).
 pub(crate) async fn select_from_source<'a>(
     source: &Source,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     input: Selector<Constrained>,
 ) -> Result<FactStream<'a>, DialogCorpusError> {
     let select = crate::Select::from_view(source.as_view(), input);
@@ -2143,7 +2144,7 @@ trait Walk: 'static {
     /// direction.
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2158,7 +2159,7 @@ impl Walk for Forward {
 
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2183,7 +2184,7 @@ impl<Env: ?Sized + 'static> Walk for Backward<Env> {
     #[allow(clippy::manual_async_fn)]
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2857,6 +2858,22 @@ impl Provider<AtHand> for QueryEnv<'_> {
         for source in &self.sources {
             let select = crate::Select::from_view(source.as_view(), input.clone());
             if !select.at_hand(self.env as &dyn TreeEnv).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<EachAtHand> for QueryEnv<'_> {
+    async fn execute(&self, input: Vec<Selector<Constrained>>) -> bool {
+        if !self.fetches() {
+            return true;
+        }
+        for source in &self.sources {
+            let view = source.as_view();
+            if !crate::Select::each_at_hand(view, &input, &(self.env as &dyn TreeEnv)).await {
                 return false;
             }
         }
@@ -3586,6 +3603,26 @@ struct HeldRule {
     syntax: Option<Box<SyntaxRule>>,
     /// Why each other body there is no rule here.
     refused: Vec<RuleError>,
+    /// Each body there of an earlier release that is no rule here, with its
+    /// format.
+    older: Vec<(u64, Vec<u8>)>,
+}
+
+/// What is said of `error`, why a body under `entity` is no rule here: of one
+/// of an earlier release, what the upgrade does with each of the bodies `older`
+/// there, by its format, which rewrites them. Asked only where it is said.
+fn said_of(entity: &Entity, error: &RuleError, older: &[(u64, Vec<u8>)]) -> Vec<String> {
+    let Some(format) = error.older() else {
+        return vec![error.to_string()];
+    };
+    let mut said = Vec::new();
+    for (_, body) in older.iter().filter(|(of, _)| *of == format) {
+        let advised = error.advised(left_behind(entity, body).as_ref());
+        if !said.contains(&advised) {
+            said.push(advised);
+        }
+    }
+    said
 }
 
 /// A stored body a rule index names, read: the rule, or the rule's
@@ -3859,6 +3896,14 @@ impl Provider<Unsettled> for QueryEnv<'_> {
         if let Some(skipped) = &skipped {
             Box::pin(self.report_skipped(skipped)).await;
         }
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<PassedOver> for QueryEnv<'_> {
+    async fn execute(&self, input: PassedOver) {
+        let PassedOver { of, why } = input;
+        self.record(Entry::PassedOver { of, why });
     }
 }
 
@@ -4518,9 +4563,9 @@ impl QueryEnv<'_> {
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
     /// ([`recursion_caused`](Self::recursion_caused)), one closing a cycle
-    /// through an absence test
-    /// ([`cycle_closed`](Self::cycle_closed)), or one new here that
-    /// reads would leave out of a cycle typed twice already
+    /// through an absence test, or over which a rule asks of its cycle what
+    /// the rows do not keep ([`cycle_closed`](Self::cycle_closed)), or one
+    /// new here that reads would leave out of a cycle typed twice already
     /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
@@ -4563,7 +4608,12 @@ impl QueryEnv<'_> {
     /// leave nothing aside over ([`QuarantineReason::Cycle`]), if it has one:
     /// the first, taken in the order of their identities, from which on it
     /// does. Where the cycle puts a value deeper each time round
-    /// ([`ProgramAnalysis::deepening`]), the error says that.
+    /// ([`ProgramAnalysis::deepening`]), the error says that. Else, where a
+    /// rule asks of a relation on it what its rows do not keep
+    /// ([`QuarantineReason::Unkept`]), it says that: the rule that asks, or
+    /// the one that makes the cycle a rule held asks it of. One question
+    /// answers all three, so a commit with more than one of them is told of
+    /// the same one however its rules are ordered.
     ///
     /// Every read would set a rule aside over it that answered before, or one
     /// written, so nothing that answers in full is refused. The cycle may go
@@ -4600,13 +4650,10 @@ impl QueryEnv<'_> {
                         && held.held.iter().any(|rule| quarantine.held.contains(rule))
             })
         };
-        let closed = |program: Program| {
+        let closed = |program: &Program| {
             let analysis = program.clone().analysis();
-            let anew: Vec<&Quarantine> = analysis
-                .quarantined()
-                .iter()
-                .filter(|quarantine| left_in(quarantine))
-                .collect();
+            let aside = analysis.quarantined().iter();
+            let anew: Vec<Quarantine> = aside.filter(|it| left_in(it)).cloned().collect();
             if anew.is_empty() {
                 return None;
             }
@@ -4616,23 +4663,30 @@ impl QueryEnv<'_> {
             if let Some(deeper) = deeper {
                 return Some(Closed::Deepens(deeper));
             }
-            anew.into_iter()
+            let asks =
+                |aside: &&Quarantine| matches!(aside.reason, QuarantineReason::Unkept { .. });
+            let least = |one: &&Quarantine, other: &&Quarantine| one.rule.cmp(&other.rule);
+            if let Some(asks) = anew.iter().filter(asks).min_by(least) {
+                return Some(Closed::Asks(asks.clone()));
+            }
+            anew.iter()
                 .filter_map(|aside| match &aside.reason {
                     QuarantineReason::Cycle { cycle, tested } => Some((cycle, &aside.rule, tested)),
                     // The rows a read made say that one, and no rule does.
                     QuarantineReason::TypedRecursion { .. }
+                    | QuarantineReason::Unkept { .. }
                     | QuarantineReason::Unsettled { .. } => None,
                 })
                 .min_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)))
                 .map(|(cycle, _, tested)| Closed::Tests(cycle.clone(), tested.clone()))
         };
-        let Some(mut found) = closed(whole.clone()) else {
+        let Some(mut found) = closed(whole) else {
             return Ok(None);
         };
         let (mut least, mut most) = (0, written.0.len());
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match closed(program(taken).await?) {
+            match closed(&program(taken).await?) {
                 Some(earlier) => (most, found) = (taken, earlier),
                 None => least = taken,
             }
@@ -4641,6 +4695,7 @@ impl QueryEnv<'_> {
         Ok(rule.map(|rule| {
             let reason = match found {
                 Closed::Deepens(deepening) => RuleError::deepens(rule, deepening),
+                Closed::Asks(aside) => RuleError::unkept(rule, &aside),
                 Closed::Tests(cycle, tested) => RuleError::closes(rule, cycle, tested),
             };
             (rule.this(), reason)
@@ -5004,30 +5059,38 @@ impl<'a> QueryEnv<'a> {
                  entity,
                  syntax,
                  mut refused,
+                 older,
                  ..
              }| async move {
                 refused.extend(self.misindexed_boxed(syntax.as_deref()).await?);
                 let refused = self.said_together(&entity, refused).await?;
-                Ok::<_, EvaluationError>((entity, refused))
+                Ok::<_, EvaluationError>((entity, refused, older))
             },
         ))
         .await
         .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         let mut rows: Vec<Fact> = Vec::new();
-        for (entity, refused) in said {
+        for (entity, refused, older) in said {
+            if input.entity().is_some_and(|of| *of != entity) {
+                continue;
+            }
             for error in refused {
                 let Some(reason) = error.invalid_reason() else {
                     continue;
                 };
-                let row = Fact {
-                    the: INVALID.clone(),
-                    is: Value::String(reason),
-                    of: entity.clone(),
+                let reasons = match error.older() {
+                    Some(_) => said_of(&entity, &error, &older),
+                    None => vec![reason],
                 };
-                if input.entity().is_none_or(|of| *of == row.of)
-                    && input.value().is_none_or(|is| *is == row.is)
-                {
-                    rows.push(row);
+                for reason in reasons {
+                    let row = Fact {
+                        the: INVALID.clone(),
+                        is: Value::String(reason),
+                        of: entity.clone(),
+                    };
+                    if input.value().is_none_or(|is| *is == row.is) {
+                        rows.push(row);
+                    }
                 }
             }
         }
@@ -5048,15 +5111,15 @@ impl<'a> QueryEnv<'a> {
         input: Selector<Constrained>,
     ) -> Result<FactStream<'a>, DialogCorpusError> {
         let errors = self
-            .rule_errors()
+            .rule_errors(input.entity())
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("rule errors: {error}")))?;
         let rows: Vec<Fact> = errors
             .into_iter()
-            .map(|(rule, error)| Fact {
+            .map(|(rule, said)| Fact {
                 the: ERROR.clone(),
                 of: rule,
-                is: Value::String(error.to_string()),
+                is: Value::String(said),
             })
             .filter(|row| {
                 input.entity().is_none_or(|of| *of == row.of)
@@ -5205,7 +5268,14 @@ impl<'a> QueryEnv<'a> {
     /// (judged once and remembered, see [`judged`](Self::judged)), one
     /// beside a rule that is evaluated among them ([`RuleError::Beside`]),
     /// and each rule the program analysis sets aside for closing a cycle.
-    pub(crate) async fn rule_errors(&self) -> Result<Vec<(Entity, RuleError)>, EvaluationError> {
+    ///
+    /// What the upgrade does with a body of an earlier release is worked out
+    /// here, where it is said, and by no other read: it rewrites the body.
+    /// Of the rules of an entity alone where the read names one, `of`.
+    pub(crate) async fn rule_errors(
+        &self,
+        of: Option<&Entity>,
+    ) -> Result<Vec<(Entity, String)>, EvaluationError> {
         // Read together: neither read says what the other asks for.
         let (_, bodies) = try_join(self.read_every_rule(), self.rule_bodies_held()).await?;
         // What is said of one rule waits for nothing another's reads find.
@@ -5215,6 +5285,7 @@ impl<'a> QueryEnv<'a> {
                  rule,
                  syntax,
                  mut refused,
+                 older,
              }| async move {
                 refused.extend(self.misindexed_boxed(syntax.as_deref()).await?);
                 let mut errors = self.said_together(&entity, refused).await?;
@@ -5228,11 +5299,19 @@ impl<'a> QueryEnv<'a> {
                     }
                     None => {}
                 }
-                Ok::<_, EvaluationError>((entity, errors))
+                let asked = of.is_none_or(|of| *of == entity);
+                let said: Vec<String> = errors
+                    .into_iter()
+                    .flat_map(|error| match asked {
+                        true => said_of(&entity, &error, &older),
+                        false => vec![error.to_string()],
+                    })
+                    .collect();
+                Ok::<_, EvaluationError>((entity, said))
             },
         ))
         .await?;
-        let mut errors: Vec<(Entity, RuleError)> = said
+        let mut errors: Vec<(Entity, String)> = said
             .into_iter()
             .flat_map(|(entity, errors)| {
                 errors.into_iter().map(move |error| (entity.clone(), error))
@@ -5240,17 +5319,20 @@ impl<'a> QueryEnv<'a> {
             .collect();
         for quarantine in self.quarantined().await? {
             for rule in &quarantine.held {
-                errors.push((rule.clone(), RuleError::from(&quarantine)));
+                errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
         }
         for quarantine in self.learned() {
             for rule in &quarantine.held {
-                errors.push((rule.clone(), RuleError::reads_itself(&quarantine)));
+                errors.push((
+                    rule.clone(),
+                    RuleError::reads_itself(&quarantine).to_string(),
+                ));
             }
         }
         for quarantine in self.unsettled() {
             for rule in &quarantine.held {
-                errors.push((rule.clone(), RuleError::from(&quarantine)));
+                errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
         }
         errors.sort_by(|a, b| a.0.cmp(&b.0));
@@ -5428,12 +5510,14 @@ impl<'a> QueryEnv<'a> {
                 bodies.dedup();
                 let mut rule = None;
                 let mut refused: Vec<RuleError> = Vec::new();
+                let mut older = Vec::new();
                 for (bytes, held) in bodies {
                     match self.stored_judged(&entity, &bytes, held) {
                         Ok(found) => {
                             rule.get_or_insert(found);
                         }
                         Err(error) => {
+                            older.extend(error.older().map(|format| (format, bytes)));
                             if !refused.contains(&error) {
                                 refused.push(error);
                             }
@@ -5467,6 +5551,7 @@ impl<'a> QueryEnv<'a> {
                     rule,
                     syntax,
                     refused,
+                    older,
                 }
             })
             .collect()
@@ -6064,27 +6149,50 @@ impl<'a> QueryEnv<'a> {
     /// The heads of `rule` re-spelled onto the attribute concept
     /// `attribute`, cached on the first line by content address: one per
     /// write of the relation, which a rule writing it about two entities
-    /// makes twice.
+    /// makes twice. `None` for a rule whose heads cannot be made, which
+    /// joins `skipped`: it is left out, and fails no read of what the other
+    /// rules and the facts say.
     fn head_for(
         &self,
         rule: &DeductiveRule,
         on: &Entity,
-    ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
+        skipped: &mut Vec<Entry>,
+    ) -> Option<Arc<[DeductiveRule]>> {
         let cache = self
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
+        let mut leave_out = |reason: RuleError| {
+            skipped.push(Entry::RuleSkipped {
+                rule: rule.this(),
+                concludes: on.clone(),
+                reason,
+            });
+            None
+        };
+        #[cfg(test)]
+        if cache
+            .as_ref()
+            .is_some_and(|cache| cache.headless.lock().contains(&rule.this()))
+        {
+            return leave_out(RuleError::IllTyped {
+                reason: "rule head: refused by a test".into(),
+            });
+        }
         let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
             && let Some(heads) = cache.head(identity, on)
         {
-            return Ok(heads);
+            return Some(heads);
         }
-        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
+        let heads: Arc<[DeductiveRule]> = match head_onto(rule, on) {
+            Ok(heads) => heads.into(),
+            Err(reason) => return leave_out(reason),
+        };
         if let (Some(cache), Some(identity)) = (cache, identity) {
             cache.record_head(identity, on.clone(), heads.clone());
         }
-        Ok(heads)
+        Some(heads)
     }
 
     /// The rule bundle for `descriptor`, resolved from every layer.
@@ -6175,10 +6283,8 @@ impl<'a> QueryEnv<'a> {
                 let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
                 for (rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
-                    let heads = match self.head_for(&rule, &on) {
-                        Ok(heads) => heads,
-                        Err(_) if self.verdict_on().is_some() => continue,
-                        Err(error) => return Err(error),
+                    let Some(heads) = self.head_for(&rule, &on, skipped) else {
+                        continue;
                     };
                     for head in heads.iter() {
                         let admitted = head.concludes_for(kind);
@@ -6228,7 +6334,18 @@ impl<'a> QueryEnv<'a> {
                         let read = match read {
                             Ok(read) => read,
                             Err(_) if self.verdict_on().is_some() => continue,
-                            Err(error) => return Err(EvaluationError::Store(error.to_string())),
+                            // It costs the rule and not whoever reads the
+                            // relation: a peer's rule can bring it about.
+                            Err(error) => {
+                                skipped.push(Entry::RuleSkipped {
+                                    rule: rule.this(),
+                                    concludes: on.clone(),
+                                    reason: RuleError::IllTyped {
+                                        reason: error.to_string(),
+                                    },
+                                });
+                                continue;
+                            }
                         };
                         let head = read.unwrap_or_else(|| head.clone());
                         if let Some(every) = every.as_mut() {
@@ -6308,11 +6425,9 @@ impl<'a> QueryEnv<'a> {
                     };
                     let read = kind.is_none()
                         || concludes()
-                        || match self.head_for(&rule, &on) {
-                            Ok(heads) => heads.iter().any(|head| head.concludes_for(kind)),
-                            Err(_) if self.verdict_on().is_some() => false,
-                            Err(error) => return Err(error),
-                        };
+                        || self
+                            .head_for(&rule, &on, skipped)
+                            .is_some_and(|heads| heads.iter().any(|head| head.concludes_for(kind)));
                     #[cfg(test)]
                     let read = read || self.untyped();
                     if read {
@@ -7313,6 +7428,9 @@ impl<'a> QueryEnv<'a> {
 enum Closed {
     /// It puts a value deeper each time round.
     Deepens(Deepening),
+    /// A rule asks of a relation on it what its rows do not keep, and this one
+    /// is set aside.
+    Asks(Quarantine),
     /// The concepts of any other, sorted, and its plainest test.
     Tests(Vec<Entity>, Option<Tested>),
 }

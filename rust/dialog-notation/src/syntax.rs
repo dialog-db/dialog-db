@@ -1343,7 +1343,6 @@ impl Syntax {
     /// The tree with the struct a call in it is applied to alone as the one
     /// part it is, in place of its fields ([`Parameters::terms`]): the tree
     /// a pattern is matched with, and a template fills.
-    #[cfg(any(test, feature = "repository"))]
     pub(crate) fn structured(&self) -> Syntax {
         match self {
             Syntax::Application(operator, operand) => Syntax::Application(

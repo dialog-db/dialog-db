@@ -57,15 +57,15 @@ async fn answers(concepts: &str) -> Result<Vec<Vec<String>>> {
 }
 
 /// What a concept that reads the relations themselves answers.
-const DIRECT: &str = "(rule (deduce (?t :concept.c/read {:x ?x :y ?y}))
+const DIRECT: &str = "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)}))
     (?t :todo/title ?x) (?t :todo/flag (option ?y)))";
 
 const WITH: &str = r#"(t:1 :concept.c/read {:x "with" :y "f"})"#;
 const WITHOUT: &str = r#"(t:2 :concept.c/read {:x "without"})"#;
 
-/// Every spelling of the read answers what the direct one does: the head
-/// saying the field optional or not, the variables named otherwise, the
-/// members and the premises in another order, and through a chain.
+/// Every spelling of the read answers what the direct one does: the variables
+/// named otherwise, the members and the premises in another order, and through
+/// a chain.
 #[dialog_common::test]
 async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<()> {
     let direct = answers(DIRECT).await?;
@@ -79,13 +79,12 @@ async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<(
         ]
     );
     for through in [
-        "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}))",
         "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}))",
-        "(rule (deduce (?a :concept.c/read {:y ?b :x ?z})) (?a :concept.c/opt {:y (option ?b) :x ?z}))",
-        "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :todo/title ?x) (?t :concept.c/opt {:y (option ?y)}))",
-        "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:y (option ?y)}) (?t :todo/title ?x))",
-        "(rule (deduce (?t :concept.c/mid {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}))
-         (rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/mid {:x ?x :y (option ?y)}))",
+        "(rule (deduce (?a :concept.c/read {:y (option ?b) :x ?z})) (?a :concept.c/opt {:y (option ?b) :x ?z}))",
+        "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :todo/title ?x) (?t :concept.c/opt {:y (option ?y)}))",
+        "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:y (option ?y)}) (?t :todo/title ?x))",
+        "(rule (deduce (?t :concept.c/mid {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}))
+         (rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/mid {:x ?x :y (option ?y)}))",
     ] {
         assert_eq!(answers(through).await?, direct, "{through}");
     }
@@ -168,7 +167,8 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
              (assert (t:2 :todo/raw {:x "without"}))
              (rule (deduce (?t :todo/up ?x)) (?t :concept.c/opt {:x ?x :y (option ?y)}))
              (rule (deduce (?t :todo/plain (text ?x))) (?t :todo/raw {:x ?x :y (option (text ?y))}))
-             (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+             (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})
+                      (unless (?t :todo/seen _))}
                :assert #{(?t :todo/seen ?x)}})"#,
         )
         .await?;
@@ -224,7 +224,7 @@ async fn it_keeps_a_row_missing_a_member_of_a_nested_record() -> Result<()> {
     notebook.submit(DEFINED).await?;
     notebook.submit(TODOS).await?;
     notebook
-        .submit("(rule (deduce (?t :concept.c/nested {:in {:x ?x :y ?y}})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
+        .submit("(rule (deduce (?t :concept.c/nested {:in {:x ?x :y (option ?y)}})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
         .await?;
     let mut rows = notebook
         .submit("(select (?t :concept.c/nested ?v))")
@@ -248,8 +248,8 @@ const OPTIONAL: [&str; 5] = [
     "(?t :todo/title ?x) (?t :todo/flag (option ?y))",
     "(?t :concept.c/opt {:x ?x :y (option ?y)})",
     "(?t :todo/title ?x) (?t :todo/raw {:y (option (text ?y))})",
-    "(?t :todo/title ?x) (?t :todo/flag (option ?y)) (?r = {:x ?x :y ?y})",
-    "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})",
+    "(?t :todo/title ?x) (?t :todo/flag (option ?y)) (?r = {:x ?x :y (option ?y)})",
+    "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y (option ?y)})",
 ];
 
 /// Rules whose head says `?y` itself, `BODY` standing for their premises,
@@ -326,7 +326,7 @@ async fn it_picks_a_record_that_misses_a_field() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(rule (deduce (?t :concept.c/read {:x (max ?x) :y ?y}))
+            "(rule (deduce (?t :concept.c/read {:x (max ?x) :y (option ?y)}))
                (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
         )
         .await?;
@@ -400,7 +400,9 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
         }
         // The peer's rule is one the check takes, less the premise it takes
         // it for: what a release before this check stored.
-        let taken = rule.replace("BODY", &format!("{} (?t :todo/flag ?y)", OPTIONAL[4]));
+        let body = "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})
+                    (?t :todo/flag ?y)";
+        let taken = rule.replace("BODY", body);
         let checked = main.check(&taken);
         let mut stored = other.branch.transaction();
         let mut stripped = 0;
@@ -450,7 +452,7 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
     notebook.submit(DEFINED).await?;
     notebook.submit(TODOS).await?;
     notebook
-        .submit("(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
+        .submit("(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
         .await?;
     notebook
         .submit(r#"(retract (t:1 :todo/flag "f")) (assert (t:2 :todo/flag "g"))"#)
@@ -474,20 +476,15 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
 fn it_keeps_the_identity_of_the_rules() -> Result<()> {
     for (concept, in_memory, in_every_layer) in [
         (
-            "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}@))",
-            "rule:FTZBfeF1tSNPqsncbZ9LrRnvzsx5wNwWCYREwrpcphfe",
-            "rule:9UPxrrUdCo4PdgNeKFvREauFJwsr12kHo1sn81CYFeVj",
-        ),
-        (
             "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}@))",
             "rule:GVxawXtc5gGU7keRFpBVGZoGb4UU6cfz8nTERt1Z2ZNC",
             "rule:GkPrWurFb4ZXrQ8vu82Wp5f6Cc7H5Z3ns8ADSuGveqQq",
         ),
         (
-            "(rule (deduce (?t :concept.c/read {:x ?x :y ?y}))
+            "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)}))
                 (?t :todo/title ?x@) (?t :todo/flag (option ?y)@))",
-            "rule:EsqjkTq4uq6XicN3RiyMLBnwrNiNPwzDhLe7axcEEZCG",
-            "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK",
+            "rule:7r7LDcbGHStK2JfSL36VbaLrBaYK97qUuMViG1HMjhM6",
+            "rule:7wdFmNfGDdogRr2PSeLLy6EW7DTWTZ7bfJwU1VsuD7Sq",
         ),
     ] {
         for (layer, recorded) in [("", in_memory), (" :in _", in_every_layer)] {
@@ -521,8 +518,9 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     let installed = r#"
         (concept :todo/seen :the app.todo/seen :as any)
         (concept :todo/other :the app.todo/other :as text)
-        (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
-               :assert #{(?t :todo/seen {:x ?x :y ?y})}})"#;
+        (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})
+                      (unless (?t :todo/seen _))}
+               :assert #{(?t :todo/seen {:x ?x :y (option ?y)})}})"#;
     let third = r#"(t:3 :todo/seen {:x "new"})"#;
     for (submitted, expected) in [
         (installed, &[FIRST, SECOND][..]),
@@ -545,8 +543,9 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     let effect = |field: &str| {
         format!(
-            "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})}}
-               :assert #{{(?t :todo/seen {{:x ?x :y ?y}})}}}} @name :app/seen)"
+            "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})
+                      (unless (?t :todo/seen _))}}
+               :assert #{{(?t :todo/seen {{:x ?x :y {field}}})}}}} @name :app/seen)"
         )
     };
     let wakes = r#"(assert (t:3 :todo/title "new"))"#;

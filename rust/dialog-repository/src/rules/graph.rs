@@ -25,7 +25,8 @@
 //! concludes, or through what a rule that waited for a relation a written
 //! rule derives concludes, [`may_be_refused`] says so. So it does of such a
 //! cycle through an absence test, by how each of its rules reads
-//! ([`RuleNames::test_absence`]). It draws every read
+//! ([`RuleNames::test_absence`]), and of one a rule of which asks of it what
+//! its rows do not keep ([`RuleNames::asks`]). It draws every read
 //! by which the program analysis or an evaluation goes from a rule to
 //! another, with every type a rule or a concept it reads gives, and may
 //! draw more: it counts rules that wait, that are set aside, and that the
@@ -733,6 +734,16 @@ impl<'g> Program<'g> {
         RuleNames::test_absence(rules, names.iter().copied(), |name| names.contains(name))
     }
 
+    /// Whether a rule concluding one of `names`, which hold every rule of a
+    /// cycle through them alone, asks what the rows of a cycle do not keep.
+    fn asks(&self, names: &HashSet<&'g str>) -> bool {
+        let mut names = names.iter();
+        names.any(|name| {
+            self.listed(|held| held.from.get(*name))
+                .any(RuleNames::asks)
+        })
+    }
+
     /// Leave the names `name` leads to in `to`, alone.
     fn ahead(&self, name: &'g str, to: &mut Vec<&'g str>) {
         to.clear();
@@ -788,7 +799,9 @@ impl<'g> Program<'g> {
 pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     match recurring(held, own) {
         Recurring::Unknown => true,
-        Recurring::On(program, names) => program.types_twice(&names) || program.unsettled(&names),
+        Recurring::On(program, names) => {
+            program.types_twice(&names) || program.unsettled(&names) || program.asks(&names)
+        }
     }
 }
 
