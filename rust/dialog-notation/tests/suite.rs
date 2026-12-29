@@ -68,6 +68,8 @@ mod collection_member;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "competing_values.rs"]
+mod competing_values;
 #[path = "computed_numbers.rs"]
 mod computed_numbers;
 #[path = "concept_layer.rs"]
@@ -407,6 +409,8 @@ mod query_word;
 mod quotient;
 #[path = "record_reads.rs"]
 mod record_reads;
+#[path = "record_trips.rs"]
+mod record_trips;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
 #[path = "recursive_retraction.rs"]

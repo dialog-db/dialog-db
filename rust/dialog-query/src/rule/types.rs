@@ -363,7 +363,7 @@ impl TypeEnv {
             // generic schema walk below.
             if let Proposition::Formula(formula) = proposition {
                 Self::infer_formula(&mut ctx, premise, formula, &mut schemes, &missing, slots)?;
-                Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
+                Self::record_narrowings(&mut ctx, premise, &mut current, &mut narrowings);
                 continue;
             }
 
@@ -485,7 +485,7 @@ impl TypeEnv {
                 }
             }
 
-            Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
+            Self::record_narrowings(&mut ctx, premise, &mut current, &mut narrowings);
         }
 
         // A read of any number gives it as it is stored, so what a formula
@@ -2193,27 +2193,25 @@ impl TypeEnv {
     /// visited in sorted order so the recorded steps are
     /// deterministic.
     fn record_narrowings(
-        ctx: &Context,
+        ctx: &mut Context,
         premise: &Premise,
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) {
-        let mut names: Vec<(&String, &VarId)> = ctx.named_vars().collect();
-        names.sort_by_key(|(name, _)| name.as_str());
-        for (name, var_id) in names {
-            let kind = Self::resolve(ctx, *var_id);
+        ctx.each_moved(|ctx, name, var_id| {
+            let kind = Self::resolve(ctx, var_id);
             let previous = current.get(name);
             if previous == Some(&kind) {
-                continue;
+                return;
             }
             narrowings.push(Narrowing {
-                variable: name.clone(),
+                variable: name.to_string(),
                 premise: premise.to_string(),
                 from: previous.cloned(),
                 to: kind.clone(),
             });
-            current.insert(name.clone(), kind);
-        }
+            current.insert(name.to_string(), kind);
+        });
     }
 
     /// Contribute one formula premise to the unification context.
