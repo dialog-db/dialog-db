@@ -1337,18 +1337,17 @@ fn it_declares_the_type_said_of_a_number_written() {
     }
 }
 
-/// A blank side of a comparison is refused, but for an `=` that must hold:
-/// there it is a variable that nothing else names.
+/// A blank side of a comparison is refused, but for an `=`: there it is a
+/// variable that nothing else names, which any value is equal to.
 #[dialog_common::test]
-async fn it_compares_a_blank_only_where_it_must_equal() -> anyhow::Result<()> {
+async fn it_compares_a_blank_only_by_an_equality() -> anyhow::Result<()> {
     let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
     for held in [
         "(_ dialog/>= ?1)",
         "(?1 dialog/< _)",
         "((natural _) dialog/> 3)",
         "(unless (_ dialog/> ?1))",
-        "(unless (_ dialog/= ?1))",
-        "(unless (?1 dialog/= (natural _)))",
+        "(unless (_ dialog/= _))",
     ] {
         let error = refused(&concluding(&format!("{one} {held}"), "?1"));
         assert!(
@@ -1362,6 +1361,11 @@ async fn it_compares_a_blank_only_where_it_must_equal() -> anyhow::Result<()> {
             "{held}: {error}"
         );
     }
+    let error = refused(&concluding(
+        &format!("{one} (unless (?1 dialog/= (natural _)))"),
+        "?1",
+    ));
+    assert!(matches!(error, LowerError::TypedInUnless(_)), "{error}");
     let facts = [Value::UnsignedInt(4)];
     for held in [
         "(_ dialog/= ?1)",
@@ -1373,6 +1377,15 @@ async fn it_compares_a_blank_only_where_it_must_equal() -> anyhow::Result<()> {
     }
     let nothing = |held: &str| refused(&concluding(&format!("{one} {held}"), "?1"));
     assert!(matches!(nothing("(_ dialog/= _)"), LowerError::Rule(_)));
+    for held in [
+        "(unless (_ dialog/= ?1))",
+        "(unless (?1 dialog/= _))",
+        "(unless ({:k ?1} dialog/= _))",
+        "(unless (_ dialog/= [?1 1]))",
+    ] {
+        let form = concluding(&format!("{one} {held}"), "?1");
+        assert_eq!(answers(&form, &facts).await?, [], "{held}");
+    }
     Ok(())
 }
 

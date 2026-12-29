@@ -1,14 +1,14 @@
 //! What a part of a rule says that the rule says without it: the type a write
-//! has for a variable that a fact gives already, and the name of the one cell a
-//! formula takes.
+//! has for a variable that a fact gives already, the name of the one cell a
+//! formula takes, and how the write of a `distinct` is picked.
 
 use super::lower::one_taken;
 use super::settle::{premise_of, terms, terms_of};
-use super::{Formula, Kind, Member, Premise, Shape, Term, Write, Written};
+use super::{Fold, Formula, Kind, Member, Pick, Premise, Shape, Term, Write, Written};
 use crate::corpus::Value;
 use std::collections::BTreeMap;
 
-/// Takes both out of a rule of `when` and `writes`.
+/// Takes each out of a rule of `when` and `writes`.
 pub(super) fn once_said(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
     for member in when.iter_mut() {
         if let Premise::Formula(formula) = premise_of(member) {
@@ -43,8 +43,8 @@ fn bare(formula: &mut Formula) {
     }
 }
 
-/// Takes the type off each variable of `writes` that the facts which must hold
-/// give the same type. It says no more there: `(natural ?0)` written of a `?0`
+/// Has each `distinct` of `writes` picked in one way, and takes the type off
+/// each variable of `writes` that the facts which must hold give the same type. It says no more there: `(natural ?0)` written of a `?0`
 /// that is read as a `natural` is `?0`. A variable that two facts give two
 /// types keeps the one its write says.
 fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
@@ -68,8 +68,15 @@ fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
         });
     }
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
-        let Written::Each(is) = &mut write.is else {
-            continue;
+        let is = match &mut write.is {
+            Written::Each(is) => is,
+            // Each value it gathers stands beside the others, whichever is
+            // said.
+            Written::Fold(Fold::Distinct(_)) => {
+                write.pick = Pick::Many;
+                continue;
+            }
+            Written::Fold(_) => continue,
         };
         terms_of(is, false, &mut |term, _| {
             if let Term::Variable { name, kind } = term

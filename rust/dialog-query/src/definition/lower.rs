@@ -999,15 +999,21 @@ impl Body {
 
     fn constraint(&mut self, constraint: &Constraint) -> Result<Proposition, LowerError> {
         let Constraint { left, is, right } = constraint;
+        if *is == Comparison::Equal {
+            // Any value is equal to a `_`, so the premise says that the other
+            // side has one.
+            let blank = |side: &Shape| matches!(side, Shape::Term(Term::Blank { kind: None }));
+            if blank(left) && blank(right) {
+                return misplaced(Place::Compared, right);
+            }
+            let this = self.side(left)?;
+            let is = self.side(right)?;
+            return Ok(constraint::Constraint::Equality(Equality::between(this, is)).into());
+        }
         for side in [left, right] {
             if matches!(side, Shape::Term(Term::Blank { .. })) {
                 return misplaced(Place::Compared, side);
             }
-        }
-        if *is == Comparison::Equal {
-            let this = self.side(left)?;
-            let is = self.side(right)?;
-            return Ok(constraint::Constraint::Equality(Equality::between(this, is)).into());
         }
         let of = self.operand(left, Place::Compared)?;
         let with = self.operand(right, Place::Compared)?;

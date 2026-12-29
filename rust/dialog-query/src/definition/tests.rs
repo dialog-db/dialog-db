@@ -1119,11 +1119,32 @@ fn it_says_the_type_a_fact_gives_once() {
     };
     let typed = "(natural8 ?1)";
     assert_eq!(canonical(typed, typed), canonical(typed, "?1"));
+    // The premise keeps it, so the rule says its type whatever is claimed.
+    assert_ne!(canonical(typed, "?1"), canonical("?1", "?1"));
     assert_ne!(canonical("?1", typed), canonical("?1", "?1"));
     assert_ne!(
         canonical("(natural ?1)", typed),
         canonical("(natural ?1)", "?1")
     );
+}
+
+/// The values a `distinct` gathers stand beside each other whichever way the
+/// write says to pick, so it is one definition.
+#[dialog_common::test]
+fn it_says_how_a_distinct_is_picked_in_one_way() {
+    let canonical = |pick: &str, fold: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-many {{:the :a/b :of ?0 :is ?1}})}} \
+             :assert #{{(_ dialog/{pick} {{:the :c/d :of ?0 :is ({fold} ?1)}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let both = |fold: &str| (canonical("claim-one", fold), canonical("claim-many", fold));
+    let (one, many) = both("distinct");
+    assert_eq!(one, many);
+    let (one, many) = both("count");
+    assert_ne!(one, many);
 }
 
 /// A cell of the tree's own nodes that is asked for and named nowhere else says
@@ -2088,15 +2109,15 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 1_666,
-                "52266d4afcfa623803dc21e07e946cc045d6cd7b417c95228119dd4a4eec10a9".into()
+                "701001b39730343ee5e056f63e63ba4c673c8723ad0302fcb9a58cc346fd0d61".into()
             ),
             (
                 872,
-                "eb4679026a8fccdccef89f725fcf5ce769ccca8f78e30ef585ac5248dbed5241".into()
+                "256907155e0ea8675f6bd885300d3ccc68cce58706d37e7669aee5d7bbb7ad3f".into()
             ),
             (
                 842,
-                "2760d79b200aef4f122a132e44d4b71cd004ec647b44de60bb5df1dbc902a8a4".into()
+                "616921edb3926cbeb2d0798f216bb69780da464ba1bbca71270c1d476e47cc25".into()
             )
         ]
     );
@@ -2109,15 +2130,15 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 2_070,
-                "d62b7d1c9e70a3205ca8bced303648999ce905622a2a7677c27b2da476d52d92".into()
+                "062ba64839e75387c7137ef078f46e0920888147a04936fe3463c74bc01ecd75".into()
             ),
             (
                 1_077,
-                "ec7b606b181a013e39a1081a446c0158755561d382e39af26d75851275f9729c".into()
+                "5b1f44adc7494886c1f3be6355bd6df0ba8b83f68ff6c5fd159258de69bfbac8".into()
             ),
             (
                 978,
-                "e467f8c4fa94adc0d9c67d94876cadb95e8ac48a045b388f12055de587e92615".into()
+                "294a503ba4a2cf01dfcb46e88ae62c8ebcdc9bcf174b3fe13662b06f53e400f4".into()
             )
         ]
     );
