@@ -301,14 +301,15 @@ where
     Peer<S, Session>: Writer,
 {
     let mut desk = notebook(&operator, &repository).await?;
-    desk.submit("(concept :g/name :the dialog.meta/name :as text)")
+    desk.submit("(concept :g/name :the dialog.meta/name :as any)")
         .await?;
-    desk.submit(&labels("(?i :g/title ?title) (note:on :g/name _)"))
+    desk.submit(&labels("(?i :g/title ?title) (_ :g/name :later)"))
         .await?;
     desk.submit(&item("i:milk", "Milk")).await?;
     assert!(label(&mut desk, "i:milk").await?.is_empty());
 
-    desk.submit(r#"(assert (note:on :g/name "On"))"#).await?;
+    let named = "(induce {:when #{(?i :g/shelf _)} :assert #{(?i :g/gone true)}} @name :later)";
+    desk.submit(named).await?;
     desk.submit(&item("i:milk", "Milk")).await?;
     let written = label(&mut desk, "i:milk").await?;
     assert_eq!(written, [r#"(i:milk :g/label* "Milk")"#]);
