@@ -236,11 +236,18 @@ fn it_takes_no_typed_number_inside_a_record_or_a_collection() -> Result<()> {
     ] {
         for form in ["assert", "deduce", "induce"] {
             for write in writes(form, value) {
+                // A collection's claim names the domain its entries are under.
+                let of_kind = |text: &str| match kind.starts_with("{text") {
+                    true => text.replace("xyz.c/v", "xyz.c.v"),
+                    false => text.to_string(),
+                };
+                let claims = of_kind(&claims(kind));
+                let write = of_kind(&write);
                 let bare = write.replace("VALUE", "1");
-                let refused = refusals(&format!("{} {bare}", claims(kind)))?;
+                let refused = refusals(&format!("{claims} {bare}"))?;
                 assert_eq!(refused, [], "{kind}: {bare}");
                 let typed = write.replace("VALUE", "(natural 1)");
-                let refused = refusals(&format!("{} {typed}", claims(kind)))?;
+                let refused = refusals(&format!("{claims} {typed}"))?;
                 assert!(
                     matches!(refused.as_slice(), [Error::Refused(_)]),
                     "{kind}: {typed}: {refused:?}"
