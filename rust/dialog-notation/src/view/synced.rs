@@ -58,11 +58,17 @@ pub(crate) fn source(tree: &Syntax, shaped: &Shaped) -> Option<Value> {
     data::map([(FORM, tree.value().ok()?), (READS, reads)]).ok()
 }
 
+/// [`SHAPE`], as a relation.
+#[cfg(feature = "repository")]
+pub(crate) fn shape_attr() -> dialog_corpus::Relation {
+    SHAPE.parse().expect("a relation")
+}
+
 /// The fact that `source` is what `rule` was written as.
 #[cfg(feature = "repository")]
 pub(crate) fn beside(rule: &DeductiveRule, source: &Value) -> Meta {
     Meta {
-        the: SHAPE.parse().expect("a relation"),
+        the: shape_attr(),
         of: rule.this(),
         is: source.clone(),
     }
@@ -128,7 +134,7 @@ mod from_branch {
     use dialog_repository::Branch;
     use futures_util::future::{try_join, try_join_all};
 
-    use super::{SHAPE, Shaped, read};
+    use super::{Shaped, read, shape_attr};
     use crate::analyze::{read_attributes, read_values};
     use crate::live::Reader;
     use crate::phase::claim::{Claim, Type};
@@ -438,7 +444,7 @@ mod from_branch {
         rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
         let mut seen = BTreeSet::new();
         rules.retain(|rule| !gone.contains(&rule.of) && seen.insert(rule.of.clone()));
-        let the: Relation = SHAPE.parse().expect("a relation");
+        let the = shape_attr();
         // A form is drawn of a rule that stands: one whose body was taken
         // away answers nothing, and what was said of it says nothing.
         let sources = rules.iter().map(|rule| {

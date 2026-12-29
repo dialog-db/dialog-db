@@ -37,6 +37,10 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Did as Principal;
+use session::Notebook;
+
+#[path = "support/session.rs"]
+mod session;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "support/filesystem.rs"]
@@ -961,6 +965,69 @@ async fn it_draws_the_last_of_two_views_of_one_relation() -> Result<()> {
         matches!(said.as_slice(), [why] if why.contains(&format!("{first} is not drawn"))),
         "{said:?}"
     );
+    Ok(())
+}
+
+/// An app applies its text each time it starts. One that starts with a view
+/// that another has stored a newer one beside writes nothing, so the newer
+/// one is drawn still. It is told so, with the line that takes the newer one
+/// away, which brings its own back on every replica.
+#[dialog_common::test]
+async fn it_puts_no_older_view_back_when_its_program_starts_again() -> Result<()> {
+    const OLD: &str = r#"(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))"#;
+    const NEW: &str = r#"(view/html (?l :list/view [:h2 ?n]) (?l :list/name ?n))"#;
+    let origin = Origin::new().await?;
+    let mut one = Program::open(&origin.branch, &origin.writer).await?;
+    let old = stored(&one.write(OLD).await?, "app.list/view")?;
+    one.write(FACTS).await?;
+    let (env, branch) = origin.replica().await?;
+    let mut two = Program::open(&branch, &env).await?;
+    let new = stored(&two.write(NEW).await?, "app.list/view")?;
+    (branch.push().perform(&env).await?).context("push")?;
+    let pulled = (origin.branch.pull(Download::MinimalRanges)).perform(&origin.writer);
+    pulled.await?.context("pull")?;
+
+    // The program of the older view starts again, on either replica.
+    let shown = |tag: &str| format!(r#"(l:1 :list/view {{:html [:{tag} "Groceries"]}})"#);
+    let undo = format!("(uninstall {new})");
+    for (branch, env) in [(&origin.branch, &origin.writer), (&branch, &env)] {
+        let head = branch.revision();
+        let mut again = Program::open(branch, env).await?;
+        let checked = again.check(OLD).await?;
+        let applied = apply(&mut again.analyzer, branch, &checked, env).await?;
+        assert_eq!(branch.revision(), head, "nothing new is written");
+        // Applying says it was stored, and not whether it is in force.
+        let did = applied.report.forms.iter().flat_map(|form| &form.did);
+        let stored =
+            did.filter(|did| matches!(did, dialog_notation::Did::Stored(_, of) if *of == old));
+        assert_eq!(stored.count(), 1, "{:?}", applied.report);
+        assert!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
+        // The author who submits it to a notebook is told.
+        let mut notebook = Notebook::on(env.clone(), branch.clone())?;
+        notebook.submit(CLAIMS).await?;
+        let (_, said) = notebook.submit(OLD).await?;
+        assert_eq!(branch.revision(), head, "nothing new is written");
+        let said: Vec<String> = said.into_iter().map(|said| said.message).collect();
+        let [why] = said.as_slice() else {
+            bail!("one warning: {said:?}");
+        };
+        assert!(why.contains(&format!("`{undo}`")), "{why}");
+        let (rows, drawn, _) = Program::open(branch, env).await?.ask(SHOWN).await?;
+        assert!(drawn);
+        assert_eq!(rows, [shown("h2")]);
+    }
+
+    // The line it says, pasted, brings the older view back on both.
+    Program::open(&origin.branch, &origin.writer)
+        .await?
+        .write(&undo)
+        .await?;
+    sync(&origin, &branch, &env).await?;
+    for (branch, env) in [(&origin.branch, &origin.writer), (&branch, &env)] {
+        let (rows, drawn, said) = Program::open(branch, env).await?.ask(SHOWN).await?;
+        assert!(drawn && said.is_empty(), "{said:?}");
+        assert_eq!(rows, [shown("h1")]);
+    }
     Ok(())
 }
 
@@ -2052,13 +2119,13 @@ async fn it_follows_a_view_through_every_sync() -> Result<()> {
 
 /// The view a page's own program defines gives way to one that another
 /// device stores later, with a warning that says which stand. The program
-/// started again stores its own once more and draws the later one still.
+/// started again stores nothing, so the newer view stays until it is
+/// uninstalled.
 #[dialog_common::test]
 async fn it_follows_the_newest_view_over_its_own_programs() -> Result<()> {
     let origin = Origin::new().await?;
     let mut author = Program::open(&origin.branch, &origin.writer).await?;
     author.write(FACTS).await?;
-    author.write(VIEWS).await?;
     let (env, branch) = origin.replica().await?;
     let mut own = Program::open(&branch, &env).await?;
     own.write(VIEWS).await?;
@@ -2076,24 +2143,32 @@ async fn it_follows_the_newest_view_over_its_own_programs() -> Result<()> {
     pulled.await?.context("the other device pulls")?;
     // A program of its own, so the first view stays beside this one.
     let mut other = Program::open(&origin.branch, &origin.writer).await?;
-    other.write(HEADED).await?;
+    let headed = other.write(HEADED).await?;
     sync(&origin, &branch, &env).await?;
     assert_eq!(page.poll(&env).await?, Did::Drawn);
     assert_eq!(page.html(), "<h2>Groceries</h2>");
     assert_eq!(page.said().len(), 1, "{:?}", page.said());
 
-    // The app starts again and applies the view it has always had. That one
-    // has stood since before the other, and storing it again makes it no
-    // later: the open page keeps the other device's view, and so does one
-    // opened after.
+    // The app starts again and applies the view it has always had. It is stored
+    // already, so nothing is written and the newer one stays, on the open page
+    // and on one opened after.
+    let head = branch.revision();
     let mut again = Program::open(&branch, &env).await?;
     again.write(VIEWS).await?;
+    assert_eq!(branch.revision(), head, "nothing new is written");
     assert_eq!(page.poll(&env).await?, Did::Nothing);
     let mut reloaded = Page::open(&again, SHOWN).await?;
     assert_eq!(reloaded.poll(&env).await?, Did::Drawn);
-    assert_ne!(first, "<h2>Groceries</h2>");
     assert_eq!(page.html(), "<h2>Groceries</h2>");
-    assert_eq!(reloaded.html(), "<h2>Groceries</h2>");
+    assert_eq!(page.html(), reloaded.html());
+    assert_eq!(page.html(), afresh(&branch, &env).await?.0);
+
+    // The older one is drawn once the newer is uninstalled.
+    let headed = stored(&headed, "app.list/view")?;
+    again.write(&format!("(uninstall {headed})")).await?;
+    assert_eq!(page.poll(&env).await?, Did::Drawn);
+    assert_eq!(reloaded.poll(&env).await?, Did::Drawn);
+    assert_eq!((page.html(), reloaded.html()), (first.clone(), first));
     assert_eq!(page.html(), afresh(&branch, &env).await?.0);
     Ok(())
 }
