@@ -1077,12 +1077,11 @@ fn unclaimed_write(
     let form = &member.form;
     let mut refused = Vec::new();
     for (claim, value) in &claims {
-        let given = without_numbers(value);
         let misfit = claim
             .value
-            .misfit(&given)
+            .misfit(value)
             .map(|why| Error::Refused(format!("{form} {why}")))
-            .or_else(|| written(form, &claim.name, &given, claim).err())
+            .or_else(|| written(form, &claim.name, value, claim).err())
             .map(|error| (member.written(&[]), error));
         let misfit = misfit.or_else(|| {
             let write = [ClaimedWrite {
@@ -1179,31 +1178,6 @@ fn read_untyped(write: &ClaimedWrite, premises: &[Syntax], relations: &Relations
             }),
         })))
     })
-}
-
-/// `value` with each number written with its type, `(natural 7)`, as a hole
-/// of that type, `(natural _)`: what a claim is asked whether it takes.
-fn without_numbers(value: &Syntax) -> Syntax {
-    match value {
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), without_numbers(value)))
-                .collect(),
-        ),
-        Syntax::Application(operator, operand)
-            if operand.terms.is_empty()
-                && matches!(operand.items.as_slice(), [Syntax::Constant(_)]) =>
-        {
-            match &**operator {
-                Syntax::Reference(word) if crate::primitive::TYPES.contains(&word.as_str()) => {
-                    super::apply(word, vec![Syntax::Blank])
-                }
-                _ => value.clone(),
-            }
-        }
-        value => value.clone(),
-    }
 }
 
 /// What each premise written as a primitive fact reads each variable as:
@@ -4793,7 +4767,9 @@ pub(crate) fn tied_across_number_types(
     let numeric = |value: &Syntax| {
         matches!(
             value,
-            Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
+            Syntax::Constant(
+                Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
+            )
         )
     };
     let tied: Vec<(&Syntax, &str, &Syntax)> = premises
@@ -5306,7 +5282,10 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
 ) -> Vec<(Syntax, Error)> {
     let number = |value: &Syntax| match value {
         Syntax::Constant(
-            value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
+            value @ (Value::UnsignedInt(_)
+            | Value::SignedInt(_)
+            | Value::Float(_)
+            | Value::Decimal(_)),
         ) => Some(value.clone()),
         _ => None,
     };
@@ -5929,7 +5908,7 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
         Value::Entity(_) => Type::Word("entity".into()),
         Value::UnsignedInt(_) => Type::Word("natural".into()),
         Value::SignedInt(_) => Type::Word("integer".into()),
-        Value::Float(_) => Type::Word("float".into()),
+        Value::Float(_) | Value::Decimal(_) => Type::Word("float".into()),
         Value::Symbol(_) => Type::Word("symbol".into()),
         Value::Bytes(_) => Type::Word("bytes".into()),
         _ => Type::Any,
