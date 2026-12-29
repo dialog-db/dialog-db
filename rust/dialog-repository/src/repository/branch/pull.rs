@@ -1,5 +1,6 @@
 use dialog_corpus::history::{
-    Record as HistoryRecord, RevisionRecord, TreeHistory, Version, Walked, novelty, recovered,
+    Record as HistoryRecord, RecordCache, RevisionRecord, TreeHistory, Version, Walked, novelty,
+    recovered,
 };
 use std::collections::BTreeSet;
 use std::mem;
@@ -21,8 +22,8 @@ use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::{
-    Cache, Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree,
-    Wanted, nodes,
+    Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree, Wanted,
+    nodes,
 };
 use futures_util::future::{
     Either, MaybeDone, join, join_all, maybe_done, poll_fn, ready, try_join, try_join_all,
@@ -1918,7 +1919,7 @@ async fn both_observe(
     (ours, theirs): (&Revision, &Revision),
     recorded: &mut Option<MaybeDone<Recorded<'_>>>,
     contexts: &ContextCache,
-    records: &Cache<Version, RevisionRecord>,
+    records: &RecordCache,
     subject: &Subject,
     store: &dyn TreeEnv,
 ) -> Result<Option<bool>, DialogCorpusError> {
