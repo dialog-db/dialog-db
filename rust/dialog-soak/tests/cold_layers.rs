@@ -195,6 +195,7 @@ async fn cost(writes: usize, layers: usize, ahead: bool) -> Result<(u64, u64)> {
 
 #[tokio::test(start_paused = true)]
 async fn it_reads_for_the_layers_of_a_commit_together() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     // Read for one layer after another, ten facts over ten layers took 40,
     // and a hundred over three 21. The limits leave a trip or two of room
     // for the order the answers come in.
