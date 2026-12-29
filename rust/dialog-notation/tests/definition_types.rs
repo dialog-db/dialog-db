@@ -339,7 +339,7 @@ async fn outcome(
         }
         let member = set
             .iter()
-            .any(|text| text.starts_with(&format!("(assert (?x {relation} {{")));
+            .any(|text| text.starts_with(&format!("(rule (deduce (?x {relation} {{")));
         let value = if member { "{:m ?v}" } else { "?v" };
         let select = format!("(select (?t {relation} {value}))");
         answers.extend(notebook.submit(&select).await?.0);
@@ -351,7 +351,7 @@ async fn outcome(
     let aside = notebook.submit(aside).await?.0;
     let mutual = set
         .iter()
-        .any(|text| text.starts_with("(concept (?x :app.k/b {:m ?v}) (?x :app.k/r "));
+        .any(|text| text.starts_with("(rule (deduce (?x :app.k/b {:m ?v})) (?x :app.k/r "));
     if mutual {
         assert!(aside.is_empty(), "{set:?}: {aside:?}");
     }
@@ -738,7 +738,7 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: &[&str]) -> Re
             for left in 0..TYPES.len() {
                 for right in 0..TYPES.len() {
                     let (left, right) = (first(left), second(right));
-                    let head = "(assert (?x :k/p* {:m ?v})";
+                    let head = "(rule (deduce (?x :k/p* {:m ?v}))";
                     assert_eq!(
                         verdict(&analyzer, &format!("{head} {left} {right})")),
                         verdict(&analyzer, &format!("{head} {right} {left})")),
