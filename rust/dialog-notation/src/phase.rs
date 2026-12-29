@@ -47,6 +47,7 @@
 pub mod claim;
 pub mod compile;
 pub mod core;
+pub mod defined;
 pub mod engine;
 pub mod expand;
 pub mod handler;
