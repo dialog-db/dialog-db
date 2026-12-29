@@ -1742,6 +1742,23 @@ fn mixed(
             break;
         }
     }
+    // Equality classes tied to a numeric constant by a positive `=`. When a
+    // variable in such a class stands as an arithmetic formula's result,
+    // another relation's read of it (`any` or another number type) does not
+    // widen the formula's result type in the main pass (#2163); the tied
+    // constant check below verifies each constant against the formula's shape.
+    let tied_to_number: BTreeSet<String> = premises
+        .iter()
+        .filter_map(|premise| match formula_parts(premise)? {
+            (Syntax::Variable(tied), "=", Syntax::Constant(value))
+            | (Syntax::Constant(value), "=", Syntax::Variable(tied))
+                if numeric(value) =>
+            {
+                Some(class_of(&root, tied))
+            }
+            _ => None,
+        })
+        .collect();
     let mut inferred: BTreeMap<String, Made> = BTreeMap::new();
     let mut waits = true;
     loop {
@@ -1751,12 +1768,21 @@ fn mixed(
             let Some((input, name, is)) = formula_parts(formula) else {
                 continue;
             };
+            let result_tied = matches!(
+                is,
+                Syntax::Variable(made) if tied_to_number.contains(&class_of(&root, made))
+            );
             let mut terms: Vec<&Syntax> = operands(input)
                 .into_iter()
                 .map(|(_, operand)| operand)
                 .collect();
-            terms.push(is);
-            let of = &terms[..terms.len() - 1];
+            if !result_tied {
+                terms.push(is);
+            }
+            let of = match result_tied {
+                true => terms.as_slice(),
+                false => &terms[..terms.len() - 1],
+            };
             for reads in choices(&terms, |variable| {
                 let mut each = read(variable, &inferred);
                 if name == "math-quotient" {
@@ -1778,7 +1804,7 @@ fn mixed(
                 if waits && waiting {
                     continue;
                 }
-                match shape(formula, &reads) {
+                match shape_with(formula, &reads, result_tied.then_some(Read::Open)) {
                     Err(mismatch) => found.push(((*written).clone(), mismatch)),
                     Ok(Some((Syntax::Variable(made), word))) => {
                         learned
@@ -2113,6 +2139,14 @@ fn shape<'a>(
     formula: &'a Syntax,
     reads: &BTreeMap<String, Read>,
 ) -> Result<Option<(&'a Syntax, String)>, Mismatch> {
+    shape_with(formula, reads, None)
+}
+
+fn shape_with<'a>(
+    formula: &'a Syntax,
+    reads: &BTreeMap<String, Read>,
+    result_override: Option<Read>,
+) -> Result<Option<(&'a Syntax, String)>, Mismatch> {
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
@@ -2152,7 +2186,7 @@ fn shape<'a>(
         .map(|(_, operand)| (operand, read(operand)))
         .collect();
     let same = matches!(name, "math-sum" | "math-product" | "math-modulo");
-    let result = read(is);
+    let result = result_override.unwrap_or_else(|| read(is));
     // How many are what the formula is computed of.
     let of = operands.len();
     if same {
