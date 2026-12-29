@@ -547,7 +547,10 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
             let mut types = String::new();
             for at in 0..members {
                 text += &format!("(concept :n/m{at} :the app.n/m{at} :as natural)\n");
-                fields += &format!(" :f{at} ?x{at}");
+                fields += &match optional && at > 0 {
+                    true => format!(" :f{at} (option ?x{at})"),
+                    false => format!(" :f{at} ?x{at}"),
+                };
                 types += &match optional && at > 0 {
                     true => format!(" :f{at} (option natural)"),
                     false => format!(" :f{at} natural"),

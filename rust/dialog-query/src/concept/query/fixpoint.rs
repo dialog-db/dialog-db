@@ -1866,7 +1866,10 @@ fn in_component(
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
-            Some((query, _)) => (query, false, read.occurrence().is_some()),
+            Some((query, ranking)) => {
+                let plain = query.asks(ranking.as_ref()).is_none();
+                (query, false, plain)
+            }
             None => return Ok(None),
         },
         Premise::Unless(Negation(Proposition::Attribute(read))) => match read.relation_read() {
