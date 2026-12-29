@@ -30,10 +30,11 @@ answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
 
 What this changes for you:
 
-- Write `... ROW` in the list itself where the rows are to be its items. In an
-  element of a page, under `:html`, both still give the rows as its children.
-  An element kept under another name is a list like any other:
-  `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is `[:ul [[:li "Milk"]]]`.
+- Write `... ROW` in the list itself where the rows are to be its items. That is
+  how an element of a page takes its children, and under `:html` a list of rows
+  inside an element is refused, as before. An element kept under another name is a
+  list like any other: `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is
+  `[:ul [[:li "Milk"]]]`.
 - Rows with nothing in them are an empty list. A shop with no items gives
   `["Empty" []]`, where it gave `["Empty"]`.
 - `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
