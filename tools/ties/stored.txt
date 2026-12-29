@@ -1,0 +1,176 @@
+STORED st/stores-0.6.17/written.csv rule:2DvKA6YPSsfEZPYGm9aXqt4uNgp72QgFr7qzVmv4iv6c inductive
+STORED st/stores-0.6.17/written.csv rule:2KnMNYXJXG7X27KYuYzGgd1SaAfsF6dYFYjHtHiQnBsK deductive, heads Ok(1)
+STORED st/stores-0.6.17/written.csv rule:3995jhkrR2NLzMU9H2CRgRYvkpvFdZJmyj3e65korDir inductive
+STORED st/stores-0.6.17/written.csv rule:3L7NRJjVs4v39QdkXaoYav2UKFwWPUxvGdXir8vQQuMG inductive
+STORED st/stores-0.6.17/written.csv rule:3LW3kGic79qDVnBh3b21b7hVS7zfS9mVtrfLPB55vsMt inductive
+STORED st/stores-0.6.17/written.csv rule:3W9FjU6T971VS7KmrJuSCBZaDCXJk2CPviJciwVnTrdV deductive, heads Ok(1)
+STORED st/stores-0.6.17/written.csv rule:3eXx2UCVMYYQMcm8ebVxdqwdZMrPgXDJRdvwEZwfGcBD inductive
+STORED st/stores-0.6.17/written.csv rule:41QJQD6ttv6zG6gNiXT45g8XRYpdDWJ8BadwyKdZbw8d inductive
+STORED st/stores-0.6.17/written.csv rule:47kGvZDDnyLF46nPgMdZJ2oYobcoPcAz7VC1Ek7zSX6j inductive
+STORED st/stores-0.6.17/written.csv rule:4d2bzNP8kLtDwUhbeaHZHm4cjg7mEpXqMbzCdivzNG2J inductive
+STORED st/stores-0.6.17/written.csv rule:55s8jaabjD8EqKoF9k59nYbdyAB4ym2i4T97jnzGQ1id inductive
+STORED st/stores-0.6.17/written.csv rule:56Crbers1w97EJPDmkFxSF8ySQJqkLZWpsJQdDC7mcQL inductive
+STORED st/stores-0.6.17/written.csv rule:63qSRtikS9M59VjyTihHBG52Rtch1wYwyphQ83E72UkC inductive
+STORED st/stores-0.6.17/written.csv rule:6yPRwQHVJ1PDhK85Af37PKGkXMzhJvQSmUAsYoXUoeqK inductive
+STORED st/stores-0.6.17/written.csv rule:99SiEWRUMj8qWDUB7ewmjnf6jGvXcxAaEuDwJzWPYTjb inductive
+STORED st/stores-0.6.17/written.csv rule:9M1frxD7Eg4Uxt9KVWR6Q1ht77KKeR7PFdM3ZgaNeNvd deductive, heads Ok(1)
+STORED st/stores-0.6.17/written.csv rule:9xFttkUyFYjDF4iFUxokjDLc7knGHgRzU6jwwMYyzBcM inductive
+STORED st/stores-0.6.17/written.csv rule:CEC8Ci5sF3qTedgsDj8zZm25KcKk1y3tX5ixn3Rxog8d inductive
+STORED st/stores-0.6.17/written.csv rule:Cj68dcTrPViv9TvragCFBt8Ago5fxoNjo7wPg3aqf5zo inductive
+STORED st/stores-0.6.17/written.csv rule:Dy76RqZFvtgn2aCnotNSViLstFs8pddpAJNBbyoRiBh inductive
+STORED st/stores-0.6.17/written.csv rule:E98XjwKXDN8n6xnyNM9Vnb8qyktGCc4fb4X41VCWre7G deductive, heads Ok(3)
+STORED st/stores-0.6.17/written.csv rule:EjrNBkx1B1o6UjaSgs7f7dV2WEnAJCJSZdzQ6LwWLQ2J inductive
+STORED st/stores-0.6.17/written.csv rule:FDSNyyMqUVTx8nynYHJQr49vy6QGrn6iN4cJbyuvzEZj deductive, heads Ok(1)
+STORED st/stores-0.6.17/written.csv rule:G1PKD7tvvUe9yPWDKvcWD8mrsaUMZt9mnCaH7vTVbJWZ inductive
+STORED st/stores-0.6.17/written.csv rule:GKF6Rp629K5FrxLaUCK7NGzSfQeG1mgreBYuVKQT3WiR deductive, heads Ok(1)
+STORED st/stores-0.6.17/written.csv rule:GcRQEwcpPbzbxGctMy1QJMzNEp8KM3bHdxCxtS1HNZju inductive
+STORED st/stores-0.6.17/written.csv rule:Hnr1Gu8CFgKQ77K1L6VtzWfCvtKCSy4aqfmQZcm1he1k deductive, heads Ok(1)
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:2dLxGLywDKASus2d1ENzjWGTTshTfx92mnGku1ZRPTQh inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:3iQSjD1dKkbyCV5o1bn4hcSW3H6AQLcM4GPny5KhVtXX inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:5ePkY8e7xaFNS3mHRuBiAoFHqS9d32v5g3dP9DBHgxRx deductive, heads Ok(3)
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:5hxdxuxzCk3Di4zn9xDSJtJhpDKkqPJKkEWZ6woaNh8m inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:6gs2aemao8b2LXBT5oAXnCErEoDzQrQoTLhGyGvadGCp deductive, heads Ok(1)
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:7ExrLo7iz4AnWgp9aQtQs8BnCbVvnujN8ZivhbcWw9tp inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:8adYt8JwEdLMnnDiMpsPsPhk9uAjDFAcbxwqgUu7scA1 inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:8oFk8WFPG3nso7cFwvS7z4Tt3piUekEcEAbf2ygqSVNi inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:95c9a9mQx2QQEAG8Yezk9nRtVAWEETbVkvFTX879gXNn inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:9afCN1DcNvXjh4VEVXGNs5Ppaf6iTj8dfMXfNnJWryjo deductive, heads Ok(1)
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:A5NnHdNgqdiU7XkdMPpQC8kg9QXSGrJ64R6UorX1AxVP deductive, heads Ok(1)
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:BAyUdcXdsWhGP5x5u77Bk9iJSKRQ3uS7WTSojNLqZgQK inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:BXDCcLFQkX5on9QLkxb8zoz8BYxUwgGa5A5bkVLR4HHh deductive, heads Ok(1)
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:Cq23weSAJzugSMvARJAnm9EeJ9gAUaD2yGqUCr9wGXG1 inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:D87h4TN99QXvoH2J1FM4fBi3ADLYyjT3QAqVhQ4ML94Z inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:DEVDwxEPPewNBneH1fEM1Snq1vHbvEoAsudpa5vFYfok deductive, heads Ok(1)
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:DKxJFP5uAkBjAJ1eMBUTTPJcWfy6V4f45d4xPNfrfaUA inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:DeeuZqq3Ms3YbUgtdAzDcxVLfEoSvrpPKcLtDVCV8gDD inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:DfyATGc5UWu3nULrReNxytDa6W6ykHSC7NBUAbjiSkPn inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:FMBqaCjyKLj95BXeoy9JH16hqJLxMz5cwVXkL8aRcqMw NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:Fu9XnutXoN9cuXfKY9GSjrbmMKVozSqjnfvj519YZHG8 inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:G52dYpznqtubHUiaNB9jBa2jDaKSvSV7YpgTZ8WJM5ta inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:GY6tUzgBn74Q4QeNLBcyorAYcE9n8iow4FVMqanPD8NY inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:GpuYX6WnFaXNkmn6p5izQKWCm3qw8kwSWxoLXBEkYgAK inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:J4CCYTA5iLPM7nrD7zKAxGetf7fww2q2d5JnQjYdsnR3 inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:eBnLLyhAgpwoK1WXjFeY4xWkrKzZ6CZWHhiV2NofT8e inductive
+STORED st/stores-0.6.17/opened-by-0.9.5.csv rule:xwrQYHFgpfFjTfzwKUZvH7ZawBiVavD4s2TfzqTDKEM inductive
+STORED st/stores-0.5.0/profile.csv rule:2yJ1Qaxw7wxwKrAe6QrZqqi9gU7CvYjQ3fpWpBUdYHd4 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:32EjWyJYNZM6yMhV65utyrRffV5RNAWWdLEnHMzyeJer deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:3rUnBDNeZfQRz7mR8vmShBGMNKp7i9rspA9L9rKWhumg deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:4rPnUVpVa61QuTCXRWPKB5F8aBkaP2pmzBmxTpekMddc deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:5N61abSHP92FkjsjxEmsMQUsVn3GvFk4NE9Pzr1avgqz inductive
+STORED st/stores-0.5.0/profile.csv rule:5rJBXDCbHKrXTTiuwCoFtYjzSCrrZoTsoRDSGQqpjqs2 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:6ouoUDcdfc3cU44Bjy6LyTEG7GZBMFzfHWhNMsY66DZL inductive
+STORED st/stores-0.5.0/profile.csv rule:8Cpvfd982Drog7jd2LdHt3SuCt6VpqDommsmzqtgqCtX deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:8N3feyj3SjGGekqZDKYQ7NN4VbsECHJD8VzPubLj9ote deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:8tYU8ZiAF4yvisS8rjNfg7N4gRLCnBvCrgJo4mRRzJb5 deductive, heads Ok(2)
+STORED st/stores-0.5.0/profile.csv rule:9LzQTdBmXdeSsoe7N9oadd8hBGmSSCvvUK3hn6QdFu71 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:AS673zGNUMWBfpvtaedeA8PoNHSjL3PBV3arrLYBcq9T inductive
+STORED st/stores-0.5.0/profile.csv rule:CGA4EnodhHrVhTs7QtXEckQFcmvQPtKriz12uJDtvMTP deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:Cphpu2X7iQzqUqrt7UA2zqy3Sq6DakApDmytH7SJjkYW deductive, heads Ok(2)
+STORED st/stores-0.5.0/profile.csv rule:D21gLCETktgkdQqyVBwJy2AvqknrGTG8QroJ2NN8XM5J deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:DQdDC7JsK84pKFHJi1BRs8XeYksY2GXHbAn6NW2kNN4u deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:ECD4PFncZadEAHB8EEw5Fcq5rBJKicnEfJ7o5jGgcw6 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:EiPv5TmxT5kYTZocNWCj6ugiwAXYWhqvKuZ2CERHSjC7 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:FszGdAXtGLjeJG3TMEvy4tEgifdZ4hfaJcFRZJCKVMV9 NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/profile.csv rule:G5VhNNrScH5uAY21vbeACmjRckkXJD8V9ikdbGyn7GW4 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:G7kXbtwCgmhDXuybAKMUYdKEMo8sYhVexyfRN7XWDR53 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:Gf4DpKcjwn7fU1Rx3QRpYfZSdwHbVo3WoWJR51okpChW deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:H26EUYM2viLxjaMpX7o7xhSH9kLULLdZ3KVzmXjscgPt deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:H4ZXut1fFpASHkyfaCm9fg3H54u7fU2J5RGemTi2Vx3F deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:H5BjrRwiJvhG7EkrWn8RJ4Z44K5M7BiP6D1tjgUKHrvR deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:H9b2aEUop5Te6Egu8PNryyWCE12qDgm34nZ6W8HyY1yt NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/profile.csv rule:HRF3F8yPnZWvhTADGzadDKt6qi3VCuqcNfnTT36nAp4R deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:HgmXbHKwtmSyKCwcA7YE2utjJxeEkDLTDzrW6XSqipFN inductive
+STORED st/stores-0.5.0/profile.csv rule:Hw6dLeX5cMfCyGmFYL47Lu5r1iHRBmUVyf39imCZCKK8 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:J2jb3naetvEiHeQAjWoCAVRZawt7hM4k6XNLdzRyT9cc deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:MJioeZJmRk1UmwLAJD8Qm1Rt4ehjs7ffVAB6vc5Ykf7 deductive, heads Ok(1)
+STORED st/stores-0.5.0/profile.csv rule:w7U7BHtWLiRdn9Spj7msCC6dPRpUrDx2xNbsmTTzLUp deductive, heads Ok(1)
+STORED st/stores-0.5.0/library.csv rule:21DCC7rCKTxyjnia7irAtPG6h1CnvyvnWqg7opVk7foE NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:26hbXXuTwqTJaKYYEYLq7zgd3YcG4VyCYvLgJpJ4ciGw NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:2kRpbRjGYcxfrHPx2RZP7jqEDngKyaCLvDZMqTHoKCR1 deductive, heads Ok(1)
+STORED st/stores-0.5.0/library.csv rule:3L8UPb5my7yKWwsJ7eQ5tkry4Pk42yfpAq8w7KgizC74 inductive
+STORED st/stores-0.5.0/library.csv rule:3ScZ43ESxymXHgVDWBDjRJMyZTw1xiog6A4f98RHJEEK NOT READ dag-cbor decode failed: Msg("missing field `deduce`") | dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `
+STORED st/stores-0.5.0/library.csv rule:3b6LpDefdLHAKbgit5bYr8vKTyeCuL48VRSw7fbJW8rk inductive
+STORED st/stores-0.5.0/library.csv rule:42AcEo6eNCKFzQFdE4mnZLEMcagoKy9NWRgNdk3H7VsK NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:48UzEDnpDZedZPcQz5Qq55Qr7fdWcWcfLpWXPvkgF9rH deductive, heads Ok(1)
+STORED st/stores-0.5.0/library.csv rule:4cnMP4Pqt7ujrQDC2NZUtskLSLM9b8qNpWnCt7tFF6vM inductive
+STORED st/stores-0.5.0/library.csv rule:557o56Qmpk2MGWancHpc6hyXyPiLH9W5nAPoqerx7xov inductive
+STORED st/stores-0.5.0/library.csv rule:6LYnvsxueeMNu6N3A91Mo9Gbx8HzcPtnf9iBjtc9zW1U NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:6aVuNjnF5DdxvbwqRAArqGbozP9KoYUcSUVoywumzAAw NOT READ dag-cbor decode failed: Msg("missing field `deduce`") | dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `
+STORED st/stores-0.5.0/library.csv rule:6iHZ8VKWMpKEumu9JV2uZtZwwE626HNBVajhhoSzeXch deductive, heads Ok(1)
+STORED st/stores-0.5.0/library.csv rule:6rfyu9XnY7U8L3muwnm5Kp4eHcMcW7NT5kGX24VKbs2o inductive
+STORED st/stores-0.5.0/library.csv rule:84DtP34h9i6E85YqFkcXqtQYo5oYoHZGm9eKZgFKASii NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:8Sze9dQsb6aWBvjSAjc1cZa9R7XVnr5BroPB74ZeUqfx inductive
+STORED st/stores-0.5.0/library.csv rule:8q4Yi1Y959RH6rSBS4GVb5MNXZcToRUMpt9VJPhSfez2 NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:8uXZu9iWthX5tVcWjBV8hhx8ZqoPVEjyuKGrCep524AK inductive
+STORED st/stores-0.5.0/library.csv rule:AAFn4tjsjy4vLmDPj8sxKWqCocRHsXAvioiSgJEKhcwV NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:AYGxSLaNrn91CzJAUMkeqNFjwwa1KdzDtvTpjvAr5Ucz inductive
+STORED st/stores-0.5.0/library.csv rule:BfsjYyNFhE1cx57L9JUKrudrxT18r63kpgBSmeKGEVRt deductive, heads Ok(1)
+STORED st/stores-0.5.0/library.csv rule:DRNf1apL8wtfd9hgq8DzgRKW1FahXnHLoxQUPgPMZnpG deductive, heads Ok(1)
+STORED st/stores-0.5.0/library.csv rule:Dsa1bwgJbc5bRKaiDndJcoq7bBe4wgHCKyjqcCMHkmVQ inductive
+STORED st/stores-0.5.0/library.csv rule:EAWekrBtYyxMA4Pp36b27dxyeQUDS54V2GX3Zwhbfn8K NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:EHVnKsL1QLFKG4yr48gFhbsE3pojtQCvkf5Q2VinsCnz inductive
+STORED st/stores-0.5.0/library.csv rule:EmD8WND2ffwbPskYTJcEJ2HC7WJFhREfD4e6YjXhvkDZ NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:FHU2HbqbN8SUd5p3cfQEmX22wiC7iVT9vZWLCU4AWk9g NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:FZNyi5xepVnbmSKQzW77EYpfAATajdJrKWsbjTfsRADf inductive
+STORED st/stores-0.5.0/library.csv rule:FiVcp7jCwPfG6BRSR2C2HgGrpAv3rURzP4a9pCmcz95n NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:FmmRUfMmYCv4dYTo1EDcSyhTTDQGuU8V8DUMfCudbJR5 NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:G2UwnaW92irEU44tTE3GCbs1eUN1JDtBgdJjfREYANry deductive, heads Ok(1)
+STORED st/stores-0.5.0/library.csv rule:G7YeaCG1FwxCm2LC349N4AkYtTT6gLdtLu9BghZK5aai inductive
+STORED st/stores-0.5.0/library.csv rule:GVnM4uKiEDcF57W19h8GuQw9MW645nRcAano52Gwx3GT inductive
+STORED st/stores-0.5.0/library.csv rule:GntEbGi2wpykneSjb73kP8r94Lacq8jf6bT8fRV3je1g NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:Gp8vRjN53BvGCiWtWhR8YDJsAENn65DEZrCYQusJWugU inductive
+STORED st/stores-0.5.0/library.csv rule:GpDQRQGm7w6E6Gvvsyk71Q7ycprNDm6E3dUCYp1FhYvN inductive
+STORED st/stores-0.5.0/library.csv rule:HHaWBJZr9CF1vMdF5GoGvPSCBkxy3j7LRWjMd14pmjev NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:HZk592VH2uZJr1KwDembbyguEqCtm8q2HZeAyyFMDncn NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `
+STORED st/stores-0.5.0/library.csv rule:HqxpxC2F7dqUjM2Dvrup8C3ZNYsPsUAhQFabm6hmj4LW inductive
+STORED st/stores-0.5.0/library.csv rule:Lbnyf5j8SH7ySPzBY7QzqErFCp1fHZPUVvy61UzYrfZ NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `m
+STORED st/stores-0.5.0/library.csv rule:Z4wXEEPiosVfjzrbqzBXGd8Fe1wVk5K7vrD7PDvUmJy deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:96YtPDFU8afSxZcCiZNrkqfhDP55zMWf2DgQNi8ViX2T deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:HQGUpkEq7aeKudhyd2y7fytPrUjxnpf634WvbRASAvgp deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/067.csv rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T deductive, heads Ok(1)
+STORED st/stores-0.5.0/views/048.csv rule:JVGgtmxkHStWzZtnapsCfTxu5Q3nSYTvYKU3RinTyXJ inductive
+STORED st/stores-0.5.0/views/sdesktop.csv rule:FuDoQgeXa6nDqXoYsnQTEJqSaR6txo3NM8nGgEGdDL8Q inductive
+STORED st/stores-0.5.0/views/051.csv rule:J93uLBseLWRUNvvbU8oL6moKWj9LERK7inXrReaUaPeJ inductive
+STORED st/stores-0.5.0/views/047.csv rule:AUpcaErjjMrpUx9x2Ehja8fhvt6YkPzLUcbotPoph2DK inductive
+STORED st/stores-0.5.0/views/046.csv rule:8jKBg1TEu8kYLWgvbiTA5sfgG6FuPY5ViACoeu6h4oeE inductive
+STORED st/stores-0.5.0/views/050.csv rule:HYjU4v5LUuXXiTXhHrKa9vabKme6uSFugEw8ghtgXhfe inductive
+STORED st/stores-0.5.0/views/065.csv rule:4nDR6Re6RS4v8dws4eKd5vk5h2mVdh9j8e3kT6daR8mW inductive
+STORED st/stores-0.5.0/views/065.csv rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN deductive, heads Ok(3)
+STORED st/stores-0.5.0/views/068.csv rule:91Pevncq7528giHQdSMfEfUXVaBd5DW6Va6mGu3GTvzG inductive
+STORED st/stores-0.5.0/views/049.csv rule:B3H6aQSgmRiX15oqZZF2Pa82aQGe16MWCe9dnZaCDghg inductive
+STORED earlier rule:2VhBrSA2PR95XSW3nSiMJ7FgFMmTVH8c2NVM8fYfB9XB deductive, heads Ok(1)
+STORED earlier rule:3Ah6v2VtNZRTa9qy9YzGgsWQWZ84ZXtjG5r6SfBA9jHd deductive, heads Ok(1)
+STORED earlier rule:3DKLcjPARepLaKN81yiqtY1eEHtTqiTv5PPNJ8GcXLTD deductive, heads Ok(1)
+STORED earlier rule:4ZwNnRdx39KEJfa2WruR3T2PzNANtCHeMurY9Pb5FMLB deductive, heads Ok(1)
+STORED earlier rule:4rE382qAAdVv7G2zuB24kSVoLKteJmnx2RvB9Knvjyfc deductive, heads Ok(1)
+STORED earlier rule:5nhGcrtn1Zex72niyFEPSW3nEpaixTXCEqej7sXdLHWj deductive, heads Ok(1)
+STORED earlier rule:6AU3qS8SXgR79LKobuMN8bAFPLTMNcFZ73pRkSrW7XUf deductive, heads Ok(1)
+STORED earlier rule:7ZH7zyRNLGWJ4cTRSVyW7XkNfAEv3Dpdk7kXvNw4S5bt deductive, heads Ok(1)
+STORED earlier rule:7qhcnbG4xScdu7NnDsctEjNoCWgC9dXQnYPnY9hWmjtz inductive
+STORED earlier rule:7rVTCjcgg3pS5xvbz2JwxuTeCJzcCj5eX6yZLrCtrAZG deductive, heads Ok(1)
+STORED earlier rule:89n4M4pQgiHwnWmLujn1toSkBhewVUcfNPWM3Bue391N deductive, heads Ok(1)
+STORED earlier rule:8PtzYv2BmZeWBE2AJuNfpEsRj4HmYAghEzxz51znS1Mo deductive, heads Ok(1)
+STORED earlier rule:8bFy4h8J22gqg2DRVd7iktQuokwDqxYYRFnyKWDjFU8w deductive, heads Ok(1)
+STORED earlier rule:9qZmzV5oXdoGM7RUWFCoRGb3DMiR65nzAvQ81Zhm3Eoq deductive, heads Ok(1)
+STORED earlier rule:BQWS2LsbJuSXJUdQrN78qYTRFMHF9sU5k2R9JTeLaYxQ deductive, heads Ok(1)
+STORED earlier rule:CBM6se5V1AK6wt6Ht7djRqUopEkthwdGTUawtu5X6rVw deductive, heads Ok(1)
+STORED earlier rule:CBUpgtFpXFLJDATBa44jTdpSvm9NuvFmX8MJx29hDw2r deductive, heads Ok(1)
+STORED earlier rule:CMzCNACyoniEb6zGG5ENkkoUaD7GBVvxTtomLXdwYr2c NOT READ dag-cbor decode failed: Msg("a field's `pick` is `last`, `all`, `max`, `min` or `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim of a cardinality-many one, and `max`, `min` and `top` one c
+STORED earlier rule:CXJBf6aChi9gdHzy4w1Ah7kfK3YNuBXULMUq754ZDZER deductive, heads Ok(1)
+STORED earlier rule:EVHjcRe5HY3cHuti4iKZasaJUw6euR5Tdu5F4x7VMPqn deductive, heads Ok(1)
+STORED earlier rule:Efago8xTKAncLEcTLNTsot4gz7xDoXTPjJXg6qS5vPCs deductive, heads Ok(1)
+STORED earlier rule:EksDmBDmw8A6fUj611WMhjYSQavW5cSiVakbGVQRWxV deductive, heads Ok(1)
+STORED earlier rule:EouK6hX3yPFCrGXeMptwXxk5BjvPLiRczg3m1fvAJjio deductive, heads Ok(1)
+STORED earlier rule:GjUURiEWWLcoFjC2qyy9jUxmxZXwDS4SACDrDNpLUQLe deductive, heads Ok(1)
+STORED earlier rule:H1fnZSYZswJyzMQhQAHf4hMUmzJvLWT29vH21qkPMLEu deductive, heads Ok(1)
+STORED earlier rule:H1q6vVk9nRgs8AQquboEQ9CZZVsTSnCrwqpwzAJqwPZx deductive, heads Ok(1)
+STORED earlier rule:H3uVmXnorJaUWz7KkrJYYbHUpFf2iaJhc5AZDKh1NZAh deductive, heads Ok(1)
+STORED earlier rule:HTYupR9JPnfZisxZR8Ks6A4skejcZK3LCanm7QH6j9RY deductive, heads Ok(1)
+STORED earlier rule:HXy2K3FHHPBvXHuYXtDJULM4oKVzJ8xR76sFGLzSK93i deductive, heads Ok(1)
+STORED earlier rule:J5keB864Wu23KCnSHJBMXA4gpHGDpBVGab6sa8aRBFRi deductive, heads Ok(1)
+STORED earlier rule:j2YPmny7UDBh2hrpqQ9S76h22cR28KvewDCo5Aqe5Mi deductive, heads Ok(1)
