@@ -1125,12 +1125,18 @@ async fn it_keeps_a_view_in_its_place_when_it_is_stored_again() -> Result<()> {
         later
     );
 
+    let read = read_as_data(&branch, &env).await?;
+    assert_eq!(read, later);
+
     let mut again = Program::open(&branch, &env).await?;
     again.write(OLDER).await?;
     assert_eq!(
         Program::open(&branch, &env).await?.ask(SHOWN).await?.0,
         later
     );
+    // Nor for a read of the relation as data: the rule saved again keeps
+    // the age of its first store, and the later rule still gives the value.
+    assert_eq!(read_as_data(&branch, &env).await?, read);
     Ok(())
 }
 
