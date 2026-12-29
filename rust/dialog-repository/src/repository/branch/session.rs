@@ -313,10 +313,15 @@ impl Composite {
         }
     }
 
-    /// Whether a share of `layer` is read as a memory layer with it applied
-    /// (see [`absorb`](Self::absorb)).
-    pub(crate) fn is_memory(&self, layer: &Entity) -> bool {
-        is_session(layer) || self.memories.iter().any(|(held, _)| held == layer)
+    /// The rows of the memory layer `layer`: over no stack those of
+    /// [`session:`](crate::SESSION) are the first line's overlay.
+    pub(crate) fn memory(&self, layer: &Entity) -> Option<&Ephemeral> {
+        let held = self.memories.iter().find(|(held, _)| held == layer);
+        let overlay = || {
+            let line = self.sources.first().filter(|_| *layer == session_layer())?;
+            Some(self.session.as_ref().unwrap_or(line.overlay()))
+        };
+        held.map(|(_, held)| held).or_else(overlay)
     }
 
     /// Read the durable layer `layer` at `source`, wherever it stood.

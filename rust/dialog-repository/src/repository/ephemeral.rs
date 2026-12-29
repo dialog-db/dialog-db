@@ -135,7 +135,7 @@ impl Borrow<Fact> for Row {
 }
 
 impl Row {
-    fn standing(&self) -> Standing {
+    pub(crate) fn standing(&self) -> Standing {
         standing(self.written)
     }
 }

@@ -38,6 +38,7 @@ use super::retractions::RetractionOutcome;
 use crate::placement::is_session;
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
+use crate::repository::ephemeral::Window;
 use crate::repository::staged::squash;
 use crate::rules::{derived_relation, derives_attr, derives_selector, reads_attr};
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
@@ -58,9 +59,10 @@ use dialog_query::{
     Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
     Match, Parameters, Standing, Term,
 };
+use dialog_search_tree::Manifest;
 use futures_util::future::{Either, join, select, try_join, try_join_all};
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt, stream};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
 use std::future::{pending, ready};
 use std::pin::pin;
@@ -279,7 +281,12 @@ pub(crate) fn look_ahead<'a>(
 /// that repeat what the layer holds, where a rule concludes the relation: the
 /// layer itself weighs a write against its own rows alone, and would do
 /// nothing for one over which a rule concludes another value. Every other write
-/// stays as it is, for the layer to settle. Answers the rules set aside.
+/// stays as it is, for the layer to settle, and reads nothing but the layer's
+/// own rows. Answers the rules set aside.
+///
+/// Where the rules do not read, as beside a layer that is away, what a read of
+/// the cell answers is not known, and the write lands, as beside a rule that
+/// raises (see [`Concluded`]).
 pub(crate) async fn settle_repeated(
     composite: &Composite,
     overlay: &Ephemeral,
@@ -288,32 +295,84 @@ pub(crate) async fn settle_repeated(
     env: &Erased<'_>,
 ) -> Result<Aside, CommitError> {
     let staged = Staged::from(share.clone()).in_layer(layer.clone());
-    if !staged.has_successions() {
+    let Some(memory) = composite.memory(layer).filter(|_| staged.has_successions()) else {
+        return Ok(Vec::new());
+    };
+    let mut repeated: BTreeMap<(CorpusRelation, Entity), Cell> = BTreeMap::new();
+    for (the, of, change) in staged.log() {
+        let cell = (the.clone(), of.clone());
+        if change.elects() && !repeated.contains_key(&cell) {
+            let held = Cell::over(rows_in(memory, the, of));
+            if held.asks(change) {
+                repeated.insert(cell, held);
+            }
+        }
+    }
+    if repeated.is_empty() {
         return Ok(Vec::new());
     }
     let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
-    let mut cells = HashSet::new();
-    for (the, of, change) in staged.log() {
-        let cell = (the.clone(), of.clone());
-        if !change.elects() || cells.contains(&cell) {
-            continue;
+    let read = async {
+        let mut derived: HashMap<&CorpusRelation, bool> = HashMap::new();
+        let mut cells = HashSet::new();
+        for (the, of) in repeated.keys() {
+            let known = match derived.get(the) {
+                Some(known) => *known,
+                None => rules_derive(&line, the).await?,
+            };
+            derived.insert(the, known);
+            if known {
+                cells.insert((the.clone(), of.clone()));
+            }
         }
-        let claims = claims_in(&line, the, of, Some(layer)).await?;
-        if Cell::over(claims).asks(change) && rules_derive(&line, the).await? {
-            cells.insert(cell);
+        let mut settlement = ReadSettlement::new(line.pending_edition());
+        if !cells.is_empty() {
+            settlement
+                .advance(composite, overlay, &staged, Some(&cells), env)
+                .await?;
         }
-    }
-    if cells.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut settlement = ReadSettlement::new(line.pending_edition());
-    settlement
-        .advance(composite, overlay, &staged, Some(&cells), env)
-        .await?;
-    let settled = settlement.cells.into_iter();
-    let settled = settled.map(|(key, cell)| (key, cell.squashed())).collect();
-    replace(share, settled);
-    Ok(settlement.aside)
+        Ok::<_, CommitError>(settlement)
+    };
+    let (cells, aside) = match read.await {
+        Ok(settlement) => (
+            settlement.cells.into_iter().collect::<Vec<_>>(),
+            settlement.aside,
+        ),
+        Err(error) => {
+            let pending = line.pending_in(layer, line.pending_edition());
+            for (the, of, change) in staged.log() {
+                if let Some(cell) = repeated.get_mut(&(the.clone(), of.clone())) {
+                    let unread = Concluded {
+                        candidates: Vec::new(),
+                        raised: vec![Raised {
+                            rules: Vec::new(),
+                            concludes: The::Relation(Relation::from(the.clone())),
+                            error: EvaluationError::Store(error.to_string()),
+                        }],
+                    };
+                    cell.stage(change, &unread, &pending);
+                }
+            }
+            (repeated.into_iter().collect(), Vec::new())
+        }
+    };
+    let settled = cells.into_iter().map(|(key, cell)| (key, cell.squashed()));
+    replace(share, settled.collect());
+    Ok(aside)
+}
+
+/// The rows a cell holds in the memory layer `memory`, each a claim a write
+/// there succeeds.
+fn rows_in(memory: &Ephemeral, the: &CorpusRelation, of: &Entity) -> Vec<Candidate> {
+    let selector = Selector::new().the(the.clone()).of(of.clone());
+    let rows = memory.select_within(&Window::new(&selector), &Manifest::default());
+    let claims = rows.into_iter().map(|row| Candidate {
+        standing: Some(row.standing()),
+        value: row.fact.is,
+        claim: true,
+        pending: false,
+    });
+    claims.collect()
 }
 
 /// What the writes of `staged` settle to, once a block is asked of a remote,

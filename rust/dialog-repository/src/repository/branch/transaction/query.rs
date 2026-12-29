@@ -291,11 +291,9 @@ async fn settled(
         .await
         .map_err(failed)?;
         let [(layer, mut share)] = shares;
-        if composite.is_memory(&layer) {
-            Box::pin(settle_repeated(composite, overlay, &layer, &mut share, env))
-                .await
-                .map_err(failed)?;
-        }
+        Box::pin(settle_repeated(composite, overlay, &layer, &mut share, env))
+            .await
+            .map_err(failed)?;
         if !composite.absorb(&layer, &share, Moment::PENDING) {
             read.push(Staged::from(share).in_layer(layer));
         }
