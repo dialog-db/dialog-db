@@ -911,8 +911,8 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
         .map(|(word, _)| {
             format!(
                 "(concept :o/{word} :the xyz.o/{word} :as {{:n any :v (option {word})}})\n\
-                 (rule (deduce (?p :o/{word} {{:n ?n :v ?v}})) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
-                 (rule (deduce (?p :app.u/{word} {{:n ?n :v ?v}})) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                 (rule (deduce (?p :o/{word} {{:n ?n :v (option ?v)}})) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
+                 (rule (deduce (?p :app.u/{word} {{:n ?n :v (option ?v)}})) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
             )
         })
         .collect();

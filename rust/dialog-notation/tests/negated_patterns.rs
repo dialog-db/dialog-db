@@ -51,6 +51,32 @@ const REFUSED: &[(&str, &str, Option<&str>)] = &[
     ("(unless (?i :n/any [1 ?m]))", "(?i :n/any [1 ?m])", None),
 ];
 
+/// A command read with no subject is refused as the same one read with `_`,
+/// and what the refusal says to write is taken.
+#[dialog_common::test]
+fn it_refuses_a_pattern_of_a_command_with_or_without_a_subject() -> Result<()> {
+    let command = "(concept :n/greet :the xyz.n/greet :as {:to text})";
+    let rule = |premise: &str| {
+        format!("{command} (rule (deduce (?i :n/new true)) (?i :n/name ?n) {premise})")
+    };
+    let instead = "(?greet = {:to ?n}) (unless (_ :n/greet! ?greet))";
+    let mut told = Vec::new();
+    for fact in ["(:n/greet! {:to ?n})", "(_ :n/greet! {:to ?n})"] {
+        let mut found = refusals(&rule(&format!("(unless {fact})")))?;
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (error, at) = found.remove(0);
+        assert_eq!(at, fact);
+        assert!(
+            matches!(&error, Error::NegatedPattern(_, said) if said.contains(instead)),
+            "{error:?}"
+        );
+        told.push(error);
+    }
+    assert_eq!(told[0], told[1]);
+    assert_eq!(refusals(&rule(instead))?, vec![]);
+    Ok(())
+}
+
 /// What a document of `text` is refused for, each with the text it is at.
 fn refusals(text: &str) -> Result<Vec<(Error, String)>> {
     let mut analyzer = Analyzer::new()?;

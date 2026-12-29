@@ -3877,7 +3877,7 @@ async fn it_writes_beside_a_value_that_may_be_missing_what_the_page_writes() -> 
     let body = [
         "(?p :s/title ?t)",
         "(?p :s/name (option ?m))",
-        "(?view = [:main [:h1 ?t] [:a {:title ?t} ?m]])",
+        "(?view = [:main [:h1 ?t] (option [:a {:title ?t} ?m])])",
     ]
     .map(String::from);
     let open = |notebook: &Notebook| {
@@ -3931,7 +3931,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
         &premises,
         &[
             (
-                "[:main [:em [:u ?n] [:b ?m]]]",
+                "[:main (option [:em [:u ?n] [:b ?m]])]",
                 [
                     "<main></main>",
                     "<main></main>",
@@ -3940,7 +3940,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 ],
             ),
             (
-                "[:main [:em [:b ?n ?m]]]",
+                "[:main (option [:em [:b ?n ?m]])]",
                 [
                     "<main></main>",
                     "<main></main>",
@@ -3949,7 +3949,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 ],
             ),
             (
-                "[:main [:em ?n [:b ?m]]]",
+                "[:main (option [:em ?n [:b ?m]])]",
                 [
                     "<main></main>",
                     "<main></main>",
@@ -3958,7 +3958,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 ],
             ),
             (
-                "[:main [:em {:title ?n} [:i [:b ?m]]] [:u ?m]]",
+                "[:main (option [:em {:title ?n} [:i [:b ?m]]]) (option [:u ?m])]",
                 [
                     "<main></main>",
                     "<main></main>",
@@ -3967,7 +3967,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 ],
             ),
             (
-                "[:main [:u ?n] [:b ?m]]",
+                "[:main (option [:u ?n]) (option [:b ?m])]",
                 [
                     "<main></main>",
                     "<main><u>N</u></main>",
@@ -3976,11 +3976,17 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 ],
             ),
             (
-                "[:main ?n [:em [:b ?m]]]",
-                ["", "<main>N</main>", "<main>N<em><b>M</b></em></main>", ""],
+                "[:main (option ?n) (option [:em [:b ?m]])]",
+                [
+                    "<main></main>",
+                    "<main>N</main>",
+                    "<main>N<em><b>M</b></em></main>",
+                    "<main><em><b>M</b></em></main>",
+                ],
             ),
             (
-                "[:main {:onclick (:s/both! {:n ?n :m ?m})} [:em [:b ?n ?m]] [:i ?m]]",
+                "[:main {:onclick (:s/both! {:n (option ?n) :m (option ?m)})} \
+                 (option [:em [:b ?n ?m]]) (option [:i ?m])]",
                 [
                     "<main></main>",
                     "<main></main>",
@@ -4007,7 +4013,7 @@ async fn it_leaves_out_the_same_element_of_a_row_in_every_order() -> Result<()> 
         &premises,
         &[
             (
-                "[:main ... (distinct [:li ?a [:em [:u ?n] [:b ?m]]])]",
+                "[:main ... (distinct [:li ?a (option [:em [:u ?n] [:b ?m]])])]",
                 [
                     "<main><li>e:1</li></main>",
                     "<main><li>e:1</li></main>",
@@ -4016,7 +4022,7 @@ async fn it_leaves_out_the_same_element_of_a_row_in_every_order() -> Result<()> 
                 ],
             ),
             (
-                "[:main [:ul ... (distinct [:li ?a [:em [:b ?n ?m]]])]]",
+                "[:main [:ul ... (distinct [:li ?a (option [:em [:b ?n ?m]])])]]",
                 [
                     "<main><ul><li>e:1</li></ul></main>",
                     "<main><ul><li>e:1</li></ul></main>",
@@ -4038,7 +4044,7 @@ async fn it_leaves_out_what_shows_a_missing_member_of_a_record() -> Result<()> {
         &["(?p :s/title _)", card],
         &[
             (
-                "[:main [:h1 ?t] [:u ?n] [:b ?m]]",
+                "[:main (option [:h1 ?t]) (option [:u ?n]) (option [:b ?m])]",
                 [
                     "<main><h1>T</h1></main>",
                     "<main><h1>T</h1><u>N</u></main>",
@@ -4047,7 +4053,7 @@ async fn it_leaves_out_what_shows_a_missing_member_of_a_record() -> Result<()> {
                 ],
             ),
             (
-                "[:main [:em [:u ?n] [:b ?m]] [:i ?m]]",
+                "[:main (option [:em [:u ?n] [:b ?m]]) (option [:i ?m])]",
                 [
                     "<main></main>",
                     "<main></main>",
@@ -4056,16 +4062,17 @@ async fn it_leaves_out_what_shows_a_missing_member_of_a_record() -> Result<()> {
                 ],
             ),
             (
-                "[:main {:title ?n} ?t [:b ?m]]",
+                "[:main {:title (option ?n)} (option ?t) (option [:b ?m])]",
                 [
-                    "",
+                    "<main>T</main>",
                     "<main title=\"N\">T</main>",
                     "<main title=\"N\">T<b>M</b></main>",
-                    "",
+                    "<main>T<b>M</b></main>",
                 ],
             ),
             (
-                "[:main {:onclick (:s/both! {:n ?n :m ?m})} [:u ?n] [:b ?m]]",
+                "[:main {:onclick (:s/both! {:n (option ?n) :m (option ?m)})} \
+                 (option [:u ?n]) (option [:b ?m])]",
                 [
                     "<main></main>",
                     "<main><u>N</u></main>",
@@ -4080,7 +4087,8 @@ async fn it_leaves_out_what_shows_a_missing_member_of_a_record() -> Result<()> {
     leaves_out_the_same(
         &["(?p :s/title _)", card, "(?p :s/has* ?a)"],
         &[(
-            "[:main ?t [:i ?m] ... (distinct [:li ?a ?n [:b ?m]])]",
+            "[:main (option ?t) (option [:i ?m]) \
+               ... (distinct (option [:li ?a ?n (option [:b ?m])]))]",
             [
                 "<main>T</main>",
                 "<main>T<li>e:1N</li></main>",
@@ -4108,7 +4116,7 @@ async fn it_leaves_out_what_a_record_of_many_lacks() -> Result<()> {
     let body = [
         "(?p :s/title _)",
         "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})",
-        "(?view = [:main ... (distinct [:li ?t [:u ?n] [:b ?m]])])",
+        "(?view = [:main ... (distinct [:li ?t (option [:u ?n]) (option [:b ?m])])])",
     ];
     let mut page =
         model::page(&notebook, &body.map(String::from)).map_err(|told| anyhow::anyhow!(told))?;
@@ -4161,37 +4169,37 @@ async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
     let views: [(&[&str], String, &str, [&str; 2]); 8] = [
         (
             &field,
-            page("[:p (count ?a)]", "[:li ?a [:b ?n]]"),
+            page("[:p (count ?a)]", "[:li ?a (option [:b ?n])]"),
             "<p>2</p>",
             ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
         ),
         (
             &field,
-            page("[:p (count ?a)]", "[:li ?a ?n]"),
+            page("[:p (count ?a)]", "(option [:li ?a ?n])"),
             "<p>2</p>",
             ["<li>e:1N</li>", ""],
         ),
         (
             &field,
-            page("[:ol ... (distinct [:i ?a])]", "[:li ?a [:b ?n]]"),
+            page("[:ol ... (distinct [:i ?a])]", "[:li ?a (option [:b ?n])]"),
             "<ol><i>e:1</i><i>e:2</i></ol>",
             ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
         ),
         (
             &texts,
-            page("[:p (count ?t)]", "[:li ?t ?n]"),
+            page("[:p (count ?t)]", "(option [:li ?t ?n])"),
             "<p>2</p>",
             ["<li>AN</li>", ""],
         ),
         (
             &texts,
-            page("[:ol ... (distinct [:i ?t])]", "[:li ?a [:b ?n]]"),
+            page("[:ol ... (distinct [:i ?t])]", "[:li ?a (option [:b ?n])]"),
             "<ol><i>A</i><i>B</i></ol>",
             ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
         ),
         (
             &record,
-            page("[:p (count ?a)]", "[:li ?a [:b ?n]]"),
+            page("[:p (count ?a)]", "[:li ?a (option [:b ?n])]"),
             "<p>2</p>",
             ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
         ),
@@ -4200,7 +4208,7 @@ async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
             &field,
             page(
                 "[:p (count ?a)]",
-                "[:li {:onclick (:s/both! {:n ?n :m ?n})} ?a [:b ?n]]",
+                "[:li {:onclick (:s/both! {:n (option ?n) :m (option ?n)})} ?a (option [:b ?n])]",
             ),
             "<p>2</p>",
             ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
@@ -4209,7 +4217,7 @@ async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
         (
             &inner,
             "(?view = [:main ... (distinct [:div ?a [:p (count ?b)] \
-               [:ul ... (distinct [:li ?b ?n])]])])"
+               [:ul ... (distinct (option [:li ?b ?n]))]])])"
                 .into(),
             "<div>e:1<p>2</p>",
             ["<li>e:1N</li>", ""],
@@ -4288,15 +4296,15 @@ async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() ->
     // Each row with the element of a:1, of a:2 and of a:3.
     for (row, elements) in [
         (
-            "[:li ?t [:em ?n]]",
+            "[:li ?t (option [:em ?n])]",
             ["<em>fat</em>", "<em>oat</em>", "<em>big</em>"],
         ),
         (
-            "[:li ?t [:em ?n ?i]]",
+            "[:li ?t (option [:em ?n ?i])]",
             ["<em>fata:1</em>", "<em>oata:2</em>", "<em>biga:3</em>"],
         ),
         (
-            "[:li ?t [:em ?n ?i] [:b ?n]]",
+            "[:li ?t (option [:em ?n ?i]) (option [:b ?n])]",
             [
                 "<em>fata:1</em><b>fat</b>",
                 "<em>oata:2</em><b>oat</b>",
@@ -4304,14 +4312,14 @@ async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() ->
             ],
         ),
         (
-            "[:li ?t [:div [:em ?i] [:b ?n]]]",
+            "[:li ?t (option [:div [:em ?i] [:b ?n]])]",
             [
                 "<div><em>a:1</em><b>fat</b></div>",
                 "<div><em>a:2</em><b>oat</b></div>",
                 "<div><em>a:3</em><b>big</b></div>",
             ],
         ),
-        ("[:li ?t [:em ?n ?i ?g]]", ["", "", ""]),
+        ("[:li ?t (option [:em ?n ?i ?g])]", ["", "", ""]),
     ] {
         let mut notebook = Notebook::open().await?;
         write(&mut notebook, model::DOC).await?;
@@ -4384,7 +4392,7 @@ async fn it_repeats_an_element_for_each_value_that_may_be_missing() -> Result<()
         r#"(assert (a:1 :s/tag* "x")) (assert (a:1 :s/tag* "y"))"#,
     ];
     let row = ["<li>Eggs</li>", "<li>Milk<em>x</em><em>y</em></li>"];
-    let view = "[:main ... (distinct [:li ?t [:em ?g]])]";
+    let view = "[:main ... (distinct [:li ?t (option [:em ?g])])]";
     let mut body = of.to_vec();
     body.push(tag);
     draws_in_every_order(&body, view, &facts, &row).await?;
@@ -4397,7 +4405,7 @@ async fn it_repeats_an_element_for_each_value_that_may_be_missing() -> Result<()
     let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
     draws_in_every_order(
         &[of[0], cards],
-        "[:main ... (distinct [:li ?t [:b ?n]])]",
+        "[:main ... (distinct [:li ?t (option [:b ?n])])]",
         &records,
         &["<li>T<b>A</b></li>", "<li>T<b>C</b></li>"],
     )
@@ -4468,7 +4476,7 @@ async fn draws_in_every_order(
 async fn it_draws_no_member_of_another_record() -> Result<()> {
     let title = "(?p :s/title _)";
     let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
-    let view = "[:main ... (distinct [:li ?t [:u ?n] [:b ?m]])]";
+    let view = "[:main ... (distinct [:li ?t (option [:u ?n]) (option [:b ?m])])]";
     let records = [
         r#"(assert (page:1 :s/cards* {:t "T"}))"#,
         r#"(assert (page:1 :s/cards* {:t "T" :m "B"}))"#,
@@ -4496,7 +4504,7 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
     // What else reads the member leads to no other record.
     draws_in_every_order(
         &[title, cards, "({:source ?m :fallback \"-\"} coalesce ?x)"],
-        "[:main ... (distinct [:li ?t ?x [:u ?n] [:b ?m]])]",
+        "[:main ... (distinct [:li ?t ?x (option [:u ?n]) (option [:b ?m])])]",
         &records,
         &[
             "<li>T-</li>",
@@ -4518,7 +4526,7 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
 
     draws_in_every_order(
         &[title, "(?p :s/has* ?a)", "(?a :s/tag* (option ?n))"],
-        "[:main ... (distinct [:li {:onclick (:s/both! {:n ?n :m \"c\"})} ?a [:u ?n]])]",
+        "[:main ... (distinct [:li {:onclick (:s/both! {:n (option ?n) :m \"c\"})} ?a (option [:u ?n])])]",
         &[
             "(assert (page:1 :s/has* e:1))",
             r#"(assert (e:1 :s/tag* "x"))"#,
@@ -4546,21 +4554,22 @@ async fn it_groups_records_by_what_the_outer_row_shows() -> Result<()> {
     ];
     draws_in_every_order(
         &[title, cards],
-        "[:main ... (distinct [:li ?t ... (distinct [:p ?n ?m])])]",
+        "[:main ... (distinct [:li ?t ... (distinct (option [:p ?n ?m]))])]",
         &records,
         &["<li>T<p>AB</p><p>CD</p></li>", "<li>U</li>"],
     )
     .await?;
     draws_in_every_order(
         &[title, cards],
-        "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]",
+        "[:main ... (distinct [:li ?t ... (distinct (option [:p ?n])) \
+           ... (distinct (option [:q ?m]))])]",
         &records,
         &["<li>T<p>A</p><p>C</p><q>B</q><q>D</q></li>", "<li>U</li>"],
     )
     .await?;
     draws_in_every_order(
         &[title, cards],
-        "[:main ... (distinct [:li ?t [:b ?m] ... (distinct [:p ?n])])]",
+        "[:main ... (distinct [:li ?t (option [:b ?m]) ... (distinct (option [:p ?n]))])]",
         &records,
         &[
             "<li>T</li>",
@@ -4572,7 +4581,8 @@ async fn it_groups_records_by_what_the_outer_row_shows() -> Result<()> {
     .await?;
     draws_in_every_order(
         &[title, cards],
-        "[:main ... (distinct [:li ?t ... (distinct [:p ?n ... (distinct [:q ?m])])])]",
+        "[:main ... (distinct [:li ?t \
+           ... (distinct (option [:p ?n ... (distinct (option [:q ?m]))]))])]",
         &records,
         &["<li>T<p>A<q>B</q></p><p>C<q>D</q></p></li>", "<li>U</li>"],
     )
@@ -4581,7 +4591,7 @@ async fn it_groups_records_by_what_the_outer_row_shows() -> Result<()> {
     more.push(r#"(assert (page:1 :s/cards* {:t "U" :n "A"}))"#);
     draws_in_every_order(
         &[title, cards],
-        "[:main ... (distinct [:li ?t ... (distinct [:p ?n [:b ?m]])])]",
+        "[:main ... (distinct [:li ?t ... (distinct (option [:p ?n (option [:b ?m])]))])]",
         &more,
         &[
             "<li>T<p>A<b>B</b></p><p>C<b>D</b></p></li>",
@@ -4596,7 +4606,8 @@ async fn it_groups_records_by_what_the_outer_row_shows() -> Result<()> {
         r#"(assert (page:1 :s/cards* {:t "U" :m "D"}))"#,
         r#"(assert (page:1 :s/cards* {:t "V"}))"#,
     ];
-    let view = "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]";
+    let view = "[:main ... (distinct [:li ?t ... (distinct (option [:p ?n])) \
+           ... (distinct (option [:q ?m]))])]";
     for (records, drawn) in [
         (&beside[..1], &["<li>T<p>A</p></li>"][..]),
         (
@@ -4635,22 +4646,62 @@ async fn it_draws_optional_members_that_are_there_as_required_ones() -> Result<(
         }
     }
     let mut wrong = Vec::new();
-    for row in [
-        "[:li ?t ?n ?m]",
-        "[:li ?t [:u ?n] [:b ?m]]",
-        "[:li [:u ?n] ?t [:b ?m \"-\" ?n]]",
-        "[:li [:u ?n ?t] [:b ?m]]",
-        "[:li ?t [:b ?m]]",
-        "[:li ?t ... (distinct [:p ?n ?m])]",
-        "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
-        "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?n ?m])]",
-        "[:li ?t [:b ?m] ... (distinct [:p ?n])]",
-        "[:li ?t [:b ?m] ... (distinct [:p ?m ?n])]",
-        "[:li ?t ... (distinct [:p ?n ... (distinct [:q ?m])])]",
-        "[:li ?t ... (distinct [:p ?n [:b ?m]])]",
-        "[:li ?t [:div [:u ?n] ... (distinct [:q ?m])]]",
-        "[:li ?n ... (distinct [:p ?t [:b ?m]])]",
-        "[:li ?t [:u ?n] ... (distinct [:p [:b ?m] ?t])]",
+    // Each row, and the same with what may be missing marked.
+    for (row, marked) in [
+        ("[:li ?t ?n ?m]", "[:li ?t (option ?n) (option ?m)]"),
+        (
+            "[:li ?t [:u ?n] [:b ?m]]",
+            "[:li ?t (option [:u ?n]) (option [:b ?m])]",
+        ),
+        (
+            "[:li [:u ?n] ?t [:b ?m \"-\" ?n]]",
+            "[:li (option [:u ?n]) ?t (option [:b ?m \"-\" ?n])]",
+        ),
+        (
+            "[:li [:u ?n ?t] [:b ?m]]",
+            "[:li (option [:u ?n ?t]) (option [:b ?m])]",
+        ),
+        ("[:li ?t [:b ?m]]", "[:li ?t (option [:b ?m])]"),
+        (
+            "[:li ?t ... (distinct [:p ?n ?m])]",
+            "[:li ?t ... (distinct (option [:p ?n ?m]))]",
+        ),
+        (
+            "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+            "[:li ?t ... (distinct (option [:p ?n])) ... (distinct (option [:q ?m]))]",
+        ),
+        (
+            "[:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?n ?m])]",
+            "[:li ?t ... (distinct (option [:p ?n])) ... (distinct (option [:q ?n ?m]))]",
+        ),
+        (
+            "[:li ?t [:b ?m] ... (distinct [:p ?n])]",
+            "[:li ?t (option [:b ?m]) ... (distinct (option [:p ?n]))]",
+        ),
+        (
+            "[:li ?t [:b ?m] ... (distinct [:p ?m ?n])]",
+            "[:li ?t (option [:b ?m]) ... (distinct (option [:p ?m ?n]))]",
+        ),
+        (
+            "[:li ?t ... (distinct [:p ?n ... (distinct [:q ?m])])]",
+            "[:li ?t ... (distinct (option [:p ?n ... (distinct (option [:q ?m]))]))]",
+        ),
+        (
+            "[:li ?t ... (distinct [:p ?n [:b ?m]])]",
+            "[:li ?t ... (distinct (option [:p ?n (option [:b ?m])]))]",
+        ),
+        (
+            "[:li ?t [:div [:u ?n] ... (distinct [:q ?m])]]",
+            "[:li ?t (option [:div [:u ?n] ... (distinct (option [:q ?m]))])]",
+        ),
+        (
+            "[:li ?n ... (distinct [:p ?t [:b ?m]])]",
+            "(option [:li ?n ... (distinct [:p ?t (option [:b ?m])])])",
+        ),
+        (
+            "[:li ?t [:u ?n] ... (distinct [:p [:b ?m] ?t])]",
+            "[:li ?t (option [:u ?n]) ... (distinct [:p (option [:b ?m]) ?t])]",
+        ),
     ] {
         let mut drawn = Vec::new();
         for read in [
@@ -4658,6 +4709,11 @@ async fn it_draws_optional_members_that_are_there_as_required_ones() -> Result<(
             "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})",
             "(?p :s/cards* {:m (option ?m) :n (option ?n) :t ?t})",
         ] {
+            let row = if read.contains("(option") {
+                marked
+            } else {
+                row
+            };
             let body = [
                 "(?p :s/title _)".to_string(),
                 read.to_string(),
@@ -4697,12 +4753,12 @@ fn it_refuses_a_row_told_only_by_what_may_be_missing() -> Result<()> {
     };
     let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
     let fields = "(?p :s/has* ?a) (?a :s/name (option ?n)) (?a :s/at (option ?m))";
-    let row = "[:li [:u ?n] [:b ?m]]";
+    let row = "[:li (option [:u ?n]) (option [:b ?m])]";
     for (premises, instead) in [
         (cards, "show a member that is always there"),
         (
             fields,
-            "show a value that is always there, or read one of these without `option`",
+            "show a value that is always there, or mark the whole row",
         ),
     ] {
         let refused = refusal(premises, row);
@@ -4717,8 +4773,8 @@ fn it_refuses_a_row_told_only_by_what_may_be_missing() -> Result<()> {
     }
     let required = "(?p :s/has* ?a) (?a :s/name ?n) (?a :s/at (option ?m))";
     for (premises, row) in [
-        (cards, "[:li ?t [:u ?n] [:b ?m]]"),
-        (fields, "[:li ?a [:u ?n] [:b ?m]]"),
+        (cards, "[:li ?t (option [:u ?n]) (option [:b ?m])]"),
+        (fields, "[:li ?a (option [:u ?n]) (option [:b ?m])]"),
         (required, row),
     ] {
         let refused = refusal(premises, row);
@@ -4738,7 +4794,7 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
         &["(?p :s/title _)", name, or],
         &[
             (
-                "[:main {:title ?x} [:u ?n]]",
+                "[:main {:title ?x} (option [:u ?n])]",
                 [
                     "<main title=\"-\"></main>",
                     "<main title=\"N\"><u>N</u></main>",
@@ -4747,12 +4803,12 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
                 ],
             ),
             (
-                "[:main {:title ?x} ?n]",
+                "[:main {:title ?x} (option ?n)]",
                 [
-                    "",
+                    "<main title=\"-\"></main>",
                     "<main title=\"N\">N</main>",
                     "<main title=\"N\">N</main>",
-                    "",
+                    "<main title=\"-\"></main>",
                 ],
             ),
         ],
@@ -4761,7 +4817,7 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
     leaves_out_the_same(
         &["(?p :s/title _)", name, or, "(?p :s/has* ?a)"],
         &[(
-            "[:main ?x [:u ?n] ... (distinct [:li ?a ?n])]",
+            "[:main ?x (option [:u ?n]) ... (distinct (option [:li ?a ?n]))]",
             [
                 "<main>-</main>",
                 "<main>N<u>N</u><li>e:1N</li></main>",
@@ -4774,7 +4830,7 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
     leaves_out_the_same(
         &["(?p :s/title _)", name, "(unless (?n = \"M\"))"],
         &[(
-            "[:main [:u ?n]]",
+            "[:main (option [:u ?n])]",
             [
                 "<main></main>",
                 "<main><u>N</u></main>",
@@ -4788,7 +4844,8 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
     leaves_out_the_same(
         &["(?p :s/title ?t)", name, "(?p :s/has* ?a)"],
         &[(
-            "[:main {:onclick (:s/both! {:n ?n :m ?t})} [:p ?t] ... (distinct [:li ?a ?n])]",
+            "[:main {:onclick (:s/both! {:n (option ?n) :m ?t})} [:p ?t] \
+               ... (distinct (option [:li ?a ?n]))]",
             [
                 "<main><p>T</p></main>",
                 "<main><p>T</p><li>e:1N</li></main>",
@@ -4813,7 +4870,7 @@ async fn it_leaves_out_the_same_element_for_three_missing_values_in_every_order(
     leaves_out_the_same(
         &premises,
         &[(
-            "[:main [:em [:u ?n] [:b ?t ?m]] [:i ?n]]",
+            "[:main (option [:em [:u ?n] [:b ?t ?m]]) (option [:i ?n])]",
             [
                 "<main></main>",
                 "<main><i>N</i></main>",
@@ -4838,7 +4895,7 @@ async fn it_leaves_out_the_same_element_of_an_inner_row_in_every_order() -> Resu
     leaves_out_the_same(
         &premises,
         &[(
-            "[:main ... (distinct [:ul ?a ... (distinct [:li ?b [:em [:u ?n] [:b ?m]]])])]",
+            "[:main ... (distinct [:ul ?a ... (distinct [:li ?b (option [:em [:u ?n] [:b ?m]])])])]",
             [
                 "<main><ul>e:1<li>e:1</li></ul></main>",
                 "<main><ul>e:1<li>e:1</li></ul></main>",
