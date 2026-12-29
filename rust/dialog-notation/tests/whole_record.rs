@@ -392,15 +392,30 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
                 "{unmarked}"
             );
         }
-        let whole = misfit(&program).await?.whole.expect("a record is written");
-        assert!(quoted(&whole).contains(&":b (option natural)"), "{whole}");
-        said.insert(whole.clone());
+        // An effect's member marked so is refused as it is written.
+        if program.starts_with("(induce") {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            let error = notebook.submit(&program).await.expect_err(&program);
+            assert!(
+                matches!(
+                    error.downcast_ref::<Error>(),
+                    Some(Error::WritesOptional(member, ..)) if member == ":b (option ?b)"
+                ),
+                "{error:#}"
+            );
+        } else {
+            let whole = misfit(&program).await?.whole.expect("a record is written");
+            for remedy in [":b (option natural)", "(natural ?b)"] {
+                assert!(quoted(&whole).contains(&remedy), "{whole}");
+            }
+            said.insert(whole);
+        }
         // The claim typed so, the premise beside it, and the read without
         // `option`, which the claim read lets.
         let taken = program.replace("out/both*", "out/may*");
         assert_eq!(concluded(&taken, "out/may*").await?.len(), 2, "{taken}");
         let premise = "(natural ?b)";
-        assert!(quoted(&whole).contains(&premise), "{whole}");
         let taken = plain.replace("(?x :in/t ?a)", &format!("(?x :in/t ?a) {premise}"));
         assert_eq!(
             concluded(&taken, "out/both*").await?,
