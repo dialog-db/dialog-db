@@ -768,7 +768,9 @@ fn keep_derived(
                 return;
             };
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            match relations.concept_claim(name, &value) {
+            let concluded = super::fact_parts(&head.form).map(|(_, _, concluded)| concluded);
+            let concluded = concluded.unwrap_or(Syntax::Blank);
+            match relations.concept_claim(name, &value, &concluded) {
                 Some(claim) => claim.the.clone(),
                 None => return,
             }
