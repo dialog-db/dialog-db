@@ -1,0 +1,40 @@
+the,of,as,is,cause
+db.concept.with/build,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,entity,the:EVmSyUKwrXBnTBihcqjVEZzKNtMkFyKuwoMYiniHKrvp,
+db.concept.with/connect,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,entity,the:DTD3VD3LXPsjYfK1wFPBjbb3sXgn94KoSjHsUT5maGCt,
+db.concept.with/title,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,entity,the:6Kde5nGR48got4eq6R7g3HzzzjfYJQZpRpnZveMfhfog,
+db.concept.with/verify,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,entity,the:2ipPwRgttWqaXeVdJzczjayrMpQFxvtSQPEK8ZofkQrQ,
+db.meta/concept,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,entity,db:concept,
+db.meta/description,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,text,A small checklist for the Tonk staging experiment,
+xyz.tonk.view/directory,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,text,"<article style=""max-width:640px;margin:48px auto;padding:32px;font-family:system-ui;line-height:1.6;color:#232329;background:#faf9f6;border-radius:16px"">
+  <p style=""font-size:13px;color:#62626b"">TONK / STAGING</p>
+  <h1>{title}</h1>
+  <ul style=""padding-left:24px"">
+    <li>{connect}</li>
+    <li>{build}</li>
+    <li>{verify}</li>
+  </ul>
+  <p style=""font-size:14px;color:#62626b"">Built through the CLI. Stored in this space.</p>
+</article>
+",
+xyz.tonk.repo/name,did:key:z6MkqwzKvfsF65nUyd44VsMp1oUoKq4SEh4hp2XsRmafNpxM,text,d003,
+db.name/referent,id:tonk-checklist,entity,concept:AKbNSDQSNHcmzjhzhKvbm71EgHZipFRUSuTn7qycfdpZ,
+tonk.checklist/build,id:tonk-checklist-smoke,text,Done — build a durable checklist,
+tonk.checklist/connect,id:tonk-checklist-smoke,text,Done — connect the isolated CLI,
+tonk.checklist/title,id:tonk-checklist-smoke,text,Tonk checklist,
+tonk.checklist/verify,id:tonk-checklist-smoke,text,Pending — verify a follow-up edit,
+db.attribute/as,the:2ipPwRgttWqaXeVdJzczjayrMpQFxvtSQPEK8ZofkQrQ,entity,text:,
+db.attribute/id,the:2ipPwRgttWqaXeVdJzczjayrMpQFxvtSQPEK8ZofkQrQ,text,tonk.checklist/verify,
+db.attribute/pick,the:2ipPwRgttWqaXeVdJzczjayrMpQFxvtSQPEK8ZofkQrQ,entity,last:,
+db.meta/description,the:2ipPwRgttWqaXeVdJzczjayrMpQFxvtSQPEK8ZofkQrQ,text,Follow-up verification status,
+db.attribute/as,the:6Kde5nGR48got4eq6R7g3HzzzjfYJQZpRpnZveMfhfog,entity,text:,
+db.attribute/id,the:6Kde5nGR48got4eq6R7g3HzzzjfYJQZpRpnZveMfhfog,text,tonk.checklist/title,
+db.attribute/pick,the:6Kde5nGR48got4eq6R7g3HzzzjfYJQZpRpnZveMfhfog,entity,last:,
+db.meta/description,the:6Kde5nGR48got4eq6R7g3HzzzjfYJQZpRpnZveMfhfog,text,The checklist heading,
+db.attribute/as,the:DTD3VD3LXPsjYfK1wFPBjbb3sXgn94KoSjHsUT5maGCt,entity,text:,
+db.attribute/id,the:DTD3VD3LXPsjYfK1wFPBjbb3sXgn94KoSjHsUT5maGCt,text,tonk.checklist/connect,
+db.attribute/pick,the:DTD3VD3LXPsjYfK1wFPBjbb3sXgn94KoSjHsUT5maGCt,entity,last:,
+db.meta/description,the:DTD3VD3LXPsjYfK1wFPBjbb3sXgn94KoSjHsUT5maGCt,text,Connection step status,
+db.attribute/as,the:EVmSyUKwrXBnTBihcqjVEZzKNtMkFyKuwoMYiniHKrvp,entity,text:,
+db.attribute/id,the:EVmSyUKwrXBnTBihcqjVEZzKNtMkFyKuwoMYiniHKrvp,text,tonk.checklist/build,
+db.attribute/pick,the:EVmSyUKwrXBnTBihcqjVEZzKNtMkFyKuwoMYiniHKrvp,entity,last:,
+db.meta/description,the:EVmSyUKwrXBnTBihcqjVEZzKNtMkFyKuwoMYiniHKrvp,text,Build step status,

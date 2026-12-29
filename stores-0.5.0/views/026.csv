@@ -1,0 +1,16 @@
+the,of,as,is,cause
+db.concept.with/subject,concept:6Grxgx4WbDMR432RzGqzCsvq3zpkDm6ae8ZvT87JJ48n,entity,the:AKFKTqDWArqJjH5AxqFBRd3df18kjpdX27qXw8HcKqkr,
+db.meta/concept,concept:6Grxgx4WbDMR432RzGqzCsvq3zpkDm6ae8ZvT87JJ48n,entity,db:concept,
+db.meta/description,concept:6Grxgx4WbDMR432RzGqzCsvq3zpkDm6ae8ZvT87JJ48n,text,A demo command.,
+dialog.concept/transient,concept:6Grxgx4WbDMR432RzGqzCsvq3zpkDm6ae8ZvT87JJ48n,boolean,true,
+xyz.tonk.event.where/subject,did:key:z6MkEz9LtUU9t1SukRBZgVmvKA9isibDbLqumSU4RzvfhS6A,text,{source},
+xyz.tonk.event/type,did:key:z6MkEz9LtUU9t1SukRBZgVmvKA9isibDbLqumSU4RzvfhS6A,text,click,
+xyz.tonk.repo/name,did:key:z6MkrgYSNMt2pXH7QnMnLdRxmDtXTmi7MuCJPSWAj8c1vv7L,text,d026,
+db.name/referent,id:demo/act,entity,concept:6Grxgx4WbDMR432RzGqzCsvq3zpkDm6ae8ZvT87JJ48n,
+db.name/referent,id:on/demo,entity,did:key:z6MkEz9LtUU9t1SukRBZgVmvKA9isibDbLqumSU4RzvfhS6A,
+db.attribute/as,the:AKFKTqDWArqJjH5AxqFBRd3df18kjpdX27qXw8HcKqkr,entity,entity:,
+db.attribute/id,the:AKFKTqDWArqJjH5AxqFBRd3df18kjpdX27qXw8HcKqkr,text,xyz.tonk.demo.act/subject,
+db.attribute/pick,the:AKFKTqDWArqJjH5AxqFBRd3df18kjpdX27qXw8HcKqkr,entity,last:,
+db.meta/description,the:AKFKTqDWArqJjH5AxqFBRd3df18kjpdX27qXw8HcKqkr,text,What was acted on.,
+xyz.tonk.view/ui,tonk:demo,text,"<button {binding}>go</button>
+",

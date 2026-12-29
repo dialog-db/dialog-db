@@ -1,0 +1,33 @@
+the,of,as,is,cause
+xyz.tonk.element.method/connected,did:key:z6Mk%E2%80%A6,text,"(self) => { … }
+",
+xyz.tonk.element.method/attribute-changed,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,"(self, name, before, after) => {
+  if (name === 'count') self.textContent = `count: ${after ?? 0}`;
+}
+",
+xyz.tonk.element.method/bump,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,"(self) => self.dispatchEvent(
+  new CustomEvent('bump', { bubbles: true, detail: { amount: 1 } }))
+",
+xyz.tonk.element.method/connected,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,"(self) => {
+  self.textContent = `count: ${self.getAttribute('count') ?? 0}`;
+  self.__click ??= () => self.bump();
+  self.addEventListener('click', self.__click);
+}
+",
+xyz.tonk.element/description,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,A running tally; a click on it dispatches a bump event,
+xyz.tonk.repo/name,did:key:z6MkmSxNAVg7G2qQ19GmJtzfzbSoXFzcRjqNnZF1d8XcXvzr,text,srusttonkclisrcguideviewsmd,
+db.name/referent,id:about,entity,id:about,
+xyz.tonk.portal/content,id:about,text,"<h1>About</h1>
+<script>
+  window.tonk.query().then(console.log)
+</script>
+",
+db.name/referent,id:space-home,entity,space:home,
+db.name/referent,id:tally-widget,entity,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,
+db.name/referent,id:tonk/space,entity,space:home,
+db.concept.with/subject,space:home,entity,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,
+db.meta/concept,space:home,entity,db:concept,
+db.meta/description,space:home,text,The space home page,
+xyz.tonk.view/ui,space:home,text,"<tonk-display model=integration-task></tonk-display>
+",
+db.meta/description,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,text,The repository subject,

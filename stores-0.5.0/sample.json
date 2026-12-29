@@ -1,0 +1,457 @@
+{
+ "tonk:prose": {
+  "names": [
+   "prose"
+  ],
+  "facts": [
+   {
+    "the": "db.concept.with/content",
+    "as": "entity",
+    "is": "the:BGzCEyNHKsgNqXa3xarrmQUfXxpXoPoe9ypu3mLUnQUz"
+   },
+   {
+    "the": "db.meta/concept",
+    "as": "entity",
+    "is": "db:concept"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "A prose document edited with <prose-editor>."
+   },
+   {
+    "the": "xyz.tonk.view/bindings",
+    "as": "record",
+    "is": "4eNr3zDLsTAYsocKMy4ZHR8R2k3qvDG52Qv7DLdJVeZkC9oMsy1GtxX73o73mX4YJGkimXT5j4jDjYaa6YLV4LmzM6uG1cHd2pa3t7HRxaBvvMQGD3jcpMxNoJShqrXWthCnNpUrZ4yNRib8bnhjhoSJQHiSq2KzeZMJtakhKtTZu7k9etjb5qWc1aig59DBxoatjcKazNRAb9REyCHrN9VFZq3XySFNLSaooy",
+    "decoded": {
+     "kind": "tonk/view-bindings@1",
+     "events": {
+      "on/prose-change": {
+       "sources": {
+        "content": {
+         "property": [
+          "detail",
+          "content"
+         ]
+        },
+        "subject": {
+         "field": "this"
+        }
+       },
+       "event-type": "change",
+       "prevent-default": false,
+       "stop-propagation": false
+      }
+     }
+    }
+   },
+   {
+    "the": "xyz.tonk.view/directory",
+    "as": "text",
+    "is": "<div class=\"prose-directory\">\n  <tonk-display entity={this} model={dom.host/model}></tonk-display>\n</div>\n"
+   },
+   {
+    "the": "xyz.tonk.view/ui",
+    "as": "text",
+    "is": "<prose-editor\n  on:prose-change=prose/edit\n  placeholder=\"Write something…\"\n  auto-focus\n  style=\"display: block; min-height: 12rem;\"\n>{content}</prose-editor>\n"
+   }
+  ]
+ },
+ "the:BGzCEyNHKsgNqXa3xarrmQUfXxpXoPoe9ypu3mLUnQUz": {
+  "names": [
+   "prose/content"
+  ],
+  "facts": [
+   {
+    "the": "db.attribute/as",
+    "as": "entity",
+    "is": "text:"
+   },
+   {
+    "the": "db.attribute/id",
+    "as": "text",
+    "is": "io.gozala.prose/content"
+   },
+   {
+    "the": "db.attribute/pick",
+    "as": "entity",
+    "is": "last:"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "The document content (the versioned `content` envelope)."
+   }
+  ]
+ },
+ "did:key:z6Mk7zwy23x2MAjY2E93ZEqntTNFnJ9RiD32E6ucr4dQ9iY7": {
+  "names": [
+   "on/prose-change"
+  ],
+  "facts": [
+   {
+    "the": "xyz.tonk.event.where/content",
+    "as": "text",
+    "is": ".detail.content"
+   },
+   {
+    "the": "xyz.tonk.event.where/subject",
+    "as": "text",
+    "is": "{this}"
+   },
+   {
+    "the": "xyz.tonk.event/type",
+    "as": "text",
+    "is": "change"
+   }
+  ]
+ },
+ "concept:EaAZiKck3ccEWRUbuhHRFM2yiPUTQaJAPrAkjYv9GVV6": {
+  "names": [
+   "prose/edit"
+  ],
+  "facts": [
+   {
+    "the": "db.concept.with/content",
+    "as": "entity",
+    "is": "the:HFJKBuaM3VkyFvnHzuerQBGnT7mM3g9MswDHRej1XVyJ"
+   },
+   {
+    "the": "db.concept.with/subject",
+    "as": "entity",
+    "is": "the:8zjEWLQK9n8jwCgwwcPVv1fYyX39EmoudeCHQpurt5mW"
+   },
+   {
+    "the": "db.meta/concept",
+    "as": "entity",
+    "is": "db:concept"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "Edit a prose document."
+   },
+   {
+    "the": "dialog.concept/transient",
+    "as": "boolean",
+    "is": "true"
+   }
+  ]
+ },
+ "the:HFJKBuaM3VkyFvnHzuerQBGnT7mM3g9MswDHRej1XVyJ": {
+  "names": [],
+  "facts": [
+   {
+    "the": "db.attribute/as",
+    "as": "entity",
+    "is": "text:"
+   },
+   {
+    "the": "db.attribute/id",
+    "as": "text",
+    "is": "xyz.tonk.prose.edit/content"
+   },
+   {
+    "the": "db.attribute/pick",
+    "as": "entity",
+    "is": "last:"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "The new content envelope."
+   }
+  ]
+ },
+ "the:8zjEWLQK9n8jwCgwwcPVv1fYyX39EmoudeCHQpurt5mW": {
+  "names": [],
+  "facts": [
+   {
+    "the": "db.attribute/as",
+    "as": "entity",
+    "is": "entity:"
+   },
+   {
+    "the": "db.attribute/id",
+    "as": "text",
+    "is": "xyz.tonk.prose.edit/subject"
+   },
+   {
+    "the": "db.attribute/pick",
+    "as": "entity",
+    "is": "last:"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "The document being edited."
+   }
+  ]
+ },
+ "concept:H9ZHHKzSWEiyfctd9iFddF4CG5fAP1x8QSnYHeXYT1ZW": {
+  "names": [
+   "notebook"
+  ],
+  "facts": [
+   {
+    "the": "db.concept.with/block",
+    "as": "entity",
+    "is": "the:AFHdtT93xmHurwYN64DRUrmymdD6MZbdmWKqrzBS2DMp"
+   },
+   {
+    "the": "db.concept.with/title",
+    "as": "entity",
+    "is": "the:FwRZa5pFnQ9sTZcDox5PqeMfj73w6zrCXrYe4KbdEVDU"
+   },
+   {
+    "the": "db.meta/concept",
+    "as": "entity",
+    "is": "db:concept"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "A notebook - prose with live dialog query cells. Its content is the\n`block` sequence: every block, keyed by a fractional position, in\ndocument order.\n"
+   },
+   {
+    "the": "xyz.tonk.view/bindings",
+    "as": "record",
+    "is": "574qFcVFxF9DnLBv1vaqCv8X68PDhQE9TJVkSobwxhu4aGK6NKMTMRaEgZrTLBnxNncybtTKZDbndCVngHVx35dJ6CHGnGvpxNfEavqjGV9KKVej1wwCUpkQcZpcpaWQWEpjyFpzG78nq5CckbFky9gvJv7XfoptU7cir5JqdmuPSjsPD2dwS5bE3BNwSJF4BBU3P87GR73aruDyP5DKXW5p7JhiaJNTjwQsWsqm7hzJ8WNbVKfzZ7vHezGxqvsHZD2WYWhL3GHDmcBg4BNYXQrRLx5fNSHv9AEhgesie535eRtcdvJqatyLC46ZAwTEXbJ8u6ad9xZGAUwVybQsgoEzXep1DsZWA1BDd4zKJ8SLjkoYtxeGiSCrwP2hrpsqkSwn3GLppXxtk4wbLppegGUySQV5xV2mXs59t7gaSRyEZLuarueRXN3tRFcFo4X3a9TPD7HMEkQ2CkxviNDH84gpRz6128m6eYD931eXTUe2nmYmbhVEkYgr6CLntsc2JdCWvwaDk2Xj2RKA4x3UPP5pCX9vBo5h3hqyXPHxGENgz1MmWZng2iYpau6LqGbcaYmkGd44ma2c7HHW5RhzLfwZavdXnUEWHNMhU85HjpDsWL1c8joqD55V71FeE4FF2k49cm27s5jxrGY75tLKnzwbYh5DxXhcAjWPqY4tCqkPaq5UPJ7zDj4kAaTTRLz5GVomxwcbnRnEEu78Z7G3SWrcBAmLSdQRv4EFtoMrKGL7CYi5vVGoWpix4EMz9jzUuwpk3kdhTFj5gfBHU4t9c2iv6Fr1cAMSvzjdyb7sUJfNSqLXrohnKgQgFob8KPTgGCcNJuHQfbNosz6KtDpv61JBKihnHFeLeTw47XhTmYTBofnvqSEhYSmFuMZ41vu4Y6TkhrjN4zpKYDKcmYeZRvYKs9ReyssdU3LAmSDo4vSbqqv6JCis5HZS6ZrC99snTZ661sfTGoqShPGDnvRCxfbzg8fbESDntm2ZYr2GKVzQFhWGXacxcHxQ2Xc1EWopy2C8sqnofsUywXRWo84AhFVu",
+    "decoded": {
+     "kind": "tonk/view-bindings@1",
+     "events": {
+      "on/block-edit": {
+       "sources": {
+        "source": {
+         "property": [
+          "detail",
+          "source"
+         ]
+        },
+        "subject": {
+         "property": [
+          "currentTarget",
+          "dataset",
+          "subject"
+         ]
+        },
+        "notebook": {
+         "property": [
+          "detail",
+          "notebook"
+         ]
+        }
+       },
+       "event-type": "blockedit",
+       "prevent-default": false,
+       "stop-propagation": false
+      },
+      "on/block-place": {
+       "sources": {
+        "key": {
+         "property": [
+          "detail",
+          "key"
+         ]
+        },
+        "subject": {
+         "property": [
+          "currentTarget",
+          "dataset",
+          "subject"
+         ]
+        },
+        "notebook": {
+         "property": [
+          "detail",
+          "notebook"
+         ]
+        }
+       },
+       "event-type": "place",
+       "prevent-default": false,
+       "stop-propagation": false
+      },
+      "on/block-remove": {
+       "sources": {
+        "key": {
+         "property": [
+          "detail",
+          "removed"
+         ]
+        },
+        "subject": {
+         "property": [
+          "currentTarget",
+          "dataset",
+          "subject"
+         ]
+        },
+        "notebook": {
+         "property": [
+          "detail",
+          "notebook"
+         ]
+        }
+       },
+       "event-type": "remove",
+       "prevent-default": false,
+       "stop-propagation": false
+      },
+      "on/notebook-retitle": {
+       "sources": {
+        "title": {
+         "property": [
+          "detail",
+          "title"
+         ]
+        },
+        "subject": {
+         "property": [
+          "detail",
+          "notebook"
+         ]
+        }
+       },
+       "event-type": "titlechange",
+       "prevent-default": false,
+       "stop-propagation": false
+      }
+     }
+    }
+   },
+   {
+    "the": "xyz.tonk.view/directory",
+    "as": "text",
+    "is": "<div class=\"notebook-index\">\n  <!-- ABSOLUTE, like every other link in the library. The guest\n       believes it is at a fake origin (`https://{label}.tonk.network/`),\n       so a relative `notebook/{this}` resolves against that origin's\n       ROOT rather than the current path: picking a notebook took you\n       somewhere that does not exist. -->\n  <a class=\"notebook-index__item\" href=\"/notebook/{this}\">\n    <span class=\"notebook-index__title\">{title}</span>\n  </a>\n</div>\n"
+   },
+   {
+    "the": "xyz.tonk.view/ui",
+    "as": "text",
+    "is": "<notebook-save style=\"display: block;\">\n<tonk-notebook\n  data-subject={this}\n  data-notebook={this}\n  title={title}\n  on:block-edit=block/edit\n  on:block-place=block/place\n  on:block-remove=block/remove\n  on:notebook-retitle=notebook/retitle\n  style=\"display: block;\"\n>\n  <div class=\"notebook-data\" hidden>\n    <div class=\"notebook-order\">\n      <span class=\"notebook-order__item\" data-block={block} data-key={block/key}></span>\n    </div>\n    <tonk-display model=notebook/block></tonk-display>\n  </div>\n</tonk-notebook>\n</notebook-save>\n"
+   }
+  ]
+ },
+ "the:AFHdtT93xmHurwYN64DRUrmymdD6MZbdmWKqrzBS2DMp": {
+  "names": [],
+  "facts": [
+   {
+    "the": "db.attribute/as",
+    "as": "entity",
+    "is": "entity:"
+   },
+   {
+    "the": "db.attribute/id",
+    "as": "text",
+    "is": "xyz.tonk.notebook/[position]"
+   },
+   {
+    "the": "db.attribute/pick",
+    "as": "entity",
+    "is": "all:"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "The notebook's blocks, in document order."
+   }
+  ]
+ },
+ "the:FwRZa5pFnQ9sTZcDox5PqeMfj73w6zrCXrYe4KbdEVDU": {
+  "names": [
+   "notebook/title"
+  ],
+  "facts": [
+   {
+    "the": "db.attribute/as",
+    "as": "entity",
+    "is": "text:"
+   },
+   {
+    "the": "db.attribute/id",
+    "as": "text",
+    "is": "xyz.tonk.notebook/title"
+   },
+   {
+    "the": "db.attribute/pick",
+    "as": "entity",
+    "is": "last:"
+   },
+   {
+    "the": "db.meta/description",
+    "as": "text",
+    "is": "The notebook's title."
+   }
+  ]
+ },
+ "id:notebook/scratch": {
+  "names": [],
+  "facts": [
+   {
+    "the": "xyz.tonk.notebook/N1",
+    "as": "entity",
+    "is": "id:notebook/scratch/1"
+   },
+   {
+    "the": "xyz.tonk.notebook/N5",
+    "as": "entity",
+    "is": "id:notebook/scratch/2"
+   },
+   {
+    "the": "xyz.tonk.notebook/N9",
+    "as": "entity",
+    "is": "id:notebook/scratch/3"
+   },
+   {
+    "the": "xyz.tonk.notebook/title",
+    "as": "text",
+    "is": "Scratch"
+   }
+  ]
+ },
+ "id:notebook/scratch/1": {
+  "names": [],
+  "facts": [
+   {
+    "the": "xyz.tonk.notebook.block/notebook",
+    "as": "entity",
+    "is": "id:notebook/scratch"
+   },
+   {
+    "the": "xyz.tonk.notebook.block/source",
+    "as": "text",
+    "is": "# Scratch\n\nA `dialog-yaml` fence is a live cell: it evaluates against this branch and renders its results underneath."
+   }
+  ]
+ },
+ "id:notebook/scratch/2": {
+  "names": [],
+  "facts": [
+   {
+    "the": "xyz.tonk.notebook.block/notebook",
+    "as": "entity",
+    "is": "id:notebook/scratch"
+   },
+   {
+    "the": "xyz.tonk.notebook.block/source",
+    "as": "text",
+    "is": "```dialog-yaml\nconcept:\n```"
+   }
+  ]
+ },
+ "id:notebook/scratch/3": {
+  "names": [],
+  "facts": [
+   {
+    "the": "xyz.tonk.notebook.block/notebook",
+    "as": "entity",
+    "is": "id:notebook/scratch"
+   },
+   {
+    "the": "xyz.tonk.notebook.block/source",
+    "as": "text",
+    "is": "Query cells run on their own, because a query has no effect. Cells that assert are recognized and held: they need a checkpoint to land in, which is not built yet."
+   }
+  ]
+ }
+}

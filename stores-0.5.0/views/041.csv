@@ -1,0 +1,13 @@
+the,of,as,is,cause
+xyz.tonk.repo/name,did:key:z6Mkro5oJwM5wZ3KErsQzc59QJ7BU4AJz3aEkaZ2UdsC4cbn,text,d041,
+db.name/referent,id:other,entity,tonk:other,
+db.attribute/as,the:FPHYLux4S78qZEe7QopMAeQaswq8JB7C6o7wcjtR6szz,entity,text:,
+db.attribute/id,the:FPHYLux4S78qZEe7QopMAeQaswq8JB7C6o7wcjtR6szz,text,xyz.tonk.other/title,
+db.attribute/pick,the:FPHYLux4S78qZEe7QopMAeQaswq8JB7C6o7wcjtR6szz,entity,last:,
+db.meta/description,the:FPHYLux4S78qZEe7QopMAeQaswq8JB7C6o7wcjtR6szz,text,The title.,
+xyz.tonk.view/embeds,tonk:demo,record,4tb5Xn8gszPNy19FBVXQpj7BDiNbpzrBiQgxPn5fhf2mUDLPH2Up7x3sbe59J7HLanLkHi85ygeCjMEc1cbftibqmostJSN6ZtNu167NJyWjunvundTRcu,
+xyz.tonk.view/ui,tonk:demo,text,"<link rel=stylesheet with:src=anything@tonk:other>
+",
+db.concept.with/title,tonk:other,entity,the:FPHYLux4S78qZEe7QopMAeQaswq8JB7C6o7wcjtR6szz,
+db.meta/concept,tonk:other,entity,db:concept,
+db.meta/description,tonk:other,text,Another model.,

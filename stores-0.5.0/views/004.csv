@@ -1,0 +1,54 @@
+the,of,as,is,cause
+db.concept.with/completed,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,entity,the:H46ZzEKhDGe6HjDHKcY97QGpBgXDeiX13Y2Lz3x2yBD5,
+db.concept.with/title,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,entity,the:ENdwttAYfS3oxGokxFQfhvDUWtkNUb9khWke5p14Amuv,
+db.meta/concept,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,entity,db:concept,
+db.meta/description,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,text,A dinner preparation task with saved completion,
+xyz.tonk.view/directory,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,text,"<main style=""max-width:480px;margin:40px auto;padding:24px"">
+  <h1>Dinner checklist</h1>
+  <tonk-display entity=""id:dinner-menu"" model=dinner-task></tonk-display>
+  <tonk-display entity=""id:dinner-ingredients"" model=dinner-task></tonk-display>
+  <tonk-display entity=""id:dinner-table"" model=dinner-task></tonk-display>
+</main>
+",
+xyz.tonk.view/title,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,text,{title},
+xyz.tonk.view/ui,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,text,"<label style=""display:flex;align-items:center;gap:12px;padding:12px 0;font-size:18px"">
+  <input type=""checkbox"" checked={completed} onchange=dinner-check data-dinner-task={this}>
+  <span>{title}</span>
+</label>
+",
+db.concept.with/completed,concept:AmgMgGDLsZeGGPa1rc8nb1tiMLDs2Xc7CD51ZmsLPsLP,entity,the:FxDSLqB9a2GX3VcyXrmVvqpQGwkZEXDVVgvZJaXNS47p,
+db.concept.with/subject,concept:AmgMgGDLsZeGGPa1rc8nb1tiMLDs2Xc7CD51ZmsLPsLP,entity,the:E26FUKg31jFtjBqhJZ8tLFbVyT2NKyT68D73TW76sYoK,
+db.meta/concept,concept:AmgMgGDLsZeGGPa1rc8nb1tiMLDs2Xc7CD51ZmsLPsLP,entity,db:concept,
+db.meta/description,concept:AmgMgGDLsZeGGPa1rc8nb1tiMLDs2Xc7CD51ZmsLPsLP,text,Save a dinner checkbox change,
+dialog.concept/transient,concept:AmgMgGDLsZeGGPa1rc8nb1tiMLDs2Xc7CD51ZmsLPsLP,boolean,true,
+xyz.tonk.repo/name,did:key:z6MkjN78zkrZs6QKkP9DDFPDXKhjDfYPNQuZZM1jNoRbSgyY,text,d004,
+db.name/referent,id:dinner-check,entity,concept:AmgMgGDLsZeGGPa1rc8nb1tiMLDs2Xc7CD51ZmsLPsLP,
+xyz.tonk.dinner-task/completed,id:dinner-ingredients,boolean,false,
+xyz.tonk.dinner-task/title,id:dinner-ingredients,text,Buy ingredients,
+xyz.tonk.dinner-task/completed,id:dinner-menu,boolean,false,
+xyz.tonk.dinner-task/title,id:dinner-menu,text,Choose a menu,
+xyz.tonk.dinner-task/completed,id:dinner-table,boolean,false,
+xyz.tonk.dinner-task/title,id:dinner-table,text,Set the table,
+db.name/referent,id:dinner-task,entity,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,
+dialog.rule/induces,rule:FuDoQgeXa6nDqXoYsnQTEJqSaR6txo3NM8nGgEGdDL8Q,entity,concept:2ydojAHRieSamM8dKSeFr4zWibNKee1dNDtPko7puiMi,
+dialog.rule/on,rule:FuDoQgeXa6nDqXoYsnQTEJqSaR6txo3NM8nGgEGdDL8Q,entity,on:dom.event.current-target.dataset/dinner-task,
+dialog.rule/on,rule:FuDoQgeXa6nDqXoYsnQTEJqSaR6txo3NM8nGgEGdDL8Q,entity,on:dom.event.current-target/checked,
+dialog.rule/on,rule:FuDoQgeXa6nDqXoYsnQTEJqSaR6txo3NM8nGgEGdDL8Q,entity,on:xyz.tonk.dinner-task/completed,
+dialog.rule/on,rule:FuDoQgeXa6nDqXoYsnQTEJqSaR6txo3NM8nGgEGdDL8Q,entity,on:xyz.tonk.dinner-task/title,
+dialog.rule/source,rule:FuDoQgeXa6nDqXoYsnQTEJqSaR6txo3NM8nGgEGdDL8Q,bytes,BMLj4ptV7Wx7dStUp6VjdbsAjcgQfnhYLtBrKsoG1bhuBfWd3qS6RYfgN8mKY5uXRTQih3i3HsWq76Nw3C1ZJtFAm9WtFPr1CkdvPGujVZvfXnyuhzsH9XtchU6SUE5dYexKcggksH7UuqmH5pFKmH6AcytTHRR5y4hLT9ERJ3fejoKsaWnWaTC2cNgdkQotTRNXzukrx6RLg5cmnPKHtarj2XH853YLrFPzeBUaiBPDQ45GCScoMHrVTPz41W9a7HcD9uYDE3SyaCpecFwp2MhBxrjdnQ5i8T7Bm1VbRSZgNtMHU7nYkfGRr5jzipCS4B2XEve3mPR5NFCdvNunWyw8X4Hdug4e1QFUshrFNDqqFhbZqQ4hPqKocszSZjNK28e22hNqtbzYnWf7BkGZsvs4JoosGJnH443d9Qu5HtmCxWoR1ddnmngssmdaxwD8jhTfo5BMEYvgVuYkpEcyGqC2PJA9RpLVrd7ndsFfabZkT6LGJjnJvwaYrZV7Nh4E2ET6rUgjFanwGK1EXoyYTLPubbsmAZu3TkmPGL9XX1xo4zb2GrRXuFMjpEKkL4o5W4Hz4YxrqMPAD6kMg9edxMLxzyGb8QUXwdQosnatmga4X8PXJ9jV9ENfhbAJwmhjh1Zjoy3bg,
+db.attribute/as,the:E26FUKg31jFtjBqhJZ8tLFbVyT2NKyT68D73TW76sYoK,entity,entity:,
+db.attribute/id,the:E26FUKg31jFtjBqhJZ8tLFbVyT2NKyT68D73TW76sYoK,text,dom.event.current-target.dataset/dinner-task,
+db.attribute/pick,the:E26FUKg31jFtjBqhJZ8tLFbVyT2NKyT68D73TW76sYoK,entity,last:,
+db.meta/description,the:E26FUKg31jFtjBqhJZ8tLFbVyT2NKyT68D73TW76sYoK,text,Task whose checkbox changed,
+db.attribute/as,the:ENdwttAYfS3oxGokxFQfhvDUWtkNUb9khWke5p14Amuv,entity,text:,
+db.attribute/id,the:ENdwttAYfS3oxGokxFQfhvDUWtkNUb9khWke5p14Amuv,text,xyz.tonk.dinner-task/title,
+db.attribute/pick,the:ENdwttAYfS3oxGokxFQfhvDUWtkNUb9khWke5p14Amuv,entity,last:,
+db.meta/description,the:ENdwttAYfS3oxGokxFQfhvDUWtkNUb9khWke5p14Amuv,text,Task label,
+db.attribute/as,the:FxDSLqB9a2GX3VcyXrmVvqpQGwkZEXDVVgvZJaXNS47p,entity,boolean:,
+db.attribute/id,the:FxDSLqB9a2GX3VcyXrmVvqpQGwkZEXDVVgvZJaXNS47p,text,dom.event.current-target/checked,
+db.attribute/pick,the:FxDSLqB9a2GX3VcyXrmVvqpQGwkZEXDVVgvZJaXNS47p,entity,last:,
+db.meta/description,the:FxDSLqB9a2GX3VcyXrmVvqpQGwkZEXDVVgvZJaXNS47p,text,Checkbox checked state,
+db.attribute/as,the:H46ZzEKhDGe6HjDHKcY97QGpBgXDeiX13Y2Lz3x2yBD5,entity,boolean:,
+db.attribute/id,the:H46ZzEKhDGe6HjDHKcY97QGpBgXDeiX13Y2Lz3x2yBD5,text,xyz.tonk.dinner-task/completed,
+db.attribute/pick,the:H46ZzEKhDGe6HjDHKcY97QGpBgXDeiX13Y2Lz3x2yBD5,entity,last:,
+db.meta/description,the:H46ZzEKhDGe6HjDHKcY97QGpBgXDeiX13Y2Lz3x2yBD5,text,Whether the task is complete,

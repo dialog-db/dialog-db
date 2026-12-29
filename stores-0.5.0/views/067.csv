@@ -1,0 +1,973 @@
+the,of,as,is,cause
+db.concept.with/name,concept:4sTTtDeV9nWouxkpzL7z3xYw8Nomr9XbB56TLYFdCoTr,entity,the:Fm9koZZrVBYqHpvHfLT52i1YLEx2MvmjBjZ7sBn2eXtx,
+db.concept.with/open,concept:4sTTtDeV9nWouxkpzL7z3xYw8Nomr9XbB56TLYFdCoTr,entity,the:2cU3np5uZhWGtpTpVKQXb9MTx3on7mjEGzyEXEciudcm,
+db.meta/concept,concept:4sTTtDeV9nWouxkpzL7z3xYw8Nomr9XbB56TLYFdCoTr,entity,db:concept,
+db.meta/description,concept:4sTTtDeV9nWouxkpzL7z3xYw8Nomr9XbB56TLYFdCoTr,text,A request to create a new space.,
+dialog.concept/transient,concept:4sTTtDeV9nWouxkpzL7z3xYw8Nomr9XbB56TLYFdCoTr,boolean,true,
+db.concept.with/subject,concept:GqJbxzJNwu2Rqns6cJZuT5gCaRUmdDvfsF3LsWEtZNqq,entity,the:8Bub62XbKoVkvYRNsvvN5FFoZtrB5RGkLg2ehNqmytXD,
+db.meta/concept,concept:GqJbxzJNwu2Rqns6cJZuT5gCaRUmdDvfsF3LsWEtZNqq,entity,db:concept,
+db.meta/description,concept:GqJbxzJNwu2Rqns6cJZuT5gCaRUmdDvfsF3LsWEtZNqq,text,A request to remove a space from this device (its list entry and local data).,
+dialog.concept/transient,concept:GqJbxzJNwu2Rqns6cJZuT5gCaRUmdDvfsF3LsWEtZNqq,boolean,true,
+db.concept.with/name,device:profile,entity,the:8KYgeCDb34FRs2qkjoGLUTYEz5z3JBrsKk52aXvSYXDf,
+db.meta/concept,device:profile,entity,db:concept,
+db.meta/description,device:profile,text,A profile this device can open.,
+xyz.tonk.event.where/subject,did:key:z6Mk78gtfVJwoNFBcEc7kM96CfVt1KSVbS5irH7BZuUgt3YC,text,.currentTarget.dataset.remove,
+xyz.tonk.event/prevent-default,did:key:z6Mk78gtfVJwoNFBcEc7kM96CfVt1KSVbS5irH7BZuUgt3YC,boolean,true,
+xyz.tonk.event/type,did:key:z6Mk78gtfVJwoNFBcEc7kM96CfVt1KSVbS5irH7BZuUgt3YC,text,submit,
+xyz.tonk.event.where/url,did:key:z6Mk7fT8xWKStqZUAMxM5Fjr8NGtjPCDPKSj6g5kDCXdhwwk,text,.detail.href,
+xyz.tonk.event/type,did:key:z6Mk7fT8xWKStqZUAMxM5Fjr8NGtjPCDPKSj6g5kDCXdhwwk,text,mount,
+xyz.tonk.event.where/name,did:key:z6MkEYwzfhBBfDmfuDDwob4WHbA86grvq1TZLzsnqCxf7ef9,text,.currentTarget.elements.name.value,
+xyz.tonk.event.where/open,did:key:z6MkEYwzfhBBfDmfuDDwob4WHbA86grvq1TZLzsnqCxf7ef9,text,.currentTarget.elements.open.value,
+xyz.tonk.event/prevent-default,did:key:z6MkEYwzfhBBfDmfuDDwob4WHbA86grvq1TZLzsnqCxf7ef9,boolean,true,
+xyz.tonk.event/type,did:key:z6MkEYwzfhBBfDmfuDDwob4WHbA86grvq1TZLzsnqCxf7ef9,text,submit,
+xyz.tonk.repo/name,did:key:z6MksKQH7gejqPC97sEEgcRsk3w8AFMJPXacNjhJo65eJzNU,text,d067,
+db.name/referent,id:account/active,entity,tonk:account/active,
+db.name/referent,id:account/device-link,entity,tonk:account/device-link,
+db.name/referent,id:account/linking,entity,tonk:account/linking,
+db.name/referent,id:account/name,entity,tonk:account/name,
+db.name/referent,id:account/onboarding,entity,tonk:account/onboarding,
+db.name/referent,id:account/registered,entity,tonk:account/registered,
+db.name/referent,id:account/sealed-inbox,entity,tonk:account/sealed-inbox,
+db.name/referent,id:account/status,entity,tonk:account/status,
+db.name/referent,id:account/suspended,entity,tonk:account/suspended,
+db.name/referent,id:device/profile,entity,device:profile,
+db.name/referent,id:diagnose/route,entity,tonk:diagnose/route,
+db.name/referent,id:fab/dock,entity,tonk:fab/dock,
+db.name/referent,id:hub,entity,tonk:hub,
+db.name/referent,id:inspector/route,entity,tonk:inspector/route,
+db.name/referent,id:join/failure,entity,tonk:join/failure,
+db.name/referent,id:join/route,entity,tonk:join/route,
+db.name/referent,id:join/status,entity,tonk:join/status,
+db.name/referent,id:not-found,entity,tonk:not-found,
+db.name/referent,id:on/join,entity,did:key:z6Mk7fT8xWKStqZUAMxM5Fjr8NGtjPCDPKSj6g5kDCXdhwwk,
+db.name/referent,id:on/space-create,entity,did:key:z6MkEYwzfhBBfDmfuDDwob4WHbA86grvq1TZLzsnqCxf7ef9,
+db.name/referent,id:on/space-remove,entity,did:key:z6Mk78gtfVJwoNFBcEc7kM96CfVt1KSVbS5irH7BZuUgt3YC,
+db.name/referent,id:profile/name,entity,tonk:profile/name,
+db.name/referent,id:recovery/passkey,entity,recovery:passkey,
+db.name/referent,id:replica/check-failure,entity,tonk:replica/check-failure,
+db.name/referent,id:replica/checked,entity,tonk:replica/checked,
+db.name/referent,id:replica/checking,entity,tonk:replica/checking,
+db.name/referent,id:route/diagnose,entity,id:tonk:route/diagnose,
+db.name/referent,id:route/home,entity,id:tonk:route/home,
+db.name/referent,id:route/inspector,entity,id:tonk:route/inspector,
+db.name/referent,id:route/join,entity,id:tonk:route/join,
+db.name/referent,id:route/not-found,entity,id:tonk:route/not-found,
+db.name/referent,id:route/settings,entity,id:tonk:route/settings,
+db.name/referent,id:route/settings/link,entity,id:tonk:route/settings/link,
+db.name/referent,id:route/space-root,entity,id:tonk:route/space-root,
+db.name/referent,id:route/space-sub,entity,id:tonk:route/space-sub,
+db.name/referent,id:secret/message,entity,secret:message,
+db.name/referent,id:secret/principal,entity,secret:principal,
+db.name/referent,id:settings-route,entity,tonk:settings,
+db.name/referent,id:space-chrome,entity,tonk:space/chrome,
+db.name/referent,id:space/create,entity,concept:4sTTtDeV9nWouxkpzL7z3xYw8Nomr9XbB56TLYFdCoTr,
+db.name/referent,id:space/presence,entity,tonk:space/presence,
+db.name/referent,id:space/remove,entity,concept:GqJbxzJNwu2Rqns6cJZuT5gCaRUmdDvfsF3LsWEtZNqq,
+db.name/referent,id:space/replica,entity,tonk:space/replica,
+db.name/referent,id:space/replica-status,entity,tonk:space/replica-status,
+db.name/referent,id:space/replicate,entity,tonk:space/replicate,
+db.name/referent,id:space/replicating,entity,tonk:space/replicating,
+db.name/referent,id:tonk/check-update,entity,tonk:check-update,
+db.name/referent,id:tonk/join,entity,tonk:join,
+db.name/referent,id:tonk/pause-sync,entity,tonk:pause-sync,
+xyz.tonk.route/concept,id:tonk:route/diagnose,entity,tonk:diagnose/route,
+xyz.tonk.route/path,id:tonk:route/diagnose,text,/diagnose,
+xyz.tonk.route/concept,id:tonk:route/home,entity,tonk:hub,
+xyz.tonk.route/path,id:tonk:route/home,text,/,
+xyz.tonk.route/concept,id:tonk:route/inspector,entity,tonk:inspector/route,
+xyz.tonk.route/path,id:tonk:route/inspector,text,/inspector,
+xyz.tonk.route/concept,id:tonk:route/join,entity,tonk:join/route,
+xyz.tonk.route/path,id:tonk:route/join,text,/join,
+xyz.tonk.route/concept,id:tonk:route/not-found,entity,tonk:not-found,
+xyz.tonk.route/path,id:tonk:route/not-found,text,/{*rest},
+xyz.tonk.route/concept,id:tonk:route/settings,entity,tonk:settings,
+xyz.tonk.route/path,id:tonk:route/settings,text,/settings,
+xyz.tonk.route/concept,id:tonk:route/settings/link,entity,tonk:settings,
+xyz.tonk.route/path,id:tonk:route/settings/link,text,/settings/link,
+xyz.tonk.route/concept,id:tonk:route/space-root,entity,tonk:space/chrome,
+xyz.tonk.route/path,id:tonk:route/space-root,text,/space/{id},
+xyz.tonk.route/concept,id:tonk:route/space-sub,entity,tonk:space/chrome,
+xyz.tonk.route/path,id:tonk:route/space-sub,text,/space/{id}/{*rest},
+db.name/referent,id:ucan/delegation,entity,ucan:delegation,
+db.concept.optional/display-name,recovery:passkey,boolean,true,
+db.concept.optional/name,recovery:passkey,boolean,true,
+db.concept.with/created-at,recovery:passkey,entity,the:FNXFk1Zd7S8kSKDxhMNGsHmwStvVKwn17dMT3RvT2xaG,
+db.concept.with/created-on,recovery:passkey,entity,the:5rPBw5pozSmdU8DxGaQwi6fdwFBYHtxTEP3LichpexU,
+db.concept.with/credential-id,recovery:passkey,entity,the:9f2chrQCvGz1kaxcgUsPDGZ5QkH1rAQHUaeTWk1cDNAt,
+db.concept.with/display-name,recovery:passkey,entity,the:HH1Vwooneubk1FH6oCFPiYMvsEhoLZ499sxh3jrwE4Ht,
+db.concept.with/name,recovery:passkey,entity,the:9k6oNBRGu7zHzQ6TbLBqYuVWgjhkXPJxS6cSPkwtYJsE,
+db.meta/concept,recovery:passkey,entity,db:concept,
+db.meta/description,recovery:passkey,text,A passkey that can recover this account.,
+dialog.rule/conclusion,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,concept:E2bh612QsWBrhdREWW3AdBKAo7VzvPDfcvdMSMmXtv18,
+dialog.rule/derives,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,on:xyz.tonk.account/status,
+dialog.rule/reads,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,on:xyz.tonk.account/activated-at,
+dialog.rule/reads,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,on:xyz.tonk.account/customer-email,
+dialog.rule/reads,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,on:xyz.tonk.account/provider-address,
+dialog.rule/reads,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,on:xyz.tonk.account/registered-at,
+dialog.rule/reads,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,on:xyz.tonk.account/suspended-at,
+dialog.rule/reads,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,entity,on:xyz.tonk.account/suspension-reason,
+dialog.rule/source,rule:5RZcwMuwNiFBKPKMx4zKQX5WTz5FjPmBgky3hwD1gTDc,bytes,Hg51VyCqDegGgVLpZKFw3zM69fcrrKyt1dxhy2rD4UmUmiNv1Hwwtu6epwnwoa4hqT1rDCM6mHxJMuM6YpMTVYdhXAQgaD6G3KvYrVnASZNynvNt7uxYVjgkuFFw4M8VotEyMLvazrWqN6VkV5t9vAck698WtsdzJr5FZLKA3FpUjm6PqCMRUThYJgToT5oDy6YchtciU2K7mnHECdoDeqABWoEFojnmXamap8gEthnUtbcrBrfe9FjA3WpGfDeSWVRAVs3RcfXwCEzJ1SM5vvKahsrz8juMQS5XgiZQ8hThTh4day5fpiYMyZJGgRDgmn9soKF4RXCsqZ8ugAPABGCjj2ckUqfu12wzD4FiCzYssJeRtLnAJGTD1nkDjB2Mw7e3xdXPpNW9hWYBfTLmGfrqz5bVqcz7G5dHayXZpy9VfeoPVoyDMF5UZ5xy6mXGnBC3ExhyqX6CwX3wXEnSbHjxHtorkqhncjaCbbEX1VUjVoUK2Qtn7EEXRXcqwzFYrV5RZPXaYHSzhXHkgLfkk4kJJECJgrVGEpRpyag7CCj62p5t9C9PCzsBqkzQJE1LoobHmhCv2AXZp4vJvhYKNvLVkbMrZdRsFKtmFFJ7r6sdgekYFSEYRAPeJC3TfCwJHNjrfzaJYRYVSaPEDVJSTyKm6kzETdFM28Y9kwdCKcyLYYdtd7yzrYEnmQR14zgwhHKSMYb5Wb6Biyi9dDfn1zVrj9Rwmsn5h2qAfvjjCgwYU7WkeFmDfD5i3HjqAx1zQpBep2hVT1eXxy8rCfm6rz5MkyZhhNNLjWZgkTCvRrLqxwXt7VomW3ZXUd7kejdnprQTyeWYnJd2v65XVFQ,
+dialog.rule/conclusion,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,entity,concept:F7Lka5TvAABkNxCXoWvNQ98sYD9KpFneAdTxT2KqzKuq,
+dialog.rule/derives,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,entity,on:xyz.tonk.space/presence,
+dialog.rule/reads,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,entity,on:dialog.session/profile,
+dialog.rule/reads,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,entity,on:xyz.tonk.replica/profile,
+dialog.rule/reads,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,entity,on:xyz.tonk.replica/status,
+dialog.rule/reads,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,entity,on:xyz.tonk.replica/subject,
+dialog.rule/reads,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,entity,on:xyz.tonk.space/subject,
+dialog.rule/source,rule:8zv8FBjR2AovgMWyhyPzUtz7avPcHYGEkAGnyvDH54Zb,bytes,6RRxZHRjxxJn4MY1EzZMxS3Zy9PfCQCerKv1gPykkCsFEx46XN7WXHB9x31vok9Fwwj6M9ndFvKtfe7q9r9yYYuHqLRaA1tmgL5k7qCcPZzZSaqpCpFuhRRABteieZYvBRqakQpcZ6dV2DRQiGfWWpdvA9qrAfVSH2y8RVMprt4h5MTfLrQM97wgUthnsa8epDNmzv8cvHxrrmFJfGt3wCh3pRvoJ6wwTMRg2wwLjxZkZjW5v6JpKm1wQxnb4qKbBWWs2UM29RfSWYczVGbFvbgyE8FkbKokS2LDRNfxKk6n6aZy5aSxnSiNmsjzmwaqqXKSA9q9K3gGoMrvo1GdQDUnAmRhtAhPhnoiP3B4rr6vRw1ym85j4o5FKzyYjDMiSrbFS9GzhiJ9SQe9dgeioxomt82VwnzSx7nUfGpdHuCXfjmHedDXdSzh14e2Z6PgMH2kvZFuSATXLGfLiMcnQwfmrzhVh532YBMHBqxT8XidaM42TRdVkArS5E1EEmUSnJAAiHHjv42Fe22wrEubKhFHMQtSCPsNfMXPgj3Z1EtdTuTYCpePqgMiAgRT5YVFtU8URDskdCtG3c1eA9cTuMqAnvRE1aCaEBiWT9R9sNchKZscP31GWoiMxNc8u1CCHjyDh6FZGveToRXhnRMZnHeSmsMAXrGKJ5Ckz4WbRhegr4bFH4tEAuU3KqTLaNhQsGqhmveHdgQsCUHnRbPTc1Y27XdHfzvmixhgM6yrSUDx7BtoXhidVLvMkKAngC3Hgsy5dCk5FQok99mUCNofHLcJGdN4P2BjFP6yyPH7uGDvz9aPFfoiaJXZk5dYURT1WbAmcVmuGPMCLgHPNi7JSFje6WcVxVJEzAUEyYug2fPysWKzmr9J66YDSUkw3S9A5fGmNYenWC2V2a,
+dialog.rule/conclusion,rule:96YtPDFU8afSxZcCiZNrkqfhDP55zMWf2DgQNi8ViX2T,entity,concept:E2bh612QsWBrhdREWW3AdBKAo7VzvPDfcvdMSMmXtv18,
+dialog.rule/derives,rule:96YtPDFU8afSxZcCiZNrkqfhDP55zMWf2DgQNi8ViX2T,entity,on:xyz.tonk.account/status,
+dialog.rule/reads,rule:96YtPDFU8afSxZcCiZNrkqfhDP55zMWf2DgQNi8ViX2T,entity,on:xyz.tonk.account/suspended-at,
+dialog.rule/reads,rule:96YtPDFU8afSxZcCiZNrkqfhDP55zMWf2DgQNi8ViX2T,entity,on:xyz.tonk.account/suspension-reason,
+dialog.rule/source,rule:96YtPDFU8afSxZcCiZNrkqfhDP55zMWf2DgQNi8ViX2T,bytes,3SYNYAVj2ywMmNV8RmkbFYm4AbCYvyss71Je4ffwjycjciGqG1QFsrGtuebMQcNB2omh5NoTRZdboZBi3hNyxgyZHqXKX9hMzwAWDGvppboKczgecwjLK5KRZKxtdx2gjmUNUepFhBLide7fwQZGj7CWXX9Yptn23Q4Hk8vrRzGGcd3mjUvm9Aw7JGQwsLVXSnFCGcFcs6NZHbQjVrzD2J5iown6VdyDRjMmSKZNEJ49p3kNTvKEE1HBx9NX7BmbmNg63VmzWpdZ86bhi5SjTXXdvDmJFRvwY8DYrpvUGbQbVGXLzmv62nMXteTH7BEMJjW8MgnnSpmLznNbuTwyB6Gstw22JMYGZ39NwDRqc4ZoiPrU2gxRzAM8bVpSmaZCHwjvmBbpdzTaoD3K6FoHdQEuG,
+dialog.rule/conclusion,rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed,entity,concept:E2bh612QsWBrhdREWW3AdBKAo7VzvPDfcvdMSMmXtv18,
+dialog.rule/derives,rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed,entity,on:xyz.tonk.account/status,
+dialog.rule/reads,rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed,entity,on:xyz.tonk.account/customer-email,
+dialog.rule/reads,rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed,entity,on:xyz.tonk.account/onboarding-minted-at,
+dialog.rule/reads,rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed,entity,on:xyz.tonk.account/provider-address,
+dialog.rule/reads,rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed,entity,on:xyz.tonk.account/registered-at,
+dialog.rule/source,rule:DXsMb9zMyNaYffq1NYzivvCMbQaFvLKbpnz7RA79aAed,bytes,U4E34oUFgohXVdPvf8JiYTqCWPdbjsd7X2ixyeAgDVfofyizhWC8CpdGMUTPVLfkAJ94YTBew4u3ZkYDx8XJ3uGpUB2TRPewPJVckXVAvzcdurAWRqhVL7NrKKJ3u7ARAwPJrBHQRNKV5MVcN98DgNBicEnQ3g1fgUjpdcAeJDsFpn63Hn2FPQ4VAkimCAARUMAGcyp8gq23f35x79ULwAib8VyntW1cnFoN8CPw8wqRhSU4czoz2LmCm9eie8hDy4BpmV2LRMHqYEskBvFh3r1jo3aeKZVPbWKtznpb9T2mXeKSe8uHVMs3dxkL6hXbJcaGAY2ugSodApSqKzM7Ck37hc7mDVRptWRFZCwwov32HmPvLcrd5DdYhT393fDh8B7z5CXfcKQ7xjeu7snGyZG1mxD7vMxa8tuX7gnPPCxVSD7xu9F8NVshjQJcUTEdb13ZvMkxSdcZYmZJ7n6KPpXoh1qtMPTL8q83CyumRrjsZztUnTSRxsTaKAFT5teqyie3xH3s1e8uudY1ZS1RykggXubJ2Zt1cmSEd2zTBwG4Z66CU53zV8gRRys1wKrFLNYLGZStge5hcoLViX57T5VzhPwq6wUQDZ9B37ncLHv8dfpr6AVEeZFtaMpWHP3u9REh1KjbmAXrtsVLMjzTKiTSzyi7gFgEQHBevTPHqW4Y4G9hkARV9ER28aXurawFPSUpg5givos19fuGPHrs2iAobJtrwYUzxwyrpm6UZXBfyHr2RRK7oNVPZBDBwsmDxEiaNzqWY9wc1oqi7g9r4YAo35fkz9v734tSnVh3VFxF3cfVXNGaqWRDobJMshi6PXwYCSNzNgv8gd575hipgho3vMdcxBFXc9JJ1Q,
+dialog.rule/conclusion,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,entity,concept:F7Lka5TvAABkNxCXoWvNQ98sYD9KpFneAdTxT2KqzKuq,
+dialog.rule/derives,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,entity,on:xyz.tonk.space/presence,
+dialog.rule/reads,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,entity,on:dialog.session/profile,
+dialog.rule/reads,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,entity,on:xyz.tonk.replica/profile,
+dialog.rule/reads,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,entity,on:xyz.tonk.replica/subject,
+dialog.rule/reads,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,entity,on:xyz.tonk.space/replicating,
+dialog.rule/reads,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,entity,on:xyz.tonk.space/subject,
+dialog.rule/source,rule:FQyQCwcbhdahvHYQUFbRXyyAc1dPHgMgEkmVkodCH2qw,bytes,261CGvcbwUK3K5ZbzhxgX8Fjpne5szKgYfWoHT3Be2ozA9dKTMbscgNFKuEqd6XGoQ75BAm68dHj29HrzRjhsMnr3ZqK6R7mjsaFCA5sBJzMjBzbpz8ahCDbhJhPQ3QeFmsfHqhAF8wK89oWvXzW5PvoLMdg8cgBq43GTo8irrgJXmTy7Vc6cv96uaGBUXr12C6VFSTuPfTjYyYxEWrNEPufstyaRj2Z4KBhUAZeHnH7Sjg1tJs2oW7WuBpDqTaQajKwqf6Udnevgaa914C7DVz4C8JnfxxxMFFwPqmB6aD32kcPSMRY4j2WmkSs9mtqcX2CEU3Q628B5dwQECbPUBMoMEqpfRcB5n53q6EmokpK1DzYRzmjMMWJcN2SerCuUoGwFGzEe1888Pcvyb8zwUs8Mcs8xvJPYmUKJkHJirQuosm25u4ibvBrm4nUQqPthW3iyRvzoygVSj5DDygsbrfB3xSQMAqLYdgPiPo5h27Nxp1vPU4TQ4f4BEA7UYEKAgar4FzjFVLuzag1S5SCeNzyCF5sxAq671wEY6EmdMv2pDAQoRwWJVqvfqJixjxHwnQQ5dh9CcDBCWz8giiqvdCT5N2Gehip1vsBYd7PGmbC2atR9iqs1DjLVfRm81Kae6XNLPuD9F6V1RXTAx9e25MwAKzCCzXDQtDmtFQEKYWzZGqGZs8BcqLB8CQEb9BWCzxxijEW5gDvWmCmqEzZp7LWh7fGHZxLaF4RdrDFXnyXHnB65VjV94iMrsPifU3QVUrmo5YFo86tiTGPRQuhKbgpa4bn59bFU2hTYfnbbaitLkGgUpFAHvEbSAAkTJbFnc3nMTD3G421GcD2Vqn2g9XVtFQB4Khjris4xLsswa8WvTrJWMzAEzaP9rSvcCYcgijHgTr6eNY3JmzG2E8e3ueudNuxcUiS5zgAZYW7bK2LxRABWrUoEr,
+dialog.rule/conclusion,rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD,entity,concept:F7Lka5TvAABkNxCXoWvNQ98sYD9KpFneAdTxT2KqzKuq,
+dialog.rule/derives,rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD,entity,on:xyz.tonk.space/presence,
+dialog.rule/reads,rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD,entity,on:dialog.session/profile,
+dialog.rule/reads,rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD,entity,on:xyz.tonk.replica/subject,
+dialog.rule/reads,rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD,entity,on:xyz.tonk.space/replicating,
+dialog.rule/reads,rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD,entity,on:xyz.tonk.space/subject,
+dialog.rule/source,rule:GGo7C8ftnSyjnDUYJfLEjJ7GiWXhbb7R9RUXAN6Jx2mD,bytes,Jo5xJXsrNQQ9aY1iVs481VJ3or1k3mzZ5ASLzjCtwngYL8yV7tq7fHMevMqC8qpYghcHD6wZfnE48i4cUWMCaSW4WAW3zjktgie2rMPNu2xDJgpDkYMFowAeKRNbLnNHm2XuLptGcQg5PxYY87psNBe3KYnPdbLr3zmZBpumNfAbp7kkZFiZX36pk8WNYdKMxJggovwJ7cR7qmKkTCuZsRzQwwDKt42DK95GnTWyohxJ4HgQox56sg6QEsajRsDe8EpjcCNSpiqyST9asdNYmv124gvTFSDrVh7XcobqTVezFsKZU4y3YNPChazKjZCX1SkdR8tYkvF55a5S3rY1x1Ki3axHosUUoSkJ9LaJAn5QuAyMib8xHjJd39nhCqjNhQGkad91cnDK4v9nf6epB9LF6N6cjb1yPmciHQc2FhAsWM3mwPzB1Zo186DHcHgcNCHuUUbVzNFRACZLhucsrnYAJhmg1pKFUmK6VGT5DpipDnLWpCJdHtLf7JDAo2EcjFsXKQ1E15Uf266TyCC3ZFj5R7bpoJPyByqyKj4Nk4HrdNWWdmtpwms5WHMGZFA3a1Qstr588o9jV2upmvQLgbaqVqM32mEeFa78AaNkXQbNQZjHodpNd3w1kTp7kEQ88N4GBPrfGpWfgo1MSkHncAvoSZFPiCBeFBGEDFEWFnWyLUqtTLFbmm3PkD3yg91NATZUT2zzWyNNxvDc1JrMJYfEyR7CFxNPaAv,
+dialog.rule/conclusion,rule:HQGUpkEq7aeKudhyd2y7fytPrUjxnpf634WvbRASAvgp,entity,concept:E2bh612QsWBrhdREWW3AdBKAo7VzvPDfcvdMSMmXtv18,
+dialog.rule/derives,rule:HQGUpkEq7aeKudhyd2y7fytPrUjxnpf634WvbRASAvgp,entity,on:xyz.tonk.account/status,
+dialog.rule/reads,rule:HQGUpkEq7aeKudhyd2y7fytPrUjxnpf634WvbRASAvgp,entity,on:xyz.tonk.account/activated-at,
+dialog.rule/reads,rule:HQGUpkEq7aeKudhyd2y7fytPrUjxnpf634WvbRASAvgp,entity,on:xyz.tonk.account/suspended-at,
+dialog.rule/reads,rule:HQGUpkEq7aeKudhyd2y7fytPrUjxnpf634WvbRASAvgp,entity,on:xyz.tonk.account/suspension-reason,
+dialog.rule/source,rule:HQGUpkEq7aeKudhyd2y7fytPrUjxnpf634WvbRASAvgp,bytes,3jsuv2MPn1yLHZ9JxzX6qUMJwkN5WjHwyuAgmqocsrNVYH9ji3aJp3KB9Do7yFGYxidXmvmjSW2kB5YPD1jtynyAeqnwCWs6ykQnMgPFs3y1sXkm7SP3LvABw98JVHh6v2qS3GrJMMrwffx24ZzJha8svReB7yrUCZRAxh6YdZFTt7WX17FvGjAp5R3QMABb3CjkByrkLnuNvJaENdPRxBqhJeH8VTAH3ky2Nx2Cqq1ijNuwaXLftZEYjT6NdGjCxVnYPvPfvgcC4bZVoC6KbfXUwKY5a4GDjk3DuLEGKFhyn7qBCC2c8YSZjFXyPHfE4WCn5CeDjbNGLCAVJksHCb8g5q3BK2e5VEwFZTtiyMzF3LyLZ9Bh8rAmjFZ2YfMLio4ESRG6V6CGdohHHHydnUsoV1VhpjVMPU3awoFLseaLiu8PAAVGPFZHoQeRk1S2TJM9dX4gsuiJDgrSs44E6aQmJPNXyGNzxqRFgMwHK7Xwyxt62SSVrP3L1nwLTbiyGEMbsniTDXTw1xKQtagHAppcTDCCszyK8tSW4Sv,
+dialog.rule/conclusion,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,entity,concept:F7Lka5TvAABkNxCXoWvNQ98sYD9KpFneAdTxT2KqzKuq,
+dialog.rule/derives,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,entity,on:xyz.tonk.space/presence,
+dialog.rule/reads,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,entity,on:dialog.session/profile,
+dialog.rule/reads,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,entity,on:xyz.tonk.replica/profile,
+dialog.rule/reads,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,entity,on:xyz.tonk.replica/status,
+dialog.rule/reads,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,entity,on:xyz.tonk.replica/subject,
+dialog.rule/reads,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,entity,on:xyz.tonk.space/subject,
+dialog.rule/source,rule:HjCAjCcnkWTQiqnYiijTCb8FiKmZVzwFz4RzLFJoZK1T,bytes,5xHDMGb231RZrKFjHstgoD7JBp6qhYG9T47SUe1dRycbd92YgFXqUAKiFGVzRVttw94nQBwmoezRQizRZ3fuKCkdLpX1U61btS6fXnpwr42mHcTJ1fZSpYD1ztaKvwPYEuP4EQTsjEbVaeBBAg4brtCUw92QELyL1VteCiQgds8LwAqLAghtqCH2qcchCq8X3RAjNJdugxq6RNBKpvhGo8CZqsFrzaC1mGF63sBrnJ1ZWTVoAj5nWUobF1SHZZGVDR2mnwQVkJG8KTUQ1fLXrLM2honnFE6BPg5kg6i4yTPsmJW9YRoEAeejkvoPjSYuinC2snxG4VWPqE9Q7vKySGSPs2GSkfvgJaWUijgXn5bhC6oQuYwA7eDRqSk1HXojYsiAaEtiH3wcnL2oeHmbtv8yNUbDxR9bxXWwh9vodCfjbosQgLxJMGbTDtmwaW2CqG6hBJCwvT9SzdFrQgwGmUrfS8mU7zJp9Eg2wvtyEGGTjEN2wMBoZehEaEAp5UMweyF5hzJmUFMSpSjbTDocDRHTEpmaTLH8diBu6j7ACkPM5unPTs4EHmda55WyLQVCmYqHMV2eg95iGiTXWewv9a2CXMbbJCZKSoKZKMqhPEKBgwgUJACTYFPNkQj9LUyakcmpKQo4nLk5DbeQpkKaxsRN1Fvm56TXnkBUc5nxpAD99F7T9S4omkDq56BkWtMKQeUMCr9Hn4fZWesBzpic1ashYbhs7EyZ5ousnRdGZJ4AUFSssc39ZDvUmp5FR3MmxEaVd41GqcpFwifxbKDACNsTGthfACgozedJd16x9oZ9isK6ZGjvKgmtC2WTAgjHsiWAqpJL1H3ZkeAYyNnRnNo7wWuzEegkfoLrcVZ6chWAsoQhv1iGSAGPz9WRZHL,
+db.concept.optional/from,secret:message,boolean,true,
+db.concept.with/from,secret:message,entity,the:92cAQUfSQV722WWYyBFu8bvhWVqT7ZPXf82hRMPbtxS7,
+db.concept.with/message,secret:message,entity,the:FXQnaHvBMNpEQo3X4FUesxFBTgPivkSMWZXxr5jsCbZV,
+db.concept.with/to,secret:message,entity,the:CFjqk5ohRTQrMFn2P2VHn5zqFLnhbXE4DHAp1UnmHhcp,
+db.meta/concept,secret:message,entity,db:concept,
+db.meta/description,secret:message,text,Ciphertext only its recipient can open.,
+db.concept.with/kind,secret:principal,entity,the:BDiNUvdfDCiEnxSnLaGRgEfNGqbqzn1LLofcNKAEbBQD,
+db.concept.with/seed,secret:principal,entity,the:31TFP5uE2RhcBsXS1JTastXsKcXwXUUENTseekSin8c7,
+db.meta/concept,secret:principal,entity,db:concept,
+db.meta/description,secret:principal,text,A principal whose ed25519 seed is held sealed.,
+db.attribute/as,the:27ZW2rV8UkBrJG1iDz88WhbsZucJVkWvrPmKFxuWNVX8,entity,text:,
+db.attribute/id,the:27ZW2rV8UkBrJG1iDz88WhbsZucJVkWvrPmKFxuWNVX8,text,xyz.tonk.account/suspension-reason,
+db.attribute/pick,the:27ZW2rV8UkBrJG1iDz88WhbsZucJVkWvrPmKFxuWNVX8,entity,last:,
+db.meta/description,the:27ZW2rV8UkBrJG1iDz88WhbsZucJVkWvrPmKFxuWNVX8,text,"Why the service withdrew, in words a person can act on.",
+db.attribute/as,the:2TQ7LUgF54uwShviZ25WYXqu26cDqTpgUX5nAHKyJ1kR,entity,natural:,
+db.attribute/id,the:2TQ7LUgF54uwShviZ25WYXqu26cDqTpgUX5nAHKyJ1kR,text,xyz.tonk.account/onboarding-retired-at,
+db.attribute/pick,the:2TQ7LUgF54uwShviZ25WYXqu26cDqTpgUX5nAHKyJ1kR,entity,last:,
+db.meta/description,the:2TQ7LUgF54uwShviZ25WYXqu26cDqTpgUX5nAHKyJ1kR,text,"When a real account took over, unix seconds. Its presence is what says this account is no longer the one in use — the row stays so the handover is visible rather than silently gone.
+",
+db.meta/description,the:2ZMHsTfz7JoqAbbF4vAcFskoYYQzYAkh6Vn81t84x1tK,text,"Profile entity (as did:key) representing persistent identity on this device.
+",
+db.attribute/as,the:2cU3np5uZhWGtpTpVKQXb9MTx3on7mjEGzyEXEciudcm,entity,text:,
+db.attribute/id,the:2cU3np5uZhWGtpTpVKQXb9MTx3on7mjEGzyEXEciudcm,text,xyz.tonk.command.create-space/open,
+db.attribute/pick,the:2cU3np5uZhWGtpTpVKQXb9MTx3on7mjEGzyEXEciudcm,entity,last:,
+db.meta/description,the:2cU3np5uZhWGtpTpVKQXb9MTx3on7mjEGzyEXEciudcm,text,"Whether to navigate into the space once it exists. Absent means create only — the space appears in the Hub and the person stays where they are; the Hub's own form passes `true` because that IS what clicking ""create new space"" asks for. Creating and opening are separate wants: an agent or script creating a space in the background must not yank the page out from under whoever is using it.
+",
+db.attribute/as,the:2doE93tYHSqt5SzwJmePdHXGVDrfgZoZpRzt3qvG6iwx,entity,natural:,
+db.attribute/id,the:2doE93tYHSqt5SzwJmePdHXGVDrfgZoZpRzt3qvG6iwx,text,xyz.tonk.account/onboarding-minted-at,
+db.attribute/pick,the:2doE93tYHSqt5SzwJmePdHXGVDrfgZoZpRzt3qvG6iwx,entity,last:,
+db.meta/description,the:2doE93tYHSqt5SzwJmePdHXGVDrfgZoZpRzt3qvG6iwx,text,"When this device minted the onboarding account, unix seconds.",
+db.attribute/as,the:2wLzfR2bRWVvjw5z8Tht5CQHgNrpbRU4yaqabURxHrsP,entity,entity:,
+db.attribute/id,the:2wLzfR2bRWVvjw5z8Tht5CQHgNrpbRU4yaqabURxHrsP,text,xyz.tonk.replica/profile,
+db.attribute/pick,the:2wLzfR2bRWVvjw5z8Tht5CQHgNrpbRU4yaqabURxHrsP,entity,last:,
+db.meta/description,the:2wLzfR2bRWVvjw5z8Tht5CQHgNrpbRU4yaqabURxHrsP,text,The device profile holding it.,
+db.attribute/as,the:31TFP5uE2RhcBsXS1JTastXsKcXwXUUENTseekSin8c7,entity,entity:,
+db.attribute/id,the:31TFP5uE2RhcBsXS1JTastXsKcXwXUUENTseekSin8c7,text,xyz.tonk.secret/seed,
+db.attribute/pick,the:31TFP5uE2RhcBsXS1JTastXsKcXwXUUENTseekSin8c7,entity,last:,
+db.meta/description,the:31TFP5uE2RhcBsXS1JTastXsKcXwXUUENTseekSin8c7,text,"The `secret:message` whose plaintext is this principal's ed25519 seed. Recovery reads it, opens it with the recipient's key, and re-derives the principal this entity names.
+",
+db.attribute/as,the:376Qhjd9WSuEwi9RbkTzhjCZemfUN53mNEV81T4uqURd,entity,entity:,
+db.attribute/id,the:376Qhjd9WSuEwi9RbkTzhjCZemfUN53mNEV81T4uqURd,text,xyz.tonk.fab/dock,
+db.attribute/pick,the:376Qhjd9WSuEwi9RbkTzhjCZemfUN53mNEV81T4uqURd,entity,last:,
+db.meta/description,the:376Qhjd9WSuEwi9RbkTzhjCZemfUN53mNEV81T4uqURd,text,The fallback corner restored on the next page load.,
+db.meta/description,the:3QFXMjmVFhRVkB1F52WGQJ9cNWWSX3U7izPBWP7FQjS3,text,"The branch, picked off the site entity.",
+db.meta/description,the:3oQow1PvaT7HbpHe5B9vYBc4Pfa5sXS8EmSg1HCLE4NU,text,Currently active replica on this site.,
+db.attribute/as,the:4AcstrfakMjqir5aw9t5XNycRHnfc42djarioe6H2cfr,entity,natural:,
+db.attribute/id,the:4AcstrfakMjqir5aw9t5XNycRHnfc42djarioe6H2cfr,text,dialog.ucan/expiration,
+db.attribute/pick,the:4AcstrfakMjqir5aw9t5XNycRHnfc42djarioe6H2cfr,entity,last:,
+db.meta/description,the:4AcstrfakMjqir5aw9t5XNycRHnfc42djarioe6H2cfr,text,"Unix seconds, absent when the delegation never expires.",
+db.attribute/as,the:4RgoM8ntxzwduhbcUHYRHRKEFPH9RHvLFZcxNLTjbxN6,entity,text:,
+db.attribute/id,the:4RgoM8ntxzwduhbcUHYRHRKEFPH9RHvLFZcxNLTjbxN6,text,dialog.ucan/issuer,
+db.attribute/pick,the:4RgoM8ntxzwduhbcUHYRHRKEFPH9RHvLFZcxNLTjbxN6,entity,last:,
+db.meta/description,the:4RgoM8ntxzwduhbcUHYRHRKEFPH9RHvLFZcxNLTjbxN6,text,Who signed it.,
+db.attribute/as,the:4grHBmNmhQNZkAoW6waarkxP2Jo84K2XrkWSUnFZUUz4,entity,text:,
+db.attribute/id,the:4grHBmNmhQNZkAoW6waarkxP2Jo84K2XrkWSUnFZUUz4,text,xyz.tonk.account/display-name,
+db.attribute/pick,the:4grHBmNmhQNZkAoW6waarkxP2Jo84K2XrkWSUnFZUUz4,entity,last:,
+db.meta/description,the:4grHBmNmhQNZkAoW6waarkxP2Jo84K2XrkWSUnFZUUz4,text,"The authoritative account display name (xyz.tonk.account/display-name). Distinct from `tonk:profile/name`, which is one device's own override.
+",
+db.attribute/as,the:57LhvJ8nhsqEJi1Uo8nZoJRgAftzPT2v8Jfomx84csFF,entity,text:,
+db.attribute/id,the:57LhvJ8nhsqEJi1Uo8nZoJRgAftzPT2v8Jfomx84csFF,text,xyz.tonk.site/id,
+db.attribute/pick,the:57LhvJ8nhsqEJi1Uo8nZoJRgAftzPT2v8Jfomx84csFF,entity,last:,
+db.meta/description,the:57LhvJ8nhsqEJi1Uo8nZoJRgAftzPT2v8Jfomx84csFF,text,"The space repository id, picked off the site entity.",
+db.meta/description,the:5QmQq4kFUah6PVCJLrYoxgmxzPBMVpfxFPtRzmzUZM5n,text,"The version of the commit that installed this seed. A version, not a revision: a revision includes the tree its commit produces, so a fact inside a commit can never name it, while a version is knowable before the batch is written — which is what lets this record ride the same commit as the claims it describes.
+This is the whole upgrade mechanism: nothing tags individual definitions, so an upgrade reads THIS commit's history, inverts its assertions into retractions, and applies them alongside the new library in one atomic commit.
+",
+db.attribute/as,the:5ZPcH9tMBepRmQMQXBpCfrKncZ54ixAPsKNEjyYmUmQi,entity,entity:,
+db.attribute/id,the:5ZPcH9tMBepRmQMQXBpCfrKncZ54ixAPsKNEjyYmUmQi,text,xyz.tonk.command.replicate-space/space,
+db.attribute/pick,the:5ZPcH9tMBepRmQMQXBpCfrKncZ54ixAPsKNEjyYmUmQi,entity,last:,
+db.meta/description,the:5ZPcH9tMBepRmQMQXBpCfrKncZ54ixAPsKNEjyYmUmQi,text,"The space to pull, as its subject DID.",
+db.attribute/as,the:5gTT4eAxKu5TZg3MeUttu4wnwrMYMi3tiWSFM2ekuQ87,entity,entity:,
+db.attribute/id,the:5gTT4eAxKu5TZg3MeUttu4wnwrMYMi3tiWSFM2ekuQ87,text,xyz.tonk.account/status,
+db.attribute/pick,the:5gTT4eAxKu5TZg3MeUttu4wnwrMYMi3tiWSFM2ekuQ87,entity,last:,
+db.meta/description,the:5gTT4eAxKu5TZg3MeUttu4wnwrMYMi3tiWSFM2ekuQ87,text,"`case:onboarding`, `case:registered`, `case:active`, or `case:suspended` — an entity label rather than text, so a typo cannot silently read as a different state.
+",
+db.attribute/as,the:5rPBw5pozSmdU8DxGaQwi6fdwFBYHtxTEP3LichpexU,entity,text:,
+db.attribute/id,the:5rPBw5pozSmdU8DxGaQwi6fdwFBYHtxTEP3LichpexU,text,xyz.tonk.recovery/created-on,
+db.attribute/pick,the:5rPBw5pozSmdU8DxGaQwi6fdwFBYHtxTEP3LichpexU,entity,last:,
+db.meta/description,the:5rPBw5pozSmdU8DxGaQwi6fdwFBYHtxTEP3LichpexU,text,"Browser and operating-system label, e.g. ""Chrome on macOS"".",
+db.attribute/as,the:6h2UPRaXvdBwQ8yQPfyAXUm9TVAZbnSho83s8BHS2Lbv,entity,entity:,
+db.attribute/id,the:6h2UPRaXvdBwQ8yQPfyAXUm9TVAZbnSho83s8BHS2Lbv,text,xyz.tonk.space/provider,
+db.attribute/pick,the:6h2UPRaXvdBwQ8yQPfyAXUm9TVAZbnSho83s8BHS2Lbv,entity,last:,
+db.meta/description,the:6h2UPRaXvdBwQ8yQPfyAXUm9TVAZbnSho83s8BHS2Lbv,text,"The account providing this space with the access service. Its presence records that the space is provisioned (its remote is served): `/provider/add` runs when the upstream is attached, never per share, and this fact is what a share consults. The sync engine retracts it when the service answers that the subject is no longer served, returning the space to local-only. The value is the providing account's DID entity — identical from every replica, so the record converges where per-device timestamps would not.
+",
+db.attribute/as,the:6mCTv8fT6WnE1b1g3SgvbWMCZ6Ho469eRACeZEDB4EJA,entity,natural:,
+db.attribute/id,the:6mCTv8fT6WnE1b1g3SgvbWMCZ6Ho469eRACeZEDB4EJA,text,xyz.tonk.account/suspended-at,
+db.attribute/pick,the:6mCTv8fT6WnE1b1g3SgvbWMCZ6Ho469eRACeZEDB4EJA,entity,last:,
+db.meta/description,the:6mCTv8fT6WnE1b1g3SgvbWMCZ6Ho469eRACeZEDB4EJA,text,"When the withdrawal took effect, unix seconds. A support conversation starts with when service stopped.
+",
+db.attribute/as,the:769GEgQQEMUynxVGe1Zb8W2EQjZkQB8ampuoqXc6XCFr,entity,text:,
+db.attribute/id,the:769GEgQQEMUynxVGe1Zb8W2EQjZkQB8ampuoqXc6XCFr,text,xyz.tonk.space/home-address,
+db.attribute/pick,the:769GEgQQEMUynxVGe1Zb8W2EQjZkQB8ampuoqXc6XCFr,entity,last:,
+db.meta/description,the:769GEgQQEMUynxVGe1Zb8W2EQjZkQB8ampuoqXc6XCFr,text,"The sync endpoint this space is served from — the UCAN address `main`'s upstream syncs through. The queryable twin of the `home.address` the space's grants carry in their signed meta, which rides inside the delegation envelope and cannot be queried. Written wherever the mount configuration is mirrored into the directory: attaching an upstream, creating with a remote, and mounting a joined space. Absent for a local-only space.
+",
+db.attribute/as,the:7p1T7sppb5gtc9vJZNH2kAFa3MnC6Pk1XCeFAZeYEKAE,entity,text:,
+db.attribute/id,the:7p1T7sppb5gtc9vJZNH2kAFa3MnC6Pk1XCeFAZeYEKAE,text,xyz.tonk.space/name,
+db.attribute/pick,the:7p1T7sppb5gtc9vJZNH2kAFa3MnC6Pk1XCeFAZeYEKAE,entity,last:,
+db.meta/description,the:7p1T7sppb5gtc9vJZNH2kAFa3MnC6Pk1XCeFAZeYEKAE,text,"The directory mirror of the space's display name — written at create and kept current by the rename command — so a device that has not replicated the space can still label its card.
+",
+db.attribute/as,the:83JjUEDQVmWvQUjh5BqL7kMMoNcLSLNSxDiVifsTHcyy,entity,text:,
+db.attribute/id,the:83JjUEDQVmWvQUjh5BqL7kMMoNcLSLNSxDiVifsTHcyy,text,xyz.tonk.profile/display-name,
+db.attribute/pick,the:83JjUEDQVmWvQUjh5BqL7kMMoNcLSLNSxDiVifsTHcyy,entity,last:,
+db.meta/description,the:83JjUEDQVmWvQUjh5BqL7kMMoNcLSLNSxDiVifsTHcyy,text,The chosen display name (xyz.tonk.profile/display-name).,
+db.attribute/as,the:8Bub62XbKoVkvYRNsvvN5FFoZtrB5RGkLg2ehNqmytXD,entity,entity:,
+db.attribute/id,the:8Bub62XbKoVkvYRNsvvN5FFoZtrB5RGkLg2ehNqmytXD,text,xyz.tonk.command.remove-space/subject,
+db.attribute/pick,the:8Bub62XbKoVkvYRNsvvN5FFoZtrB5RGkLg2ehNqmytXD,entity,last:,
+db.meta/description,the:8Bub62XbKoVkvYRNsvvN5FFoZtrB5RGkLg2ehNqmytXD,text,The subject DID of the space to remove.,
+db.attribute/as,the:8KYgeCDb34FRs2qkjoGLUTYEz5z3JBrsKk52aXvSYXDf,entity,text:,
+db.attribute/id,the:8KYgeCDb34FRs2qkjoGLUTYEz5z3JBrsKk52aXvSYXDf,text,xyz.tonk.roster/name,
+db.attribute/pick,the:8KYgeCDb34FRs2qkjoGLUTYEz5z3JBrsKk52aXvSYXDf,entity,last:,
+db.meta/description,the:8KYgeCDb34FRs2qkjoGLUTYEz5z3JBrsKk52aXvSYXDf,text,"The storage name the profile opens under — its activation handle. What the switcher passes to open this profile, and the only fact about a profile that lives here rather than on the profile's own account branch.
+",
+db.attribute/as,the:8b1qZCQqDYkXWAmpYGvPEfR9ozgY7rHqitAxqF7tmL6L,entity,float:,
+db.attribute/id,the:8b1qZCQqDYkXWAmpYGvPEfR9ozgY7rHqitAxqF7tmL6L,text,xyz.tonk.replica/checked,
+db.attribute/pick,the:8b1qZCQqDYkXWAmpYGvPEfR9ozgY7rHqitAxqF7tmL6L,entity,last:,
+db.meta/description,the:8b1qZCQqDYkXWAmpYGvPEfR9ozgY7rHqitAxqF7tmL6L,text,The completing check's timestamp.,
+db.attribute/as,the:8myMfD4vR7TbwgA2ZtMmb45DAgVnnSyUmfeTV3nGmEdU,entity,text:,
+db.attribute/id,the:8myMfD4vR7TbwgA2ZtMmb45DAgVnnSyUmfeTV3nGmEdU,text,dialog.ucan/subject,
+db.attribute/pick,the:8myMfD4vR7TbwgA2ZtMmb45DAgVnnSyUmfeTV3nGmEdU,entity,last:,
+db.meta/description,the:8myMfD4vR7TbwgA2ZtMmb45DAgVnnSyUmfeTV3nGmEdU,text,"What the authority is over. A powerline — authority over anything — carries the any-subject DID rather than being absent, which keeps the lookup a plain equality.
+",
+db.attribute/as,the:8rxLg3mMxKsWheAdWdePEM746qJPdHXwbUxHMDPERgVQ,entity,text:,
+db.attribute/id,the:8rxLg3mMxKsWheAdWdePEM746qJPdHXwbUxHMDPERgVQ,text,xyz.tonk.account/provider-address,
+db.attribute/pick,the:8rxLg3mMxKsWheAdWdePEM746qJPdHXwbUxHMDPERgVQ,entity,last:,
+db.meta/description,the:8rxLg3mMxKsWheAdWdePEM746qJPdHXwbUxHMDPERgVQ,text,"Where this account syncs: the UCAN endpoint its spaces attach their remotes to. Known at enrollment and unchanged by activation, so it belongs here rather than on the activation fact — a client can attach its remote immediately and let the gate answer.
+That is what makes activation observable without asking: the remote answers 403 while the customer is unconfirmed and 200 once the emailed link is opened, so a device learns it was activated from the sync it was already doing.
+",
+db.attribute/as,the:92cAQUfSQV722WWYyBFu8bvhWVqT7ZPXf82hRMPbtxS7,entity,entity:,
+db.attribute/id,the:92cAQUfSQV722WWYyBFu8bvhWVqT7ZPXf82hRMPbtxS7,text,xyz.tonk.secret/sender,
+db.attribute/pick,the:92cAQUfSQV722WWYyBFu8bvhWVqT7ZPXf82hRMPbtxS7,entity,last:,
+db.meta/description,the:92cAQUfSQV722WWYyBFu8bvhWVqT7ZPXf82hRMPbtxS7,text,"Who sealed it, when that is known and worth recording. Optional because most sealing has no meaningful sender: a seed sealed to a recipient is just custody, and naming a sender would invent an author the seal does not bind. Set it only where provenance is real — the seal itself binds recipient and subject as associated data, so this is description, never authority.
+",
+db.attribute/as,the:93hAy7n4zKoT6Cg29LqUhW5XQWEFaq7BN6sDXMzRXR7f,entity,natural:,
+db.attribute/id,the:93hAy7n4zKoT6Cg29LqUhW5XQWEFaq7BN6sDXMzRXR7f,text,xyz.tonk.account/activated-at,
+db.attribute/pick,the:93hAy7n4zKoT6Cg29LqUhW5XQWEFaq7BN6sDXMzRXR7f,entity,last:,
+db.meta/description,the:93hAy7n4zKoT6Cg29LqUhW5XQWEFaq7BN6sDXMzRXR7f,text,"When the emailed link was opened and the service confirmed it, unix seconds.
+",
+db.attribute/as,the:9Rwfu3yXHFJUWcjXq4tHkGvnftVYAyP8C7mS3SWrgjmq,entity,natural:,
+db.attribute/id,the:9Rwfu3yXHFJUWcjXq4tHkGvnftVYAyP8C7mS3SWrgjmq,text,xyz.tonk.account/registered-at,
+db.attribute/pick,the:9Rwfu3yXHFJUWcjXq4tHkGvnftVYAyP8C7mS3SWrgjmq,entity,last:,
+db.meta/description,the:9Rwfu3yXHFJUWcjXq4tHkGvnftVYAyP8C7mS3SWrgjmq,text,"When enrollment recorded the address, unix seconds.",
+db.attribute/as,the:9f2chrQCvGz1kaxcgUsPDGZ5QkH1rAQHUaeTWk1cDNAt,entity,text:,
+db.attribute/id,the:9f2chrQCvGz1kaxcgUsPDGZ5QkH1rAQHUaeTWk1cDNAt,text,xyz.tonk.recovery/credential-id,
+db.attribute/pick,the:9f2chrQCvGz1kaxcgUsPDGZ5QkH1rAQHUaeTWk1cDNAt,entity,last:,
+db.meta/description,the:9f2chrQCvGz1kaxcgUsPDGZ5QkH1rAQHUaeTWk1cDNAt,text,"The credential id the authenticator returns, at creation and on every assertion. What an assertion names to select this credential.
+",
+db.attribute/as,the:9k6oNBRGu7zHzQ6TbLBqYuVWgjhkXPJxS6cSPkwtYJsE,entity,text:,
+db.attribute/id,the:9k6oNBRGu7zHzQ6TbLBqYuVWgjhkXPJxS6cSPkwtYJsE,text,xyz.tonk.recovery/name,
+db.attribute/pick,the:9k6oNBRGu7zHzQ6TbLBqYuVWgjhkXPJxS6cSPkwtYJsE,entity,last:,
+db.meta/description,the:9k6oNBRGu7zHzQ6TbLBqYuVWgjhkXPJxS6cSPkwtYJsE,text,"The WebAuthn `user.name` this credential was created with — the address, where one was given. What a passkey manager lists the entry under, so it is what a person recognises their own passkey by. Absent for a credential created without one, which the ceremony names with an opaque random string instead.
+",
+db.attribute/as,the:9oWXBeuc51QgTgmhsGCDMbTHQuwqG8WUaDzQ4M8Yknz4,entity,entity:,
+db.attribute/id,the:9oWXBeuc51QgTgmhsGCDMbTHQuwqG8WUaDzQ4M8Yknz4,text,xyz.tonk.account/sealed-inbox,
+db.attribute/pick,the:9oWXBeuc51QgTgmhsGCDMbTHQuwqG8WUaDzQ4M8Yknz4,entity,last:,
+db.meta/description,the:9oWXBeuc51QgTgmhsGCDMbTHQuwqG8WUaDzQ4M8Yknz4,text,"The X25519 `did:key:z6LS…` as an entity — the public half of the account secret, derived from it, so rotation publishes a new one. Cardinality-one: sealed rows name their own recipient, so no history is needed here.
+",
+db.attribute/as,the:AAz7CcTpKpu65vVcmnokgUA1irexc3xTCMMVzCCo4pij,entity,text:,
+db.attribute/id,the:AAz7CcTpKpu65vVcmnokgUA1irexc3xTCMMVzCCo4pij,text,xyz.tonk.account/customer-email,
+db.attribute/pick,the:AAz7CcTpKpu65vVcmnokgUA1irexc3xTCMMVzCCo4pij,entity,last:,
+db.meta/description,the:AAz7CcTpKpu65vVcmnokgUA1irexc3xTCMMVzCCo4pij,text,The address enrollment named.,
+db.meta/description,the:AEWnrNWTMiNwDmNJBPxT72pVcshFsM4dCa9RJuAZCg75,text,The space (repository name) on this site.,
+db.attribute/as,the:ApZrrTbYnfriUzxkTqGCiWsZtXH1Y5RChTWipQukyfJ3,entity,entity:,
+db.attribute/id,the:ApZrrTbYnfriUzxkTqGCiWsZtXH1Y5RChTWipQukyfJ3,text,xyz.tonk.pause-sync/space,
+db.attribute/pick,the:ApZrrTbYnfriUzxkTqGCiWsZtXH1Y5RChTWipQukyfJ3,entity,last:,
+db.meta/description,the:ApZrrTbYnfriUzxkTqGCiWsZtXH1Y5RChTWipQukyfJ3,text,The target space DID — the replica whose auto-sync is flipped.,
+db.attribute/as,the:ArfN7XDCUw7vsCy6R7dCrSNvPQBdV9VJ3RRTcxsrNrRM,entity,entity:,
+db.attribute/id,the:ArfN7XDCUw7vsCy6R7dCrSNvPQBdV9VJ3RRTcxsrNrRM,text,xyz.tonk.account/onboarding-custodian,
+db.attribute/pick,the:ArfN7XDCUw7vsCy6R7dCrSNvPQBdV9VJ3RRTcxsrNrRM,entity,last:,
+db.meta/description,the:ArfN7XDCUw7vsCy6R7dCrSNvPQBdV9VJ3RRTcxsrNrRM,text,"The local keypair holding this account: what its secret is sealed under before a passkey exists. A device-local key, so nothing addresses it and no sealed message names it as recipient — this is the only record that it is what currently holds the account.
+",
+db.attribute/as,the:BDiNUvdfDCiEnxSnLaGRgEfNGqbqzn1LLofcNKAEbBQD,entity,entity:,
+db.attribute/id,the:BDiNUvdfDCiEnxSnLaGRgEfNGqbqzn1LLofcNKAEbBQD,text,xyz.tonk.secret/kind,
+db.attribute/pick,the:BDiNUvdfDCiEnxSnLaGRgEfNGqbqzn1LLofcNKAEbBQD,entity,last:,
+db.meta/description,the:BDiNUvdfDCiEnxSnLaGRgEfNGqbqzn1LLofcNKAEbBQD,text,"What this principal is: `tonk:space` for a space's signing key, `tonk:invite` for an invite principal's.
+",
+db.attribute/as,the:Br4FQgFXyNLSrocjH9458iW8vrnsASQZLEm9P7bvx4mi,entity,entity:,
+db.attribute/id,the:Br4FQgFXyNLSrocjH9458iW8vrnsASQZLEm9P7bvx4mi,text,xyz.tonk.device/reason,
+db.attribute/pick,the:Br4FQgFXyNLSrocjH9458iW8vrnsASQZLEm9P7bvx4mi,entity,last:,
+db.meta/description,the:Br4FQgFXyNLSrocjH9458iW8vrnsASQZLEm9P7bvx4mi,text,"Why the delegation exists — `case:device-link` for a device. An entity label rather than text, so a typo cannot silently read as a different reason.
+Duplicated from the delegation's signed `meta` because `meta` is NOT decomposed into facts: it rides inside the envelope and cannot be queried. The signed copy stays authoritative; this one lets a list filter without opening envelopes.
+",
+db.meta/description,the:Btp47M4L2GJhuwKusDRhqdKfLDPtWYDyHUEYvMNttxav,text,"The repository location token, picked off the site entity.",
+db.attribute/as,the:CFjqk5ohRTQrMFn2P2VHn5zqFLnhbXE4DHAp1UnmHhcp,entity,entity:,
+db.attribute/id,the:CFjqk5ohRTQrMFn2P2VHn5zqFLnhbXE4DHAp1UnmHhcp,text,xyz.tonk.secret/to,
+db.attribute/pick,the:CFjqk5ohRTQrMFn2P2VHn5zqFLnhbXE4DHAp1UnmHhcp,entity,last:,
+db.meta/description,the:CFjqk5ohRTQrMFn2P2VHn5zqFLnhbXE4DHAp1UnmHhcp,text,"Who can open it — the recipient the bytes were sealed to. For a passkey envelope, the custody DID that passkey derives: only a fresh assertion of that passkey opens it.
+",
+db.attribute/as,the:CQfBgBFG29vsgEXsvs7knCnJ8gkVWVPo7TvZw2Git4Vu,entity,text:,
+db.attribute/id,the:CQfBgBFG29vsgEXsvs7knCnJ8gkVWVPo7TvZw2Git4Vu,text,xyz.tonk.join/reason,
+db.attribute/pick,the:CQfBgBFG29vsgEXsvs7knCnJ8gkVWVPo7TvZw2Git4Vu,entity,last:,
+db.meta/description,the:CQfBgBFG29vsgEXsvs7knCnJ8gkVWVPo7TvZw2Git4Vu,text,Human-readable failure message.,
+db.attribute/as,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,entity,entity:,
+db.attribute/id,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,text,xyz.tonk.space/subject,
+db.attribute/pick,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,entity,last:,
+db.meta/description,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,text,"The repository's subject DID (its stable identity). The Hub card links to `/space/{subject}`; the route reads the routing key as the suffix after the last `:`.
+These `xyz.tonk.space/*` attributes hang on the repository's own entity — NOT on a per-device replica row. Replica rows key on (device profile, subject), and profile main now syncs through the account, so listing them would show one card per device per space. The directory entry is asserted once per space and every device converges on it.
+",
+db.attribute/as,the:ChZDbCgYMthCqX3tFix6XtUrZyLmdrCMTTG3Endaoruq,entity,text:,
+db.attribute/id,the:ChZDbCgYMthCqX3tFix6XtUrZyLmdrCMTTG3Endaoruq,text,xyz.tonk.command.join/url,
+db.attribute/pick,the:ChZDbCgYMthCqX3tFix6XtUrZyLmdrCMTTG3Endaoruq,entity,last:,
+db.meta/description,the:ChZDbCgYMthCqX3tFix6XtUrZyLmdrCMTTG3Endaoruq,text,"The complete invite URL, including any fragment.",
+db.attribute/as,the:D1YjfM6CpQWWv1sFfZh5WQ5n9ZVkfvtCGtTmVV7f3xMU,entity,entity:,
+db.attribute/id,the:D1YjfM6CpQWWv1sFfZh5WQ5n9ZVkfvtCGtTmVV7f3xMU,text,xyz.tonk.join/status,
+db.attribute/pick,the:D1YjfM6CpQWWv1sFfZh5WQ5n9ZVkfvtCGtTmVV7f3xMU,entity,last:,
+db.meta/description,the:D1YjfM6CpQWWv1sFfZh5WQ5n9ZVkfvtCGtTmVV7f3xMU,text,"The attempt state, either pending or failed.",
+db.attribute/as,the:DS7r8UeUw3or3CFL4TnowuksMNs3QCgv6yw8y7FEQwXx,entity,entity:,
+db.attribute/id,the:DS7r8UeUw3or3CFL4TnowuksMNs3QCgv6yw8y7FEQwXx,text,xyz.tonk.space/presence,
+db.attribute/pick,the:DS7r8UeUw3or3CFL4TnowuksMNs3QCgv6yw8y7FEQwXx,entity,last:,
+db.meta/description,the:DS7r8UeUw3or3CFL4TnowuksMNs3QCgv6yw8y7FEQwXx,text,"`case:remote`, `case:replicating`, `case:seeding`, or `case:replicated`.",
+db.attribute/as,the:DTfU6jrrzmtsjPp6kpnPemhTWNrzcq368yJfuj6FxJk7,entity,entity:,
+db.attribute/id,the:DTfU6jrrzmtsjPp6kpnPemhTWNrzcq368yJfuj6FxJk7,text,xyz.tonk.replica/checking,
+db.attribute/pick,the:DTfU6jrrzmtsjPp6kpnPemhTWNrzcq368yJfuj6FxJk7,entity,last:,
+db.meta/description,the:DTfU6jrrzmtsjPp6kpnPemhTWNrzcq368yJfuj6FxJk7,text,The dispatched check's transient entity.,
+db.attribute/as,the:De9TygcmDQYHamYY1YxxH5u3KSjCRXUYxMrJovSZKQf7,entity,text:,
+db.attribute/id,the:De9TygcmDQYHamYY1YxxH5u3KSjCRXUYxMrJovSZKQf7,text,xyz.tonk.join/kind,
+db.attribute/pick,the:De9TygcmDQYHamYY1YxxH5u3KSjCRXUYxMrJovSZKQf7,entity,last:,
+db.meta/description,the:De9TygcmDQYHamYY1YxxH5u3KSjCRXUYxMrJovSZKQf7,text,"The failure class: malformed, audience-mismatch, revoked, unavailable, refused, or claim-failed.
+",
+db.attribute/as,the:EDnQNqapfVL2Eis4XLXqky2bmUkgY89KkmYZumSunN7,entity,natural:,
+db.attribute/id,the:EDnQNqapfVL2Eis4XLXqky2bmUkgY89KkmYZumSunN7,text,xyz.tonk.device/created-at,
+db.attribute/pick,the:EDnQNqapfVL2Eis4XLXqky2bmUkgY89KkmYZumSunN7,entity,last:,
+db.meta/description,the:EDnQNqapfVL2Eis4XLXqky2bmUkgY89KkmYZumSunN7,text,"When the authorization was minted, unix seconds. Distinct from the delegation's `notBefore`, which bounds validity: this records the act, so a re-issued grant with the same window still gets a new time.
+",
+db.attribute/as,the:Ek9VJ9LCgLS82y3gLKkKB3EgYGJQFXULmBcLhABW5sER,entity,float:,
+db.attribute/id,the:Ek9VJ9LCgLS82y3gLKkKB3EgYGJQFXULmBcLhABW5sER,text,xyz.tonk.command.pause-sync/time,
+db.attribute/pick,the:Ek9VJ9LCgLS82y3gLKkKB3EgYGJQFXULmBcLhABW5sER,entity,last:,
+db.meta/description,the:Ek9VJ9LCgLS82y3gLKkKB3EgYGJQFXULmBcLhABW5sER,text,The click's timestamp; makes each dispatch a distinct transient.,
+db.attribute/as,the:FFLNTVSFncwF6Ycf2io1CVHSHV7AxtujnbUD37hGHWLk,entity,entity:,
+db.attribute/id,the:FFLNTVSFncwF6Ycf2io1CVHSHV7AxtujnbUD37hGHWLk,text,xyz.tonk.replica/status,
+db.attribute/pick,the:FFLNTVSFncwF6Ycf2io1CVHSHV7AxtujnbUD37hGHWLk,entity,last:,
+db.meta/description,the:FFLNTVSFncwF6Ycf2io1CVHSHV7AxtujnbUD37hGHWLk,text,"`tonk:blank` while seeding, `tonk:initialized` after.",
+db.attribute/as,the:FJqGeJHo7HUFFPrGednyY2KsunExSuvsXyc9i5WsQmxq,entity,natural:,
+db.attribute/id,the:FJqGeJHo7HUFFPrGednyY2KsunExSuvsXyc9i5WsQmxq,text,xyz.tonk.space/founded-at,
+db.attribute/pick,the:FJqGeJHo7HUFFPrGednyY2KsunExSuvsXyc9i5WsQmxq,entity,last:,
+db.meta/description,the:FJqGeJHo7HUFFPrGednyY2KsunExSuvsXyc9i5WsQmxq,text,"When this account created the space. Its presence distinguishes a local-only space made here from a space joined through somebody else's invite; hosted ownership is still decided by `provider`.
+",
+db.attribute/as,the:FNXFk1Zd7S8kSKDxhMNGsHmwStvVKwn17dMT3RvT2xaG,entity,natural:,
+db.attribute/id,the:FNXFk1Zd7S8kSKDxhMNGsHmwStvVKwn17dMT3RvT2xaG,text,xyz.tonk.recovery/created-at,
+db.attribute/pick,the:FNXFk1Zd7S8kSKDxhMNGsHmwStvVKwn17dMT3RvT2xaG,entity,last:,
+db.meta/description,the:FNXFk1Zd7S8kSKDxhMNGsHmwStvVKwn17dMT3RvT2xaG,text,Unix seconds at credential creation.,
+db.meta/description,the:FXKzBqvC7acB26MvRYe4disG8NcDBy5qHWGqHugyiZgH,text,"The active path, picked off the site.",
+db.attribute/as,the:FXQnaHvBMNpEQo3X4FUesxFBTgPivkSMWZXxr5jsCbZV,entity,bytes:,
+db.attribute/id,the:FXQnaHvBMNpEQo3X4FUesxFBTgPivkSMWZXxr5jsCbZV,text,xyz.tonk.secret/message,
+db.attribute/pick,the:FXQnaHvBMNpEQo3X4FUesxFBTgPivkSMWZXxr5jsCbZV,entity,last:,
+db.meta/description,the:FXQnaHvBMNpEQo3X4FUesxFBTgPivkSMWZXxr5jsCbZV,text,The sealed bytes.,
+db.attribute/as,the:FeMyiuoQZZ6644rDo2zywKwEyvaTRvbk1ssfNVnkZc1C,entity,text:,
+db.attribute/id,the:FeMyiuoQZZ6644rDo2zywKwEyvaTRvbk1ssfNVnkZc1C,text,dialog.ucan/command,
+db.attribute/pick,the:FeMyiuoQZZ6644rDo2zywKwEyvaTRvbk1ssfNVnkZc1C,entity,last:,
+db.meta/description,the:FeMyiuoQZZ6644rDo2zywKwEyvaTRvbk1ssfNVnkZc1C,text,"The delegated command path, e.g. `/use/get`.",
+db.meta/description,the:Fm9koZZrVBYqHpvHfLT52i1YLEx2MvmjBjZ7sBn2eXtx,text,"The space name. Nothing asks for one: every create carries the ""Untitled"" sentinel, which the worker's CreateSpaceHandler uniquifies against the existing space labels (""Untitled"", ""Untitled 2"", …), and the user renames the space in place on arrival. The sentinel must be non-empty — the event extractor omits blank fields, and with no `name` fact the transient would never trigger the handler.
+",
+db.attribute/as,the:G1fAhZMwXB7cqHS6jy5nqYBBn8wKR6XV1J9bMK8ePY5m,entity,text:,
+db.attribute/id,the:G1fAhZMwXB7cqHS6jy5nqYBBn8wKR6XV1J9bMK8ePY5m,text,xyz.tonk.replica/check-failure,
+db.attribute/pick,the:G1fAhZMwXB7cqHS6jy5nqYBBn8wKR6XV1J9bMK8ePY5m,entity,last:,
+db.meta/description,the:G1fAhZMwXB7cqHS6jy5nqYBBn8wKR6XV1J9bMK8ePY5m,text,"What went wrong, as reported to the person.",
+db.attribute/as,the:G2nJ4FwQz3EYpEzj3b9hDoxkzaBtee1F7sTqHb2SVdrv,entity,text:,
+db.attribute/id,the:G2nJ4FwQz3EYpEzj3b9hDoxkzaBtee1F7sTqHb2SVdrv,text,dialog.ucan/audience,
+db.attribute/pick,the:G2nJ4FwQz3EYpEzj3b9hDoxkzaBtee1F7sTqHb2SVdrv,entity,last:,
+db.meta/description,the:G2nJ4FwQz3EYpEzj3b9hDoxkzaBtee1F7sTqHb2SVdrv,text,Who receives the authority.,
+db.meta/description,the:GUq7ZhX7fvF4cbHVBe5NfnZQaHADt1nPs7f1C8TVKyPV,text,"The space being pulled. Carried so a rule can join this marker to the directory row: during the pull that CREATES the replica there is no replica record to join through yet.
+",
+db.attribute/as,the:H6SMP9mS9TooiEjaNW6QSw2aMqqNGDtsUdbZwVAasBUX,entity,text:,
+db.attribute/id,the:H6SMP9mS9TooiEjaNW6QSw2aMqqNGDtsUdbZwVAasBUX,text,xyz.tonk.device/title,
+db.attribute/pick,the:H6SMP9mS9TooiEjaNW6QSw2aMqqNGDtsUdbZwVAasBUX,entity,last:,
+db.meta/description,the:H6SMP9mS9TooiEjaNW6QSw2aMqqNGDtsUdbZwVAasBUX,text,"Human label, e.g. ""Chrome on macOS"". Kept here so a list renders offline rather than requiring a round trip.
+",
+db.attribute/as,the:H8qEPs4dJApLiWS711RpYpe2kytFLhiRScYLTzxLU9mR,entity,entity:,
+db.attribute/id,the:H8qEPs4dJApLiWS711RpYpe2kytFLhiRScYLTzxLU9mR,text,xyz.tonk.command.check-update/space,
+db.attribute/pick,the:H8qEPs4dJApLiWS711RpYpe2kytFLhiRScYLTzxLU9mR,entity,last:,
+db.meta/description,the:H8qEPs4dJApLiWS711RpYpe2kytFLhiRScYLTzxLU9mR,text,"The space to check, as its subject DID.",
+db.attribute/as,the:HH1Vwooneubk1FH6oCFPiYMvsEhoLZ499sxh3jrwE4Ht,entity,text:,
+db.attribute/id,the:HH1Vwooneubk1FH6oCFPiYMvsEhoLZ499sxh3jrwE4Ht,text,xyz.tonk.recovery/display-name,
+db.attribute/pick,the:HH1Vwooneubk1FH6oCFPiYMvsEhoLZ499sxh3jrwE4Ht,entity,last:,
+db.meta/description,the:HH1Vwooneubk1FH6oCFPiYMvsEhoLZ499sxh3jrwE4Ht,text,"The WebAuthn `user.displayName`. Usually the same address as `name`; kept separately because WebAuthn keeps them separately and an authenticator may show either.
+",
+db.attribute/as,the:HH2q8mUpMydztwV3A5q2adnDgmTXDm8unDX8T5MZeRop,entity,boolean:,
+db.attribute/id,the:HH2q8mUpMydztwV3A5q2adnDgmTXDm8unDX8T5MZeRop,text,xyz.tonk.space/replicating,
+db.attribute/pick,the:HH2q8mUpMydztwV3A5q2adnDgmTXDm8unDX8T5MZeRop,entity,last:,
+db.meta/description,the:HH2q8mUpMydztwV3A5q2adnDgmTXDm8unDX8T5MZeRop,text,Always true while a pull runs; retracted when it settles.,
+db.attribute/as,the:S4mgGyPDg2eCC5SBSaUnTPvXCpVGWgRUyPqUuL8XMd6,entity,float:,
+db.attribute/id,the:S4mgGyPDg2eCC5SBSaUnTPvXCpVGWgRUyPqUuL8XMd6,text,xyz.tonk.command.check-update/time,
+db.attribute/pick,the:S4mgGyPDg2eCC5SBSaUnTPvXCpVGWgRUyPqUuL8XMd6,entity,last:,
+db.meta/description,the:S4mgGyPDg2eCC5SBSaUnTPvXCpVGWgRUyPqUuL8XMd6,text,The click's timestamp; makes each ask a distinct transient.,
+db.attribute/as,the:eA6EqBpn76BKjDGxVbg7whMwPtqEft9mWGNdds5o37Y,entity,boolean:,
+db.attribute/id,the:eA6EqBpn76BKjDGxVbg7whMwPtqEft9mWGNdds5o37Y,text,xyz.tonk.account/linking,
+db.attribute/pick,the:eA6EqBpn76BKjDGxVbg7whMwPtqEft9mWGNdds5o37Y,entity,last:,
+db.meta/description,the:eA6EqBpn76BKjDGxVbg7whMwPtqEft9mWGNdds5o37Y,text,Always true while the link runs; dropped when it settles.,
+db.attribute/as,the:eHLEWmsHCzmp8R7tGEyzHe78nJk6xhTw5EeLUPtqvjF,entity,text:,
+db.attribute/id,the:eHLEWmsHCzmp8R7tGEyzHe78nJk6xhTw5EeLUPtqvjF,text,xyz.tonk.site/rest,
+db.attribute/pick,the:eHLEWmsHCzmp8R7tGEyzHe78nJk6xhTw5EeLUPtqvjF,entity,last:,
+db.meta/description,the:eHLEWmsHCzmp8R7tGEyzHe78nJk6xhTw5EeLUPtqvjF,text,"The sub-path within the space, picked off the site entity.",
+db.concept.with/activated-at,tonk:account/active,entity,the:93hAy7n4zKoT6Cg29LqUhW5XQWEFaq7BN6sDXMzRXR7f,
+db.meta/concept,tonk:account/active,entity,db:concept,
+db.meta/description,tonk:account/active,text,The account confirmed its address and is served.,
+db.concept.with/created-at,tonk:account/device-link,entity,the:EDnQNqapfVL2Eis4XLXqky2bmUkgY89KkmYZumSunN7,
+db.concept.with/reason,tonk:account/device-link,entity,the:Br4FQgFXyNLSrocjH9458iW8vrnsASQZLEm9P7bvx4mi,
+db.concept.with/title,tonk:account/device-link,entity,the:H6SMP9mS9TooiEjaNW6QSw2aMqqNGDtsUdbZwVAasBUX,
+db.meta/concept,tonk:account/device-link,entity,db:concept,
+db.meta/description,tonk:account/device-link,text,One device's authorization to act for this account.,
+db.concept.with/linking,tonk:account/linking,entity,the:eA6EqBpn76BKjDGxVbg7whMwPtqEft9mWGNdds5o37Y,
+db.meta/concept,tonk:account/linking,entity,db:concept,
+db.meta/description,tonk:account/linking,text,This device is linking the account right now.,
+db.concept.with/name,tonk:account/name,entity,the:4grHBmNmhQNZkAoW6waarkxP2Jo84K2XrkWSUnFZUUz4,
+db.meta/concept,tonk:account/name,entity,db:concept,
+db.meta/description,tonk:account/name,text,The account's display name.,
+db.concept.optional/custodian,tonk:account/onboarding,boolean,true,
+db.concept.optional/retired-at,tonk:account/onboarding,boolean,true,
+db.concept.with/custodian,tonk:account/onboarding,entity,the:ArfN7XDCUw7vsCy6R7dCrSNvPQBdV9VJ3RRTcxsrNrRM,
+db.concept.with/minted-at,tonk:account/onboarding,entity,the:2doE93tYHSqt5SzwJmePdHXGVDrfgZoZpRzt3qvG6iwx,
+db.concept.with/retired-at,tonk:account/onboarding,entity,the:2TQ7LUgF54uwShviZ25WYXqu26cDqTpgUX5nAHKyJ1kR,
+db.meta/concept,tonk:account/onboarding,entity,db:concept,
+db.meta/description,tonk:account/onboarding,text,"A locally custodied account, held until a real one replaces it.",
+db.concept.with/email,tonk:account/registered,entity,the:AAz7CcTpKpu65vVcmnokgUA1irexc3xTCMMVzCCo4pij,
+db.concept.with/provider,tonk:account/registered,entity,the:8rxLg3mMxKsWheAdWdePEM746qJPdHXwbUxHMDPERgVQ,
+db.concept.with/registered-at,tonk:account/registered,entity,the:9Rwfu3yXHFJUWcjXq4tHkGvnftVYAyP8C7mS3SWrgjmq,
+db.meta/concept,tonk:account/registered,entity,db:concept,
+db.meta/description,tonk:account/registered,text,The account enrolled an address with an access service.,
+db.concept.with/address,tonk:account/sealed-inbox,entity,the:9oWXBeuc51QgTgmhsGCDMbTHQuwqG8WUaDzQ4M8Yknz4,
+db.meta/concept,tonk:account/sealed-inbox,entity,db:concept,
+db.meta/description,tonk:account/sealed-inbox,text,The address anything sealed for this account is sent to.,
+db.concept.with/status,tonk:account/status,entity,the:5gTT4eAxKu5TZg3MeUttu4wnwrMYMi3tiWSFM2ekuQ87,
+db.meta/concept,tonk:account/status,entity,db:concept,
+db.meta/description,tonk:account/status,text,"The account's status, derived from its registration facts.",
+db.concept.with/reason,tonk:account/suspended,entity,the:27ZW2rV8UkBrJG1iDz88WhbsZucJVkWvrPmKFxuWNVX8,
+db.concept.with/suspended-at,tonk:account/suspended,entity,the:6mCTv8fT6WnE1b1g3SgvbWMCZ6Ho469eRACeZEDB4EJA,
+db.meta/concept,tonk:account/suspended,entity,db:concept,
+db.meta/description,tonk:account/suspended,text,The service withdrew from serving this account.,
+db.concept.with/space,tonk:check-update,entity,the:H8qEPs4dJApLiWS711RpYpe2kytFLhiRScYLTzxLU9mR,
+db.concept.with/time,tonk:check-update,entity,the:S4mgGyPDg2eCC5SBSaUnTPvXCpVGWgRUyPqUuL8XMd6,
+db.meta/concept,tonk:check-update,entity,db:concept,
+db.meta/description,tonk:check-update,text,Ask whether a newer seed is waiting for a space.,
+dialog.concept/transient,tonk:check-update,boolean,true,
+db.concept.with/branch,tonk:diagnose/route,entity,the:3QFXMjmVFhRVkB1F52WGQJ9cNWWSX3U7izPBWP7FQjS3,
+db.concept.with/path,tonk:diagnose/route,entity,the:FXKzBqvC7acB26MvRYe4disG8NcDBy5qHWGqHugyiZgH,
+db.concept.with/repo,tonk:diagnose/route,entity,the:Btp47M4L2GJhuwKusDRhqdKfLDPtWYDyHUEYvMNttxav,
+db.meta/concept,tonk:diagnose/route,entity,db:concept,
+db.meta/description,tonk:diagnose/route,text,The /diagnose page — the search-tree inspector over the profile DB.,
+xyz.tonk.view/ui,tonk:diagnose/route,text,"<div class=""display-view-slot"">
+  <tonk-title text=""Tonk""></tonk-title>
+  <tonk-tree with=""{branch}@{repo}""></tonk-tree>
+</div>
+",
+db.concept.with/dock,tonk:fab/dock,entity,the:376Qhjd9WSuEwi9RbkTzhjCZemfUN53mNEV81T4uqURd,
+db.meta/concept,tonk:fab/dock,entity,db:concept,
+db.meta/description,tonk:fab/dock,text,Persisted FAB dock (profile-meta claim).,
+db.concept.with/path,tonk:hub,entity,the:FXKzBqvC7acB26MvRYe4disG8NcDBy5qHWGqHugyiZgH,
+db.meta/concept,tonk:hub,entity,db:concept,
+db.meta/description,tonk:hub,text,The Tonk Hub — a picker over the profile's spaces.,
+xyz.tonk.view/ui,tonk:hub,text,"<div class=""display-view-slot"">
+  <tonk-title text=""Tonk""></tonk-title>
+  <tonk-display model=""space""></tonk-display>
+</div>
+",
+db.concept.with/branch,tonk:inspector/route,entity,the:3QFXMjmVFhRVkB1F52WGQJ9cNWWSX3U7izPBWP7FQjS3,
+db.concept.with/path,tonk:inspector/route,entity,the:FXKzBqvC7acB26MvRYe4disG8NcDBy5qHWGqHugyiZgH,
+db.concept.with/repo,tonk:inspector/route,entity,the:Btp47M4L2GJhuwKusDRhqdKfLDPtWYDyHUEYvMNttxav,
+db.meta/concept,tonk:inspector/route,entity,db:concept,
+db.meta/description,tonk:inspector/route,text,The /inspector page — a query inspector over the profile DB.,
+xyz.tonk.view/ui,tonk:inspector/route,text,"<div class=""display-view-slot"">
+  <tonk-title text=""Tonk""></tonk-title>
+  <tonk-inspector with=""{branch}@{repo}""></tonk-inspector>
+</div>
+",
+db.concept.with/url,tonk:join,entity,the:ChZDbCgYMthCqX3tFix6XtUrZyLmdrCMTTG3Endaoruq,
+db.meta/concept,tonk:join,entity,db:concept,
+db.meta/description,tonk:join,text,Redeem an invite URL and join its space.,
+dialog.concept/transient,tonk:join,boolean,true,
+db.concept.with/kind,tonk:join/failure,entity,the:De9TygcmDQYHamYY1YxxH5u3KSjCRXUYxMrJovSZKQf7,
+db.concept.with/reason,tonk:join/failure,entity,the:CQfBgBFG29vsgEXsvs7knCnJ8gkVWVPo7TvZw2Git4Vu,
+db.meta/concept,tonk:join/failure,entity,db:concept,
+db.meta/description,tonk:join/failure,text,Why a join attempt failed (overlay-only).,
+xyz.tonk.view/ui,tonk:join/failure,text,"<!-- Revoked and deleted intentionally share this one screen. The
+     diagnostic reason remains in the console/worker status; rendering it
+     here would reveal whether the space still exists. Bind the wall to
+     the failure row: static chrome renders even on an empty frame while
+     the join is pending or the entity query is still resolving. -->
+<section class=""edge-wall edge-wall--closed"" data-id={this} role=""status"" aria-labelledby=""edge-closed-title"" aria-describedby=""edge-closed-guidance"">
+  <h1 class=""edge-statement"" id=""edge-closed-title"">this share link expired</h1>
+  <div class=""edge-narrator"" id=""edge-closed-guidance"">ask the person who shared this space to send you a new link</div>
+  <div class=""edge-run"">
+    <a class=""ebtn solid"" href=""/"">go to home</a>
+  </div>
+</section>
+",
+db.concept.with/path,tonk:join/route,entity,the:FXKzBqvC7acB26MvRYe4disG8NcDBy5qHWGqHugyiZgH,
+db.meta/concept,tonk:join/route,entity,db:concept,
+db.meta/description,tonk:join/route,text,The /join page — redeem an invite on the profile meta branch.,
+xyz.tonk.view/bindings,tonk:join/route,record,2sjvsyJ6xVbgBprb75ZogYhHtZx5Y2myXUHvHbFNhPZmGryJCNU7a4j3pNSpJ13o8QEcz1g4FbnU9q6Gzkf3oNFRfj2fvorwBKdCDU8x95B96nfiut4NoyyW39TVjbWYUgcezPLeQKBmr8Csznu3MLWFqCansaHCdfS33FYM2vLJ6qZn75mRu,
+xyz.tonk.view/ui,tonk:join/route,text,"<div class=""display-view-slot"">
+  <tonk-title text=""Tonk""></tonk-title>
+  <main class=""join-view"">
+    <style>
+      .join-view {
+        --edge-page:#e8e6e4; --edge-ink:#38182a; --edge-on:#f7f6f5;
+        --edge-soft:#5b4953; --edge-card:#f7f6f5;
+        --edge-ring:rgba(56,24,42,.85); --edge-wash:rgba(56,24,42,.12);
+        min-height:100vh; min-height:100dvh; padding:48px 16px 80px;
+        box-sizing:border-box; color:var(--edge-ink);
+        background:var(--edge-page); font-family:'IBM Plex Sans Condensed',
+          'Bahnschrift','Arial Narrow',system-ui,sans-serif;
+        font-weight:600; letter-spacing:.02em; -webkit-font-smoothing:antialiased;
+      }
+      :root.wa-dark .join-view {
+        --edge-page:#161313; --edge-ink:#e2dfdd; --edge-on:#221c1d;
+        --edge-soft:#c8c3bf; --edge-card:#1b1718;
+        --edge-ring:rgba(226,223,221,.55); --edge-wash:rgba(226,223,221,.15);
+      }
+      .edge-mast { position:relative; display:block; width:132px;
+        margin:0 auto 56px; color:var(--edge-ink); z-index:2; }
+      .edge-mast img { display:block; width:100%; height:auto; }
+      :root.wa-dark .edge-mast img { filter:invert(1); }
+      .edge-wall { width:min(576px, 100%); margin:0 auto;
+        display:flex; flex-direction:column; gap:7px; }
+      .edge-statement, .edge-narrator { min-height:36px;
+        background:var(--edge-card); box-shadow:0 0 0 1px var(--edge-ring); }
+      .edge-statement { margin:0; padding:10px 14px; display:flex; align-items:flex-end;
+        color:var(--edge-ink); font-family:'IBM Plex Sans',system-ui,sans-serif; font-size:13.5px;
+        line-height:1.55; text-wrap:balance; }
+      .edge-narrator { padding:10px 14px; color:var(--edge-soft);
+        font-family:'IBM Plex Sans',system-ui,sans-serif; font-size:13px;
+        font-weight:400; line-height:1.55; text-wrap:pretty; }
+      .edge-run { display:flex; gap:0; }
+      .ebtn { height:40px; min-height:40px; flex:1 1 0; box-sizing:border-box;
+        padding:8px 10px; display:flex; align-items:flex-end; justify-content:flex-end;
+        appearance:none; border:0; border-radius:0; color:var(--edge-ink);
+        background:transparent; font:inherit; line-height:1; white-space:normal;
+        text-decoration:none; text-transform:lowercase; cursor:pointer; }
+      .ebtn.solid { color:var(--edge-on); background:var(--edge-ink); }
+      .ebtn:active { scale:.96; }
+      .join-view:has(.join-status-slot[data-state=""ready""]):not(:has(.edge-wall--closed))
+        .edge-mast { display:none; }
+      /* Match the destination-neutral boot shell: only the shared pulse
+         is visible, centred over the whole route. Keep the status text
+         in the live region for assistive technology. */
+      .join-opening { position:fixed; inset:0; z-index:3;
+        display:flex; align-items:center; justify-content:center;
+        color:var(--edge-ink); background:var(--edge-page); }
+      .join-opening-status { position:absolute; width:1px; height:1px;
+        margin:-1px; padding:0; overflow:hidden; clip:rect(0,0,0,0);
+        white-space:nowrap; border:0; }
+      .join-status:has(tonk-display[data-state=""ready""]) .join-opening { display:none; }
+      /* A reconnect keeps the last good failure view mounted while its
+         display returns to loading. Prefer the rendered terminal state
+         over that transient lifecycle attribute, or both rows appear. */
+      .join-status:has(.edge-wall--closed) .join-opening { display:none; }
+      @media (max-width:680px) {
+        .join-view { padding-top:20px; }
+        .edge-mast { width:98px; min-height:44px; margin-bottom:40px;
+          display:flex; align-items:center; }
+        .edge-run { flex-direction:column; }
+        .ebtn { height:44px; min-height:44px; }
+      }
+    </style>
+    <a class=""edge-mast"" href=""/"" aria-label=""Tonk home""><img src=""/images/tonk-wordmark.svg"" alt=""""></a>
+    <tonk-page on:join=tonk:join></tonk-page>
+    <!-- Invite URLs are opened directly in the browser. Bare /join
+         visits return home through the join handler. -->
+    <tonk-display class=""join-status-slot"" model=""tonk:join/status"">
+      <span slot=""empty""></span>
+      <span slot=""loading""></span>
+      <span slot=""no-entity""></span>
+    </tonk-display>
+  </main>
+</div>
+",
+db.concept.with/status,tonk:join/status,entity,the:D1YjfM6CpQWWv1sFfZh5WQ5n9ZVkfvtCGtTmVV7f3xMU,
+db.meta/concept,tonk:join/status,entity,db:concept,
+db.meta/description,tonk:join/status,text,An in-flight join attempt's state (overlay-only).,
+xyz.tonk.view/directory,tonk:join/status,text,"<div class=""join-card-wrap"">
+  <!-- `data-id={this}` marks the repeat row, so the opening and
+       failure surfaces are per-status. -->
+  <div class=""join-status"" data-id={this}>
+    <div class=""join-opening"" aria-live=""polite"">
+      <span class=""join-opening-status"">opening this space</span>
+      <span class=""tonk-pulse"" aria-hidden=""true""></span>
+    </div>
+    <tonk-display entity={this} model=tonk:join/failure>
+      <span slot=""no-entity""></span>
+      <span slot=""no-model""></span>
+      <span slot=""loading""></span>
+    </tonk-display>
+  </div>
+</div>
+",
+db.concept.with/path,tonk:not-found,entity,the:FXKzBqvC7acB26MvRYe4disG8NcDBy5qHWGqHugyiZgH,
+db.meta/concept,tonk:not-found,entity,db:concept,
+db.meta/description,tonk:not-found,text,The 404 page — a path the profile has no route for.,
+xyz.tonk.view/ui,tonk:not-found,text,"<div class=""display-view-slot"">
+  <style>
+    .nf { display: flex; flex-direction: column; align-items: center;
+          justify-content: center; gap: 8px; height: 100%; padding: 32px;
+          text-align: center; color: var(--wa-color-text-normal); }
+    .nf__code { font-size: 3rem; font-weight: 600; line-height: 1;
+                color: var(--wa-color-text-quiet); }
+    .nf__msg { font-size: 1rem; color: var(--wa-color-text-quiet); }
+    .nf__path { font-family: var(--wa-font-family-code, monospace);
+                color: var(--wa-color-text-normal); }
+    .nf__home { margin-top: 8px; text-decoration: none; }
+  </style>
+  <tonk-title text=""Tonk""></tonk-title>
+  <div class=""nf"">
+    <div class=""nf__code"">404</div>
+    <div class=""nf__msg"">No page at <span class=""nf__path"">{path}</span></div>
+    <a class=""nf__home"" href=""/""><wa-button variant=""brand"">Back to Hub</wa-button></a>
+  </div>
+</div>
+",
+db.concept.with/space,tonk:pause-sync,entity,the:ApZrrTbYnfriUzxkTqGCiWsZtXH1Y5RChTWipQukyfJ3,
+db.concept.with/time,tonk:pause-sync,entity,the:Ek9VJ9LCgLS82y3gLKkKB3EgYGJQFXULmBcLhABW5sER,
+db.meta/concept,tonk:pause-sync,entity,db:concept,
+db.meta/description,tonk:pause-sync,text,Toggle auto-sync (pause ⇄ resume) for a space.,
+dialog.concept/transient,tonk:pause-sync,boolean,true,
+db.concept.with/name,tonk:profile/name,entity,the:83JjUEDQVmWvQUjh5BqL7kMMoNcLSLNSxDiVifsTHcyy,
+db.meta/concept,tonk:profile/name,entity,db:concept,
+db.meta/description,tonk:profile/name,text,The member's display-name override on the profile meta branch.,
+db.concept.with/failure,tonk:replica/check-failure,entity,the:G1fAhZMwXB7cqHS6jy5nqYBBn8wKR6XV1J9bMK8ePY5m,
+db.meta/concept,tonk:replica/check-failure,entity,db:concept,
+db.meta/description,tonk:replica/check-failure,text,Why this device's last seed-update check failed.,
+db.concept.with/checked,tonk:replica/checked,entity,the:8b1qZCQqDYkXWAmpYGvPEfR9ozgY7rHqitAxqF7tmL6L,
+db.meta/concept,tonk:replica/checked,entity,db:concept,
+db.meta/description,tonk:replica/checked,text,When this device last completed a seed-update check.,
+db.concept.with/checking,tonk:replica/checking,entity,the:DTfU6jrrzmtsjPp6kpnPemhTWNrzcq368yJfuj6FxJk7,
+db.meta/concept,tonk:replica/checking,entity,db:concept,
+db.meta/description,tonk:replica/checking,text,A seed-update check in flight on this device.,
+db.concept.with/path,tonk:settings,entity,the:FXKzBqvC7acB26MvRYe4disG8NcDBy5qHWGqHugyiZgH,
+db.meta/concept,tonk:settings,entity,db:concept,
+db.meta/description,tonk:settings,text,The account settings page.,
+xyz.tonk.view/ui,tonk:settings,text,"<div class=""hub-page"">
+  <tonk-title text=""settings — Tonk""></tonk-title>
+  <div class=""hub-logo"" role=""img"" aria-label=""tonk""><svg viewBox=""0 0 1024 343"" fill=""none"" xmlns=""http://www.w3.org/2000/svg""><path d=""M337.41 169.57C337.41 136.215 363.983 109.171 396.764 109.171C429.539 109.171 456.112 136.215 456.112 169.57C456.112 202.932 429.539 229.975 396.764 229.975C363.983 229.975 337.41 202.932 337.41 169.57ZM643.51 54C614.396 54 589.91 61.6682 572.703 77.2353C563.913 85.1861 557.227 94.8795 552.759 105.986C552.206 97.3086 549.67 85.1977 540.937 75.1754C530.712 63.4453 515.039 55.8233 494.461 56.2041C488.76 56.3253 484.229 61.045 484.345 66.7514C484.46 72.3886 489.06 76.8833 494.668 76.8833C494.737 76.8833 494.812 76.8833 494.881 76.8833C509.044 76.6006 519.252 81.8339 525.282 88.6654C534.084 98.6415 532.072 113.834 532.02 114.197C531.167 119.817 535.012 125.079 540.626 125.962C541.168 126.048 545.537 126.602 547.612 124.565C546.673 130.203 546.171 136.076 546.171 142.192C546.171 183.349 531.225 224.038 507.39 247.764C488.403 266.66 465.219 275.805 434.911 279.382C479.549 263.671 511.569 221.038 511.569 170.874C511.569 107.365 460.262 55.8868 396.966 55.8868C333.675 55.8868 282.368 107.365 282.368 170.874C282.368 234.383 333.675 285.868 396.966 285.868C399.121 285.868 401.254 285.793 403.375 285.677C451.126 285.1 484.569 276.722 510.508 250.902C535.196 226.328 550.592 184.555 550.592 142.192C550.592 90.1771 586.197 57.8658 643.51 57.8658C737.703 57.8658 741.576 107.169 741.657 113.96C731.477 116.378 708.795 127.093 708.795 147.247V284.702H742.314C745.744 284.702 746.107 282.556 746.107 281.333V114.209C746.107 107.983 743.208 54 643.51 54Z"" fill=""currentColor""/><path d=""M144.171 58.5683L129.662 58.5856C106.081 58.6318 91.4574 69.3695 83.3356 77.9031C72.9486 88.8081 67 103.873 67 119.221C67 148.151 86.5636 179.285 133.299 179.285V155.658C100.513 155.658 90.6043 136.029 90.6043 119.221C90.6043 104.029 99.7116 81.7516 130.135 81.7516L144.171 81.7458V261.448C131.691 261.448 124.786 248.968 124.786 238.08L104.974 238.092C104.974 267.316 130.095 284.383 143.98 284.706H170.432C195.829 284.706 215.053 259.717 215.053 196.924V107.306H225.924V155.658H274.164V58.5683H144.171Z"" fill=""currentColor""/><path d=""M926.713 197.694L895.344 197.463C903.656 193.101 910.337 187.937 915.461 183.073C941.844 158.049 955.222 116.16 955.222 58.5828H938.99C938.99 111.527 927.318 149.447 904.302 171.286C893.817 181.227 875.475 192.721 847.444 191.544V58.5828H776.988V211.663C776.988 244.701 754.468 249.9 754.468 249.9C754.474 249.9 754.468 284.715 754.468 284.715H847.444V216.815C847.444 211.703 856.764 211.721 856.764 216.815C856.764 225.54 856.741 239.803 856.741 248.977C856.741 275.98 879.85 289.735 907.633 289.735C932.039 289.735 955.43 274.601 956.098 248.977C956.536 232.186 960.612 197.694 926.713 197.694Z"" fill=""currentColor""/></svg></div>
+  <main class=""hubcol"">
+    <ui-hub-account view=""settings""></ui-hub-account>
+  </main>
+</div>
+",
+db.concept.optional/founded-at,tonk:space,boolean,true,
+db.concept.optional/home-address,tonk:space,boolean,true,
+db.concept.optional/name,tonk:space,boolean,true,
+db.concept.optional/presence,tonk:space,boolean,true,
+db.concept.optional/provider,tonk:space,boolean,true,
+db.concept.with/founded-at,tonk:space,entity,the:FJqGeJHo7HUFFPrGednyY2KsunExSuvsXyc9i5WsQmxq,
+db.concept.with/home-address,tonk:space,entity,the:769GEgQQEMUynxVGe1Zb8W2EQjZkQB8ampuoqXc6XCFr,
+db.concept.with/name,tonk:space,entity,the:7p1T7sppb5gtc9vJZNH2kAFa3MnC6Pk1XCeFAZeYEKAE,
+db.concept.with/presence,tonk:space,entity,the:DS7r8UeUw3or3CFL4TnowuksMNs3QCgv6yw8y7FEQwXx,
+db.concept.with/provider,tonk:space,entity,the:6h2UPRaXvdBwQ8yQPfyAXUm9TVAZbnSho83s8BHS2Lbv,
+db.concept.with/subject,tonk:space,entity,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,
+db.meta/description,tonk:space,text,A space on this account.,
+xyz.tonk.view/bindings,tonk:space,record,BRjaqyXBTYrufjQtm9LTp7qgfTRH9cg5CdohowoeevbiWZD9ADhCq9pks33hHkExNbYw3UYUY3zsn8vCVk8ZoYmauNokizR9rXSeGRfUmWx1UkN75fpKYmGwCc2jsEP5KGkUNngYpzpdtSyfjxWXqmekFHA9BKytkfW8nhVaX1be7hUQjdYP79Cs6aqX4MUY8RogyRXxPyK1ugea15vXMDKit8Znz5nPP97T4NyLfiwGfbBpSJepVh6drXzwJuswDy9BQjd1hXCuwfDJ71a4sb7LLg2TpRoPtY6EpAgUztBnhqbrYXmUYPZaH5uJFmwndKBBwjbfx25n94NALuUbx98WSDmvZKau9GHRZnghk7ZnvWLzGFVokWs7B5jQBo5cTov7C3U31XqapkWNgJU9HHHshhj3ifdh78YGch4i1j5iLEwnxUgNS89p2vqtti5oWBNBsVuknEKTjWkxTD,
+xyz.tonk.view/directory,tonk:space,text,"<div class=""hub-page"">
+  <!-- The hub chrome's CSS lives in `tonk-ui/styles.css` (the ""hub
+       page"" block), NOT here: the /settings route renders the same
+       chrome from its own view, and a style block scoped to this
+       view would leave that page bare. One file styles both. -->
+
+  <div class=""hub-logo"" role=""img"" aria-label=""tonk""><svg viewBox=""0 0 1024 343"" fill=""none"" xmlns=""http://www.w3.org/2000/svg""><path d=""M337.41 169.57C337.41 136.215 363.983 109.171 396.764 109.171C429.539 109.171 456.112 136.215 456.112 169.57C456.112 202.932 429.539 229.975 396.764 229.975C363.983 229.975 337.41 202.932 337.41 169.57ZM643.51 54C614.396 54 589.91 61.6682 572.703 77.2353C563.913 85.1861 557.227 94.8795 552.759 105.986C552.206 97.3086 549.67 85.1977 540.937 75.1754C530.712 63.4453 515.039 55.8233 494.461 56.2041C488.76 56.3253 484.229 61.045 484.345 66.7514C484.46 72.3886 489.06 76.8833 494.668 76.8833C494.737 76.8833 494.812 76.8833 494.881 76.8833C509.044 76.6006 519.252 81.8339 525.282 88.6654C534.084 98.6415 532.072 113.834 532.02 114.197C531.167 119.817 535.012 125.079 540.626 125.962C541.168 126.048 545.537 126.602 547.612 124.565C546.673 130.203 546.171 136.076 546.171 142.192C546.171 183.349 531.225 224.038 507.39 247.764C488.403 266.66 465.219 275.805 434.911 279.382C479.549 263.671 511.569 221.038 511.569 170.874C511.569 107.365 460.262 55.8868 396.966 55.8868C333.675 55.8868 282.368 107.365 282.368 170.874C282.368 234.383 333.675 285.868 396.966 285.868C399.121 285.868 401.254 285.793 403.375 285.677C451.126 285.1 484.569 276.722 510.508 250.902C535.196 226.328 550.592 184.555 550.592 142.192C550.592 90.1771 586.197 57.8658 643.51 57.8658C737.703 57.8658 741.576 107.169 741.657 113.96C731.477 116.378 708.795 127.093 708.795 147.247V284.702H742.314C745.744 284.702 746.107 282.556 746.107 281.333V114.209C746.107 107.983 743.208 54 643.51 54Z"" fill=""currentColor""/><path d=""M144.171 58.5683L129.662 58.5856C106.081 58.6318 91.4574 69.3695 83.3356 77.9031C72.9486 88.8081 67 103.873 67 119.221C67 148.151 86.5636 179.285 133.299 179.285V155.658C100.513 155.658 90.6043 136.029 90.6043 119.221C90.6043 104.029 99.7116 81.7516 130.135 81.7516L144.171 81.7458V261.448C131.691 261.448 124.786 248.968 124.786 238.08L104.974 238.092C104.974 267.316 130.095 284.383 143.98 284.706H170.432C195.829 284.706 215.053 259.717 215.053 196.924V107.306H225.924V155.658H274.164V58.5683H144.171Z"" fill=""currentColor""/><path d=""M926.713 197.694L895.344 197.463C903.656 193.101 910.337 187.937 915.461 183.073C941.844 158.049 955.222 116.16 955.222 58.5828H938.99C938.99 111.527 927.318 149.447 904.302 171.286C893.817 181.227 875.475 192.721 847.444 191.544V58.5828H776.988V211.663C776.988 244.701 754.468 249.9 754.468 249.9C754.474 249.9 754.468 284.715 754.468 284.715H847.444V216.815C847.444 211.703 856.764 211.721 856.764 216.815C856.764 225.54 856.741 239.803 856.741 248.977C856.741 275.98 879.85 289.735 907.633 289.735C932.039 289.735 955.43 274.601 956.098 248.977C956.536 232.186 960.612 197.694 926.713 197.694Z"" fill=""currentColor""/></svg></div>
+
+  <main class=""hubcol"">
+    <ui-hub-account></ui-hub-account>
+
+  <div class=""stack chrome"" data-spaces-view aria-label=""spaces"">
+    <!-- No empty-state bar. An account with no spaces and an
+         account whose spaces are still arriving look identical
+         from here, so any words this row could carry are wrong in
+         one of those two cases. The waiting is stated where the
+         waiting is known: the account cell, which holds a skeleton
+         while the link runs. An empty stack simply shows the one
+         row that is always true — ""create new space"". -->
+    <!-- `data-id={this}` designates the repeat row — the WRAPPER, not the
+         link, so the verbs and the confirm cluster travel with the row
+         while staying outside it: reaching for the action never opens the space.
+         Each per-space consumer carries its OWN subject; the routing
+         helpers read an element's own attribute and never walk ancestors. -->
+    <div class=""srow-wrap"" data-presence={presence} data-id={this}>
+      <a class=""srow blk"" href=""/space/{subject}""><span class=""n"">{name}</span></a>
+      <!-- Both verbs sit outside the anchor and are laid over it: a
+           <button> inside an <a> is invalid markup the parser reshapes,
+           and a <label for> inside one navigates rather than opening the
+           confirm. Hovering the row reveals them (`.srow-wrap:hover`),
+           so the reveal still follows the row and not just the verbs. -->
+      <ui-space-remove data-space-subject={subject} data-space-name={name}
+        data-space-provider={provider} data-space-founded={founded-at}>
+        <span class=""verbs"">
+          <ui-copy-link space={subject} label=""copy link""></ui-copy-link>
+          <button class=""verb-remove"" type=""button"" data-space-remove-open disabled>checking&hellip;</button>
+        </span>
+        <tonk-dialog data-space-remove-dialog heading=""confirm leaving space"">
+          <form id=""remove-{subject}"" class=""remove-form"" on:space-remove=space/remove data-remove={subject}>
+            Leave {name}? This removes the space and its local data from this
+            device. You'll need another invite link to join again. Other
+            members keep access.
+          </form>
+          <button class=""m-cancel"" slot=""actions"" type=""button"" data-dialog=""close"">cancel</button>
+          <button class=""m-go"" slot=""actions"" type=""submit"" html:form=""remove-{subject}"" data-space-remove-submit>leave space</button>
+        </tonk-dialog>
+      </ui-space-remove>
+    </div>
+    <!-- Creating asks nothing up front: the space starts ""Untitled"" (the
+         worker uniquifies the sentinel) and is renamed in place with the
+         bar's block cursor the moment you land in it. No remote is
+         carried: the worker resolves where a space syncs from the
+         account's own registration, so a space created before anyone
+         registers stays local until it is shared. -->
+    <form class=""snew-form"" on:space-create=space/create>
+      <input type=""hidden"" name=""name"" value=""Untitled"">
+      <input type=""hidden"" name=""open"" value=""true"">
+      <button class=""snew chrome"" type=""submit"">create new space<span class=""g"" aria-hidden=""true"">+</span></button>
+    </form>
+  </div>
+
+  </main>
+</div>
+",
+xyz.tonk.view/downloading,tonk:space,text,"<div class=""space-unknown"">
+  <tonk-title text=""{name} — Tonk""></tonk-title>
+  <a class=""space-unknown-mast"" href=""/"" aria-label=""Tonk home""><img src=""/images/tonk-wordmark.svg"" alt=""""></a>
+  <div class=""space-unknown-wall"">
+    <h1 class=""space-unknown-statement"">downloading {name}</h1>
+    <p class=""space-unknown-narrator"">This space is on its way to this device. It opens as soon as enough of it has arrived.</p>
+  </div>
+</div>
+",
+db.concept.optional/rest,tonk:space/chrome,boolean,true,
+db.concept.with/id,tonk:space/chrome,entity,the:57LhvJ8nhsqEJi1Uo8nZoJRgAftzPT2v8Jfomx84csFF,
+db.concept.with/rest,tonk:space/chrome,entity,the:eHLEWmsHCzmp8R7tGEyzHe78nJk6xhTw5EeLUPtqvjF,
+db.meta/concept,tonk:space/chrome,entity,db:concept,
+db.meta/description,tonk:space/chrome,text,The space chrome — repo portal with the FAB on top.,
+xyz.tonk.view/ui,tonk:space/chrome,text,"<style>
+  /* The absent-space state is profile chrome, not space content. It uses
+     the same edge wall, palette, typography, and compact geometry as the
+     `/join` ceremony instead of inheriting Web Awesome's pill skin. */
+  .space-unknown {
+    --edge-page:#e8e6e4; --edge-ink:#38182a; --edge-on:#f7f6f5;
+    --edge-soft:#5b4953; --edge-card:#f7f6f5;
+    --edge-ring:rgba(56,24,42,.85); --edge-wash:rgba(56,24,42,.12);
+    position:fixed; inset:0;
+    overflow:auto; padding:48px 16px 80px; box-sizing:border-box;
+    background:var(--edge-page);
+    color:var(--edge-ink); font-family:'IBM Plex Sans Condensed',
+      'Bahnschrift','Arial Narrow',system-ui,sans-serif;
+    font-weight:600; letter-spacing:.02em; -webkit-font-smoothing:antialiased; }
+  :root.wa-dark .space-unknown {
+    --edge-page:#161313; --edge-ink:#e2dfdd; --edge-on:#221c1d;
+    --edge-soft:#c8c3bf; --edge-card:#1b1718;
+    --edge-ring:rgba(226,223,221,.55); --edge-wash:rgba(226,223,221,.15); }
+  .space-unknown *, .space-unknown *::before, .space-unknown *::after {
+    box-sizing:border-box; }
+  .space-unknown ::selection { background:var(--edge-ink); color:var(--edge-on); }
+  .space-unknown :focus-visible { outline:none;
+    box-shadow:inset 0 0 0 2px var(--edge-on),
+      inset 0 0 0 4px var(--edge-ink); }
+  .space-unknown-mast { position:relative; display:block; width:132px;
+    margin:0 auto 56px; color:var(--edge-ink); z-index:2; }
+  .space-unknown-mast img { display:block; width:100%; height:auto; }
+  :root.wa-dark .space-unknown-mast img { filter:invert(1); }
+  .space-unknown-wall { width:min(576px, 100%); margin:0 auto;
+    display:flex; flex-direction:column; gap:7px; }
+  .space-unknown-statement, .space-unknown-narrator { min-height:36px;
+    margin:0; background:var(--edge-card);
+    box-shadow:0 0 0 1px var(--edge-ring); }
+  .space-unknown-statement { padding:10px 14px; display:flex; align-items:flex-end;
+    color:var(--edge-ink);
+    font-family:'IBM Plex Sans',system-ui,sans-serif; font-size:13.5px;
+    font-weight:600; line-height:1.55; text-wrap:balance; }
+  .space-unknown-narrator { padding:10px 14px; color:var(--edge-soft);
+    font-family:'IBM Plex Sans',system-ui,sans-serif; font-size:13px;
+    font-weight:400; line-height:1.55; text-wrap:pretty; }
+  .space-unknown-run { display:flex; }
+  .space-unknown-run tonk-space-login { display:block; width:100%; }
+  .space-unknown-back { align-self:flex-start; min-height:44px;
+    display:flex; align-items:center; color:var(--edge-ink);
+    text-underline-offset:3px; }
+  .space-unknown-home { width:100%; min-height:44px; padding:8px 10px;
+    border:0; border-radius:0; font:inherit; letter-spacing:inherit;
+    display:flex; align-items:flex-end; justify-content:flex-end; gap:8px;
+    background:var(--edge-ink); color:var(--edge-on); text-decoration:none;
+    text-transform:lowercase; cursor:pointer; transition-property:scale;
+    transition-duration:150ms; transition-timing-function:ease-out; }
+  .space-unknown-home:hover {
+    background:linear-gradient(var(--edge-wash),var(--edge-wash)), var(--edge-ink); }
+  .space-unknown-home:active { scale:.96; }
+  @media (max-width:680px) {
+    .space-unknown { padding-top:20px; }
+    .space-unknown-mast { width:98px; min-height:44px; margin-bottom:40px;
+      display:flex; align-items:center; }
+    .space-unknown-home { min-height:44px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    .space-unknown-home { transition:none; }
+    .space-unknown-home:active { scale:none; }
+  }
+  @media (forced-colors:active) {
+    .space-unknown :focus-visible { outline:2px solid Highlight; }
+  }
+  /* Keyed off the display's own state, NOT a wrapper element: wrapping
+     these siblings in a container changed which element the template
+     engine picks as the repeat node (the outermost subject-referencing
+     element), so `<tonk-site>` became the repeat node and `<tonk-fab>`
+     was dropped from the output entirely. `:has()` reaches the sibling
+     display without adding an element. */
+  tonk-view:has(> tonk-display[data-state=""no-model""]) > tonk-site,
+  tonk-view:has(> tonk-display[data-state=""no-model""]) > tonk-fab { display: none; }
+</style>
+<tonk-site with=""main@{id}"" allow=""main@{id}"" path={rest}></tonk-site>
+<tonk-fab with=""main@profile:tonk"" space={id}></tonk-fab>
+<tonk-display with={id} entity={id} model=tonk:repository view=title>
+  <!-- `no-model` is now the absent-space panel below, which sets its
+       own title; a second `no-model` child would render alongside it
+       and fight over `document.title` (update_slot_children shows
+       EVERY matching child, not the first). `no-entity` keeps the
+       quiet placeholder: the concept resolved, the row just is not
+       here yet. -->
+  <tonk-title slot=""no-entity"" hidden text=""Untitled — Tonk""></tonk-title>
+  <!-- The absent-space case. A repository this device has not
+       replicated answers every query with the EMPTY SET, so
+       `tonk:repository` resolves to nothing and this display lands
+       in `no-model`.
+
+       That state has TWO causes and they need opposite words: a
+       space the account knows and is still pulling, and a space
+       this person was never invited to. The DIRECTORY ROW tells
+       them apart. It hangs on the repository's own entity, is
+       asserted once per space and converges on every device, and
+       lives on the profile branch — so it is readable here even
+       though the space's own content is not. A row means the
+       account has this space and the bytes are on their way; no
+       row means the link opens nothing this account holds.
+
+       So the panel is a nested single-entity display over
+       `tonk:space`, and the access guidance owns both absence
+       states that display can report. `no-entity` is the normal
+       empty-row result; `no-model` covers an older profile whose
+       `space` concept has not arrived yet. -->
+  <!-- Light-DOM slots must be hidden in the template too: before the
+       display initializes they otherwise paint as ordinary content. -->
+  <div slot=""no-model"" hidden class=""space-unknown"">
+    <tonk-display with=""main@profile:tonk"" entity={id} model=space view=downloading>
+      <!-- The account has this space: it is arriving, not missing.
+           When it lands, the OUTER display's standing subscription
+           delivers a real frame and this whole panel is replaced. -->
+      <!-- No directory row: this account does not hold the space.
+           A single-entity query normally reports `no-entity`; keep
+           `no-model` as the same recovery for an older profile whose
+           directory concept has not arrived yet. -->
+      <div slot=""no-model"" hidden>
+        <tonk-title text=""Open this space — Tonk""></tonk-title>
+        <a class=""space-unknown-mast"" href=""/"" aria-label=""Tonk home""><img src=""/images/tonk-wordmark.svg"" alt=""""></a>
+        <div class=""space-unknown-wall"">
+          <h1 class=""space-unknown-statement"">open this space</h1>
+          <p class=""space-unknown-narrator"">Already use this space? Sign in with your account. If you added Tonk to your Home Screen, you may need to sign in again here.</p>
+          <!-- The recovery control opens the top-page account ceremony. -->
+          <div class=""space-unknown-run"">
+            <tonk-space-login><button type=""button"" class=""space-unknown-home"">sign in<span aria-hidden=""true"">&#9656;</span></button></tonk-space-login>
+          </div>
+          <p class=""space-unknown-narrator"">New to this space? Ask someone in it to send you an invite link from <strong>share</strong>.</p>
+          <a class=""space-unknown-back"" href=""/"">go to home</a>
+        </div>
+      </div>
+      <div slot=""no-entity"" hidden>
+        <tonk-title text=""Open this space — Tonk""></tonk-title>
+        <a class=""space-unknown-mast"" href=""/"" aria-label=""Tonk home""><img src=""/images/tonk-wordmark.svg"" alt=""""></a>
+        <div class=""space-unknown-wall"">
+          <h1 class=""space-unknown-statement"">open this space</h1>
+          <p class=""space-unknown-narrator"">Already use this space? Sign in with your account. If you added Tonk to your Home Screen, you may need to sign in again here.</p>
+          <!-- The recovery control opens the top-page account ceremony. -->
+          <div class=""space-unknown-run"">
+            <tonk-space-login><button type=""button"" class=""space-unknown-home"">sign in<span aria-hidden=""true"">&#9656;</span></button></tonk-space-login>
+          </div>
+          <p class=""space-unknown-narrator"">New to this space? Ask someone in it to send you an invite link from <strong>share</strong>.</p>
+          <a class=""space-unknown-back"" href=""/"">go to home</a>
+        </div>
+      </div>
+      <!-- A space seeded before the `downloading` facet existed
+           resolves no view. Stay quiet rather than firing the
+           built-in red callout at someone whose space is merely
+           still arriving: `update_slot_children` toggles `hidden`
+           on matching children, so an inert one suppresses it. -->
+      <span slot=""no-view"" hidden></span>
+    </tonk-display>
+  </div>
+  <!-- A space created before the title facet existed has no
+       `show: {title: …}` entry on its branch, so `view=title`
+       resolves nothing and the display enters `no-view` — a `danger`
+       state. `update_slot_children` toggles `hidden`, it never adds
+       or removes children, so with no matching slot child the
+       built-in red `<wa-callout>` fires. This inert child suppresses
+       that callout while pushing no title, leaving the tab exactly
+       as it was — the behavior for older spaces. -->
+  <span slot=""no-view"" hidden></span>
+</tonk-display>
+",
+db.concept.with/presence,tonk:space/presence,entity,the:DS7r8UeUw3or3CFL4TnowuksMNs3QCgv6yw8y7FEQwXx,
+db.meta/concept,tonk:space/presence,entity,db:concept,
+db.meta/description,tonk:space/presence,text,Where a space stands on this device.,
+db.concept.with/profile,tonk:space/replica,entity,the:2wLzfR2bRWVvjw5z8Tht5CQHgNrpbRU4yaqabURxHrsP,
+db.concept.with/subject,tonk:space/replica,entity,the:GUq7ZhX7fvF4cbHVBe5NfnZQaHADt1nPs7f1C8TVKyPV,
+db.meta/concept,tonk:space/replica,entity,db:concept,
+db.meta/description,tonk:space/replica,text,A device profile's replica of a space.,
+db.concept.with/status,tonk:space/replica-status,entity,the:FFLNTVSFncwF6Ycf2io1CVHSHV7AxtujnbUD37hGHWLk,
+db.meta/concept,tonk:space/replica-status,entity,db:concept,
+db.meta/description,tonk:space/replica-status,text,A replica's seeding status.,
+db.concept.with/space,tonk:space/replicate,entity,the:5ZPcH9tMBepRmQMQXBpCfrKncZ54ixAPsKNEjyYmUmQi,
+db.meta/concept,tonk:space/replicate,entity,db:concept,
+db.meta/description,tonk:space/replicate,text,Pull a space this device holds no replica of.,
+dialog.concept/transient,tonk:space/replicate,boolean,true,
+db.concept.with/replicating,tonk:space/replicating,entity,the:HH2q8mUpMydztwV3A5q2adnDgmTXDm8unDX8T5MZeRop,
+db.concept.with/subject,tonk:space/replicating,entity,the:GUq7ZhX7fvF4cbHVBe5NfnZQaHADt1nPs7f1C8TVKyPV,
+db.meta/concept,tonk:space/replicating,entity,db:concept,
+db.meta/description,tonk:space/replicating,text,"A replication in flight on this device, keyed on the replica.",
+db.concept.optional/expiration,ucan:delegation,boolean,true,
+db.concept.with/audience,ucan:delegation,entity,the:G2nJ4FwQz3EYpEzj3b9hDoxkzaBtee1F7sTqHb2SVdrv,
+db.concept.with/command,ucan:delegation,entity,the:FeMyiuoQZZ6644rDo2zywKwEyvaTRvbk1ssfNVnkZc1C,
+db.concept.with/expiration,ucan:delegation,entity,the:4AcstrfakMjqir5aw9t5XNycRHnfc42djarioe6H2cfr,
+db.concept.with/issuer,ucan:delegation,entity,the:4RgoM8ntxzwduhbcUHYRHRKEFPH9RHvLFZcxNLTjbxN6,
+db.concept.with/subject,ucan:delegation,entity,the:8myMfD4vR7TbwgA2ZtMmb45DAgVnnSyUmfeTV3nGmEdU,
+db.meta/concept,ucan:delegation,entity,db:concept,
+db.meta/description,ucan:delegation,text,A delegation retained on this branch.,

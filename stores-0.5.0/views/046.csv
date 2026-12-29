@@ -1,0 +1,26 @@
+the,of,as,is,cause
+db.concept.with/count,concept:3ULUWe2SNGiN2V5496xGFtdj8mGYw8dFrXH6LK6V9gXR,entity,the:AEM53KkuNzYMDBx4VVxGE28JUmhm81RY7txiVtYn1KiF,
+db.meta/concept,concept:3ULUWe2SNGiN2V5496xGFtdj8mGYw8dFrXH6LK6V9gXR,entity,db:concept,
+xyz.tonk.view/ui,concept:3ULUWe2SNGiN2V5496xGFtdj8mGYw8dFrXH6LK6V9gXR,text,"<p>{count}
+  <button on:click=increment>+</button>
+</p>
+",
+db.concept.with/subject,concept:4gh575W1s91ysfDYgEzt4ApP4VavUVyxocUjkmM8g1Hw,entity,the:3hUcWRfst17B2rGLqwLcn4JRNfZf2tHW8GSPLVX8AN1h,
+db.meta/concept,concept:4gh575W1s91ysfDYgEzt4ApP4VavUVyxocUjkmM8g1Hw,entity,db:concept,
+dialog.concept/transient,concept:4gh575W1s91ysfDYgEzt4ApP4VavUVyxocUjkmM8g1Hw,boolean,true,
+xyz.tonk.repo/name,did:key:z6MkuL6aW3zzK88kJzL8F4WDujTpUQN4d7zUitw2zVjEUr9c,text,d046,
+db.name/referent,id:count,entity,the:AEM53KkuNzYMDBx4VVxGE28JUmhm81RY7txiVtYn1KiF,
+db.name/referent,id:counter,entity,concept:3ULUWe2SNGiN2V5496xGFtdj8mGYw8dFrXH6LK6V9gXR,
+db.name/referent,id:increment,entity,concept:4gh575W1s91ysfDYgEzt4ApP4VavUVyxocUjkmM8g1Hw,
+dialog.rule/induces,rule:8jKBg1TEu8kYLWgvbiTA5sfgG6FuPY5ViACoeu6h4oeE,entity,concept:3ULUWe2SNGiN2V5496xGFtdj8mGYw8dFrXH6LK6V9gXR,
+dialog.rule/on,rule:8jKBg1TEu8kYLWgvbiTA5sfgG6FuPY5ViACoeu6h4oeE,entity,on:xyz.tonk.counter.increment/subject,
+dialog.rule/on,rule:8jKBg1TEu8kYLWgvbiTA5sfgG6FuPY5ViACoeu6h4oeE,entity,on:xyz.tonk.counter/count,
+dialog.rule/source,rule:8jKBg1TEu8kYLWgvbiTA5sfgG6FuPY5ViACoeu6h4oeE,bytes,RHDusFka1zdgQDSuWbAYRU7G3sAqi2A92naJu8hJnB1NxVpQDgjkwb2KNMSWfn1qAsjJoWzA9fMrkjyfLx3wWrVCKU2Y4RkqjRnEXHJ8AUSuV8WpawywyvD4SHgk4vLV6cCwkTxoHVpsNq5Y6uvUB2GSHSvkSEfFYy1CmPeZxwEhAPzPg6khADDFM3xL9CZX3KWGBt1rqQyH2QgcY1qhWXGtjRkcKciMiToyWP9YKE9cuhcv22KhM8JTMfrhAwt2L7AKKMWbpWk5WLhWqmHMFM95bTXBWiZug5dDsHmcHgwG2THfRnRYtR4fwGJSjDfwPpRhpAuPCN328ikA4myVsvkQ5tN8CezYgjRbGat45Bc1JJjsSRkCgY32vfDeuJxMJ7Ff9488mTL9NExTPPeHZe6X8kQFWcaAt9foEr96MU7kcmBrykkgedkqPL79D5Q82r6LpVmkZRHDxLLbmcWpybw5wjixcFqbRgGTpo3anuLaTkQ31sskkJ53s4vfCgEq3JRBCYnjxtPYJ6sTAKKKy5MG76tNjEoiz,
+db.attribute/as,the:3hUcWRfst17B2rGLqwLcn4JRNfZf2tHW8GSPLVX8AN1h,entity,entity:,
+db.attribute/id,the:3hUcWRfst17B2rGLqwLcn4JRNfZf2tHW8GSPLVX8AN1h,text,xyz.tonk.counter.increment/subject,
+db.attribute/pick,the:3hUcWRfst17B2rGLqwLcn4JRNfZf2tHW8GSPLVX8AN1h,entity,last:,
+db.meta/description,the:3hUcWRfst17B2rGLqwLcn4JRNfZf2tHW8GSPLVX8AN1h,text,The counter entity to increment,
+db.attribute/as,the:AEM53KkuNzYMDBx4VVxGE28JUmhm81RY7txiVtYn1KiF,entity,natural:,
+db.attribute/id,the:AEM53KkuNzYMDBx4VVxGE28JUmhm81RY7txiVtYn1KiF,text,xyz.tonk.counter/count,
+db.attribute/pick,the:AEM53KkuNzYMDBx4VVxGE28JUmhm81RY7txiVtYn1KiF,entity,last:,
+db.meta/description,the:AEM53KkuNzYMDBx4VVxGE28JUmhm81RY7txiVtYn1KiF,text,The counter's current value,

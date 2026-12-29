@@ -1,0 +1,10 @@
+the,of,as,is,cause
+xyz.tonk.repo/name,did:key:z6MkepnRQ1BjtaAUjTznE7ADpqqjDhgaQS64qsMTrUfJK2ub,text,d054,
+db.name/referent,id:space-home,entity,space:home,
+db.name/referent,id:tonk/space,entity,space:home,
+db.concept.with/subject,space:home,entity,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,
+db.meta/concept,space:home,entity,db:concept,
+db.meta/description,space:home,text,The space home page,
+xyz.tonk.view/ui,space:home,text,"<tonk-display model=integration-task></tonk-display>
+",
+db.meta/description,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,text,The repository subject,

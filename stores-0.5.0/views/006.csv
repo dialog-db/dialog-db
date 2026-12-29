@@ -1,0 +1,30 @@
+the,of,as,is,cause
+db.concept.with/status,concept:CKr4zgLJSTJCY76Kg6Pa6D9hgcTUet9hoHLhEEozJyAf,entity,the:6CEmokZVUpd2npXmPS2PsLee8xfGRn3iFpUR3UkAJnvC,
+db.concept.with/title,concept:CKr4zgLJSTJCY76Kg6Pa6D9hgcTUet9hoHLhEEozJyAf,entity,the:EgZQVGYiZicGMtYjffHb6PY4W9DXx2ovQZNwaTxCYpjQ,
+db.meta/concept,concept:CKr4zgLJSTJCY76Kg6Pa6D9hgcTUet9hoHLhEEozJyAf,entity,db:concept,
+db.meta/description,concept:CKr4zgLJSTJCY76Kg6Pa6D9hgcTUet9hoHLhEEozJyAf,text,Disposable local build-loop checklist,
+xyz.tonk.view/directory,concept:CKr4zgLJSTJCY76Kg6Pa6D9hgcTUet9hoHLhEEozJyAf,text,"<main style=""max-width:560px;margin:48px auto;font:18px system-ui"">
+  <h1>Local build checklist</h1>
+  <ul><li><strong>{title}</strong>: <span>{status}</span></li></ul>
+</main>
+",
+xyz.tonk.repo/name,did:key:z6MkuDXWUcu5Qe8hhixJqoCn2iy3tLeDpvBoSKqbkQYdGeGH,text,d006,
+db.name/referent,id:direct-build-home,entity,space:home,
+db.name/referent,id:direct-build-task,entity,concept:CKr4zgLJSTJCY76Kg6Pa6D9hgcTUet9hoHLhEEozJyAf,
+tonk.direct-build/status,id:direct-build-task,text,Waiting for direct apply,
+tonk.direct-build/title,id:direct-build-task,text,Verify the local build loop,
+db.name/referent,id:tonk/space,entity,space:home,
+db.concept.with/subject,space:home,entity,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,
+db.meta/concept,space:home,entity,db:concept,
+db.meta/description,space:home,text,Local test home,
+xyz.tonk.view/ui,space:home,text,"<tonk-display model=direct-build-task />
+",
+db.attribute/as,the:6CEmokZVUpd2npXmPS2PsLee8xfGRn3iFpUR3UkAJnvC,entity,text:,
+db.attribute/id,the:6CEmokZVUpd2npXmPS2PsLee8xfGRn3iFpUR3UkAJnvC,text,tonk.direct-build/status,
+db.attribute/pick,the:6CEmokZVUpd2npXmPS2PsLee8xfGRn3iFpUR3UkAJnvC,entity,last:,
+db.meta/description,the:6CEmokZVUpd2npXmPS2PsLee8xfGRn3iFpUR3UkAJnvC,text,Local build verification status,
+db.meta/description,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,text,Repository identity for this space,
+db.attribute/as,the:EgZQVGYiZicGMtYjffHb6PY4W9DXx2ovQZNwaTxCYpjQ,entity,text:,
+db.attribute/id,the:EgZQVGYiZicGMtYjffHb6PY4W9DXx2ovQZNwaTxCYpjQ,text,tonk.direct-build/title,
+db.attribute/pick,the:EgZQVGYiZicGMtYjffHb6PY4W9DXx2ovQZNwaTxCYpjQ,entity,last:,
+db.meta/description,the:EgZQVGYiZicGMtYjffHb6PY4W9DXx2ovQZNwaTxCYpjQ,text,Checklist task label,
