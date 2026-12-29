@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a list of rows inside a list stays a list
 
-For [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+[#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
 
 ```clj
 (rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
