@@ -1369,3 +1369,98 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
     }
     Ok(())
 }
+
+/// What `text`, which only reads, costs a replica that holds no block of a
+/// space where `held` was evaluated, how many of the blocks it asks for hold
+/// the body of a rule, and whether any block of the space does.
+async fn read_only(held: &str, text: &str, layers: usize, ahead: bool) -> Result<(Cost, usize)> {
+    /// In the body of each rule a space is seeded with, and in no index of it.
+    const BODY: &[u8] = b"\"when\"";
+    let Device {
+        session,
+        branch,
+        blocks,
+        ..
+    } = device(Before::Evaluated, held, layers, ahead).await?;
+    let mut analyzer = Analyzer::new()?;
+    simulation::lockstep(true);
+    simulation::reset_tally();
+    let started = tokio::time::Instant::now();
+    let tally = simulation::tally();
+    let gets = simulation::get_ledger();
+    let forms = match layers {
+        1 => {
+            let checked = check_on(&analyzer, &branch, text, &session).await?;
+            assert_eq!(checked.refusals().next(), None);
+            let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
+            applied.answers.forms
+        }
+        _ => {
+            let stack = branch.stack().perform(&session).await?;
+            let checked = check_on(&analyzer, &stack, text, &session).await?;
+            assert_eq!(checked.refusals().next(), None);
+            let (transaction, _) =
+                stage(stack.transaction(), &analyzer, &checked, &session).await?;
+            transaction.commit().publish().perform(&session).await?;
+            answer(&stack, &checked, &session).await.forms
+        }
+    };
+    assert!(forms.iter().all(|form| form.answered.is_ok()), "{text}");
+    let cost = Cost {
+        trips: started.elapsed().as_millis(),
+        requests: simulation::tally().since(&tally).total().0,
+    };
+    simulation::lockstep(false);
+    let gets = simulation::get_ledger().since(&gets);
+    let (mut asked, mut bodies, mut every) = (0, 0, 0);
+    for block in std::fs::read_dir(blocks)? {
+        let block = block?;
+        let body = std::fs::read(block.path())?
+            .windows(BODY.len())
+            .any(|bytes| bytes == BODY);
+        let fetched = gets.record(&block.file_name().to_string_lossy()).requests > 0;
+        every += usize::from(body);
+        asked += u64::from(fetched);
+        bodies += usize::from(body && fetched);
+    }
+    assert_eq!(asked, gets.unique_blocks(), "each block asked for is found");
+    assert!(every > 1, "the rules are in blocks of their own");
+    Ok((cost, bodies))
+}
+
+/// Which rules conclude a relation that a document reads by itself, as
+/// `claim-many` does, is asked for beside its names, as it is for one read by
+/// a name: it waits for no trip more, and asks for no block more. Of the
+/// rules the space holds only that one's body is asked for, and none is where
+/// no rule concludes the relation.
+#[tokio::test(start_paused = true)]
+async fn it_asks_which_rules_give_a_relation_beside_the_names() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let held = "(concept :k400/left :the app.k400/left :as natural)
+        (rule (deduce (?t :k400/left (count ?x))) (?t :k7/v* ?x))";
+    let alone = |at: &str| format!("(_ claim-many {{:the :app.{at} :of ?t :is ?n :deduced true}})");
+    let mut counted = Vec::new();
+    for (layers, ahead) in OVER {
+        let read = async |text: String| read_only(held, &text, layers, ahead).await;
+        for beside in ["", " (?t :k7/v ?x)", " (?t :k8/v ?x)"] {
+            let (named, body) = read(format!("(select (?t :k400/left ?n){beside})")).await?;
+            let (by_itself, its_body) =
+                read(format!("(select {}{beside})", alone("k400/left"))).await?;
+            // Seen with `--nocapture`.
+            println!(
+                "{layers} layers, ahead {ahead}, beside{beside}: by name {named:?} {body}, by \
+                 itself {by_itself:?} {its_body}"
+            );
+            assert!(by_itself.trips <= named.trips, "{layers} {ahead}{beside}");
+            assert!(
+                by_itself.requests <= named.requests,
+                "{layers} {ahead}{beside}"
+            );
+            assert_eq!(its_body, body, "{layers} {ahead}{beside}");
+        }
+        let (cost, bodies) = read(format!("(select {})", alone("k399/v"))).await?;
+        counted.push((layers, ahead, cost.trips, cost.requests, bodies));
+    }
+    assert_eq!(counted, []);
+    Ok(())
+}
