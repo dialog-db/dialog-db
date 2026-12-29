@@ -504,7 +504,7 @@ async fn cost_of(
         claims,
         ..
     } = device_of(stored, before, text, layers, ahead).await?;
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     if names == Names::Told {
         let told = compiler::check(&analyzer, &claims);
         analyzer.applied(&told);
@@ -526,7 +526,7 @@ async fn cost_of(
         assert_eq!(checked.refusals().next(), None);
     }
     if before == Before::Again {
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         if layers == 1 {
             let checked = check_on(&analyzer, &branch, text, &session).await?;
             apply(&mut analyzer, &branch, &checked, &session).await?;
@@ -1033,6 +1033,52 @@ async fn it_writes_an_uninstalled_rule_again_and_waits_no_longer() -> Result<()>
         "{:?}",
         applied.report
     );
+    Ok(())
+}
+
+/// Views as an app's file holds them, each with the claim of what it draws.
+fn views(count: usize) -> String {
+    let mut text: String = (400..400 + count)
+        .map(|at| format!("(concept :k{at}/view :the app.k{at}/view :as {{:html any}})\n"))
+        .collect();
+    for at in 1..count {
+        let to = 400 + at;
+        text +=
+            &format!("(view/html (?t :k{to}/view [:p {{:lang \"v{at}\"}} ?v]) (?t :k{at}/v ?v))\n");
+    }
+    text + "(view/html (?t :k400/view [:h1 ?v]) (?t :k7/v ?v))"
+}
+
+/// A file of one view, and of several, waits for no more trips than it did
+/// when each view was written at each start (46a8bf80c, the last column), and
+/// for fewer where another replica has stored them.
+#[tokio::test(start_paused = true)]
+async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut wrong = Vec::new();
+    for (count, layers, before, trips, waited) in [
+        (1, 1, Before::Nothing, 5, 5),
+        (1, 1, Before::Evaluated, 3, 5),
+        (1, 1, Before::Again, 0, 0),
+        (1, 3, Before::Nothing, 8, 8),
+        (1, 3, Before::Evaluated, 6, 8),
+        (1, 3, Before::Again, 0, 0),
+        (8, 1, Before::Nothing, 6, 6),
+        (8, 1, Before::Evaluated, 3, 6),
+        (8, 1, Before::Again, 0, 1),
+        (8, 3, Before::Nothing, 9, 9),
+        (8, 3, Before::Evaluated, 6, 9),
+        (8, 3, Before::Again, 0, 1),
+    ] {
+        let cost = cost_after(before, &views(count), Names::Stored, layers, false).await?;
+        // Seen with `--nocapture`.
+        println!("{layers} layers, {before:?}, {count} views: {cost:?}");
+        assert!(trips <= waited, "{count} views");
+        if cost.trips != trips {
+            wrong.push((count, layers, before, cost.trips, trips));
+        }
+    }
+    assert_eq!(wrong, []);
     Ok(())
 }
 

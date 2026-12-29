@@ -503,7 +503,7 @@ async fn beside<S: Read<E>, E: Reader>(
         .collect();
     Ok((!others.is_empty()).then(|| {
         format!(
-            "and other rules conclude {relation}: the view stored last is drawn, and to \
+            "and other rules conclude {relation}: the last stored that can be drawn is, and to \
              apply this one again does not make it the last. To keep it alone, {}",
             retracts.join(" and ")
         )
