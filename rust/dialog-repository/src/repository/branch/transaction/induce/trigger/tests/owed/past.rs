@@ -19,6 +19,24 @@ struct Tally {
     refused: usize,
 }
 
+/// `links`, written through `$stack` as one batch.
+macro_rules! batch {
+    ($stack:expr, $env:expr, $links:expr) => {
+        async {
+            let mut links = $links.iter().cloned();
+            let first = links.next().unwrap_or_default();
+            let write = $stack.transaction().assert(first).commit();
+            let mut batch = write.perform($env).await?;
+            for link in links {
+                let write = batch.transaction().assert(link).commit();
+                batch = write.perform($env).await?;
+            }
+            batch.publish().perform($env).await?;
+            Ok::<_, CommitError>(())
+        }
+    };
+}
+
 /// The branch `name` with an effect over the titles of `memory:other`, which
 /// stands at `minted`, all of it run over.
 async fn holding<S: PeerSpace>(
@@ -70,24 +88,31 @@ async fn past<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result
                 continue;
             }
             waited += 1;
-            let mut added = Vec::new();
-            // The first beside the titles, the second among them: two links
-            // of one stack, the second on the tree the first left.
-            for of in ["doc:zz", docs[0], "doc:zy"] {
+            let mut landed = BTreeSet::new();
+            let mut taken = Changes::new();
+            let of = (OTHER.parse()?, "doc/title".parse()?, docs[1].parse()?);
+            taken.dissociate_in(of.0, of.1, of.2, Value::String("a".into()));
+            let title = |of: &str| write(OTHER, "doc/title", of, "b");
+            // Each on the tree the one before left: beside the titles, among
+            // them, one taken back, and two links of one batch.
+            let writes = [
+                ("beside", vec![title("doc:zz")?]),
+                ("among", vec![title(docs[0])?]),
+                ("taken", vec![taken]),
+                ("batch", vec![title("doc:zy")?, title(docs[2])?]),
+            ];
+            for (what, links) in &writes {
                 branch.refresh(&failing).await?;
                 let before = branch.revision();
                 let asked = failing.fetched();
-                let wrote = stack
-                    .assert(write(OTHER, "doc/title", of, "b")?)
-                    .perform(&failing)
-                    .await;
+                let wrote = batch!(stack, &failing, links).await;
                 branch.refresh(&failing).await?;
                 match wrote {
                     Ok(_) => {
                         tally.landed += 1;
-                        added.push(of);
-                        assert_ne!(branch.revision(), before, "{case} {of}: it landed");
-                        assert_eq!(failing.fetched(), asked, "{case} {of}: asks no remote");
+                        landed.insert(*what);
+                        assert_ne!(branch.revision(), before, "{case} {what}: it landed");
+                        assert_eq!(failing.fetched(), asked, "{case} {what}: asks no remote");
                     }
                     Err(refused) => {
                         tally.refused += 1;
@@ -96,9 +121,13 @@ async fn past<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result
                                 &refused,
                                 CommitError::LayerUnread { layer, .. } if layer.to_string() == OTHER
                             ),
-                            "{case} {of}: {refused:?}"
+                            "{case} {what}: {refused:?}"
                         );
-                        assert_eq!(branch.revision(), before, "{case} {of}: nothing is written");
+                        assert_eq!(
+                            branch.revision(),
+                            before,
+                            "{case} {what}: nothing is written"
+                        );
                     }
                 }
             }
@@ -109,14 +138,19 @@ async fn past<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result
             let rows = seen(&stack, &operator, None).await?;
             // What the same writes come to on a branch that lacked nothing.
             let whole = holding(&repo, &operator, &format!("{case}-whole"), &minted).await?;
-            for of in &added {
-                stacked!(whole, &operator, write(OTHER, "doc/title", of, "b")?);
+            for (_, links) in writes.iter().filter(|(what, _)| landed.contains(what)) {
+                let stack = whole.stack().perform(&operator).await?;
+                batch!(stack, &operator, links).await?;
+                whole.refresh(&operator).await?;
             }
             stacked!(whole, &operator, done(&docs)?);
             let expected = fired(&whole, &operator).await?;
-            assert_eq!(expected.len(), docs.len(), "{case}: each fires");
-            let newer = expected.contains(&row(docs[0], "b"));
-            assert_eq!(newer, added.contains(&docs[0]), "{case}: the write is seen");
+            let gone = usize::from(landed.contains("taken"));
+            assert_eq!(expected.len(), docs.len() - gone, "{case}: each fires");
+            for (what, of) in [("among", docs[0]), ("batch", docs[2])] {
+                let newer = expected.contains(&row(of, "b"));
+                assert_eq!(newer, landed.contains(what), "{case} {what}: it is seen");
+            }
             assert_eq!(rows, expected, "{case}: it fired, and saw what was added");
             let mut taken = Changes::new();
             for of in &docs {
