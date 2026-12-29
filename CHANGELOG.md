@@ -18797,8 +18797,9 @@ What this changes for you:
   `@name` and `@description` are no part of it. Uninstalling or retracting the
   rule takes the fact with it. No application writes it.
 - A form with such a name whose rule stores no such fact, as one saved in Rust
-  or before this release, is still set aside with the reason unless the document
-  that claims the name is told. Apply its document again to store the fact.
+  or before this release, is found by the claims once those are read: one round
+  trip more, in an opening that is not told every document. So is one the branch
+  holds no rule of.
 - A peer can write a false one. A form with a name that is not told is then taken
   to be in force though no rule of it runs. No answer changes, and
   `dialog.source/form` can be queried.

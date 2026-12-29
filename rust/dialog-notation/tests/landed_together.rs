@@ -1812,7 +1812,9 @@ fn levels(fetched: &[std::sync::Arc<Vec<u8>>]) -> Result<usize> {
 ///
 /// Where the claims are told no name is looked up. Told without them the names are,
 /// and beside them the rules stored as come of these forms, so an opening waits
-/// no longer, but where a name has more claims than are guessed by.
+/// no longer. One of a rule stored without its form, saved in Rust say or by a
+/// release before, is asked for once the claims are read: one trip more, or two
+/// where a name has more claims than are guessed by.
 ///
 /// Native alone, as the remote is a directory. In a browser the same code
 /// asks, and `it_keeps_a_form_however_often_a_peer_claims_its_names` reads
@@ -1871,8 +1873,11 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     let every = every.join("\n");
     let mut wrong = Vec::new();
     for (case, mine) in MINE.into_iter().chain([("every kind", every.as_str())]) {
-        let trees = (0..TREES).flat_map(|more| [1, 7, 70].map(|peers| (peers, more)));
-        for (peers, more) in trees {
+        let trees = (0..TREES).flat_map(|more| [1, 7, 70].map(|peers| (peers, more, true)));
+        // Of every kind also where no rule says which form it came of.
+        let formless = [1, 7, 70].map(|peers| (peers, 0, false));
+        let formless = formless.into_iter().filter(|_| case == "every kind");
+        for (peers, more, formed) in trees.chain(formless) {
             // An entry ends a block by what it is, so a rule that always came to
             // one entity would meet the end of one on every tree or on none.
             let mine = ["c", "m", "p", "x", "y", "z", "gone"].iter().fold(
@@ -1923,6 +1928,9 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             for text in &theirs {
                 land(&main, &[&[text]], &owner).await?;
             }
+            if !formed {
+                forget_forms(&main, &owner).await?;
+            }
             main.push().perform(&owner).await?;
 
             let mut taken = Vec::new();
@@ -1932,7 +1940,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             let ways = ways.map(|(ahead, doubted)| (ahead, doubted, true));
             // Told without the claims, on one tree of each.
             let without = [false, true].map(|ahead| (ahead, false, false));
-            let without = without.into_iter().filter(|_| more == 0 && case != GONE);
+            let without = without.into_iter().filter(|_| more == 0);
             for (ahead, doubted, claimed) in ways.into_iter().chain(without) {
                 let (operator, mine_too) = test_session_with_peer().await;
                 let grant = source.access().claim(&source).delegate(mine_too.did());
@@ -1993,15 +2001,17 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 }
                 (_, taken) => taken == [height, height],
             });
-            // None more, but where the claims of its names are more than are
-            // guessed by.
+            // None more, but where the form holds no rule, or the claims of its
+            // names are more than are guessed by; and one more of a rule stored
+            // without its form.
             let crowded = match (peers, case) {
+                (_, GONE) => 1,
                 (_, PRIMITIVE) => 0,
                 (70, _) => 2,
                 (7, "effect on a command" | "every kind") => 1,
                 _ => 0,
             };
-            let most = height + crowded;
+            let most = height + crowded + usize::from(!formed);
             if !right || untold.iter().any(|trips| *trips > most) {
                 wrong.push(format!(
                     "{case}, {peers} peers: {taken:?} and untold {untold:?} trips of {height} levels"
@@ -3099,13 +3109,20 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
                 later.iter().rev().copied().collect(),
                 meant.iter().rev().collect(),
             ));
-            for (texts, meant) in told {
+            // As their authors stored them, and then with no rule that says which
+            // form it came of.
+            let formless = told.clone().into_iter().map(|told| (false, told));
+            let told = told.into_iter().map(|told| (true, told)).chain(formless);
+            for (formed, (texts, meant)) in told {
+                if !formed && !stored(&branch, &env, FORM).await?.is_empty() {
+                    forget_forms(&branch, &env).await?;
+                }
                 let documents = landed(&mut new()?, &branch, &texts, &env).await?;
                 for ((document, text), meant) in documents.iter().zip(&texts).zip(meant) {
                     let said = refusals(document);
                     if !said.is_empty() || rules(document) != *meant {
                         wrong.push(format!(
-                            "{peers} peers, first {first}, of {}: {text}: {said:?}",
+                            "{peers} peers, first {first}, forms {formed}, of {}: {text}: {said:?}",
                             texts.len()
                         ));
                     }
@@ -3238,15 +3255,14 @@ async fn it_holds_no_form_of_a_rule_that_is_gone() -> Result<()> {
             }
             let left = stored(&branch, &env, FORM).await?;
             assert!(left.is_empty(), "{way}: {form}: {left:?}");
-            let documents = landed(&mut Analyzer::new()?, &branch, &[HELD, form], &env).await?;
-            let said = documents.last().map(refusals).unwrap_or_default();
-            assert!(
-                matches!(said.as_slice(), [Error::Unheld(..)]),
-                "{way}: {form}: {said:?}"
-            );
-            let documents = landed(&mut Analyzer::new()?, &branch, &[form], &env).await?;
-            let said = documents.last().map(refusals).unwrap_or_default();
-            assert!(!said.is_empty(), "{way}: {form}");
+            for texts in [vec![HELD, form], vec![form]] {
+                let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+                let said = documents.last().map(refusals).unwrap_or_default();
+                assert!(
+                    matches!(said.as_slice(), [Error::Unheld(..)]),
+                    "{way}: {form}: {said:?}"
+                );
+            }
         }
     }
     Ok(())
@@ -3362,12 +3378,15 @@ async fn it_holds_no_uninstalled_rule_by_the_index_of_another_kind() -> Result<(
         }
         .assert(&mut stored);
         arrive(&branch, &env, stored).await?;
-        let documents = landed(&mut Analyzer::new()?, &branch, &[claims, form], &env).await?;
-        let said = documents.last().map(refusals).unwrap_or_default();
-        assert!(
-            matches!(said.as_slice(), [Error::Unheld(_, rules)] if rules.as_slice() == from_ref(entity)),
-            "{form}: {said:?}"
-        );
+        // Told with the claims, and without.
+        for texts in [vec![claims, form], vec![form]] {
+            let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+            let said = documents.last().map(refusals).unwrap_or_default();
+            assert!(
+                matches!(said.as_slice(), [Error::Unheld(_, rules)] if rules.as_slice() == from_ref(entity)),
+                "{form}: {said:?}"
+            );
+        }
     }
     Ok(())
 }
