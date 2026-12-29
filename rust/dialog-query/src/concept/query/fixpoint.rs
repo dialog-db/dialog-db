@@ -83,6 +83,7 @@ use crate::source::{SelectRules, Settled, Unsettled};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Typed};
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
@@ -1653,6 +1654,11 @@ struct SplitRule {
 }
 
 impl SplitRule {
+    /// Whose the rule's premises are: the rules it is held under.
+    fn maker(&self) -> Maker {
+        Maker::held_as(self.held.as_slice(), self.rule.analysis()).about("this")
+    }
+
     /// Split `rule`, one of the concept `descriptor`'s in the component of
     /// `root`; `stored` where it is the concept's own. `named` is the
     /// spelling of each concept its rows are held under, the first met,
@@ -1693,7 +1699,13 @@ impl SplitRule {
                         })?;
                     let query = match stored {
                         true => reading_held(query),
-                        false => reading_declared(query),
+                        // A premise planned with the rest of a body is
+                        // given the types the rule infers, its head's among
+                        // them. One read from the table gets them here.
+                        false => {
+                            let types = &rule.analysis().types;
+                            reading_declared(Planner::typed(query, types))
+                        }
                     };
                     own.push(
                         target == entity
@@ -1736,9 +1748,11 @@ impl SplitRule {
         })
     }
 
-    /// `plan`, of premises of this rule. The concept's own rule reads each
-    /// value as it is stored.
+    /// `plan`, of premises of this rule, each step of it that makes a value
+    /// told apart as the rule's. The concept's own rule reads each value as it
+    /// is stored.
     fn reading(&self, plan: Conjunction) -> Conjunction {
+        let plan = plan.made_by(|| self.maker());
         if !self.stored {
             return plan;
         }
@@ -3296,15 +3310,19 @@ where
             }
             let plan = split.reading(split.rule.plan(&Environment::new()));
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+            let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
                 Some(reducer) if split.stored => {
                     reducer
-                        .fold_held(body, declared(&member.descriptor))
+                        .fold_held(body, declared(&member.descriptor), &mut met)
                         .await?
                 }
-                Some(reducer) => reducer.fold(body).await?,
+                Some(reducer) => reducer.fold(body, &mut met).await?,
                 None => body.try_collect().await?,
             };
+            for limit in met {
+                env.leave_out_of(&split.maker(), limit);
+            }
             for matched in results {
                 let Some(found) = split.found(&matched) else {
                     continue;
@@ -3664,10 +3682,14 @@ where
             kind.without_interval(),
         )]);
     let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let found: Vec<Match> = match stored.reducer() {
-        Some(reducer) => reducer.fold_held(body, declared(root)).await?,
+        Some(reducer) => reducer.fold_held(body, declared(root), &mut met).await?,
         None => body.try_collect().await?,
     };
+    for limit in met {
+        env.leave_out_of(&stored.maker(), limit);
+    }
     let node = ProgramAnalysis::node(root);
     let mut table = InMemoryAnswerTable::default();
     let operands = operand_names(root);

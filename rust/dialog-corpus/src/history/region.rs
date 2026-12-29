@@ -21,11 +21,50 @@ use crate::{Datum, DialogCorpusError, Key, State, context_entry, context_key, re
 
 use super::{Context, Origin, Version, Watermark};
 
-/// The entries `tree` holds in its context region, as stored.
+/// What a tree holds in its context region, as stored.
+#[derive(Debug, Clone, Default)]
+pub struct Region {
+    /// The entries that read.
+    pub context: Context,
+    /// The keys of the others, each with what is wrong with its entry.
+    pub malformed: Vec<(Key, String)>,
+}
+
+/// What `tree` holds in its context region, as stored.
 ///
 /// Every entry is checked on the way in ([`read_context_entry`]): the
-/// tree may be one another replica minted, and a hostile entry is refused
-/// rather than folded into a context. The entry for the head's own origin
+/// tree may be one another replica minted, and an entry no head mints is
+/// told apart rather than folded into the context.
+pub async fn region_in<S>(tree: &Corpus, store: &S) -> Result<Region, DialogCorpusError>
+where
+    S: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Clone
+        + ConditionalSync,
+{
+    let [range] = context_scope();
+    let entries = tree.stream_range(range, store);
+    futures_util::pin_mut!(entries);
+    let mut context = Vec::new();
+    let mut malformed = Vec::new();
+    while let Some(entry) = entries.next().await {
+        let entry = entry?;
+        match read_context_entry(&entry.key, &entry.value) {
+            Ok(entry) => context.push(entry),
+            Err(error) => malformed.push((entry.key, error.to_string())),
+        }
+    }
+    Ok(Region {
+        context: context.into_iter().collect(),
+        malformed,
+    })
+}
+
+/// The entries `tree` holds in its context region, as stored, refused as
+/// [`DialogCorpusError::MalformedContext`] when one of them does not read.
+///
+/// The entry for the head's own origin
 /// is where its chain began, not the head's watermark, so this is the
 /// head's context only once the head has derived that entry. A tree
 /// minted before the region existed reads as the empty context; callers
@@ -39,22 +78,19 @@ where
         + Clone
         + ConditionalSync,
 {
-    let [range] = context_scope();
-    let entries = tree.stream_range(range, store);
-    futures_util::pin_mut!(entries);
-    let mut context = Vec::new();
-    while let Some(entry) = entries.next().await {
-        let entry = entry?;
-        context.push(read_context_entry(&entry.key, &entry.value)?);
+    let region = region_in(tree, store).await?;
+    match region.malformed.into_iter().next() {
+        None => Ok(region.context),
+        Some((_, error)) => Err(DialogCorpusError::MalformedContext(error)),
     }
-    Ok(context.into_iter().collect())
 }
 
 /// The entry `tree`'s context region holds for `origin`, as stored, or
 /// `None` when it holds none: one point read, the tree's root and the path
 /// to the leaf holding the key, however many origins the region holds.
 ///
-/// The entry is checked like every entry read ([`read_context_entry`]).
+/// The entry is checked like every entry read ([`read_context_entry`]), and
+/// refused as [`DialogCorpusError::MalformedContext`].
 /// For the head's own origin it is where the head's chain began, not the
 /// head's watermark; callers asking about another origin read it exactly.
 pub async fn region_entry<S>(
@@ -72,7 +108,10 @@ where
     let key = context_key(origin);
     match tree.get(&key, store).await? {
         None => Ok(None),
-        Some(value) => Ok(Some(read_context_entry(&key, &value)?.1)),
+        Some(value) => match read_context_entry(&key, &value) {
+            Ok((_, watermark)) => Ok(Some(watermark)),
+            Err(error) => Err(DialogCorpusError::MalformedContext(error.to_string())),
+        },
     }
 }
 

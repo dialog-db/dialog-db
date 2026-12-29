@@ -258,7 +258,8 @@ pub(crate) fn resolve_written_whole(
         let unbound = super::optional::unbound(&premises, &keys);
         let mut refused: Vec<Refusal> = unbound.into_iter().map(premise).collect();
         if let Some(error) = super::optional::writes_nothing(present) {
-            refused.push((present.assert[0].written(&[]), error));
+            let first = present.assert.iter().chain(&present.retract).next();
+            refused.push((first.map_or(Vec::new(), |fact| fact.written(&[])), error));
         }
         Refusals::gathered(refused)?;
     }
@@ -615,7 +616,11 @@ fn concluded(
         (role, _) => role,
     };
     let (mut fact, used, claim) = resolved(member, relations, role)?;
-    if matches!(role, Role::Write | Role::Retract) {
+    // What a rule concludes is stored by no commit, which would compare it
+    // through the claim's type, so a variable there keeps the type its
+    // premises give it. A number written out has none but the claim's.
+    let number = role == Role::Conclude && matches!(fact.is, Syntax::Constant(_));
+    if matches!(role, Role::Write | Role::Retract) || number {
         fact.is = through(fact.is, &claim.value);
     }
     if role == Role::Conclude && !claim.concept {
@@ -1062,12 +1067,11 @@ fn unclaimed_write(
     let form = &member.form;
     let mut refused = Vec::new();
     for (claim, value) in &claims {
-        let given = without_numbers(value);
         let misfit = claim
             .value
-            .misfit(&given)
+            .misfit(value)
             .map(|why| Error::Refused(format!("{form} {why}")))
-            .or_else(|| written(form, &claim.name, &given, claim).err())
+            .or_else(|| written(form, &claim.name, value, claim).err())
             .map(|error| (member.written(&[]), error));
         let misfit = misfit.or_else(|| {
             let write = [ClaimedWrite {
@@ -1164,31 +1168,6 @@ fn read_untyped(write: &ClaimedWrite, premises: &[Syntax], relations: &Relations
             }),
         })))
     })
-}
-
-/// `value` with each number written with its type, `(natural 7)`, as a hole
-/// of that type, `(natural _)`: what a claim is asked whether it takes.
-fn without_numbers(value: &Syntax) -> Syntax {
-    match value {
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), without_numbers(value)))
-                .collect(),
-        ),
-        Syntax::Application(operator, operand)
-            if operand.terms.is_empty()
-                && matches!(operand.items.as_slice(), [Syntax::Constant(_)]) =>
-        {
-            match &**operator {
-                Syntax::Reference(word) if crate::primitive::TYPES.contains(&word.as_str()) => {
-                    super::apply(word, vec![Syntax::Blank])
-                }
-                _ => value.clone(),
-            }
-        }
-        value => value.clone(),
-    }
 }
 
 /// What each premise written as a primitive fact reads each variable as:
@@ -3769,6 +3748,17 @@ fn resolved(
                 relations.undeclared(name),
             ));
         }
+        // The entity named, the retract of a command is refused all the
+        // same, so that is what is said of it.
+        None if role == Role::Retract
+            && (relation.as_label().is_some_and(|name| name.ends_with('!'))
+                || super::applied_layer(form).is_some_and(is_channel)) =>
+        {
+            return Err((
+                member.written(&[Segment::Operator]),
+                super::compile::retracts_a_command(&format!("(retract {form})")),
+            ));
+        }
         None => {
             return Err((
                 member.written(&[Segment::Operator]),
@@ -4038,11 +4028,13 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
 }
 
 /// `written`, the value an effect or an assert stores in a field of
-/// `kind`, or a retraction takes out of one, said to be of the field's type where that is a number type,
-/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
-/// number with the one its cell holds through the type it is written
-/// through, so that an integer 4 leaves a 4.3 as it is (#1510) and
-/// retracting it takes the 4.3 out, and a stored rule keeps no claim to learn the type from.
+/// `kind`, a retraction takes out of one, or a number a rule concludes there,
+/// said to be of the field's type where that is a number type, sized or not,
+/// `(integer ?k)` or `(integer 4)`. The commit compares a number with the one
+/// its cell holds through the type it is written through, so that an integer 4
+/// leaves a 4.3 as it is (#1510) and retracting it takes the 4.3 out, and a
+/// stored rule keeps no claim to learn the type from: `4` and `4.0` would
+/// conclude a natural and a float.
 fn through(written: Syntax, kind: &Type) -> Syntax {
     let kind = match kind {
         Type::Keyed { value, .. } => value,
@@ -4306,24 +4298,12 @@ fn unelected(member: &Member) -> Option<Member> {
 /// says of a variable was found when its document was read, so it is not
 /// asked: a definition after it may have changed it.
 pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relations) -> Type {
-    defined_as(
-        definition,
-        &super::view::types_read(&definition.when, relations),
-    )
-}
-
-/// [`defined_type`] of `definition`, whose premises bind `types`.
-pub(crate) fn defined_as(
-    definition: &super::claim::Defined,
-    types: &std::collections::BTreeMap<String, super::view::Bound>,
-) -> Type {
-    let super::claim::Defined {
-        head, when, value, ..
-    } = definition;
+    let super::claim::Defined { head, when, value } = definition;
     let Some((_, _, concluded)) = fact_parts(head) else {
         return value.clone();
     };
-    concluded_type(&concluded, value, &|name| bound_to(name, when, types))
+    let types = super::view::types_read(when, relations);
+    concluded_type(&concluded, value, &|name| bound_to(name, when, &types))
 }
 
 /// The type of `concluded`, a head's value or a member of it, where the
@@ -4621,7 +4601,9 @@ pub(crate) fn tied_across_number_types(
     let numeric = |value: &Syntax| {
         matches!(
             value,
-            Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
+            Syntax::Constant(
+                Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
+            )
         )
     };
     let tied: Vec<(&Syntax, &str, &Syntax)> = premises
@@ -5134,7 +5116,10 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
 ) -> Vec<(Syntax, Error)> {
     let number = |value: &Syntax| match value {
         Syntax::Constant(
-            value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
+            value @ (Value::UnsignedInt(_)
+            | Value::SignedInt(_)
+            | Value::Float(_)
+            | Value::Decimal(_)),
         ) => Some(value.clone()),
         _ => None,
     };
@@ -5757,7 +5742,7 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
         Value::Entity(_) => Type::Word("entity".into()),
         Value::UnsignedInt(_) => Type::Word("natural".into()),
         Value::SignedInt(_) => Type::Word("integer".into()),
-        Value::Float(_) => Type::Word("float".into()),
+        Value::Float(_) | Value::Decimal(_) => Type::Word("float".into()),
         Value::Symbol(_) => Type::Word("symbol".into()),
         Value::Bytes(_) => Type::Word("bytes".into()),
         _ => Type::Any,

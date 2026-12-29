@@ -36,7 +36,6 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
-use crate::repository::branch::upgrade::Left;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -231,7 +230,7 @@ pub enum RuleError {
         /// they answer nothing here, by the entity each is stored under:
         /// one waiting for a relation that the refused rules derive, or
         /// one set aside for a cycle through an absence test. With these
-        /// retracted the refused rules are accepted. Empty where rules
+        /// uninstalled the refused rules are accepted. Empty where rules
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
@@ -656,8 +655,8 @@ impl RuleError {
 
     /// This, of a body of an earlier release, as `dialog.rule/error` says it:
     /// with what `Branch::upgrade_rules` does with the body, which it leaves
-    /// for `left`. Any other reads as it is displayed.
-    pub(crate) fn advised(&self, left: Option<&Left>) -> String {
+    /// for the reason `left`. Any other reads as it is displayed.
+    pub(crate) fn advised(&self, left: Option<&str>) -> String {
         match (self, left) {
             (RuleError::Older { format }, None) => format!(
                 "{}: the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}",
@@ -873,7 +872,7 @@ impl Display for RuleError {
                     for rule in beside {
                         write!(f, " {rule}")?;
                     }
-                    f.write_str(", which answers nothing here: retract it to write this rule")?;
+                    f.write_str(", which answers nothing here: uninstall it to write this rule")?;
                 }
                 Ok(())
             }
@@ -979,6 +978,12 @@ pub(crate) mod judged {
     /// The bodies judged since the last take.
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
+    }
+
+    /// Count from `bodies` on: what a test judges to compare with an answer
+    /// is none of what the answer judged.
+    pub(crate) fn set(bodies: usize) {
+        COUNT.with(|count| count.set(bodies));
     }
 }
 
@@ -1806,7 +1811,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Hydrated, RuleError, judge};
+    use super::{Hydrated, RuleError, Type, judge};
     use crate::RuleCache;
     use dialog_corpus::Entity;
     use dialog_query::DeductiveRule;
@@ -1927,5 +1932,28 @@ mod tests {
             ill_typed.invalid_reason().as_deref(),
             Some("undecodable: refused")
         );
+    }
+
+    /// The rules a refusal for a cycle typed twice names as in the way are
+    /// told to be uninstalled, the word a document takes a rule out by.
+    #[dialog_common::test]
+    fn it_says_to_uninstall_what_stands_in_the_way() -> anyhow::Result<()> {
+        let refused = RuleError::TypedRecursion {
+            concept: "concept:c".parse()?,
+            relation: "on:x/v".parse()?,
+            cycle: vec!["concept:c".parse()?],
+            expected: Type::SignedInt,
+            found: Type::String,
+            beside: vec!["rule:one".parse()?],
+        }
+        .to_string();
+        assert!(
+            refused.ends_with(
+                "It does so beside rule:one, which answers nothing here: uninstall it to write \
+                 this rule"
+            ),
+            "{refused}"
+        );
+        Ok(())
     }
 }
