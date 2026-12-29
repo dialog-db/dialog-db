@@ -51,9 +51,12 @@ into its place. A row was lost and nothing said so.
 
 - Nothing is rewritten. A rule stored with `[?name (option ?note)]` keeps its
   entity and now gives the shorter list too. An older release that reads it
-  still loses that row. In the rows after `...` the marked list is stored as
-  another rule than before. The stored one runs on and loses the row, so
-  uninstall it when you submit its text again.
+  still loses that row.
+- In the rows after `...`, a row with a list in it that marks a value, at any
+  depth, is stored as another rule than before: `(distinct [?n (option ?o)])`,
+  `(distinct {:n ?n :o [:k (option ?o)]})`, `{?n [:v (option ?o)]}`. The stored
+  one runs on and loses the row, so uninstall it when you submit its text again.
+  Rows that hold no list keep their entity.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
@@ -82,6 +85,9 @@ Why: `(option ?x)` means one thing wherever it stands.
 
 - Nothing is rewritten. Such a rule is stored as one that reads a note that is
   always there, `(?item :grocery/note ?note)`, which an older release reads.
+- One such rule was accepted before: an effect that asserts and retracts the
+  same marked value, on a command. Its text is stored as another rule now. The
+  stored one runs on, and both do the same, so nothing has to be uninstalled.
 
 ### Breaking: a record says which of its members may be missing
 
@@ -1066,6 +1072,29 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### A scan costs less for the rows whose value is in their entry
+
+[#2286](https://github.com/dialog-db/dialog-db/pull/2286).
+
+A scan fetches the long values, which are in blocks of their own, for up to 16
+entries ahead of the row that is due. It made a future of every row for that,
+and an allocation, though most rows have nothing to fetch. It now does so for
+the rows it fetches for alone.
+
+What this changes for you:
+
+- A read of many short values takes fewer instructions: 11% fewer over a range
+  of numbers of several types, 4% fewer over a whole relation. It asks the
+  allocator for 38 to 87% fewer bytes. A lookup of one fact takes 2% fewer
+  instructions and 7% fewer bytes.
+- The rows, their order and the round trips are the same.
+
+Why: a scan with nothing to fetch paid for each row as if there were.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and an embedder runs nothing.
+
 ### A join with a derived relation reads on while it waits for the rules
 
 [#2206](https://github.com/dialog-db/dialog-db/pull/2206), for [#2032](https://github.com/dialog-db/dialog-db/issues/2032).
@@ -1105,6 +1134,28 @@ What this changes for you:
 - `dialog_corpus::base58btc` is what reads and writes them.
 
 Why: an export is a backup, and it held what no import could read.
+
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. None of the documents measured waits longer.
+- A write by a name that is looked up takes one round trip less too. A document
+  that only reads by such names waits and asks as before.
+- Over a stack of three layers a document makes a few requests more, beside the
+  others.
+
+Why: on a cold replica each round trip is a wait for the network.
 
 ### A constant that several claims of one name hold is refused with advice that works
 

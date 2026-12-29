@@ -60,6 +60,16 @@ const TAKES: &[&str] = &[
     "(rule (deduce (?i :item/any ?card)) READ (?card = {:name ?name :note %}))",
     "(rule (deduce (?i :item/any ?card)) READ ({:name ?name :note %} = ?card))",
     "(select READ (?card = {:name ?name :note %}))",
+    // One that is built, and then used in another, tied or given to a formula,
+    // is built all the same.
+    "(rule (deduce (?i :item/any ?card)) READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
+    "(rule (deduce (?i :item/any ?card)) READ (?card = {:name ?name :in ?in}) (?in = {:note %}))",
+    "(rule (deduce (?i :item/any ?card)) READ (?in = {:name ?name :note %}) (?card = ?in))",
+    "(rule (_ :item/go! {:item ?i}) READ (?in = {:name ?name :note %}) (?card = {:in ?in})
+       (assert (?i :item/any ?card)))",
+    "(select READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
+    "(rule (deduce (?i :item/any ?card)) READ (?i :item/label (option ?label))
+       (?in = {:note %}) ({:source ?label :fallback ?in} coalesce ?card))",
 ];
 
 fn filled(text: &str, member: &str) -> String {
@@ -129,6 +139,11 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
         "(?i :item/note (option ?n)) ({:source ?n :fallback \"none\"} coalesce ?note)",
         "(?i :item/card ?card) (?card = {:note (option ?note) ... _}) (text ?note)",
         "(?i :item/any {:note ?note ... _})",
+        // Nor does a record that is taken apart, however it is come by.
+        "(?i :item/note (option ?note)) (?i :item/any ?card) (?in = {:note ?note}) (?card = {:in ?in})",
+        "(?i :item/note (option ?note)) (?i :item/any ?card) (?in = {:note ?note}) (?in = ?card)",
+        "(?i :item/note (option ?note)) (?in = {:note ?name}) (?in = {:note ?note})",
+        "(?i :item/note (option ?note)) (?in = {:note ?name}) (?in = ?card) (?card = {:note ?note})",
     ]
     .into_iter()
     .map(|read| {

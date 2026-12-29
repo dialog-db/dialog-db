@@ -153,7 +153,7 @@ async fn it_ends_a_list_before_what_may_be_missing() -> Result<()> {
     let error = refusal(&mut notebook, &turned).await?;
     assert!(
         matches!(&error, Error::PartMissing(_, _, record)
-            if record == "{:n (option ?n) :name ?name}"),
+            if record.as_deref() == Some("{:n (option ?n) :name ?name}")),
         "{error:?}"
     );
     notebook.submit(rule).await?;

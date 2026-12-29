@@ -85,6 +85,7 @@ fn unmarked_equal(premises: &[&Syntax], relations: &Relations) -> Vec<(usize, Er
     if records.is_empty() {
         return Vec::new();
     }
+    let given = given(premises);
     let written: Vec<Syntax> = premises.iter().map(|premise| (*premise).clone()).collect();
     let types = super::view::types_written(&written, relations);
     let missing = Missing {
@@ -93,7 +94,7 @@ fn unmarked_equal(premises: &[&Syntax], relations: &Relations) -> Vec<(usize, Er
     };
     let mut refused = Vec::new();
     for (at, whole, record) in records {
-        let errors = match (builds(premises, at), types.get(whole)) {
+        let errors = match (builds(premises, &given, at), types.get(whole)) {
             (true, _) => omitted(premises[at], record, None, &missing),
             (false, Some(Bound::Typed(kind))) => unmarked_members(premises[at], record, kind),
             (false, _) => Vec::new(),
@@ -115,10 +116,10 @@ fn record_equal(premise: &Syntax) -> Option<(&str, &Syntax)> {
     }
 }
 
-/// Whether the premise at `at`, an equality of a variable and a record
-/// or a list builds it: no other premise says what the variable is, and it
+/// Whether the premise at `at`, an equality of a variable and a record or a
+/// list, builds it: no premise gives the variable a value ([`given`]), and it
 /// names each member, as a pattern with `...` does not.
-fn builds(premises: &[&Syntax], at: usize) -> bool {
+fn builds(premises: &[&Syntax], given: &BTreeSet<String>, at: usize) -> bool {
     let Some((whole, built)) = record_equal(premises[at]) else {
         return false;
     };
@@ -131,14 +132,80 @@ fn builds(premises: &[&Syntax], at: usize) -> bool {
             .any(|rest| plain(rest).is_some() || *rest == Syntax::Blank),
         _ => false,
     };
-    let said = |(other, premise): (usize, &&Syntax)| {
-        let mut named = Vec::new();
-        if other != at && premise.applies() != Some("unless") {
-            premise.variables(&mut named);
+    !open && !given.contains(whole)
+}
+
+/// `name` and each variable that `ties` make one value with it.
+fn tied<'a>(name: &'a str, ties: &[(&'a str, &'a str)]) -> BTreeSet<&'a str> {
+    let mut same = BTreeSet::from([name]);
+    loop {
+        let before = same.len();
+        for (one, other) in ties {
+            if same.contains(one) || same.contains(other) {
+                same.extend([*one, *other]);
+            }
         }
-        named.iter().any(|name| name == whole)
-    };
-    !open && !premises.iter().enumerate().any(said)
+        if same.len() == before {
+            return same;
+        }
+    }
+}
+
+/// The variables that `premises` give a value from elsewhere: what a fact
+/// holds, what a formula makes, what is tied to one of these, and what is taken
+/// out of one. A record or a list that an equality builds is given by none of these, nor
+/// by a use of it, in another record or as what a formula is of.
+fn given(premises: &[&Syntax]) -> BTreeSet<String> {
+    let mut given = BTreeSet::new();
+    let mut ties = Vec::new();
+    let mut records: Vec<(&str, &Syntax)> = Vec::new();
+    for premise in premises {
+        let mut named = Vec::new();
+        match formula_parts(premise) {
+            _ if premise.applies() == Some("unless") => {}
+            Some((Syntax::Variable(one), "=", Syntax::Variable(other))) => {
+                ties.push((one.as_str(), other.as_str()));
+            }
+            Some((one, "=", other)) => match record_equal(premise) {
+                Some((whole, record)) => records.push((whole, record)),
+                None => {
+                    one.variables(&mut named);
+                    other.variables(&mut named);
+                }
+            },
+            Some((_, "<" | ">" | "<=" | ">=" | "!=", _)) => {}
+            Some((_, _, result)) => result.variables(&mut named),
+            None if fact_parts(premise).is_some() => premise.variables(&mut named),
+            None => {}
+        }
+        given.extend(named);
+    }
+    // Written as two records, a value is taken out of one of them.
+    for (at, (whole, _)) in records.iter().enumerate() {
+        let same = tied(whole, &ties);
+        let mut others = records.iter().enumerate();
+        if others.any(|(other, (named, _))| other != at && same.contains(named)) {
+            given.insert(whole.to_string());
+        }
+    }
+    loop {
+        let mut more = Vec::new();
+        for (one, other) in &ties {
+            if given.contains(*one) || given.contains(*other) {
+                more.extend([one.to_string(), other.to_string()]);
+            }
+        }
+        for (whole, record) in &records {
+            if given.contains(*whole) {
+                record.variables(&mut more);
+            }
+        }
+        let before = given.len();
+        given.extend(more);
+        if given.len() == before {
+            return given;
+        }
+    }
 }
 
 /// The variables that may hold nothing where each of `premises` holds:
@@ -165,6 +232,7 @@ fn missing(premises: &[&Syntax]) -> BTreeSet<String> {
             _ => node.variables(there),
         }
     }
+    let given = given(premises);
     let (mut may, mut there) = (Vec::new(), Vec::new());
     for (at, premise) in premises.iter().enumerate() {
         if premise.applies() == Some("unless") {
@@ -178,7 +246,7 @@ fn missing(premises: &[&Syntax]) -> BTreeSet<String> {
                     .filter(|(key, _)| member(key) != Some("source"));
                 others.for_each(|(_, value)| value.variables(&mut there));
             }
-            _ if builds(premises, at) => {}
+            _ if builds(premises, &given, at) => {}
             _ => read(premise, &mut may, &mut there),
         }
     }
@@ -372,13 +440,14 @@ fn before_end(written: &Syntax, items: &[Syntax], at: usize) -> Error {
             members.push((Syntax::Reference(name), value));
         }
     }
+    let named = members.len() + rows.len() == items.len();
     if !rows.is_empty() {
         members.push((Syntax::Reference("rest".into()), Syntax::Tuple(rows)));
     }
     Error::PartMissing(
         written.to_string(),
         held(&items[at]).to_string(),
-        Syntax::Map(members).to_string(),
+        named.then(|| Syntax::Map(members).to_string()),
     )
 }
 
