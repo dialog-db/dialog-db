@@ -918,3 +918,212 @@ async fn costs() -> Result<()> {
     }
     Ok(())
 }
+
+const LINKED: &str = "
+(concept :v/n :the eg.v/n :as natural)
+(concept :v/t :the eg.v/t :as text)
+(concept :v/to :the eg.v/to :as entity)
+(concept :v/up :the eg.v/up :as entity)
+(rule (deduce (?p :v/up* ?q)) (?p :v/to ?q))
+(rule (deduce (?p :v/up* ?q)) (?p :v/to ?m) (?m :v/up* ?q))
+";
+
+/// The entities a printed row names, in order.
+fn named(row: &str) -> Vec<String> {
+    row.split(|c: char| c.is_whitespace() || "()[]{}".contains(c))
+        .filter(|word| word.starts_with("p:"))
+        .map(str::to_string)
+        .collect()
+}
+/// The first and the last entity of each row, each pair once.
+fn pairs(rows: &[String]) -> std::collections::BTreeSet<(String, String)> {
+    rows.iter()
+        .filter_map(|row| {
+            let of = named(row);
+            Some((of.first()?.clone(), of.last()?.clone()))
+        })
+        .collect()
+}
+
+/// Joins by a text and by an entity, and a recursion that looks each entity it
+/// derives up, against the same joined by hand from plain reads.
+#[tokio::test(start_paused = true)]
+async fn joins_by_value() -> Result<()> {
+    use std::collections::BTreeSet;
+    let _alone = simulation::counting().await;
+    let env = |name: &str, or: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let (mut wrong, mut compared, mut full) = (0, 0, 0);
+    for seed in env("FROM", 1)..env("TO", 6) {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for _ in 0..5 {
+            rng.below(3);
+        }
+        let layers = [1, 3][rng.below(2)];
+        let size = [30, 300, 1500, 5000][rng.below(4)];
+        let held = |rng: &mut Rng, name: &str| -> Result<Value> {
+            Ok(match (name, rng.below(12)) {
+                ("to", 0) => Value::String("p:1000001".into()),
+                ("to", _) => Value::Entity(entity(rng.below(size))?),
+                ("t", 0) => Value::UnsignedInt(rng.below(size) as u128),
+                ("t", 1) => Value::String(format!("{}{}", "long ".repeat(900), rng.below(3))),
+                ("t", _) => Value::String(format!("w{}", rng.below(size / 2 + 1))),
+                _ => Value::UnsignedInt(rng.below(size) as u128),
+            })
+        };
+        let mut first = vec![Changes::new(); layers];
+        for of in 0..size {
+            for name in ["n", "t", "to"] {
+                for _ in 0..[1, 1, 1, 1, 2][rng.below(5)] {
+                    let (at, is) = (rng.below(layers), held(&mut rng, name)?);
+                    let the = format!("eg.v/{name}").parse()?;
+                    first[at].associate_in(layer(at)?, the, entity(of)?, is, Cardinality::Many);
+                }
+            }
+        }
+        let site = site_of(Seed::new(17_000 + seed), LINKED, layers, |own, at| {
+            first[at].clone().assert(own);
+            Ok(())
+        })
+        .await?;
+        let upstream = site
+            .repository
+            .branch("main")
+            .open()
+            .perform(&site.operator)
+            .await?;
+        let change = |rng: &mut Rng, layers: usize| -> Result<Changes> {
+            let mut changes = Changes::new();
+            for _ in 0..size / 5 + 3 {
+                let name = ["n", "t", "to"][rng.below(3)];
+                let (at, of) = (rng.below(layers), rng.below(size));
+                let the = format!("eg.v/{name}").parse()?;
+                changes.associate_in(
+                    layer(at)?,
+                    the,
+                    entity(of)?,
+                    held(rng, name)?,
+                    Cardinality::One,
+                );
+            }
+            Ok(changes)
+        };
+        upstream.refresh(&site.operator).await?;
+        let mine = upstream.stack().perform(&site.operator).await?;
+        mine.assert(change(&mut rng, layers)?)
+            .perform(&site.operator)
+            .await?;
+        mine.sync(Download::MinimalRanges)
+            .perform(&site.operator)
+            .await?;
+        let session_rows = change(&mut rng, 1)?;
+        for with in [false, true] {
+            let fresh = async |ahead: bool| -> Result<Replica> {
+                let replica = Replica::of(&site, ahead).await?;
+                if with {
+                    replica.branch.overlay().apply(session_rows.clone())?;
+                }
+                Ok(replica)
+            };
+            let plain = fresh(false).await?;
+            let read = |rows: Vec<String>| -> Vec<(String, String)> {
+                rows.iter()
+                    .filter_map(|row| Some((named(row).first()?.clone(), last(row))))
+                    .collect()
+            };
+            let numbers = read(rows(&plain, "(select (?p :v/n ?v))").await?.0);
+            let to = read(rows(&plain, "(select (?p :v/to ?v))").await?.0);
+            let texts: Vec<(String, String)> = rows(&plain, "(select (?p :v/t ?v))")
+                .await?
+                .0
+                .iter()
+                .filter_map(|row| {
+                    Some((named(row).first()?.clone(), row.split_once('"')?.1.into()))
+                })
+                .collect();
+            for wide in [1, 12, size / 4] {
+                let low = rng.below(size);
+                let range = format!("(?p :v/n ?k) ({low} <= ?k) (?k < {})", low + wide);
+                let of: BTreeSet<&String> = numbers
+                    .iter()
+                    .filter(|(_, k)| k.parse::<usize>().is_ok_and(|k| k >= low && k < low + wide))
+                    .map(|(p, _)| p)
+                    .collect();
+                let by_text: BTreeSet<_> = texts
+                    .iter()
+                    .filter(|(p, _)| of.contains(p))
+                    .flat_map(|(p, v)| {
+                        texts
+                            .iter()
+                            .filter(move |(_, w)| w == v)
+                            .map(move |(q, _)| (p.clone(), q.clone()))
+                    })
+                    .collect();
+                let by_entity: BTreeSet<_> = to
+                    .iter()
+                    .filter(|(_, p)| of.contains(p))
+                    .map(|(q, p)| (p.clone(), q.clone()))
+                    .collect();
+                let mut asked = vec![
+                    (
+                        format!("(select {range} (?p :v/t ?v) (?q :v/t ?v))"),
+                        by_text,
+                    ),
+                    (format!("(select {range} (?q :v/to ?p))"), by_entity),
+                ];
+                if wide < size / 4 || size < 1000 {
+                    let mut reached = BTreeSet::new();
+                    for p in &of {
+                        let mut open = vec![(*p).clone()];
+                        while let Some(at) = open.pop() {
+                            for (q, _) in to.iter().filter(|(_, is)| *is == at) {
+                                if reached.insert(((*p).clone(), q.clone())) {
+                                    open.push(q.clone());
+                                }
+                            }
+                        }
+                    }
+                    asked.push((format!("(select {range} (?q :v/up* ?p))"), reached));
+                }
+                for (one, expected) in asked {
+                    for ahead in [false, true] {
+                        let cold = fresh(ahead).await?;
+                        let (now, cost) = rows(&cold, &one).await?;
+                        let (again, _) = rows(&cold, &one).await?;
+                        let (local, _) = rows(&plain, &one).await?;
+                        for (what, found) in [("cold", now), ("again", again), ("held", local)] {
+                            compared += 1;
+                            full += usize::from(!expected.is_empty());
+                            if pairs(&found) != expected {
+                                wrong += 1;
+                                println!(
+                                    "WRONG {seed} layers={layers} size={size} with={with} ahead={ahead} {what} {one}: {} for {}, first {:?}",
+                                    pairs(&found).len(),
+                                    expected.len(),
+                                    found
+                                        .first()
+                                        .map(|row| row.chars().take(300).collect::<String>())
+                                );
+                            }
+                        }
+                        println!(
+                            "COST {seed} {layers} {size} {with} {ahead} {one} | {} | {} {}",
+                            expected.len(),
+                            cost.trips,
+                            cost.blocks
+                        );
+                    }
+                }
+            }
+        }
+        println!("DONE {seed} layers={layers} size={size} wrong={wrong}");
+    }
+    println!("COMPARED {compared} of them with rows {full}");
+    assert!(full * 2 > compared);
+    assert_eq!(wrong, 0);
+    Ok(())
+}
