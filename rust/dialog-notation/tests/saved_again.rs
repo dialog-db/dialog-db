@@ -91,6 +91,8 @@ macro_rules! saved_again {
                     other.submit(&uninstall).await.context(uninstall)?;
                     assert!(stored(&other, &entity).await? < whole, "{text}");
                 } else {
+                    // Nothing else writes to the branch, so no race is lost.
+                    #[allow(deprecated)]
                     taken.commit().publish().perform(&other.operator).await?;
                     assert_eq!(stored(&other, &entity).await?, 0, "{text}");
                 }

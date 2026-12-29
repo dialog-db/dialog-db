@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### A macro saved again stands whole beside a retraction it did not see
 
-For [#2165](https://github.com/dialog-db/dialog-db/issues/2165).
+[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
+[#2165](https://github.com/dialog-db/dialog-db/issues/2165).
 
 A program that saves a rule about syntax again now writes it as it writes
 every other rule. It used to leave out the body when it held the rule already,
@@ -28,8 +29,9 @@ What this changes for you:
 
 - A macro saved again on one device while another uninstalls it, or retracts all
   of its facts, stands on both after they sync, and expands.
-- A macro counts from the first of its writes that still stands, as deductive
-  and inductive rules do, so saving it again makes it no newer than it was.
+- A macro counts from the first write of its body that still stands, so saving
+  it again makes it no newer than it was. Uninstalling a macro keeps its body,
+  so one installed again after that counts from before it was uninstalled.
 - Saving a macro that is stored already writes one more fact than it did.
 
 Why: a retraction takes out only what it saw. What the save adds has to be
@@ -41,6 +43,8 @@ enough for the rule to stand on.
   saves. It counts the age of a macro from its last save, and this one from the
   first. So of two macros that cannot stand together, one of them saved more than
   once, the two builds may set aside different ones until both are upgraded.
+- An older build that saves a macro again still leaves out its body, so what it
+  saves can still lose it to a retraction elsewhere until it is upgraded.
 - A macro that already lost its body gives nothing until a program that has it
   saves it again.
 

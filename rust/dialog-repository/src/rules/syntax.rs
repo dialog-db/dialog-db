@@ -653,8 +653,9 @@ impl SyntaxRules {
 /// beside them ([`RuleError::ReadsGathered`]): a peer's is set aside,
 /// and the commit's own is refused where its author can act.
 ///
-/// A rule counts from the first of its writes that still stands, as every rule
-/// does, so one written again is no newer for it.
+/// A rule counts from the first write of its body that still stands, so one
+/// written again is no newer for it. Uninstalling one keeps its body, so one
+/// installed again counts from before that.
 pub(crate) async fn refuse_joint<Env>(
     at: Source,
     written: Vec<SyntaxRule>,
