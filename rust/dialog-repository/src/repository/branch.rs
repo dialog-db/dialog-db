@@ -121,7 +121,7 @@ use shown::Shown;
 pub(crate) mod transaction;
 
 pub(crate) mod repair;
-mod twin;
+pub(crate) mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;

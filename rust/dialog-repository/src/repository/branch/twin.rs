@@ -366,7 +366,7 @@ impl Verdict {
 
 /// What a pull does not believe of either side.
 #[derive(Clone, Default)]
-pub(super) struct Doubted {
+pub(crate) struct Doubted {
     /// Of this replica's own head: it took a claim over with the head of a
     /// peer it built on.
     pub(super) ours: Option<Doubts>,
@@ -416,7 +416,7 @@ impl Doubts {
     }
 
     /// Whether `version` is one the head has only its own word for.
-    fn doubts(&self, version: &Version) -> bool {
+    pub(super) fn doubts(&self, version: &Version) -> bool {
         self.lines.iter().any(|(origin, settled)| {
             *origin == version.origin
                 && settled.is_none_or(|settled| settled.edition < version.edition)

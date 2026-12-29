@@ -60,7 +60,11 @@ impl<S: PeerSpace> Replica<S> {
 
     /// Make this replica's head one whose tree has `insert` and lacks
     /// `delete`, signed again.
-    async fn replant(&self, insert: Vec<(Key, State<Datum>)>, delete: Vec<Key>) -> Result<()> {
+    pub(super) async fn replant(
+        &self,
+        insert: Vec<(Key, State<Datum>)>,
+        delete: Vec<Key>,
+    ) -> Result<()> {
         let store = erased(&self.session);
         let mut edited = self.tree()?.edit();
         for key in delete {

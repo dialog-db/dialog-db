@@ -14,6 +14,78 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a head that claims to have seen commits nobody made hides none
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
+
+A head says how far it has seen each writer, and only the writer of the head
+signs that. A peer could say that it had seen commits Bob had yet to make. Whoever
+followed or merged that head took the claim over, counted Bob's next commits as
+seen, and left them out without an error. The next push took them from the remote,
+and Bob's own next pull took them from Bob.
+
+A pull that merges now believes such a claim as far as Bob's signed revision
+records go. It asks the tree of the head that makes the claim for the record of the
+last commit claimed, once for each writer it has not checked that far, and all of
+them beside what the merge reads.
+
+What this changes for you:
+
+- Commits that a peer claimed before they were made are read by every replica
+  that pulls them, also where a replica had already taken the claim over. The head
+  the merge mints no longer makes the claim.
+- `Branch::claims_set_aside()` lists what was not believed: the upstream pulled
+  from, the head and who signed it, the commit claimed, and the last one believed.
+  It is cleared by a pull that merges a head without the claim, or a push. A
+  warning is logged too.
+- A push is refused as `PushError::NonFastForward` where this branch's head only
+  claims to have seen the head at the remote, and does not hold its record.
+- A pull that merges a head which descends from a revision record of a later
+  format, or of a writer whose kind of key this release does not know, fails with
+  `DialogCorpusError::OtherRelease`. Following such a head goes on.
+- A pull that only follows an upstream checks nothing and reads nothing more. The
+  first merge after it checks what the followed head claims.
+- Every replica that merges has to have this. One of an older release still
+  believes such a claim, and can still take the commits from the remote.
+- Not covered: a head that carries a copy of a record Bob published, and leaves
+  out what that commit wrote. Telling that needs a digest of the commit in the
+  record.
+
+Compatibility and migration: nothing stored or synced is rewritten, and a commit
+signs nothing new. Each replica keeps beside its sync bases how far each writer was
+checked, about 56 bytes a writer, and the claims set aside. An older release leaves
+both out of what it writes, and the next pull that merges asks again.
+
+Why: a commit that was reported as written and pushed must not go away because of
+what somebody else says.
+
+### Breaking: a revision record can gain fields, and this release still reads it
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
+
+Every commit signs a record of itself. A reader left out a field it did not know
+and then found the signature wrong, so a later release could not have added one
+without shutting this release out. A reader now checks the signature over every
+field it read.
+
+What this changes for you:
+
+- A record signed with a field this release does not know is read for what this
+  release knows, and written back byte for byte. A changed, added or removed field
+  is `InvalidSignature`.
+- A record of a later `format` is refused as `DialogCorpusError::OtherRelease`,
+  also where its signature holds. So a later release raises the format for what a
+  reader has to know, and adds a field for what it may pass over.
+- `RevisionRecord` has a public field `rest` with the unknown fields. Code that
+  builds one field by field sets it to an empty map, or uses
+  `RevisionRecord::create`.
+
+Compatibility and migration: today's records are the same bytes, and older
+releases read them. A field added by a later release is read from this release on.
+
+Why: what a record should say about its commit, such as a digest of what it wrote,
+can then be added without breaking the replicas that run this release.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
@@ -3618,9 +3690,8 @@ What this changes for you:
   `DialogCorpusError::OtherRelease` when it has a key or a field this release
   does not know, or its context is malformed and a revision record it rests on
   is another release's.
-- A revision record of a later format, or with a field this release does not
-  know, that does not verify is `DialogCorpusError::OtherRelease`. It was
-  `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
+- A revision record of a later format is `DialogCorpusError::OtherRelease`. It
+  was `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
   lands without skip links, as with any record that cannot be read.
 - A branch of the same replica is never set aside. A pull from one, and a push
   to one, goes by the records there are, as the branch itself does.

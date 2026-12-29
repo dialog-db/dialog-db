@@ -33,7 +33,9 @@ use crate::helpers::connect;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::repository::archive::{erased, persist};
-use crate::{Branch, Download, Index, RepositoryExt as _, Revision, SiteAddress, TreeReference};
+use crate::{
+    Branch, Download, Index, PullError, RepositoryExt as _, Revision, SiteAddress, TreeReference,
+};
 
 /// What keeps the record of a head from being read.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,7 +125,8 @@ async fn trouble<S: PeerSpace>(
             // The name of a field that is no text, or the next format.
             let (sound, other): (&[u8], &[u8]) = match trouble {
                 Trouble::Undecodable => (b"authority", b"authorit\x80"),
-                _ => (b"format\x00", b"format\x01"),
+                // A zero is two bytes in a key, and so is this number.
+                _ => (b"format\x00\xff", b"format\x18\x20"),
             };
             let mut entries = undecodable(&record.to_fact(&version)?, sound, other, &version)?;
             // A record is kept in the first two of the three orderings.
@@ -152,7 +155,8 @@ async fn trouble<S: PeerSpace>(
 }
 
 /// A replica adopts, through a remote, the head a peer published with
-/// `trouble` in it, commits twice and pushes, and the peer pulls that.
+/// `trouble` in it, commits twice and pushes, and the peer pulls that, unless
+/// the record is another release's to read.
 async fn assert_goes_on<S, Make, Made>(peers: Make) -> Result<()>
 where
     S: PeerSpace,
@@ -268,7 +272,20 @@ where
 
         ours.push().perform(&session).await?.context("a push")?;
         let pull = theirs.pull(Download::MinimalRanges).perform(&operator);
-        pull.await?.context("the peer adopts it")?;
+        let pulled = pull.await;
+        if kind == Trouble::OtherRelease {
+            // The peer has to compare its head with ours, and this release
+            // cannot tell what a record of a later format vouches for.
+            assert!(
+                matches!(
+                    pulled,
+                    Err(PullError::Fact(DialogCorpusError::OtherRelease(_)))
+                ),
+                "{case}: {pulled:?}"
+            );
+            continue;
+        }
+        pulled?.context("the peer adopts it")?;
         write(&theirs, &operator, "after").await?;
         assert_eq!(
             notes(&theirs, &operator).await?,

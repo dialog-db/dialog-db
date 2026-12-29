@@ -35,7 +35,7 @@ use super::fetch::examine_one;
 use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
-use super::twin::{self, Doubted, Side, Twins, Verdict};
+use super::twin::{self, Doubted, Doubts, Side, Twins, Verdict};
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
@@ -1455,27 +1455,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         settling.push(covered_by(record, &stitched, tree, &tree_store));
                     }
                     let covered = try_join_all(settling).await?;
-                    for (key, surviving) in merge::surviving(covered.into_iter().flatten()) {
-                        // A claim whose key does not parse is left as it
-                        // is: its other orderings cannot be read off it.
-                        let Some(keys) = merge::covered_keys(&key) else {
-                            continue;
-                        };
-                        for key in keys {
-                            stitched = match &surviving {
-                                None => stitched.delete(&key, &tree_store).await?,
-                                Some(datum) => {
-                                    stitched
-                                        .insert(
-                                            key,
-                                            dialog_corpus::State::Added(datum.clone()),
-                                            &tree_store,
-                                        )
-                                        .await?
-                                }
-                            };
-                        }
-                    }
+                    let covered = covered.into_iter().flatten();
+                    stitched = Box::pin(without(stitched, covered, store)).await?;
                 }
 
                 let mut delta = ArchiveDelta::zero();
@@ -1771,7 +1752,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             (Some(&base_tree), &upstream_tree, local_index),
             local_context,
             unacquainted,
-            doubts.and_then(|doubts| doubts.theirs),
+            doubts.unwrap_or_default(),
             branch.archive(),
             store,
         ));
@@ -1986,6 +1967,66 @@ where
     })
 }
 
+/// `stitched` without what `covered` takes out of it.
+async fn without(
+    mut stitched: TransientTree<Key, State<Datum>>,
+    covered: impl IntoIterator<Item = merge::Covered>,
+    store: &dyn TreeEnv,
+) -> Result<TransientTree<Key, State<Datum>>, DialogSearchTreeError> {
+    for (key, surviving) in merge::surviving(covered) {
+        // A claim whose key does not parse is left as it is: its other
+        // orderings cannot be read off it.
+        let Some(keys) = merge::covered_keys(&key) else {
+            continue;
+        };
+        for key in keys {
+            stitched = match &surviving {
+                None => stitched.delete(&key, &store).await?,
+                Some(datum) => {
+                    let standing = State::Added(datum.clone());
+                    stitched.insert(key, standing, &store).await?
+                }
+            };
+        }
+    }
+    Ok(stitched)
+}
+
+/// `merged`, onto `ours`, without what the coverage records of `ours` take out
+/// by a version that `doubts` leaves our head not to have seen.
+///
+/// A head that no longer says it has seen a writer takes what that writer
+/// wrote for news, and with it what was retracted. The record of a retraction
+/// names the very claim, whoever is believed to have written it, so it holds
+/// all the same. It reads all of our coverage records, once: the head the
+/// merge mints states what is believed.
+async fn still_covered(
+    merged: TransientTree<Key, State<Datum>>,
+    ours: &Index,
+    doubts: &Doubts,
+    store: &dyn TreeEnv,
+) -> Result<TransientTree<Key, State<Datum>>, DialogSearchTreeError> {
+    let [scope] = merge::coverage_scope();
+    let entries = ours.stream_range(scope, &store);
+    futures_util::pin_mut!(entries);
+    let mut records = Vec::new();
+    while let Some(entry) = entries.try_next().await? {
+        if let State::Added(record) = entry.value
+            && record
+                .supersedes
+                .iter()
+                .any(|version| doubts.doubts(version))
+        {
+            records.push((entry.key, record));
+        }
+    }
+    let covered = records
+        .iter()
+        .map(|record| covered_by(record, &merged, ours, &store));
+    let covered = try_join_all(covered).await?;
+    without(merged, covered.into_iter().flatten(), store).await
+}
+
 /// The future of [`covered_by`].
 type CoveredBy<'a> = Pin<
     Box<
@@ -2032,14 +2073,16 @@ pub(crate) struct Integrated {
 /// The trees come aligned (see [`aligned`]), and `local_context` is the
 /// local head's full context. `unacquainted` integrates unscreened, for
 /// sides that have never observed one another (`merge::unacquainted`).
-/// What `doubts` names of the upstream's changes is left out.
+/// What `doubts` names of the upstream's changes is left out, and what a
+/// record of ours covers stays so, whatever `doubts` says our head has not
+/// seen (see [`still_covered`]).
 /// A branch pull and the merge of a durable layer two replicas moved
 /// (`stack::durable::merge`) both merge through this.
 pub(crate) async fn integrate<E>(
     (base_tree, upstream_tree, local_index): (Option<&Index>, &Index, Index),
     local_context: Arc<Context>,
     unacquainted: bool,
-    doubts: Option<Doubts>,
+    doubts: Doubted,
     archive: ArchiveScope,
     store: &dyn TreeEnv,
 ) -> Result<Integrated, E>
@@ -2079,7 +2122,7 @@ where
     };
     let history_changes = changes(&history_scope);
     let data_changes = changes(&data_scope);
-    let (history_changes, data_changes) = match doubts {
+    let (history_changes, data_changes) = match doubts.theirs {
         None => (Either::Left(history_changes), Either::Left(data_changes)),
         Some(doubts) => (
             Either::Right(doubts.clone().screen(history_changes)),
@@ -2131,7 +2174,11 @@ where
     let merging = merged
         .edit()
         .integrate_in_turn(screened_history, screened_data, &tree_store);
-    merged = Box::pin(merging).await?.persist(delta.nodes())?;
+    let mut merging = Box::pin(merging).await?;
+    if let Some(doubts) = &doubts.ours {
+        merging = Box::pin(still_covered(merging, &local_index, doubts, store)).await?;
+    }
+    merged = merging.persist(delta.nodes())?;
 
     // The merged head's context, derived incrementally: the local
     // context absorbing every revision that rode the delta
