@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
-    Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
@@ -26,7 +26,8 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
-use dialog_query::rule::statement::source_attr;
+use dialog_query::DeductiveRule;
+use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
 use dialog_query::stream::TryStreamExt as _;
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::{arrive, fail_recursion};
@@ -1373,6 +1374,188 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// What a peer stores as a view of `relation`: `body` under the entity `rule`,
+/// and `form` beside it.
+fn as_view(rule: &str, relation: &str, body: Value, form: &Value) -> Result<Changes> {
+    let rule: Entity = rule.parse()?;
+    let mut changes = Changes::new();
+    let on = on_entity(&relation.parse()?).context("a relation")?;
+    changes.associate(
+        derives_attr(),
+        rule.clone(),
+        Value::Entity(on),
+        Cardinality::Many,
+    );
+    Meta {
+        the: source_attr(),
+        of: rule.clone(),
+        is: body,
+    }
+    .assert(&mut changes);
+    beside(&rule, form)?.assert(&mut changes);
+    Ok(changes)
+}
+
+/// The rule of the view `checked` makes of `relation`.
+fn rule_of(checked: &Checked, relation: &str) -> Result<DeductiveRule> {
+    let rule = checked.steps().iter().find_map(|step| match step {
+        Step::Shaped(shaped) if shaped.name == relation => shaped.rule(),
+        _ => None,
+    });
+    Ok(rule.context("the rule of the view")?.clone())
+}
+
+/// A view of the item that a peer stores says it reads the list, and its rule
+/// does not, or there is no such rule. No circle is there, so the list is drawn
+/// though it was stored later, and the item as the peer's rule or the author's
+/// says.
+#[dialog_common::test]
+async fn it_draws_a_list_whatever_a_peers_view_of_its_item_says_it_reads() -> Result<()> {
+    for ((item, item_the), (list, list_the)) in [
+        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
+        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
+    ] {
+        for what in ["bytes", "no bytes", "a number", "a rule", "another's rule"] {
+            let (env, peer) = test_session_with_peer().await;
+            let repo = test_repo(&env, &peer).await;
+            let branch = repo.branch("main").open().perform(&env).await?;
+            let mut author = naming(&branch, &env).await?;
+            author.write(FACTS).await?;
+            let both = views(item, list);
+            let (item_view, list_view) = both.split_once("\n").context("two views")?;
+            let first = author.write(item_view).await?;
+            let false_one = reading(form_of(&first, item_the)?, list_the)?;
+            let no_rule = |body| as_view("rule:none", item_the, body, &false_one);
+            let changes = match what {
+                "bytes" => no_rule(Value::Bytes(vec![1]))?,
+                "no bytes" => no_rule(Value::Bytes(vec![]))?,
+                "a number" => no_rule(Value::UnsignedInt(1))?,
+                // A rule that reads the list and concludes another relation.
+                "another's rule" => {
+                    let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
+                    let mut other = naming(&elsewhere, &env).await?;
+                    other.write(&both).await?;
+                    other
+                        .write("(concept :b/other :the app.b/other :as {:html any})")
+                        .await?;
+                    let text = format!(
+                        "(view/html (?l :b/other [:p ?h]) (?l :list/name _) \
+                         (?l {list} {{:html ?h}}))"
+                    );
+                    let rule = rule_of(&other.check(&text).await?, "app.b/other")?;
+                    let body = Value::Bytes(rule.encode());
+                    as_view(&rule.this().to_string(), item_the, body, &false_one)?
+                }
+                _ => {
+                    let text = format!("(view/html (?i {item} [:p ?t]) (?i :item/title ?t))");
+                    let other = author.check(&text).await?;
+                    let rule = rule_of(&other, item_the)?;
+                    let mut changes = Changes::new();
+                    (&rule).assert(&mut changes);
+                    let false_one = reading(form_of(&other, item_the)?, list_the)?;
+                    beside(&rule.this(), &false_one)?.assert(&mut changes);
+                    changes
+                }
+            };
+            arrive(&branch, &env, changes).await?;
+            author.write(list_view).await?;
+            let reader = naming(&branch, &env).await?;
+            for page in [
+                format!("(select (l:1 {list} {{:html ?html}}))"),
+                format!("(select (i:1 {item} {{:html ?html}}))"),
+            ] {
+                let (rows, drawn, said) = reader.ask(&page).await?;
+                assert_eq!((rows.len(), drawn), (1, true), "{page}, {what}: {said:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Of a circle the page gives up the view the engine sets aside, the one whose
+/// rule is stored since the latest commit. The list's rule written again while
+/// it stands, as an app does that installs its views each time it starts, is no
+/// later for it.
+#[dialog_common::test]
+async fn it_draws_a_list_stored_again_after_a_view_that_closes_a_circle() -> Result<()> {
+    for ((item, item_the), (list, list_the)) in [
+        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
+        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = naming(&branch, &env).await?;
+        author.write(FACTS).await?;
+        let both = views(item, list);
+        author.write(&both).await?;
+        let whole = format!("(select (l:1 {list} ?v) (l:1 :list/name _))");
+        let page = format!("(select (l:1 {list} {{:html ?html}}))");
+        let reader = naming(&branch, &env).await?;
+        let read = reader.ask(&whole).await?.0;
+        let before = reader.ask(&page).await?;
+        assert_eq!((before.0.len(), before.1, read.len()), (1, true, 1));
+
+        let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
+        let mut other = naming(&elsewhere, &env).await?;
+        let own = other.write(&both).await?;
+        let second = other
+            .check(&format!(
+                "(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))"
+            ))
+            .await?;
+        let rule = rule_of(&second, item_the)?;
+        let mut closing = Changes::new();
+        (&rule).assert(&mut closing);
+        beside(&rule.this(), &form_of(&second, item_the)?)?.assert(&mut closing);
+        let mut again = Changes::new();
+        rule_of(&own, list_the)?.assert(&mut again);
+        for changes in [closing, again] {
+            arrive(&branch, &env, changes).await?;
+            let reader = naming(&branch, &env).await?;
+            assert_eq!(reader.ask(&whole).await?.0, read, "{whole}");
+            let (rows, drawn, said) = reader.ask(&page).await?;
+            assert_eq!((&rows, drawn), (&before.0, true), "{page}: {said:?}");
+        }
+    }
+    Ok(())
+}
+
+/// However many views a peer stores beside one, it is drawn, and the warning
+/// names a few of them and counts the rest.
+#[dialog_common::test]
+async fn it_names_a_few_of_many_views_that_are_not_drawn() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = naming(&branch, &env).await?;
+    author.write(FACTS).await?;
+    let own = author
+        .write("(view/html (?i :a/part [:li ?t]) (?i :item/title ?t))")
+        .await?;
+    let own = form_of(&own, "app.a/part")?;
+    let mut changes = Changes::new();
+    for at in 0..100 {
+        let rule = format!("rule:n{at}");
+        changes.merge(as_view(&rule, "app.a/part", Value::Bytes(vec![1]), &own)?);
+    }
+    arrive(&branch, &env, changes).await?;
+    let reader = naming(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask("(select (i:1 :a/part {:html ?html}))").await?;
+    assert_eq!((rows.len(), drawn), (1, true), "{said:?}");
+    let [said] = said.as_slice() else {
+        panic!("one warning: {said:?}");
+    };
+    assert!(
+        said.starts_with("101 rules conclude app.a/part")
+            && said.matches("(uninstall rule:n").count() == 8
+            && said.matches("is not drawn: its rule was set aside").count() == 8
+            && said.matches(", and 92 more").count() == 2,
+        "{said}"
+    );
     Ok(())
 }
 

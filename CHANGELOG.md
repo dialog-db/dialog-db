@@ -2319,7 +2319,7 @@ another part stood beside it.
   stored, with a call of one struct in it, is another rule when it is written
   again: retract the old one.
 
-### A page draws what a read answers, whatever a peer stores beside a view
+### A form that a peer stores beside a view takes no view off a page
 
 [#2356](https://github.com/dialog-db/dialog-db/pull/2356), for [#2260](https://github.com/dialog-db/dialog-db/issues/2260)
 and [#2261](https://github.com/dialog-db/dialog-db/issues/2261).
@@ -2330,16 +2330,21 @@ being drawn.
 
 What this changes for you:
 
-- A second form beside a view, whatever it says, takes no view off the page.
+- A form beside a view, whatever it says, takes no view off the page: the page takes
+  what a view reads from its rule and not from what the form says.
 - A view whose rule was set aside, since what is stored of it is not that rule, is
   not drawn, and a warning says so. A read answered nothing by it before, and the
   page drew it.
 - Of views that read each other, an item's that places the list and the list's that
   places the item, the one stored last is not drawn, and the view it was stored
-  after is. A warning says which and why.
+  after is. A warning says which and why. A rule written again while it stands is no
+  later for it, as for a read.
+- A warning names eight of the rules it is about and counts the rest.
+- Not covered: where a rule with no form closes the circle, a read may set one of
+  your views aside that the page still draws.
 
-Why: a page shows what a read answers, and no peer decides which of your views it can
-draw.
+Why: a page should show what a read answers, and no peer decides which of your views it
+can draw.
 
 #### Compatibility and migration
 

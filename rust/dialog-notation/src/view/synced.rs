@@ -9,7 +9,8 @@
 //!
 //! A peer writes what it likes, so nothing read here is trusted for what it
 //! says of itself. A form counts only where it compiles to the very rule it
-//! is written beside, which the rule's entity, a hash of it, says; and its
+//! is written beside, which the rule's entity, a hash of it, says; what it
+//! says it reads counts only where the rule's body reads it; and its
 //! markup is held to the policy of the page that asks, as a form written
 //! there is. One that fails either is said so in a warning, and the view is
 //! answered whole, as the engine answers the rule.
@@ -121,10 +122,11 @@ pub(crate) use from_branch::{drawn, known};
 mod from_branch {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use dialog_corpus::history::Edition;
-    use dialog_corpus::{Entity, Relation, Selector, Value};
+    use dialog_corpus::{Entity, Relation, Selector, Standing, Value};
     use dialog_query::DeductiveRule;
-    use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
+    use dialog_query::rule::statement::{
+        derives_attr, derives_entities, on_entity, reads_entities, source_attr,
+    };
     use dialog_query::stream::TryStreamExt as _;
     use dialog_repository::Branch;
     use futures_util::future::{try_join, try_join_all};
@@ -140,6 +142,10 @@ mod from_branch {
     /// The most views read for one document: each a view reads is asked for
     /// too, and a peer says which.
     const MOST: usize = 256;
+
+    /// The most rules a warning names of one relation: a peer stores as many
+    /// as it likes.
+    const NAMED: usize = 8;
 
     /// What the branch holds of the views a document asks for.
     pub(crate) struct Known {
@@ -168,41 +174,20 @@ mod from_branch {
     struct View {
         /// The entity of its rule.
         rule: Entity,
-        /// Each form written beside it and the relations it reads: one, and
-        /// whatever a peer wrote beside that. Refused where none is read.
-        forms: Result<Vec<(Syntax, Vec<String>)>, Error>,
-        /// Each body stored under the rule's entity: one, and whatever a peer
-        /// wrote in its place or beside it.
-        bodies: Vec<Value>,
-        /// Where its rule stands among those stored: the greatest is the last.
-        standing: Standing,
+        /// Each form written beside it and those of the relations it says it
+        /// reads that the rule's body reads: one, and whatever a peer wrote
+        /// beside that. Refused where the branch holds no such rule, or no
+        /// form of it that is read.
+        forms: Result<Vec<(Syntax, Vec<String>)>, Undrawn>,
+        /// Since when its rule is stored: the engine sets aside of a cycle the
+        /// rule that has the greatest.
+        since: Standing,
     }
-
-    impl View {
-        /// Whether one of the bodies is `rule`, which the entity is a hash of.
-        /// The branch sets aside an entity that holds no body of its own, and a
-        /// read of what it concludes answers nothing by it.
-        fn stands(&self, rule: &DeductiveRule) -> bool {
-            let own = rule.encode();
-            let bodies = self.bodies.iter().filter_map(|body| match body {
-                Value::Bytes(bytes) => Some(bytes.as_slice()),
-                _ => None,
-            });
-            // The one an author of this release writes is told by its bytes.
-            // An earlier release may have spelled the same rule otherwise.
-            bodies.clone().any(|body| body == own)
-                || bodies
-                    .filter_map(|body| DeductiveRule::decode(body).ok())
-                    .any(|read| read.stored_as(&self.rule))
-        }
-    }
-
-    /// Where a fact stands in the order of what is stored.
-    type Standing = Option<(Edition, [u8; 32])>;
 
     /// Why a view is not drawn.
+    #[derive(Clone)]
     struct Undrawn {
-        error: Error,
+        why: String,
         /// Whether its rule is set aside, so that a read answers nothing by it.
         aside: bool,
     }
@@ -210,9 +195,38 @@ mod from_branch {
     impl From<Error> for Undrawn {
         fn from(error: Error) -> Self {
             Undrawn {
-                error,
+                why: error.to_string(),
                 aside: false,
             }
+        }
+    }
+
+    /// The rule of `relation` stored under `entity`, one of `bodies`, which
+    /// `entity` is a hash of. The branch sets aside an entity that holds no
+    /// body of its own, and a read of what it concludes answers nothing by it.
+    fn body(relation: &Entity, entity: &Entity, bodies: &[Read]) -> Result<DeductiveRule, Undrawn> {
+        let aside = |why: &str| Undrawn {
+            why: why.into(),
+            aside: true,
+        };
+        let rule = bodies
+            .iter()
+            .filter_map(|body| match &body.is {
+                Value::Bytes(bytes) => DeductiveRule::decode(bytes).ok(),
+                _ => None,
+            })
+            .find(|rule| rule.stored_as(entity))
+            .ok_or_else(|| {
+                aside(
+                    "its rule was set aside, since what is stored of it is not that rule, and a \
+                     read answers nothing by it",
+                )
+            })?;
+        match derives_entities(&rule).contains(relation) {
+            true => Ok(rule),
+            false => Err(aside(
+                "its rule concludes another relation, and a read answers nothing by it",
+            )),
         }
     }
 
@@ -256,22 +270,21 @@ mod from_branch {
                         let reads = reads.iter().map(String::as_str);
                         (
                             form,
-                            reads
-                                .filter(|read| *read != self.relation && found.contains_key(*read))
-                                .collect(),
+                            reads.filter(|read| found.contains_key(*read)).collect(),
                         )
                     });
                     self.left = forms.collect();
                 }
-                Err(error) => self.why = Some(Error::Refused(error.to_string()).into()),
+                Err(why) => self.why = Some(why.clone()),
             }
         }
 
-        /// Where the rule of the view it is at stands, by the order the engine
-        /// sets rules of a cycle aside in.
+        /// Where the rule of the view it is at stands in the order the engine
+        /// sets rules of a cycle aside in: since when it is stored, and then
+        /// its identity.
         fn stored(&self) -> Option<(&Standing, &Entity)> {
             let view = self.held.views.get(self.at)?;
-            Some((&view.standing, &view.rule))
+            Some((&view.since, &view.rule))
         }
 
         /// Give up the view it is at, which reads itself through others.
@@ -285,8 +298,8 @@ mod from_branch {
         /// say which: `None` while a form waits for a relation of `open`, and
         /// `Some(None)` where no view is.
         ///
-        /// A form waits for what it says it reads and for nothing else, so what
-        /// a peer's form says keeps no other form waiting.
+        /// A form waits for what it says it reads and its rule reads, and for
+        /// nothing else, so what a peer's form says keeps no form waiting.
         fn settle(
             &mut self,
             found: &'a BTreeMap<String, Held>,
@@ -315,7 +328,7 @@ mod from_branch {
                     self.left = waiting;
                     return None;
                 }
-                let why = self.why.take().unwrap_or_else(|| another(view).into());
+                let why = self.why.take().unwrap_or_else(|| another(view));
                 self.refused.push((&view.rule, why));
                 self.at += 1;
                 self.look(found);
@@ -335,11 +348,14 @@ mod from_branch {
         }
     }
 
-    /// A fact read of the branch: its entity, its value and where it stands.
+    /// A fact read of the branch.
     struct Read {
         of: Entity,
         is: Value,
+        /// Where the last commit that wrote it stands.
         standing: Standing,
+        /// Where the first commit it has held since stands.
+        since: Standing,
     }
 
     /// The views `branch` holds that `trees`, which came to `checked`, ask
@@ -573,7 +589,9 @@ mod from_branch {
         else {
             return Ok(None);
         };
-        let deriving = Selector::new().the(derives_attr()).is(Value::Entity(on));
+        let deriving = Selector::new()
+            .the(derives_attr())
+            .is(Value::Entity(on.clone()));
         let mut rules = facts(branch, deriving, env).await?;
         // The one stored last first, by the order every read of one value
         // elects by, so that replicas holding the same facts agree.
@@ -591,38 +609,46 @@ mod from_branch {
         let sources = try_join_all(sources).await?;
         let mut standing = Vec::new();
         let mut views = Vec::new();
-        for (
-            Read {
-                of: rule,
-                standing: at,
-                ..
-            },
-            (sources, bodies),
-        ) in rules.into_iter().zip(sources)
-        {
+        for (read_as, (sources, bodies)) in rules.into_iter().zip(sources) {
             if bodies.is_empty() {
                 continue;
             }
+            let rule = read_as.of;
             standing.push(rule.clone());
             if sources.is_empty() {
                 continue;
             }
-            let mut forms = Vec::new();
-            let mut unread = None;
-            for source in &sources {
-                match read(&source.is) {
-                    Ok(form) => forms.push(form),
-                    Err(error) => unread = Some(error),
+            // What a view reads is in its rule's body. A form is taken at its
+            // word for none of it: one that names a relation its rule does not
+            // read asks for none, and closes no circle. A rule that reads what
+            // it concludes is no view, whatever else it reads.
+            let forms = body(&on, &rule, &bodies).and_then(|body| {
+                let body = reads_entities(&body);
+                let own = body.contains(&on);
+                let reads = |relation: &String| {
+                    let on = relation.parse().ok().and_then(|the| on_entity(&the));
+                    !own && on.is_some_and(|on| body.contains(&on))
+                };
+                let mut forms = Vec::new();
+                let mut unread = None;
+                for source in &sources {
+                    match read(&source.is) {
+                        Ok((form, mut says)) => {
+                            says.retain(reads);
+                            forms.push((form, says));
+                        }
+                        Err(error) => unread = Some(error),
+                    }
                 }
-            }
+                match unread {
+                    Some(error) if forms.is_empty() => Err(error.into()),
+                    _ => Ok(forms),
+                }
+            });
             views.push(View {
                 rule,
-                bodies: bodies.into_iter().map(|body| body.is).collect(),
-                standing: at,
-                forms: match unread {
-                    Some(error) if forms.is_empty() => Err(error),
-                    _ => Ok(forms),
-                },
+                forms,
+                since: read_as.since,
             });
         }
         Ok((!views.is_empty()).then_some(Held {
@@ -650,12 +676,14 @@ mod from_branch {
         let mut rows = std::pin::pin!(rows);
         let mut found = Vec::new();
         while let Some(row) = rows.try_next().await.map_err(|error| refused(&error))? {
-            let standing = row.standing();
+            let standing = Standing::new(row.standing());
+            let since = Standing::new(row.first_standing());
             let fact = row.to_owned().map_err(|error| refused(&error))?;
             found.push(Read {
                 of: fact.of,
                 is: fact.is,
                 standing,
+                since,
             });
         }
         Ok(found)
@@ -695,8 +723,14 @@ mod from_branch {
                 continue;
             }
             // Those left wait for each other, so some read themselves. Of
-            // those the one stored last is not drawn, as the engine sets the
-            // last rule that closes such a cycle aside.
+            // those the one stored last is not drawn, by the order the engine
+            // sets a rule of such a cycle aside in (`Installed`). The page
+            // follows the engine no further. It sees the rules of the views
+            // it reads alone, so a circle that a rule with no form closes is
+            // none here; it gives up one of a circle that tests for nothing,
+            // which the engine answers; and of rules stored by one commit it
+            // takes the greatest identity, where the engine first asks which
+            // derives what the circle tests for.
             let last = circling(&open)
                 .into_iter()
                 .max_by(|one, two| open[*one].stored().cmp(&open[*two].stored()));
@@ -737,6 +771,16 @@ mod from_branch {
             .collect()
     }
 
+    /// The first [`NAMED`] of `parts`, and how many are left out.
+    fn few(mut parts: impl Iterator<Item = String>, by: &str) -> String {
+        let named: Vec<String> = parts.by_ref().take(NAMED).collect();
+        let named = named.join(by);
+        match parts.count() {
+            0 => named,
+            more => format!("{named}, and {more} more"),
+        }
+    }
+
     /// What is said of `relation`, which `held` holds, where the view of the
     /// rule `drawn` is kept, or none, and those of `refused` are not.
     fn message(
@@ -745,51 +789,52 @@ mod from_branch {
         drawn: Option<&Entity>,
         refused: &[(&Entity, Undrawn)],
     ) -> Option<String> {
-        let why = |(rule, why): &(&Entity, Undrawn)| format!("{rule} is not drawn: {}", why.error);
+        let why = |(rule, why): &(&Entity, Undrawn)| format!("{rule} is not drawn: {}", why.why);
         let aside = !refused.is_empty() && refused.iter().all(|(_, why)| why.aside);
         let how = if aside { "" } else { "read whole, " };
         let whole = || format!("the view the branch holds of {relation} is {how}not drawn");
         let message = match (drawn, held.rules.as_slice()) {
             (Some(_), [_]) => return None,
             (None, [_]) => {
-                let errors = refused.iter().map(|(_, why)| why.error.to_string());
-                format!("{}: {}", whole(), errors.collect::<Vec<_>>().join("; "))
+                let whys = refused.iter().map(|(_, why)| why.why.clone());
+                format!("{}: {}", whole(), few(whys, "; "))
             }
             (drawn, rules) => {
-                let others: Vec<String> = rules
+                let others = rules
                     .iter()
                     .filter(|rule| Some(*rule) != drawn)
-                    .map(|rule| format!("`(uninstall {rule})`"))
-                    .collect();
+                    .map(|rule| format!("`(uninstall {rule})`"));
                 let first = match drawn {
                     Some(rule) => format!(
                         "{} rules conclude {relation}, and the view stored last is drawn, \
                          {rule}. To keep it alone, {}",
                         rules.len(),
-                        others.join(" and ")
+                        few(others, " and ")
                     ),
                     None => format!(
                         "{}. {} rules conclude it: to take one away, {}",
                         whole(),
                         rules.len(),
-                        others.join(" or ")
+                        few(others, " or ")
                     ),
                 };
-                let first = [first].into_iter().chain(refused.iter().map(why));
-                first.collect::<Vec<_>>().join(". ")
+                match refused {
+                    [] => first,
+                    _ => format!("{first}. {}", few(refused.iter().map(why), ". ")),
+                }
             }
         };
         Some(message)
     }
 
     /// That no form beside the rule of `view` is that rule.
-    fn another(view: &View) -> Error {
-        Error::Refused(format!("what {} is written as is another rule", view.rule))
+    fn another(view: &View) -> Undrawn {
+        Error::Refused(format!("what {} is written as is another rule", view.rule)).into()
     }
 
     /// The shape `form`, one of `view`, compiles to, where it is the rule it is
-    /// written beside, that rule stands and the page's policy takes its markup,
-    /// which it has to have where the view is `drawn`.
+    /// written beside and the page's policy takes its markup, which it has to
+    /// have where the view is `drawn`.
     fn shape(
         relation: &str,
         view: &View,
@@ -802,29 +847,19 @@ mod from_branch {
             let Step::Shaped(shaped) = step else {
                 continue;
             };
-            let rule = shaped.rule().filter(|rule| rule.this() == view.rule);
-            let Some(rule) = rule.filter(|_| shaped.name == relation) else {
+            let rule = shaped.rule().map(DeductiveRule::this);
+            if shaped.name != relation || rule.as_ref() != Some(&view.rule) {
                 continue;
-            };
-            if !view.stands(rule) {
-                return Err(Undrawn {
-                    error: Error::Refused(
-                        "its rule was set aside, since what is stored of it is not that rule, \
-                         and a read answers nothing by it"
-                            .into(),
-                    ),
-                    aside: true,
-                });
             }
             if drawn && !says_html(&shaped.value) {
-                refused = Error::Refused("what it concludes is no markup, `:html`".into());
+                refused = Error::Refused("what it concludes is no markup, `:html`".into()).into();
                 continue;
             }
             match shaped.templated(analyzer.policies()) {
                 Ok(_) => return Ok(*shaped),
-                Err(error) => refused = error,
+                Err(error) => refused = error.into(),
             }
         }
-        Err(refused.into())
+        Err(refused)
     }
 }
