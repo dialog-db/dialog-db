@@ -232,7 +232,7 @@ def collect():
 
 def mermaid(milestones, tasks, delivered):
     lines = ["```mermaid", "flowchart LR"]
-    known = {t["number"] for t in tasks}
+    known = {t["number"] for t in tasks if t["status"] != "done"}
     for m in milestones:
         mine = [t for t in tasks if t["milestone"] == m["number"]]
         name = label(m["title"].removeprefix(PREFIX).strip(), 60)
@@ -241,11 +241,13 @@ def mermaid(milestones, tasks, delivered):
         if not mine:
             lines.append(f'    e{m["number"]}["no tasks yet"]:::uphill')
         for t in mine:
+            if t["number"] not in known:
+                continue
             lines.append(f'    i{t["number"]}["#{t["number"]} {label(t["title"])}"]:::{t["status"]}')
         lines.append("  end")
     for t in tasks:
         for d in t["depends"]:
-            if d in known:
+            if d in known and t["number"] in known:
                 lines.append(f'  i{d} --> i{t["number"]}')
     for key, style in STYLE.items():
         lines.append(f"  classDef {key} {style}")
@@ -333,7 +335,7 @@ def render(milestones, tasks, delivered, untracked, loose, head):
         "",
         *overview(milestones, tasks, delivered),
         "",
-        "<details><summary>Every task, by deliverable</summary>",
+        "<details><summary>Every task that is left, by deliverable</summary>",
         "",
         *mermaid(milestones, tasks, delivered),
         "",
@@ -357,13 +359,20 @@ def render(milestones, tasks, delivered, untracked, loose, head):
         if not mine:
             out.append("No tasks yet.")
             continue
-        out += ["| Task | State | Pull request | Owner | Next step |", "|---|---|---|---|---|"]
-        order = list(WORDS)
-        out += [row(t) for t in sorted(mine, key=lambda t: (order.index(t["status"]), t["number"]))]
-        merged = [d for d in delivered if d["milestone"] == m["number"]]
+        left = [t for t in mine if t["status"] != "done"]
+        if left:
+            out += ["| Task | State | Pull request | Owner | Next step |", "|---|---|---|---|---|"]
+            order = list(WORDS)
+            out += [row(t) for t in sorted(left, key=lambda t: (order.index(t["status"]), t["number"]))]
+            out.append("")
+        merged = sum(1 for d in delivered if d["milestone"] == m["number"])
+        done = f"Done: {len(mine) - len(left)} of {len(mine)} tasks"
         if merged:
-            out += ["", "Merged into integration without a task of its own:", ""]
-            out += [f"- #{d['number']} {d['title']}" for d in sorted(merged, key=lambda d: d["number"])]
+            done += f". Merged into integration without a task: {merged}"
+        out.append(f"{done}. The [milestone](https://github.com/{REPO}/milestone/{m['number']}?closed=1) lists them.")
+        unclosed = sorted(t["number"] for t in mine if t["status"] == "done" and t["state"] == "open")
+        if unclosed:
+            out += ["", "Merged, with the issue still open: " + ", ".join(f"#{n}" for n in unclosed) + "."]
     out += ["", "## Pull requests into integration with no task", ""]
     out += [f"- #{pr['number']}" for pr in sorted(loose, key=lambda p: p["number"])] or ["None."]
     return "\n".join(out) + "\n"
@@ -372,13 +381,16 @@ def render(milestones, tasks, delivered, untracked, loose, head):
 def main(argv):
     body = render(*collect())
     if len(argv) == 3 and argv[1] == "--write":
-        subprocess.run(
+        written = subprocess.run(
             ["gh", "api", "-X", "PATCH", f"repos/{REPO}/issues/{argv[2]}", "-F", "body=@-"],
             input=body,
             check=True,
             capture_output=True,
             text=True,
-        )
+        ).stdout
+        # GitHub answers 200 to a body past its limit, and keeps the old one.
+        if (json.loads(written)["body"] or "").strip() != body.strip():
+            sys.exit(f"#{argv[2]} was not written: GitHub kept the old body, and this one has {len(body.encode())} bytes")
         print(f"wrote #{argv[2]}")
     elif len(argv) == 1:
         sys.stdout.write(body)

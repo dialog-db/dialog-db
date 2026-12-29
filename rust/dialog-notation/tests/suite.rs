@@ -228,6 +228,10 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "landed_together.rs"]
+mod landed_together;
+#[path = "landed_words.rs"]
+mod landed_words;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -296,6 +300,8 @@ mod match_bound;
 mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
+#[path = "missing_in_markup.rs"]
+mod missing_in_markup;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]
@@ -310,6 +316,8 @@ mod natural_and_integer;
 mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_chain.rs"]
+mod node_chain;
 #[path = "node_commands.rs"]
 mod node_commands;
 #[path = "not_accepted.rs"]
@@ -350,6 +358,8 @@ mod optional_layer_live;
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "optional_written.rs"]
+mod optional_written;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
@@ -360,6 +370,8 @@ mod pages;
 mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_fits_its_claim.rs"]
+mod pick_fits_its_claim;
 #[path = "pick_of_one_value.rs"]
 mod pick_of_one_value;
 #[path = "places.rs"]

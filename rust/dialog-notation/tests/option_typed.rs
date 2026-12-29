@@ -179,7 +179,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
 
     answered(
         &mut notebook,
-        "(rule (deduce (?p :app.c/o {:t ?t :n ?n})) (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(rule (deduce (?p :app.c/o {:t ?t :n (option ?n)})) (?p :a/t ?t) (?p :a/n (option ?n)))",
     )
     .await?;
     let mut rows = answered(&mut notebook, "(select (?p :app.c/o ?v))").await?;
