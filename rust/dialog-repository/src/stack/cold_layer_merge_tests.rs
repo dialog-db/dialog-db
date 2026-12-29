@@ -525,6 +525,66 @@ async fn it_waits_no_longer_where_the_upstream_holds_the_commit() -> Result<()> 
     Ok(())
 }
 
+/// The blocks each trip asked for of a pull by a replica of 6,000 notes that
+/// wrote over one of them, after the upstream was put back to its first 3,000
+/// and one more was written over there.
+async fn trips_from_an_upstream_put_back(keys: u64) -> Result<Vec<usize>> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..3_000), operator).await?;
+    let first = upstream.revision().context("a head")?;
+    commit(&upstream, plain(3_000..6_000), operator).await?;
+
+    let keys = Seed::new(keys);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch
+        .transaction()
+        .integrate(saying([0], "ours"))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    branch.refresh(&env).await?;
+
+    let main = served.remote.branch("main").open().perform(operator);
+    let main = main.await?;
+    main.fetch().perform(operator).await?;
+    main.publish(first.clone()).perform(operator).await?;
+    let late = served.repository.branch("late").open();
+    let late = late.perform(operator).await?;
+    let main = served.remote.branch("main").open().perform(operator);
+    late.set_upstream(main.await?).perform(operator).await?;
+    late.pull(Download::Everything).perform(operator).await?;
+    late.refresh(operator).await?;
+    let back = late.revision().context("a head")?;
+    assert_eq!(back.version(), first.version(), "the upstream went back");
+    commit(&late, saying([0], "theirs"), operator).await?;
+
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    Ok(rounds)
+}
+
+/// An upstream put back to before the sync base does not hold the base, so
+/// nothing is replayed onto it, and a pull that waited for what it read ahead
+/// took up to two trips more than the five it takes without (#2238).
+#[dialog_common::test]
+async fn it_waits_no_longer_for_an_upstream_that_was_put_back() -> Result<()> {
+    for keys in [7, 8] {
+        let took = trips_from_an_upstream_put_back(keys).await?;
+        assert!(took.len() <= 5, "keys {keys}: {took:?}");
+    }
+    Ok(())
+}
+
 /// What merging `theirs` into `ours` fetches on a replica that holds
 /// neither, or the root of `ours` alone (`rooted`): the root it leaves, the
 /// blocks and the round trips. `whole` merges as from the empty tree.

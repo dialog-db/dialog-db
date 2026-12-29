@@ -7995,6 +7995,9 @@ What this changes for you:
   few of the blocks it lands in are fetched for nothing: five at most of
   those counted, with commits of up to 4,000 facts. They are asked for
   together with what the pull needs, and such a pull is shorter as well.
+- Where the upstream was put back to before the last sync, as from a backup,
+  nothing is replayed either. A pull waits no longer there, and fetches ten
+  blocks for nothing at most of those counted.
 
 Why: the two reads do not depend on each other, so one waited for nothing.
 

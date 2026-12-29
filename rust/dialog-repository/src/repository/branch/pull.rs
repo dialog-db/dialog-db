@@ -3,7 +3,7 @@ use dialog_corpus::history::{
 };
 use std::collections::BTreeSet;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -24,7 +24,7 @@ use dialog_search_tree::{
     Cache, Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree,
     Wanted, nodes,
 };
-use futures_util::future::{Either, join, join_all, ready, try_join, try_join_all};
+use futures_util::future::{Either, join, join_all, ready, select, try_join, try_join_all};
 use futures_util::{TryStreamExt as _, poll, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
@@ -906,15 +906,30 @@ async fn reconcile<'a, Env: ResolveEnv>(
 
         // Where the merge most likely replays our one commit onto their tree,
         // what it lands in there is read beside their context: neither
-        // depends on the other (see `open_replay`).
-        let ahead = async {
-            if let (Some(local), Some(settled), None) = (&local_revision, base_version, &doubts) {
-                let trees = [&base_tree, &local_index, &upstream_tree];
-                Box::pin(open_replay(&local.version(), &settled, trees, store)).await;
+        // depends on the other (see `open_replay`). Their context says whether
+        // they hold the base. Where they do not, as after a reset, nothing is
+        // merged from it, and the pull waits no longer for what it read ahead.
+        let upstream_context = {
+            let ahead = pin!(async {
+                if let (Some(local), Some(settled), None) = (&local_revision, base_version, &doubts)
+                {
+                    let trees = [&base_tree, &local_index, &upstream_tree];
+                    Box::pin(open_replay(&local.version(), &settled, trees, store)).await;
+                }
+            });
+            let theirs = pin!(upstream_context());
+            match select(theirs, ahead).await {
+                Either::Left((theirs, ahead)) => {
+                    let theirs = theirs?;
+                    let holds = |settled| (theirs.as_ref()).is_none_or(|it| it.observes(&settled));
+                    if base_version.is_some_and(holds) {
+                        ahead.await;
+                    }
+                    theirs
+                }
+                Either::Right(((), theirs)) => theirs.await?,
             }
         };
-        let (upstream_context, ()) = join(upstream_context(), ahead).await;
-        let upstream_context = upstream_context?;
         let upstream_context = match doubts.as_ref().and_then(|doubts| doubts.theirs.as_ref()) {
             Some(doubts) => upstream_context.map(|claimed| Arc::new(doubts.believed(&claimed))),
             None => upstream_context,
@@ -1726,7 +1741,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
 /// before the base. That costs blocks and no round trip: those our one commit
 /// lands in, of which the merge reads most anyway. To ask the upstream's head
 /// first whether it holds our commit takes the trip that this is to save
-/// (#2238).
+/// (#2238). An upstream without the base takes another merge, so the caller
+/// drops this once their context says so.
 ///
 /// What fails here is read again, and reported, by the merge.
 async fn open_replay(local: &Version, settled: &Version, trees: [&Index; 3], store: &dyn TreeEnv) {
