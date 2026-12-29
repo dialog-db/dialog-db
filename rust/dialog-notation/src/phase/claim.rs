@@ -829,12 +829,16 @@ impl Claim {
     /// :the app.todo/title :as text)`, its name with no star, whichever of
     /// its names this is of.
     pub(crate) fn line(&self) -> String {
+        let kind = match self.optional() {
+            true => super::apply("option", vec![self.value.form()]),
+            false => self.value.form(),
+        };
         let items = vec![
             super::keyword(bare(&self.name)),
             super::keyword("the"),
             Syntax::Reference(self.the.clone()),
             super::keyword("as"),
-            self.value.form(),
+            kind,
         ];
         super::apply("concept", items).to_string()
     }
@@ -3217,6 +3221,29 @@ impl Relations {
             .unwrap_or_else(|| approval(name))
     }
 
+    /// The [claims](Self::claims) of `name`, but for each that says a subject
+    /// always has a value where another of the same relation and type says that
+    /// it may have none. The two are one concept, and a read by the first would
+    /// leave out who has none and not say so.
+    ///
+    /// Each stays among those held, since either may be taken back, and a
+    /// document already on the branch may have been read by the first alone
+    /// ([`hide`](Self::hide)).
+    pub(crate) fn settled(&self, name: &str) -> Vec<&Claim> {
+        let claims = self.claims(name);
+        let optional: Vec<&Claim> = match claims.len() {
+            0 | 1 => Vec::new(),
+            _ => claims.iter().filter(|claim| claim.optional()).collect(),
+        };
+        let yields = |claim: &Claim| {
+            let mut optional = optional.iter();
+            !claim.concept
+                && !claim.optional()
+                && optional.any(|of| of.the == claim.the && alike(&of.value, &claim.value))
+        };
+        claims.iter().filter(|claim| !yields(claim)).collect()
+    }
+
     /// The refusal of a use of `name`, which no claim declares: one
     /// naming the declared name it differs from by a trailing `!` or `*`,
     /// `:todo/toggle` where `:todo/toggle!` is declared
@@ -3334,7 +3361,7 @@ impl Relations {
         {
             return Ok(claim);
         }
-        let claims: Vec<&Claim> = self.claims(name).iter().collect();
+        let claims = self.settled(name);
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }

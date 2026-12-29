@@ -190,7 +190,7 @@ Rules are stored as facts in the tree, under `dialog.rule/`. So a rule syncs wit
 
 A rule is named by a hash of what it means, not of the text its author wrote. Before hashing, its variables are renamed by where they appear and its patterns are put in order. Two people who write the same rule with different variable names store one rule. That canonical form is what is stored and run, and the names an author chose are no part of it (see [Definitions](./definitions.md#compiling)).
 
-These rules deduce, and run when a question is asked. A rule can also write, when a commit is made, and the [next chapter](./commands.md) is about those.
+These rules deduce, and what they deduce is worked out when a question is asked. A rule can also write, and its writes are part of a commit. The [next chapter](./commands.md) is about those.
 
 ### Rules that say "not"
 

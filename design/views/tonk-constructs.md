@@ -293,17 +293,19 @@ It does now (below).
 
 **Built (A).** A concept's line declares a field `optional: true`, and a
 view reads it `(option ?x)` (`tests/optional.rs`); the row stays where
-the field is absent. The maintainer decided on 2026-12-03 that the
-element mentioning an absent field is left out whole, none or once as a
-`:many` field repeats (`design/macros/gaps.md` rows 8 and 63). As built
-on the shape path, a written repeat does that, `(... [:span ?r])`
-(`dialog-html/tests/html.rs`, `it_draws_an_absent_optional_field_as_nothing`),
-and so does an element that mentions an `(option …)` read outside a
-repeat: it is left out where the field is absent, never drawn empty
-(`tests/views.rs`, `it_expands_and_resolves_a_view_with_an_optional_element`).
-Only that element is left out: a handler of the row that sends the
-field sends the command without it, and a row whose own element shows
-the field is that element (`tests/optional.rs`).
+the field is absent.
+
+The markup says with the same mark what is left out with it (the
+maintainer, 2026-12-28, #2309): `(option ?note)` leaves out the text, the
+attribute or the member of what a handler sends, and
+`(option [:b ?note])` the element, the row or the handler around it. A mark
+leaves its form out where a variable that stands plainly in it is
+missing, and one further in speaks for its own part. A plain variable
+that may be missing is refused, naming both spellings
+(`ShapeError::Unmarked`, `dialog-notation/tests/missing_in_markup.rs`).
+This replaces the reading of 2026-12-03, under which the outermost
+element that showed an absent field was left out unasked, and a row
+whose own element showed it was lost.
 
 ## 5. A view chosen by data (9 views)
 

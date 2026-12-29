@@ -300,6 +300,8 @@ mod match_bound;
 mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
+#[path = "missing_in_markup.rs"]
+mod missing_in_markup;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]
@@ -314,6 +316,8 @@ mod natural_and_integer;
 mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_chain.rs"]
+mod node_chain;
 #[path = "node_commands.rs"]
 mod node_commands;
 #[path = "not_accepted.rs"]
@@ -354,6 +358,8 @@ mod optional_layer_live;
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "optional_written.rs"]
+mod optional_written;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
