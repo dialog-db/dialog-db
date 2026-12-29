@@ -65,7 +65,8 @@ impl fmt::Display for Part {
             Part::Names => "what the names of a rule mean, `{:app/name #{{:the … :many … :type …}}}`: a map of at least one name, with no `*` and no `!`, to the set of its claims, and left out where there is none",
             Part::Fold => {
                 "a fold of a variable, `(count ?0)`, `(distinct ?0)`, `(max ?0)`, `(min ?0)`, `(max ?0 \
-                 by ?1)`, `(min ?0 by ?1)` or `(list ?0 by ?1)`, and none in a retraction"
+                 by ?1)`, `(min ?0 by ?1)` or `(list ?0 by ?1)`, a `max` or a `min` with `as` and \
+                 what it has to be, which names no variable, after it, and none in a retraction"
             }
         })
     }

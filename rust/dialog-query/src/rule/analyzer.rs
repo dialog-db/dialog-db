@@ -1029,6 +1029,7 @@ fn analyze_operands(
         entry.listed = spec.listed;
         entry.by = spec.by;
         entry.with = spec.with;
+        entry.fits = spec.fits;
         let output = entry
             .output_type(&input_type)
             .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
