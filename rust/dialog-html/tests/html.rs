@@ -693,7 +693,7 @@ const DRAWN: &str = r#"
     (view/html (?b :bar/item ?item)
       (?b :bar/high ?high)
       (?b :bar/paint ?paint)
-      (?item = [:rect {:xmlns "http://www.w3.org/2000/svg" :height ?high :fill ?paint}]))
+      (?item = [:rect {:xmlns "http://www.w3.org/2000/svg" :id ?b :height ?high :fill ?paint}]))
     (view/html (?f :fold/item ?item)
       (?f :fold/title ?title)
       (?f :fold/open ?class)
@@ -709,7 +709,9 @@ const DRAWN: &str = r#"
 
 /// A page draws a view's drawings, a click on one invokes its command, and
 /// an edit beside them leaves them: a title renamed and a bar grown are each
-/// set in place, and nothing is made again.
+/// set in place, and nothing is made again. The bar shows its entity: a row of
+/// a set is told apart by what it shows, so one that showed its height alone
+/// would be another row once it grew.
 #[dialog_common::test]
 async fn it_draws_drawings_and_leaves_them_as_they_are() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -727,7 +729,7 @@ async fn it_draws_drawings_and_leaves_them_as_they_are() -> Result<()> {
              aria-label=\"Tonk\"><path d=\"M0 0h9\"></path><path d=\"M20 0h9\"></path>\
              <path d=\"M40 0h9\"></path></svg><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" \
              class=\"down\"><path d=\"M4 6l4 4 4-4\"></path></svg><h2>{title}</h2>\
-             <svg viewBox=\"0 0 9 9\"><rect height=\"{high}\" fill=\"teal\"></rect></svg></div>"
+             <svg viewBox=\"0 0 9 9\"><rect id=\"b:1\" height=\"{high}\" fill=\"teal\"></rect></svg></div>"
         )
     };
     assert_eq!(once(&notebook, DRAWN, select).await?, page("Sales", 3));
@@ -790,7 +792,7 @@ async fn it_leaves_out_a_rows_paint_that_would_load() -> Result<()> {
         )
         .await?;
         let fill = drawn.map_or(String::new(), |paint| format!(" fill=\"{paint}\""));
-        let shown = format!("<rect height=\"3\"{fill}></rect>");
+        let shown = format!("<rect id=\"b:1\" height=\"3\"{fill}></rect>");
         assert_eq!(once(&notebook, DRAWN, select).await?, shown, "{paint}");
 
         let mut page = match kept.take() {
