@@ -14,6 +14,52 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a keyed list of a record's member is the same whatever list stands beside it
+
+For [#2276](https://github.com/dialog-db/dialog-db/issues/2276).
+
+Over the two records `{:t "T" :n "A" :m "B"}` and `{:t "T" :n "A" :m "D"}`, the
+list `[... {?t ?n}]` is `["A"]`. With a list or a count of `?m` beside it, it was
+`["A" "A"]`, in data and in a page.
+
+What this changes for you:
+
+- A keyed list has one row for each key and value, whatever stands beside it. One
+  member of a record no longer tells apart the rows that show another.
+- Two things with the same name are two rows of a keyed list still.
+
+Why: what a list holds should follow from the list.
+
+### A command invoked again after another one is the one that holds
+
+[#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
+
+Of several commands to one entity in a submission the last holds. That was
+not so where the entity is the one a command derives from its payload: "a",
+then "b", then "a" again left "b", since the second "a" was taken for a
+repeat of the first and dropped.
+
+What this changes for you:
+
+- `(:n/say! "a") (assert (E :n/say! "b")) (:n/say! "a")`, with `E` the entity
+  `(:n/say! "a")` derives, leaves "a", whichever way the one between writes
+  the attribute. `(:n/say! "a")` written again, or as its `assert`, with no
+  other command to its entity between is still one invocation and one step.
+- `(retract (?t :n/say! "x"))` and `(retract (:n/say! "x"))` are refused with
+  `Error::Unsupported`, as the retract is with its entity written out: what
+  retracting a command means is not decided. They were `Error::Refused` and
+  `Error::Subjectless`, and said to write the entity.
+- `(assert (?t :n/say! "x"))` is no longer told to become a deduction, which
+  concludes no command, but a rule that asserts it.
+- A bare fact with a variable or `_` in it is no longer told to be put in an
+  `assert` as it stands, which is refused too. `Error::Bare` has a second
+  field that says whether one stands in it.
+
+Nothing stored or synced changes its form.
+
+Why: a repeat was told by its form alone, whatever came between, so the
+answer was the one before last with nothing said.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
@@ -1864,22 +1910,6 @@ What this changes for you:
 Why: one word means one thing in every place. The maintainer decided it for
 data and for pages on 2026-12-28.
 
-### Breaking: a keyed list of a record's member is the same whatever list stands beside it
-
-For [#2276](https://github.com/dialog-db/dialog-db/issues/2276).
-
-Over the two records `{:t "T" :n "A" :m "B"}` and `{:t "T" :n "A" :m "D"}`, the
-list `[... {?t ?n}]` is `["A"]`. With a list or a count of `?m` beside it, it was
-`["A" "A"]`, in data and in a page.
-
-What this changes for you:
-
-- A keyed list has one row for each key and value, whatever stands beside it. One
-  member of a record no longer tells apart the rows that show another.
-- Two things with the same name are two rows of a keyed list still.
-
-Why: what a list holds should follow from the list.
-
 ### Breaking: a read under `unless` is of the type its variable has outside
 
 [#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
@@ -2591,6 +2621,34 @@ that along.
 - A name that was dropped before is stored when its document is applied again,
   beside the rule it already gave.
 - An older release reads the new facts as it reads those of any other definition.
+
+### What a stored body is judged is remembered for every rule
+
+[#2359](https://github.com/dialog-db/dialog-db/pull/2359), for [#1566](https://github.com/dialog-db/dialog-db/issues/1566).
+
+Why a stored body is no rule was remembered for 64 bodies. A branch with more of
+them judged each again on every read of a relation they conclude: one that an
+earlier release wrote and that is not upgraded yet, with more than 64 rules, or
+one where a peer stored many bodies beside a rule's own.
+
+What this changes for you:
+
+- As many are remembered as rules are (`CacheBudget::rules`, 2,048 where nothing
+  is set).
+- Of many bodies under one rule's entity, which one is the rule's own is
+  remembered for as long as they stay the same, however many there are.
+- A repeated read of `dialog.rule/error` or `dialog.rule/invalid` does not work
+  out again what the upgrade does with a body.
+- With more refused bodies than are remembered, a read of `dialog.rule/error`
+  still judges each again.
+- The answers are the same.
+
+Why: reading a space before its upgrade was slow for having more than 64 rules,
+and a peer could slow the reads of a rule for good by writing beside it.
+
+#### Compatibility and migration
+
+- Nothing stored changes.
 
 ### Breaking: a rule is named with `@name`, and `:name` in one is refused
 
