@@ -467,12 +467,9 @@ impl Revision {
     /// that field too.
     pub fn read(bytes: &[u8]) -> Result<Self, HistoryError> {
         let error = match serde_ipld_dagcbor::from_slice::<Self>(bytes) {
-            Ok(head) => match head.verify() {
-                Ok(()) => return Ok(head),
-                Err(error) => match head.with_lost_format() {
-                    Some(head) => return Ok(head),
-                    None => error,
-                },
+            Ok(head) => match head.verified() {
+                Ok(head) => return Ok(head),
+                Err(error) => error,
             },
             Err(error) => {
                 HistoryError::InvalidReference(format!("the head does not decode: {error}"))
@@ -482,6 +479,15 @@ impl Revision {
             return Err(error);
         }
         Err(written_by_another_release(bytes).unwrap_or(error))
+    }
+
+    /// This head as its issuer signed it, if it [verifies](Self::verify). One
+    /// that dialog 0.5.0 copied lacks its format fields: they are put back.
+    pub fn verified(self) -> Result<Self, HistoryError> {
+        match self.verify() {
+            Ok(()) => Ok(self),
+            Err(error) => self.with_lost_format().ok_or(error),
+        }
     }
 
     /// This head with the format fields its issuer signed, when it carries none
@@ -759,7 +765,9 @@ mod tests {
         }
 
         let sent = stripped(&signed_head(&key(1), |_| {}));
-        let edits: [(&str, fn(&mut Revision)); 7] = [
+
+        type Edit = fn(&mut Revision);
+        let edits: [(&str, Edit); 7] = [
             ("tree", |head| head.tree = TreeReference::from([8; 32])),
             ("edition", |head| head.edition = head.edition.successor()),
             ("branch", |head| {

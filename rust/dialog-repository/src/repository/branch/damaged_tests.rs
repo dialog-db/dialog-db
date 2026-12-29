@@ -24,10 +24,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
 use super::twin_tests::{Disk, Replica, World, volatile};
+use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::repository::remote::Examined;
 use crate::{
-    Damage, Download, FetchRemoteBranchError, HeadSetAside, PullError, PushError, RemoteSite,
-    Revision, TreeReference, Upstream, UpstreamBranch,
+    Damage, Download, FetchRemoteBranchError, HeadSetAside, Observation, PullError, PushError,
+    RemoteEdition, RemoteSite, Revision, TreeReference, Upstream, UpstreamBranch,
 };
 
 impl<S: PeerSpace> Replica<S> {
@@ -574,6 +575,40 @@ async fn reads_a_head_without_its_format<S: PeerSpace, F: AsyncFn() -> Result<Di
 
     writer.sync(0).await?;
     assert_eq!(writer.notes().await?, ["base", "ours", "theirs"]);
+    Ok(())
+}
+
+/// So is one that a watch of the remote delivers, or that lies in the store
+/// itself, where 0.5.0 leaves it when it resets another branch to it.
+#[dialog_common::test]
+async fn it_takes_a_head_without_its_format_wherever_it_lies() -> Result<()> {
+    let world = World::new(1).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    writer.write("base").await?;
+    let head = writer.branch.revision().context("a head")?;
+    let stripped = Revision {
+        format: Fields::default(),
+        ..head.clone()
+    };
+    assert_ne!(stripped, head, "a field was left out");
+
+    let observed = writer.remotes[0].observe(RemoteEdition {
+        content: stripped.clone(),
+        version: memory::Version::from(&b"told"[..]),
+    });
+    let observed = observed.perform(&writer.session).await?;
+    assert_eq!(observed, Observation::Advanced(head.clone()));
+
+    let [copy, taker] = ["copy", "taker"].map(|name| writer.branch.subject().branch(name));
+    let copy = copy.open().perform(&writer.session).await?;
+    copy.reset(stripped.clone())
+        .perform(&writer.session)
+        .await?;
+    assert_eq!(copy.revision(), Some(stripped), "it is as 0.5.0 left it");
+    let taker = taker.open().perform(&writer.session).await?;
+    let pulled = taker.pull(Download::MinimalRanges).from(&copy);
+    pulled.perform(&writer.session).await?;
+    assert_eq!(taker.revision(), Some(head));
     Ok(())
 }
 
