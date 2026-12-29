@@ -25,6 +25,9 @@ What this changes for you:
 
 - A device that pulls a name and the label somebody edited keeps the label, and
   so does a new device, and the first one when it pulls from them.
+- A label somebody removed is not written again on a device where the name and
+  the removal arrive together. The same holds for one value of a relation of
+  many values.
 - On a device that has committed nothing yet, what it pulled counts as what the
   rule ran for already, as it does for a rule with an `:on`. Somebody named on a
   device without the rule has no label there until a device that did commit, the
@@ -36,8 +39,7 @@ What this changes for you:
 - Where a match would write several facts and one of them is there already, the
   rule fills the others, and takes nothing back for that match.
 - Nothing changes for a rule that ends its match by what it writes, for one
-  with an `:on`, a `(rule …)` among them, for a relation of many values, or for
-  a commit made here.
+  with an `:on`, a `(rule …)` among them, or for a commit made here.
 
 Why: a label that is behind can be written again, and an edit that is gone from
 every device cannot.

@@ -48,10 +48,13 @@
 
 use dialog_search_tree::Manifest;
 use std::iter::repeat_n;
+use std::str::{FromStr as _, from_utf8};
 
 use crate::history::{EDITION_LENGTH, ORIGIN_LENGTH, VERSION_LENGTH, Version};
 use crate::key::value_payload;
-use crate::key::varkey::{KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref};
+use crate::key::varkey::{
+    KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref, record_cell,
+};
 use crate::model::encode_bytes;
 use crate::{ENTITY_KEY_TAG, Entity, Key, Relation, ValueDataType, decode_value};
 
@@ -172,6 +175,16 @@ pub(crate) fn value_reference(key: &Key) -> Option<[u8; 32]> {
             rest.is_empty().then(|| value.to_reference())
         }
     }
+}
+
+/// The cell a history or coverage record at `key` is of, and the hash of the
+/// value it says something of, both read off the key. `None` when `key` is
+/// not one, or names no entity, relation or value this release reads.
+pub fn record_claim(key: &Key) -> Option<(Entity, Relation, [u8; 32])> {
+    let (of, the) = record_cell(key.as_ref())?;
+    let of = Entity::from_str(from_utf8(&of).ok()?).ok()?;
+    let the = Relation::from_str(from_utf8(&the).ok()?).ok()?;
+    Some((of, the, value_reference(key)?))
 }
 
 /// The version bytes as they appear in a history/coverage key:

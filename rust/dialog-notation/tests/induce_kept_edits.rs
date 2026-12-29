@@ -4,7 +4,8 @@
 //! changes in the relations the rule reads.
 //!
 //! Of what a pull brings it fills what is empty and replaces nothing: a value
-//! that came beside the facts it reads may be an edit made after them.
+//! that came beside the facts it reads may be an edit made after them. A value
+//! somebody took back is not written again, though it arrives with its fact.
 //!
 //! Each runs on the volatile and the filesystem providers.
 
@@ -33,7 +34,8 @@ const CONCEPTS: &str = r#"(concept :g/title :the app.g/title :as text)
 (concept :g/item :the app.g/item :as {:title text})
 (concept :g/named :the app.g/named :as text)
 (rule (deduce (?i :g/named ?title)) (?i :g/title ?title) (unless (?i :g/gone true)))
-(concept :g/label :the app.g/label :as text)"#;
+(concept :g/label :the app.g/label :as text)
+(concept :g/tag :the app.g/tag :as text)"#;
 
 /// Rules that label an item by its title, by what they read.
 const RULES: [(&str, &str); 8] = [
@@ -391,6 +393,86 @@ where
             assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}: all");
         }
     }
+    Ok(())
+}
+
+/// A value taken back stays away on every device, whether the removal arrives
+/// with the fact the value was written for or after it. So does one tag of
+/// several, and what the person wrote beside it stands.
+async fn keeps_a_removal_a_pull_brings<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let tag = "(induce {:when #{(?i :g/title ?title)} :assert #{(?i :g/tag* ?title)}})";
+    let nothing: [&str; 0] = [];
+    for (reads, body) in RULES {
+        for apart in [false, true] {
+            let mut first = notebook(&operator, &repository).await?;
+            first.submit(&format!("{} {tag}", labels(body))).await?;
+            let mut second = notebook(&operator, &repository).await?;
+            pull(&mut second, &first).await?;
+            let items = format!("{} {}", item("i:milk", "Milk"), item("i:eggs", "Eggs"));
+            first.submit(&items).await?;
+            if apart {
+                pull(&mut second, &first).await?;
+            }
+            first
+                .submit(r#"(retract (i:milk :g/label "Milk")) (retract (i:milk :g/tag "Milk"))"#)
+                .await?;
+            first.submit(r#"(assert (i:milk :g/tag* "cold"))"#).await?;
+            assert_eq!(label(&mut first, "i:milk").await?, nothing, "{reads}");
+
+            for _ in 0..2 {
+                pull(&mut second, &first).await?;
+                pull(&mut first, &second).await?;
+            }
+            for desk in [&mut first, &mut second] {
+                let at = format!("{reads}, apart: {apart}");
+                assert_eq!(label(desk, "i:milk").await?, nothing, "{at}");
+                let eggs = label(desk, "i:eggs").await?;
+                assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{at}");
+                let tags = desk.submit("(select (i:milk :g/tag ?tag))").await?.0;
+                assert_eq!(tags, [r#"(i:milk :g/tag "cold")"#], "{at}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A sign taken down stays down where one rule fills the label the sign is
+/// written for by another, in a later round of the same commit.
+async fn keeps_a_removal_from_what_another_rule_fills<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let sign = "(concept :g/sign :the app.g/sign :as text)";
+    let signs = "(induce {:when #{(?i :g/label ?label)} :assert #{(?i :g/sign ?label)}})";
+    let mut desk = notebook(&operator, &repository).await?;
+    let title = labels("(?i :g/title ?title)");
+    desk.submit(&format!("{sign} {title} {signs}")).await?;
+    let mut plain = notebook(&operator, &repository).await?;
+    plain.submit(sign).await?;
+    let items = format!("{} {}", item("i:milk", "Milk"), item("i:eggs", "Eggs"));
+    plain
+        .submit(&format!(r#"{items} (assert (i:milk :g/sign "Fresh"))"#))
+        .await?;
+    plain
+        .submit(r#"(retract (i:milk :g/sign "Fresh"))"#)
+        .await?;
+
+    pull(&mut desk, &plain).await?;
+    for (id, title) in [("i:milk", "Milk"), ("i:eggs", "Eggs")] {
+        let named = [format!(r#"({id} :g/label* "{title}")"#)];
+        assert_eq!(label(&mut desk, id).await?, named);
+    }
+    let shown = desk.submit("(select (?i :g/sign ?sign))").await?.0;
+    assert_eq!(shown, [r#"(i:eggs :g/sign "Eggs")"#]);
     Ok(())
 }
 
@@ -787,6 +869,12 @@ on_both_providers! {
     keeps_an_edit_a_pull_brings:
         it_keeps_an_edit_a_pull_brings_on_a_volatile_branch,
         it_keeps_an_edit_a_pull_brings_on_a_filesystem_branch;
+    keeps_a_removal_a_pull_brings:
+        it_keeps_a_removal_a_pull_brings_on_a_volatile_branch,
+        it_keeps_a_removal_a_pull_brings_on_a_filesystem_branch;
+    keeps_a_removal_from_what_another_rule_fills:
+        it_keeps_a_removal_from_what_another_rule_fills_on_a_volatile_branch,
+        it_keeps_a_removal_from_what_another_rule_fills_on_a_filesystem_branch;
     fills_what_a_pull_left_empty:
         it_fills_what_a_pull_left_empty_on_a_volatile_branch,
         it_fills_what_a_pull_left_empty_on_a_filesystem_branch;

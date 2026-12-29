@@ -25,10 +25,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{Edition, Version};
+use dialog_corpus::merge::history_scope;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
     Cardinality, Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey,
-    Fact, Instruction, Key, KeyViewConstruct, Relation, State, Value,
+    Fact, Instruction, Key, KeyViewConstruct, Relation, State, Value, record_claim,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::rule::statement::Reach;
@@ -72,6 +73,8 @@ pub(super) struct Arrivals<'a> {
     /// When each rule whose index row left a layer, or was dated anew
     /// there, was installed before.
     pub(super) dated: Vec<Install>,
+    /// What was taken back or replaced in each layer.
+    pub(super) taken: Taken,
     /// What each layer that was behind the others and reads again is to
     /// run its rules over, the one least behind first.
     pub(super) turns: Vec<Turn>,
@@ -229,6 +232,8 @@ pub(super) struct Turn {
     pub(super) stand: Stand,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
+    /// As [`Arrivals::taken`].
+    pub(super) taken: Taken,
     /// Where the turn is of rules an upgrade moved: those, and the entities
     /// they left.
     pub(super) moved: BTreeSet<Entity>,
@@ -244,6 +249,7 @@ struct Entered<'a> {
     beside: Vec<(Entity, Source)>,
     rules: Option<Dispatch<'a>>,
     dated: Vec<Install>,
+    taken: Taken,
     owing: Vec<Owing>,
     /// The layers that stand at a tree whose difference does not read.
     passed: Vec<Entity>,
@@ -256,8 +262,59 @@ fn within(layer: &Entity, dated: Vec<Dated>) -> impl Iterator<Item = Install> {
 }
 
 /// What entered or left one durable layer, the lines at the other trees it
-/// is pointed at, and the installs that left it.
-type Received = (Vec<Instruction>, Vec<Source>, Vec<Dated>);
+/// is pointed at, the installs that left it, and what was taken back in it.
+type Received = (Vec<Instruction>, Vec<Source>, Vec<Dated>, Vec<Claimed>);
+
+/// The cell of a claim, and the hash of its value.
+type Claimed = (Entity, Relation, [u8; 32]);
+
+/// The claims that were taken back, or written over another, in each layer
+/// since the rules last ran, whoever did it.
+///
+/// A fact and what took back a value a rule wrote for it may arrive together.
+/// The value is in neither tree then, as one that was never written, and only
+/// the records of what was taken back tell the two apart.
+#[derive(Clone, Default)]
+pub(super) struct Taken(BTreeMap<Entity, BTreeMap<(Entity, Relation), BTreeSet<[u8; 32]>>>);
+
+impl Taken {
+    fn take(&mut self, layer: &Entity, claims: Vec<Claimed>) {
+        if claims.is_empty() {
+            return;
+        }
+        let cells = self.0.entry(layer.clone()).or_default();
+        for (of, the, is) in claims {
+            cells.entry((of, the)).or_default().insert(is);
+        }
+    }
+
+    pub(super) fn join(&mut self, other: Taken) {
+        for (layer, cells) in other.0 {
+            let held = self.0.entry(layer).or_default();
+            for (cell, values) in cells {
+                held.entry(cell).or_default().extend(values);
+            }
+        }
+    }
+
+    /// Whether somebody emptied the cell `of` and `the` are of in `layer`,
+    /// or, where it holds several values, took back `is`. For a cell or a
+    /// value that is not there.
+    pub(super) fn holds(
+        &self,
+        layer: &Entity,
+        of: &Entity,
+        the: &Relation,
+        is: &Value,
+        cardinality: Cardinality,
+    ) -> bool {
+        let cell = (of.clone(), the.clone());
+        let values = self.0.get(layer).and_then(|cells| cells.get(&cell));
+        values.is_some_and(|values| {
+            cardinality == Cardinality::One || values.contains(&is.to_reference())
+        })
+    }
+}
 
 /// A rule, the `on:` entity it is indexed at, and when it was installed
 /// there.
@@ -274,6 +331,8 @@ struct Difference {
     entered: Vec<(Entity, Entity)>,
     /// The entities whose pointer to a tree differs.
     repointed: BTreeSet<Entity>,
+    /// What was taken back, or written over another value.
+    taken: Vec<Claimed>,
 }
 
 /// A durable layer the primary points at a tree the rules have not run over.
@@ -380,11 +439,19 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         if still {
             return Ok(Difference::default());
         }
-        difference(&archive, Some(&watermark.tree), &head.tree, &store, store)
-            .await
-            .map_err(|error| {
-                CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
-            })
+        // Where no rule runs, nothing asks what was taken back.
+        let taken = async {
+            let rules = Dispatch::over(view.clone(), reads.composite, env).await?;
+            if !rules.watches() && OverlayTriggers::scan(changes).on.is_empty() {
+                return Ok(Vec::new());
+            }
+            taken(&archive, Some(&watermark.tree), &head.tree, &store, store).await
+        };
+        let facts = facts(&archive, Some(&watermark.tree), &head.tree, &store, store);
+        let (facts, taken) = try_join(facts, taken).await.map_err(|error: CommitError| {
+            CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
+        })?;
+        Ok(Difference { taken, ..facts })
     };
     if !reads.stacked {
         // The rules of the primary that wait for a layer do so here too, as
@@ -422,6 +489,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             },
             ..Arrivals::default()
         };
+        arrivals.taken.take(&memory_layer(), primary.taken);
         Box::pin(arrivals.leave(head, &archive, store)).await?;
         return Ok(arrivals);
     }
@@ -461,6 +529,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let dated = installs(from_ref(&primary));
     entered.dated.extend(within(&memory_layer(), dated));
     entered.rows.insert(0, (memory_layer(), primary.rows));
+    entered.taken.take(&memory_layer(), primary.taken);
     for behind in starved.iter_mut().chain(behind.values_mut()) {
         let rows = &entered.rows;
         // Boxed, as few commits have one.
@@ -478,6 +547,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         beside: entered.beside,
         rules: entered.rules,
         dated: entered.dated,
+        taken: entered.taken,
         turns: Vec::new(),
         settled: BTreeSet::new(),
         owing: Outstanding {
@@ -1072,6 +1142,8 @@ async fn turn<Env: RuleEnv>(
     }
     let mut dated = entered.dated;
     dated.extend(within(&memory_layer(), installs(from_ref(&primary))));
+    let mut taken = entered.taken;
+    taken.take(&memory_layer(), primary.taken);
     let mut rows = vec![(memory_layer(), primary.rows)];
     rows.extend(entered.rows);
     // What this commit retracts wakes nothing, and firing over it would ask
@@ -1101,6 +1173,7 @@ async fn turn<Env: RuleEnv>(
             stand: stand.clone(),
             rows,
             dated,
+            taken,
             moved: BTreeSet::new(),
             upgraded: false,
         }),
@@ -1319,6 +1392,8 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     };
     let mut dated: Vec<Install> = within(&primary, installs(from_ref(&since))).collect();
     let mut rows = vec![(primary.clone(), since.rows)];
+    let mut taken = Taken::default();
+    taken.take(&primary, since.taken);
     // A rule moved again starts anew.
     arrivals.owing.restart(&primary, &rules);
     for turn in &mut arrivals.turns {
@@ -1339,6 +1414,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         let layers = Box::pin(layers(view, reads, changes, since, &archive, env)).await?;
         dated.extend(layers.dated);
         rows.extend(layers.rows);
+        taken.join(layers.taken);
         layers.owing
     } else if let Some(at) = then.as_ref() {
         let trees = (at, &head.tree);
@@ -1371,6 +1447,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         stand,
         rows,
         dated,
+        taken,
         moved: entities,
         upgraded: true,
     });
@@ -1547,8 +1624,9 @@ async fn layers<'a, Env: RuleEnv>(
         if !caught_up {
             arrivals.passed.push(moved.durable.layer.clone());
         }
-        if let Some((rows, beside, dated)) = received {
+        if let Some((rows, beside, dated, taken)) = received {
             let layer = &moved.durable.layer;
+            arrivals.taken.take(layer, taken);
             arrivals.dated.extend(within(layer, dated));
             arrivals.rows.push((layer.clone(), rows));
             let named = beside.into_iter().map(|source| (layer.clone(), source));
@@ -1779,6 +1857,7 @@ async fn received(
     let mut entered = Vec::new();
     let mut left: Option<Vec<Fact>> = None;
     let mut dated: Vec<Dated> = Vec::new();
+    let mut taken_back = Vec::new();
     for now in &after {
         // A layer pointed nowhere before held nothing.
         let trees: Vec<Option<&TreeReference>> = match before.is_empty() {
@@ -1794,7 +1873,8 @@ async fn received(
         for install in installs(&differences) {
             oldest(&mut dated, install);
         }
-        for Difference { rows, .. } in differences {
+        for Difference { rows, taken, .. } in differences {
+            taken_back.extend(taken);
             let (added, removed) = parted(rows);
             any.extend(removed);
             every = Some(match every {
@@ -1865,7 +1945,7 @@ async fn received(
                 .map(|fact| Instruction::Assert(fact, Cardinality::Many)),
         )
         .collect();
-    Ok((rows, beside, dated))
+    Ok((rows, beside, dated, taken_back))
 }
 
 /// The installs that left the trees `differences` compare one tree with, the
@@ -1941,8 +2021,54 @@ fn parted(rows: Vec<Instruction>) -> (Vec<Fact>, Vec<Fact>) {
 }
 
 /// What differs between the trees `then`, or none, and `now`, the nodes of
-/// `then` read through `earlier`.
+/// `then` read through `earlier`, with what was taken back. The two are read
+/// together.
 async fn difference(
+    archive: &ArchiveScope,
+    then: Option<&TreeReference>,
+    now: &TreeReference,
+    earlier: &dyn TreeEnv,
+    store: &dyn TreeEnv,
+) -> Result<Difference, CommitError> {
+    let facts = facts(archive, then, now, earlier, store);
+    let taken = taken(archive, then, now, earlier, store);
+    let (facts, taken) = try_join(facts, taken).await?;
+    Ok(Difference { taken, ..facts })
+}
+
+/// What `now` says was taken back, or written over another value, and `then`,
+/// or no tree, does not, the nodes of `then` read through `earlier`.
+async fn taken(
+    archive: &ArchiveScope,
+    then: Option<&TreeReference>,
+    now: &TreeReference,
+    earlier: &dyn TreeEnv,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Claimed>, CommitError> {
+    let subject = Subject::from(archive.subject().clone());
+    let previous = then.map_or([0; 32], |tree| *tree.hash());
+    let previous = Index::at(subject.clone(), NodeHash::from(previous));
+    let next = Index::at(subject, NodeHash::from(*now.hash()));
+    // The records of what covers another claim alone: no value is read.
+    let [_, covering] = history_scope();
+    let scope = [covering];
+    let diff = previous.differentiate_within_with(&next, &scope, &earlier, &store, Prefetch::Eager);
+    let mut diff = Box::pin(diff);
+    let mut taken = Vec::new();
+    while let Some(change) = diff.try_next().await? {
+        if let TreeChange::Add(entry) = change
+            && matches!(entry.value, State::Added(_))
+        {
+            // One this release does not read covers a claim it does not write.
+            taken.extend(record_claim(&entry.key));
+        }
+    }
+    Ok(taken)
+}
+
+/// The facts that differ between the trees `then`, or none, and `now`, the
+/// nodes of `then` read through `earlier`.
+async fn facts(
     archive: &ArchiveScope,
     then: Option<&TreeReference>,
     now: &TreeReference,
@@ -2052,6 +2178,7 @@ async fn difference(
         });
     }
     Ok(Difference {
+        taken: Vec::new(),
         rows,
         left,
         entered,

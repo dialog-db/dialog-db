@@ -138,7 +138,7 @@ use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
-use lag::{Arrivals, Install, Turn, arrivals, upgraded};
+use lag::{Arrivals, Install, Taken, Turn, arrivals, upgraded};
 use std::fmt::Display;
 use std::iter::{once, zip};
 use std::mem::take;
@@ -215,6 +215,8 @@ struct Pass {
     arrived: Range<usize>,
     /// The installs that left with it, as [`Arrivals::dated`].
     dated: Vec<Install>,
+    /// What was taken back in it, as [`Arrivals::taken`].
+    taken: Taken,
     /// The rules an upgrade moved that this pass runs: in a turn, over what
     /// came since they last ran, or with the others, where they ran here
     /// before. Their own rows install nothing anew.
@@ -515,6 +517,7 @@ where
         settled,
         mut owing,
         dated,
+        taken,
         stand,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
@@ -547,6 +550,7 @@ where
             stand,
             rows,
             dated,
+            taken,
             moved,
             upgraded: _,
         } = turn;
@@ -569,6 +573,7 @@ where
             stimulus,
             arrived,
             dated,
+            taken,
             moved,
             upgraded: upgraded.clone(),
         });
@@ -605,6 +610,7 @@ where
         stimulus,
         arrived,
         dated,
+        taken,
         moved: settled,
         upgraded,
     };
@@ -1592,7 +1598,7 @@ where
                 // writes for this commit, as a rule that reads it may fill.
                 let every_read;
                 let came = match (&with_pulled, &trigger) {
-                    (Some(brought), _) if fills => Some(Came::Held(brought)),
+                    (Some(brought), _) if fills => Some(Came::Held(brought, &pass.taken)),
                     _ if !pulled || transient_head || installed.contains(&entity) => None,
                     (_, trigger) => {
                         let rows = own.get_or_insert_with(|| match &previous {
@@ -1808,6 +1814,12 @@ where
         // Another round runs: keep what this first one started from, as
         // nothing below has moved it yet.
         let stand = every.stand.clone();
+        // What a rule fills in the next round stays off what the pull says was
+        // taken back, too.
+        let mut taken = every.taken.clone();
+        for pass in &behind {
+            taken.join(pass.taken.clone());
+        }
         if first.is_none() && !next.is_empty() {
             first = Some(FirstRound {
                 every: take(&mut every),
@@ -1822,6 +1834,7 @@ where
             stimulus: next,
             arrived: 0..0,
             dated: Vec::new(),
+            taken,
             moved: BTreeSet::new(),
             upgraded: None,
         };
@@ -3369,8 +3382,9 @@ struct Unended {
 #[derive(Clone, Copy)]
 enum Came<'e> {
     /// They hold in this state, which has what the pull brought and nothing
-    /// of the commit. The rule only fills empty cells for them.
-    Held(&'e QueryEnv<'e>),
+    /// of the commit. The rule only fills empty cells for them, and none that
+    /// the pull says was emptied.
+    Held(&'e QueryEnv<'e>, &'e Taken),
     /// None of these rows of the commit moved them.
     /// The last says whether the round deduced anything from its rows.
     Apart(&'e Trigger, &'e [Instruction], bool),
@@ -4362,7 +4376,7 @@ async fn emit_matches<'a>(
     }
     if let Some(came) = emits.came {
         let own = match came {
-            Came::Held(brought) => {
+            Came::Held(brought, _) => {
                 match Box::pin(come_to_hold(rule, matches.clone(), brought)).await? {
                     Ok(own) => own,
                     Err(reason) => {
@@ -4508,13 +4522,13 @@ async fn write_matches<'a>(
         // claim of the line.
         let mut shared: Vec<(Entity, Instruction, Polarity)> = Vec::new();
         let cells = match emits.came {
-            Some(Came::Held(_)) if brought => {
+            Some(Came::Held(_, taken)) if brought => {
                 let is_stored = |layer: Option<&Entity>| match layer {
                     None => !transient_head,
                     Some(layer) => *layer != control && !view.is_channel(layer),
                 };
                 // Boxed, as few commits fill anything.
-                Box::pin(filling(view, cells, is_stored)).await?
+                Box::pin(filling(view, cells, taken, is_stored)).await?
             }
             _ => cells,
         };
@@ -4705,25 +4719,36 @@ async fn write_matches<'a>(
 }
 
 /// What of `cells` a match writes that only fills: no assertion under one whose
-/// cell holds a value, and where one is left out so, no retraction either.
+/// cell holds a value or was emptied by what is `taken`, and of a value that
+/// was taken back. Where one is left out so, no retraction is written either.
 /// Those that no layer keeps, which `is_stored` tells, are written as they are.
 async fn filling(
     view: &QueryEnv<'_>,
     cells: Vec<WrittenCell>,
+    taken: &Taken,
     is_stored: impl Fn(Option<&Entity>) -> bool,
 ) -> Result<Vec<WrittenCell>, CommitError> {
     let reads = cells
         .iter()
-        .map(async |(polarity, of, the, _, cardinality, _, layer)| {
-            if *polarity != Polarity::Assert
-                || *cardinality != Cardinality::One
-                || !is_stored(layer.as_ref())
-            {
+        .map(async |(polarity, of, the, is, cardinality, _, layer)| {
+            if *polarity != Polarity::Assert || !is_stored(layer.as_ref()) {
                 return Ok::<_, CommitError>(false);
             }
             let from = layer.clone().unwrap_or_else(memory_layer);
+            let gone = taken.holds(&from, of, the, is, *cardinality);
+            if *cardinality == Cardinality::One {
+                if gone {
+                    return Ok(true);
+                }
+                let (held, _) = super::succession::held_in(view, &from, the, of).await?;
+                return Ok(!held.is_empty());
+            }
+            if !gone {
+                return Ok(false);
+            }
+            // One taken back and written again stands.
             let (held, _) = super::succession::held_in(view, &from, the, of).await?;
-            Ok(!held.is_empty())
+            Ok(!held.contains(is))
         });
     let held = try_join_all(reads).await?;
     if !held.contains(&true) {
