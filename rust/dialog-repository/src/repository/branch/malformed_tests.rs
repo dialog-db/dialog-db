@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use super::context::region_agrees;
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
-use super::twin_tests::{Disk, Replica, World, note, volatile};
+use super::twin_tests::{Disk, Replica, World, note, noted, volatile};
 use crate::helpers::{Counting, Order, test_repo};
 use crate::repository::archive::{erased, persist};
 use crate::{
@@ -745,11 +745,8 @@ async fn mended_head_awaits_migration<S: PeerSpace, F: AsyncFn() -> Result<Disk<
         assert_eq!(mended.format.level()?, MINTS, "{case}: by us");
         us.is_sound_to_read(&case).await?;
         assert!(us.branch.needs_migration(&us.session).await?, "{case}");
-        let refused = us
-            .branch
-            .commit(stream::iter(vec![note("late")?]))
-            .perform(&us.session)
-            .await;
+        let write = us.branch.transaction().assert(noted("late")?);
+        let refused = write.commit().publish().perform(&us.session).await;
         assert!(
             matches!(refused, Err(CommitError::NeedsMigration(_))),
             "{case}: {refused:?}"
