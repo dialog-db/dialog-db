@@ -1640,8 +1640,8 @@ pub enum Error {
     /// variable.
     #[error(
         ":on{0} sends :{1} with :{2} ?{3}, and ?{3} is read optional, so a row may hold no value \
-         of it, where the command declares :{2} required: declare it `(option …)` to send the \
-         command without it, or read ?{3} where every row has one"
+         of it, where the command declares :{2} required: write the handler as `(option (:{1} …))`, \
+         bound only where ?{3} has a value, or declare :{2} `(option …)` and send `(option ?{3})`"
     )]
     Unfilled(String, String, String, String),
     /// An event's handler that posts nothing and says nothing the page

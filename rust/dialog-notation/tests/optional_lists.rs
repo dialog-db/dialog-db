@@ -682,7 +682,7 @@ async fn it_refuses_a_list_with_another_part_that_may_be_missing() -> Result<()>
     assert_eq!(notebook.branch.revision(), head);
     program
         .write(&format!(
-            "(view/html (?i :item/view [:p ?note ?name]) {ITEM})"
+            "(view/html (?i :item/view [:p (option ?note) ?name]) {ITEM})"
         ))
         .await
 }
