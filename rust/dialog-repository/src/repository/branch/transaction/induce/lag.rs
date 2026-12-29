@@ -1651,9 +1651,6 @@ pub(crate) async fn fetch_stretches<Env>(branch: &Branch, over: &AtomicBool, env
 where
     Env: Provider<Resolve> + TreeEnv,
 {
-    if std::env::var("ZZOFF").is_ok_and(|it| it.contains("fetch_stretches")) {
-        return;
-    }
     let head = branch.revision();
     let owed = branch.owed();
     let owed = owed.beside(branch.induction_cell(), head.as_ref(), env);
@@ -1695,9 +1692,6 @@ pub(crate) async fn fetch_watched(
     adopted: &TreeReference,
     store: &dyn TreeEnv,
 ) {
-    if std::env::var("ZZOFF").is_ok_and(|it| it.contains("fetch_watched")) {
-        return;
-    }
     let archive = branch.archive();
     let watched = Watched::held(&archive, held, store).await;
     fetched(watched.difference(&archive, held, adopted, &store).await);
@@ -2503,12 +2497,11 @@ impl Watched {
         let read = difference(archive, Some(then), now, &ranges, &store, store).await?;
         let (on, index) = (on_attr(), reads_attr());
         let left = read.rows.iter().filter_map(|row| match row {
-            Instruction::Retract(Fact { the, is, .. }) if [&on, &index].contains(&the) => {
-                match is {
-                    Value::Entity(key) => Some(key),
-                    _ => None,
-                }
-            }
+            Instruction::Retract(Fact {
+                the,
+                is: Value::Entity(key),
+                ..
+            }) if [&on, &index].contains(&the) => Some(key),
             _ => None,
         });
         let left: BTreeSet<Entity> = left

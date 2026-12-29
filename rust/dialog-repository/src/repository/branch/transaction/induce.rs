@@ -448,7 +448,9 @@ where
         transients.merge(marked);
     }
     let mut folded = Undo::default();
-    let ran = run(view, reads, changes, &mut folded, &transients, layers, env).await;
+    // Boxed to keep the commit's future small.
+    let ran = run(view, reads, changes, &mut folded, &transients, layers, env);
+    let ran = Box::pin(ran).await;
     let Err(error) = ran else {
         return ran;
     };
@@ -3373,12 +3375,12 @@ where
     let stream = crate::Select::from_view(view.clone(), selector)
         .perform(env)
         .await
-        .map_err(|error| rules_unread(error))?;
+        .map_err(rules_unread)?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| rules_unread(error))
+        .map_err(rules_unread)
 }
 
 /// `error`, met reading what is stored of the rules: [`induce`] tells whether

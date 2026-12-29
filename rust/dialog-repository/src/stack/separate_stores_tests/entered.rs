@@ -6,6 +6,7 @@ use crate::HeldCaches;
 use crate::helpers::{Counting, Failing, Order, Refusal};
 use dialog_query::rule::canonical::Label;
 use std::collections::BTreeMap;
+use std::env;
 
 const DONE: &str = "cmd/done";
 const SEEN: &str = "log/seen";
@@ -547,7 +548,7 @@ async fn knows_no_rule<S: PeerSpace>(replicas: Vec<Apart<S>>, stacked: bool) -> 
 async fn it_fires_as_where_every_pull_brings_all() -> Result<()> {
     let mut wrong = Vec::new();
     // As many more as a run by hand asks for.
-    let seeds = std::env::var("DIALOG_ENTERED_SEEDS").ok();
+    let seeds = env::var("DIALOG_ENTERED_SEEDS").ok();
     let seeds = seeds.and_then(|seeds| seeds.parse().ok()).unwrap_or(12);
     for at in 0..seeds {
         let mut told = Vec::new();
