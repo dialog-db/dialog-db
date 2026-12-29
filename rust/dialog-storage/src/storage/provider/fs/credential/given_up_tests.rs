@@ -38,7 +38,7 @@ enum Kept {
     /// A site's secret.
     Secret,
     /// One of these credentials.
-    Credential([Credential; 3]),
+    Credential(Vec<Credential>),
     /// What a certificate is kept by, with its own number for its contents.
     File,
 }
@@ -174,8 +174,8 @@ impl Case {
 }
 
 /// Three credentials that hold a signing key.
-async fn signers() -> [Credential; 3] {
-    [
+async fn signers() -> Vec<Credential> {
+    vec![
         test_credential().await,
         test_credential().await,
         test_credential().await,
@@ -196,8 +196,8 @@ async fn it_keeps_what_follows_a_change_of_a_signer_given_up() -> anyhow::Result
 #[tokio::test]
 async fn it_keeps_what_follows_a_change_of_a_verifier_given_up() -> anyhow::Result<()> {
     let public = |signer: Credential| Credential::identity(&signer.to_identity_bytes());
-    let [one, two, three] = signers().await.map(public);
-    let kept = Kept::Credential([one?, two?, three?]);
+    let signers = signers().await.into_iter();
+    let kept = Kept::Credential(signers.map(public).collect::<Result<_, _>>()?);
     Case::new("verifier", kept).await?.run().await
 }
 
