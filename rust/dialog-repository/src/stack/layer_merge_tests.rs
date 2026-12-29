@@ -143,7 +143,9 @@ impl<S: PeerSpace> Sides<'_, S> {
                 self.subject.clone(),
                 Blake3Hash::from(*revision.tree.hash()),
             ),
-            context: context_of(&revision, &contexts, &self.subject, store).await?,
+            context: context_of(&revision, &contexts, &self.subject, store)
+                .await?
+                .context,
         })
     }
 
