@@ -27,7 +27,6 @@ use crate::unmade::{Maker, ValueLimit};
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
-use dialog_common::ConditionalSend;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -460,7 +459,7 @@ fn telling<'a, Env: crate::Scope<'a>>(
     maker: Option<Maker>,
     premise: Option<Premise>,
     env: &'a Env,
-) -> impl Fn(ValueLimit, &Match) + ConditionalSend + 'a {
+) -> impl Fn(ValueLimit, &Match) + dialog_common::ConditionalSend + 'a {
     move |limit, row| {
         if let (Some(maker), Some(premise)) = (&maker, &premise) {
             env.leave_out_row(maker, premise.clone(), limit, row);
