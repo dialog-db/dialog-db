@@ -2109,7 +2109,9 @@ What this changes for you:
 - Two writings of one rule, which have one identity, get one plan at one cost. Rename a
   field of a concept, or turn an `=` around, and its reads are made in the same order.
 - Premises that cost the same may run in another order than before. The answers are the
-  same.
+  same but in one case: of two cycles through `unless` that cross and that only a read
+  meets, the rule of the other one may be set aside, so what each answers can be the
+  other way round.
 - A concept that reads one relation the same way in two fields is estimated one lookup
   dearer where its entity is not known.
 
