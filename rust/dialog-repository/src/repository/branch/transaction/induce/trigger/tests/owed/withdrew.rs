@@ -34,7 +34,8 @@ const TAKEN: [Taken; 5] = [
     Taken::ByPeerAndGone,
 ];
 
-/// An effect that fires for each `x/v`, which rules derive.
+/// An effect that fires for each `x/v`, which rules derive, until it has said
+/// so.
 fn on_derived() -> Result<InductiveRule> {
     let on: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "seen": { "the": "log/seen", "cardinality": "many" } } },
@@ -44,7 +45,10 @@ fn on_derived() -> Result<InductiveRule> {
                 "this": { "?": { "name": "this" } },
                 "value": { "?": { "name": "seen" } }
             }
-        }]
+        }],
+        "unless": guard("seen", json!({
+            "the": "log/seen", "cardinality": "many", "in": PRIMARY
+        }))
     }))?;
     Ok(on.labeled(Label {
         trigger: Some("x/v".into()),
@@ -59,6 +63,12 @@ fn change(rule: &DeductiveRule, installs: bool) -> Changes {
         false => rule.clone().retract(&mut changes),
     }
     changes
+}
+
+/// What the effect has written, through a stack opened afresh.
+async fn said<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    branch.refresh(operator).await?;
+    seen(&branch.stack().perform(operator).await?, operator, None).await
 }
 
 /// An effect lies in a layer that does not read for a while. Three rules lie
@@ -123,7 +133,7 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
                 point_at(&branch, &operator, OTHER, &stands).await?;
                 stacked!(branch, &operator, note("doc:7")?);
                 stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:1", "a")?);
-                assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: set aside");
+                assert_eq!(said(&branch, &operator).await?, NONE, "{case}: set aside");
 
                 point_at(&branch, &operator, OTHER, &later).await?;
                 let failing = Failing::new(operator.clone());
@@ -184,14 +194,16 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
                     point_at(&branch, &operator, OTHER, &without).await?;
                 }
                 stacked!(branch, &operator, note("doc:10")?);
-                let late = fired(&branch, &operator).await?;
+                // What it wrote stays: taken away, its `unless` would hold no
+                // more, and that alone fires it.
+                let late = said(&branch, &operator).await?;
                 stacked!(branch, &operator, note("doc:11")?);
-                assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: once");
+                assert_eq!(said(&branch, &operator).await?, late, "{case}: later");
                 stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:2", "a")?);
                 let gone = taken == Taken::ByPeerAndGone;
                 let fact = [row("doc:2", "a")];
-                let fact = &fact[usize::from(gone)..];
-                assert_eq!(fired(&branch, &operator).await?, fact, "{case}: a fact");
+                let fact = [&late, &fact[usize::from(gone)..]].concat();
+                assert_eq!(said(&branch, &operator).await?, fact, "{case}: a fact");
                 let fires = match taken {
                     Taken::Here => false,
                     Taken::ByPeerAndGone => reads,
