@@ -909,6 +909,43 @@ What this changes for you:
 
 Why: a collection with no `*` holds one value for each key.
 
+### A chain of effects that only Dialog answers ends
+
+[#2215](https://github.com/dialog-db/dialog-db/pull/2215), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
+
+A rule may answer the answer to a command with another command. One that
+answered `dialog.node.fetched/node` with another `dialog.node.fetch/node` never
+ended: a host whose loop is `while effect.remaining()` went on for ever and sent
+a request at every step, for a rule a peer wrote. So did a rule that invokes a
+command nobody claims for each `dialog.command/unhandled`, with no request, and
+one that commits at each step and asks for the root that makes.
+
+What this changes for you:
+
+- Within one chain, a fetch of a node the chain has fetched before, found or
+  not, is not performed, and neither is a probe of one it has probed and not
+  fetched since. The command fails with the reason: it gets a
+  `dialog.command/failed` row, and `EffectReport::failed` names it. Where a
+  command of an earlier step was told that already, only the report names it.
+- Commands that ask for one node in the same step are all answered, as before,
+  now by one read, which sends the requests of one. A command invoked anew
+  begins a chain that remembers nothing.
+- A chain in which no provider of the host's claims a command is `MAX_STEPS`
+  steps at most, 1,024. Rules may invoke `MAX_COMMANDS` commands in a chain,
+  4,096, that no provider of the host's claims, the first to ask for each node
+  not counted. The commands left are in `EffectReport::failed`, and nothing is
+  written for them.
+- So a rule that goes over a tree from node to node, a step for each, is cut
+  short after 1,024 of them. Ask for all the children of a node together: that
+  takes a step for each level, whatever the tree holds. The report names the
+  command that was left and, in its reason, the relations it was invoked with:
+  look for the rule whose head writes them.
+- A host's own providers are not bounded: give a loop over `remaining` that
+  runs any a bound of its own, on the commands (`Effect::commands`), as the
+  examples do now.
+
+Why: no rule a peer can write may loop.
+
 ### An import takes back what an export wrote, and says what it leaves out
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).

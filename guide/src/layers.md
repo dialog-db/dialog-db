@@ -184,7 +184,7 @@ Both include the channel. A question with neither never sees a command.
 |---|---|---|
 | something a person decided about the list | `:memory` | everyone should see it, and it should still be there tomorrow |
 | something true of this device, now | `:session` | another device has its own answer: where it is, what is selected, what is half typed |
-| something that happened | `:channel` | it should be acted on once and then be gone |
+| something that happened | `:channel` | it holds for one turn, for the rules that read it, and then is gone |
 
 A fact in the wrong layer shows as one of two bugs. Selection that jumps when someone else taps is a session fact written to `:memory`. A setting that is lost when the app restarts is a memory fact written to `:session`.
 
