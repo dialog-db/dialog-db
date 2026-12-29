@@ -33,6 +33,8 @@ What this changes for you:
   trees may have other roots. To compare what two trees hold, use
   `HitchhikerTree::canonicalize`.
 - `TransientTree::buffer` writes changes that are already resolved the same way.
+- A merge that reads from the upstream's tree what the upstream has seen reads
+  what its own changes meet there at the same time, which spares a trip.
 
 Why: what a sync uploads should follow what changed, not how large the space is.
 
