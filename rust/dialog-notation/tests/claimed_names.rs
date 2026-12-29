@@ -1669,9 +1669,9 @@ on_both!(
 /// read of it once a peer's `(option …)` arrives. The same read in a document
 /// that declares the name itself goes on.
 async fn hears_of_none<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    desk.submit(SHOP).await?;
     let mut running = Analyzer::new()?;
-    desk.submit_with(&mut running, NOTED).await?;
+    let shops = SHOP.replace("(option text)", "text");
+    desk.submit_with(&mut running, &shops).await?;
     assert_eq!(desk.submit_with(&mut running, PLAIN).await?.len(), 1);
     let optional = stored("(concept :shop/note :the app.shop/note :as (option text))")?;
     desk.arrive(|changes| optional.assert(changes)).await?;
