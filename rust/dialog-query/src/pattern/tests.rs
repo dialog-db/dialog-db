@@ -35,6 +35,10 @@ pub(super) fn text(text: &str) -> Value {
     Value::String(text.into())
 }
 
+fn tuple<const N: usize>(items: [Value; N]) -> Value {
+    Composite::tuple(items).expect("a list").into()
+}
+
 pub(super) fn var(name: &str) -> Pattern {
     Pattern::Term(Term::var(name))
 }
@@ -55,6 +59,46 @@ pub(super) fn unify(pattern: &Pattern, value: &Value) -> Option<Match> {
         .unify(value, &mut row)
         .expect("matches or not")
         .then_some(row)
+}
+
+/// A pattern of blanks reads a value as its types read each part, in a map, a
+/// tuple and a run, and leaves what no type says anything of as it is.
+#[dialog_common::test]
+fn it_reads_each_part_as_its_type_does() {
+    let kind = || Kind::from(dialog_corpus::ValueDataType::UnsignedInt);
+    let natural = || Pattern::Term(Term::blank().with_kind(kind()));
+    let tuple = |items: &[Value]| Value::from(Composite::tuple(items.to_vec()).expect("a tuple"));
+    let (half, whole) = (Value::Float(4.5), Value::UnsignedInt(4));
+    let record = |n: &Value, m: &Value| map(&[("n", n.clone()), ("m", m.clone())]);
+    let read = |pattern: &Pattern, value: &Value| pattern.reading(value).expect("reads or not");
+
+    let named = Pattern::Map(shape(&[
+        ("n", natural()),
+        ("m", Pattern::Term(Term::blank())),
+    ]));
+    assert_eq!(
+        read(&named, &record(&half, &half)),
+        Some(record(&whole, &half))
+    );
+    assert_eq!(read(&named, &record(&Value::Float(-1.5), &half)), None);
+    let open = Pattern::Map(shape(&[("n", natural())]).with_rest(Term::blank()));
+    assert_eq!(
+        read(&open, &record(&half, &half)),
+        Some(record(&whole, &half))
+    );
+
+    let pair = Pattern::tuple([natural(), Pattern::Term(Term::blank())]);
+    let halves = tuple(&[half.clone(), half.clone()]);
+    assert_eq!(
+        read(&pair, &halves),
+        Some(tuple(&[whole.clone(), half.clone()]))
+    );
+    assert_eq!(read(&pair, &tuple(&[text("one")])), None);
+    let ends = ListPattern::tuple([natural()]).with_run(Term::blank());
+    let ends = Pattern::List(ends.with_after([natural()]));
+    let many = tuple(&[half.clone(), half.clone(), half.clone()]);
+    let expected = tuple(&[whole.clone(), half.clone(), whole.clone()]);
+    assert_eq!(read(&ends, &many), Some(expected));
 }
 
 /// Inside a map or a list a number matches by the number it is, and
@@ -2869,12 +2913,28 @@ fn it_builds_no_record_with_an_absent_required_member() {
     }
 }
 
-/// An absent optional member is left out of a map alone: an absent item
-/// of a list, or an absent rest, is still no value.
+/// A list ends before its last item where that is absent and may be. An item
+/// before the last, or beside a run, has to be there, and so does a rest.
 #[dialog_common::test]
-fn it_leaves_an_absent_member_out_of_a_map_alone() {
-    let list = Pattern::tuple([var("label"), optional("tag")]);
-    assert_eq!(list.build(&labelled("M1", None)), None);
+fn it_builds_a_list_without_an_absent_optional_last_item() {
+    let built = |pattern: &Pattern| pattern.build(&labelled("M1", None));
+    let pair = Pattern::tuple([var("label"), optional("tag")]);
+    assert_eq!(built(&pair), Some(tuple([text("M1")])));
+    assert_eq!(
+        pair.build(&labelled("L2", Some("z"))),
+        Some(tuple([text("L2"), text("z")]))
+    );
+    let alone = Pattern::tuple([optional("tag")]);
+    assert_eq!(built(&alone), Some(tuple([])));
+
+    let required: Term<Any> = Term::<String>::var("tag").into();
+    for pattern in [
+        Pattern::tuple([var("label"), Pattern::Term(required)]),
+        Pattern::tuple([var("label"), var("tag")]),
+        Pattern::tuple([optional("tag"), var("label")]),
+    ] {
+        assert_eq!(built(&pattern), None, "{pattern}");
+    }
     let mut row = labelled("M1", Some("x"));
     row.bind_absent(&Term::<Option<String>>::var("rest").into())
         .expect("binds the rest absent");
@@ -2882,6 +2942,37 @@ fn it_leaves_an_absent_member_out_of_a_map_alone() {
         shape(&[("label", var("label"))]).with_rest(Term::<Option<String>>::var("rest").into()),
     );
     assert_eq!(rested.build(&row), None);
+}
+
+/// A list that ends before a last item that may be absent is taken apart with
+/// that item's variable absent, and with no value it is bound to already. One
+/// that is shorter still, or longer, is not matched, nor is one whose last item
+/// has to be there.
+#[dialog_common::test]
+fn it_takes_apart_a_list_without_an_optional_last_item() {
+    let pair = Pattern::tuple([var("label"), optional("tag")]);
+    let row = unify(&pair, &tuple([text("M1")])).expect("matches");
+    assert_eq!(row.value_of("label"), Some(&text("M1")));
+    let tag = Term::<Any>::var("tag");
+    assert_eq!(row.lookup(&tag).expect("binds the tag"), Binding::Absent);
+    let row = unify(&pair, &tuple([text("L2"), text("z")])).expect("matches");
+    assert_eq!(row.value_of("tag"), Some(&text("z")));
+
+    assert!(unify(&pair, &tuple([])).is_none());
+    assert!(unify(&pair, &tuple([text("a"), text("b"), text("c")])).is_none());
+    for pattern in [
+        Pattern::tuple([var("label"), var("tag")]),
+        Pattern::tuple([optional("tag"), var("label")]),
+    ] {
+        assert!(unify(&pattern, &tuple([text("M1")])).is_none(), "{pattern}");
+    }
+    let mut row = labelled("M1", Some("z"));
+    assert!(
+        !pair
+            .take_apart(&tuple([text("M1")]), &mut row)
+            .expect("takes the list apart"),
+        "the tag is bound to a value"
+    );
 }
 
 /// A record that does not hold an optional member is taken apart with

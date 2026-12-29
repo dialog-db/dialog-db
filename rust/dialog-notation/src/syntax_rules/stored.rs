@@ -87,10 +87,25 @@ const KEPT: &str = "dialog.syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    stored_by(rule, claims, &claimed_by(claims))
+}
+
+/// [`stored`], where a document that writes `rule` is not refused for the names
+/// its templates write ([`misnamed`]).
+pub(crate) fn saved(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    let relations = claimed_by(claims);
+    match misnamed(rule, &relations) {
+        Some(error) => Err(error),
+        None => stored_by(rule, claims, &relations),
+    }
+}
+
+/// The relations `claims` say.
+fn claimed_by(claims: &[Syntax]) -> Relations {
     let mut relations = Relations::new();
     let read = claims.iter().filter_map(|claim| Claim::read(claim).ok());
     read.for_each(|claim| relations.declare(claim));
-    stored_by(rule, claims, &relations)
+    relations
 }
 
 /// Whether `premise` reads a form by a pattern after a backtick.

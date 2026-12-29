@@ -44,6 +44,7 @@ use crate::rule::{
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 pub use crate::{Attribute, Cardinality, Parameters, Proposition, Requirement, Value};
 use crate::{Environment, Term};
 use descriptor::DeductiveRuleDescriptor;
@@ -131,6 +132,17 @@ pub struct Origin {
     /// collection.
     pub key: Option<Term<Any>>,
 }
+
+impl Origin {
+    /// Whether the head takes its rows from the source's body, evaluated
+    /// once for every head. One of a number the source writes into fields of
+    /// several types evaluates its own body, which reads it as this head
+    /// does.
+    pub(crate) fn shares_body(&self) -> bool {
+        let analysis = &self.rule.analysis;
+        !(self.value.name()).is_some_and(|name| analysis.writes_differently(name))
+    }
+}
 impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
 
@@ -148,6 +160,19 @@ impl Compile for DeductiveRule {
             identity: Memo::default(),
             origin: None,
         }
+    }
+
+    /// A deduction is read by its [heads](DeductiveRule::heads), so one
+    /// whose heads cannot be made is refused as it compiles. Read later, it
+    /// would fail whoever reads a relation it concludes.
+    ///
+    /// Making a head compiles a rule, so they are made only where one can
+    /// fail ([`splits_by_renaming`](DeductiveRule::splits_by_renaming)).
+    fn readable(self) -> Result<Self, TypeError> {
+        if !self.splits_by_renaming() {
+            self.heads()?;
+        }
+        Ok(self)
     }
 }
 
@@ -527,7 +552,27 @@ impl DeductiveRule {
             }
             None => planner.plan_about(scope, Given::Entities(&["this"]), true),
         };
-        planned.expect("an analyzed rule is plannable by construction")
+        planned
+            .expect("an analyzed rule is plannable by construction")
+            .made_by(|| self.maker())
+    }
+
+    /// Whose the premises of this rule are, where no other says which rules
+    /// it was split or rewritten from.
+    pub fn maker(&self) -> Maker {
+        let maker = Maker::held_as(self.compiled_identity().as_slice(), &self.analysis);
+        match self.writes().filter(|_| !self.is_shaped()) {
+            None => maker.about("this"),
+            // The rows of one body are about a thing only where every write
+            // is of the same.
+            Some(writes) => {
+                let mut subjects = writes.assert.iter().map(|write| write.of.name());
+                match subjects.next().flatten() {
+                    Some(first) if subjects.all(|other| other == Some(first)) => maker.about(first),
+                    _ => maker,
+                }
+            }
+        }
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in
@@ -1515,6 +1560,11 @@ impl DeductiveRule {
         // A head of writes that is no concept's is read through its
         // writes, each its own relation.
         if !self.reduce().is_empty() || !self.is_shaped() {
+            return None;
+        }
+        // The body holds a number it writes into fields of several types as
+        // none of them reads it.
+        if self.analysis.several.is_some() {
             return None;
         }
         // A head in the layer its body binds concludes nothing where that is

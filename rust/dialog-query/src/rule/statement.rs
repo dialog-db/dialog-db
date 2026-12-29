@@ -171,6 +171,20 @@ pub fn dormant_attr() -> CorpusRelation {
     THE.clone()
 }
 
+/// The `dialog.rule/warning` attribute: a rule a branch holds and evaluates
+/// that says something its author all but certainly did not mean, valued
+/// with what, its kind first: `mistyped`, an `unless` asking for a value
+/// that is none of the type it reads or the relation is declared with, or
+/// `no-fallback`, a `coalesce` that falls back to its own source or to a
+/// blank, so that it leaves out each row whose source has no value. Such a
+/// rule is refused where it is written, and one that a peer wrote, or a
+/// claim declared again under another type made so, runs as it says. Never
+/// stored: a branch answers it from the rules and the declarations it holds.
+pub fn warning_attr() -> CorpusRelation {
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/warning").into());
+    THE.clone()
+}
+
 /// The `dialog.rule/error` attribute: a rule a branch holds and does not
 /// evaluate, valued with the diagnostic, its kind first (`older`,
 /// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`), and `beside`

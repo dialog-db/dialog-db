@@ -125,15 +125,21 @@ impl Replica {
         Ok((rows, warned.map(|warning| warning.message).collect()))
     }
 
+    /// `select`, kept current.
+    fn standing(&self, select: &str) -> Result<dialog_notation::live::Standing> {
+        let checked = check(&self.analyzer, select);
+        let [Step::Query(query)] = checked.steps() else {
+            bail!("{select}: a query");
+        };
+        Ok(Live::over(self.stack.clone()).standing(&**query)?)
+    }
+
     /// `select`, a select of a shaped rule's value, subscribed.
     fn watch(&self, select: &str) -> Result<Watched> {
-        let subscription = check(&self.analyzer, select)
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Subscribed(subscription) => Some((**subscription).clone()),
-                _ => None,
-            })
+        let checked = check(&self.analyzer, select);
+        let subscription = Subscription::edits(&self.analyzer, &checked)?
+            .into_iter()
+            .next()
             .with_context(|| format!("{select} is subscribed"))?;
         let leveled = Live::over(self.stack.clone()).watch(&subscription)?;
         let mount = Mount::new(leveled.chains().to_vec())?;
@@ -1134,7 +1140,7 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 (concept :todo/title :the app.todo/title :as text)
 (concept :todo/note :the app.todo/note :as text)
 (concept :board/view :the app.board/view :as any)
-(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:title ?title :note ?note})]}))
+(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:title ?title :note (option ?note)})]}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/title ?title :todo/note (option ?note)))
@@ -1871,15 +1877,15 @@ async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()
         ))
         .await?;
         let row = |concept: &str, of: &str, name: &str, folded: &str| {
-            format!(r#"({of} :h/{concept} {{:x "{name}" :n {folded}}})"#)
+            format!(r#"({of} :h/{concept} {{:n {folded} :x "{name}"}})"#)
         };
         let mut watched = Vec::new();
         for read in ["", ":in :memory", ":in _"] {
             let select = format!("(select (t:2 :h/twice {{:x ?x :n ?n}} {read}))");
-            watched.push((read, replica.watch(&select)?));
+            watched.push((read, replica.standing(&select)?));
         }
         for (_, watched) in &mut watched {
-            watched.poll(&replica).await?;
+            watched.poll(&replica.operator).await?;
         }
         replica
             .write(
@@ -1899,10 +1905,11 @@ async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()
                     "{fold}: {select}"
                 );
             }
-            watched.poll(&replica).await?;
+            let rows = watched.poll(&replica.operator).await?;
+            let rows: Vec<String> = rows.iter().flatten().map(ToString::to_string).collect();
             assert_eq!(
-                watched.value(),
-                format!(r#"{{:x "m" :n {}}}"#, across[1]),
+                rows,
+                [row("twice", "t:2", "m", across[1])],
                 "{fold}: kept, read {read}"
             );
         }
@@ -2741,8 +2748,8 @@ async fn a_premise_reads_a_field_a_concept_gathers_in_its_head() -> Result<()> {
 /// the board has one and left out where it has none, never answered as
 /// `(option …)`; and a read naming fewer fields than the record holds,
 /// `{:all ?a}`, or the boards with a motto, `{:motto _}`, answers each board
-/// with what it names, as a read of a concept with no gathered field
-/// does.
+/// it matches with its whole record, as a read of a concept with no gathered
+/// field does, and as this one is read on every other device.
 #[dialog_common::test]
 async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> Result<()> {
     let replica = Replica::open(&format!(
@@ -2758,22 +2765,22 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
     assert_eq!(
         replica.rows("(select (?b :board/card ?v))").await?,
         [
-            "(b:1 :board/card {:name \"Home\" :motto \"go\" :all #{1 3}})",
-            "(b:2 :board/card {:name \"Away\" :all #{}})"
+            "(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})",
+            "(b:2 :board/card {:all #{} :name \"Away\"})"
         ]
     );
     assert_eq!(
         replica.rows("(select (?b :board/card {:all ?a}))").await?,
         [
-            "(b:1 :board/card {:all #{1 3}})",
-            "(b:2 :board/card {:all #{}})"
+            "(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})",
+            "(b:2 :board/card {:all #{} :name \"Away\"})"
         ]
     );
     assert_eq!(
         replica
             .rows("(select (?b :board/card {:name ?n :motto _}))")
             .await?,
-        ["(b:1 :board/card {:name \"Home\" :motto \"go\"})"]
+        ["(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})"]
     );
     Ok(())
 }

@@ -6,7 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
-use dialog_notation::{Analyzer, Error, apply, check_on};
+use dialog_notation::{Analyzer, apply, check_on};
 
 #[path = "support/session.rs"]
 mod session;
@@ -126,11 +126,11 @@ async fn it_brings_the_claims() -> Result<()> {
 }
 
 /// The views arrive as well, cut down here to their rows: a replica that
-/// was given no text asks for the page by the claim Bob stored and is
-/// answered its markup. Without the claims of the views' relations the same
-/// question is refused there, since nothing says what the short name means.
+/// was given no text asks for the page by its name and is answered its
+/// markup, by the claims Bob wrote of the views' relations or, where he wrote
+/// none, by those the views brought.
 #[dialog_common::test]
-async fn it_brings_the_views_and_names_them_by_their_claims() -> Result<()> {
+async fn it_brings_the_views_and_their_names() -> Result<()> {
     let claims = r#"
 (concept :grocery/row :the demo.grocery/row :as {:html any})
 (concept :shop/list :the demo.shop/list :as {:html any})
@@ -164,17 +164,6 @@ async fn it_brings_the_views_and_names_them_by_their_claims() -> Result<()> {
         pull(&mut alice, &bob).await?;
         let mut analyzer = Analyzer::new()?;
         let checked = check_on(&analyzer, &alice.branch, select, &alice.operator).await?;
-        if !claimed {
-            let refused: Vec<_> = checked
-                .refusals()
-                .filter_map(|said| said.refusal.clone())
-                .collect();
-            assert!(
-                matches!(refused.as_slice(), [Error::Undeclared(..)]),
-                "{refused:?}"
-            );
-            continue;
-        }
         let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {

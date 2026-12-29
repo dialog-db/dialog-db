@@ -37,6 +37,7 @@
 //! means something else.
 
 use super::*;
+use crate::pattern::as_written;
 
 /// The relation the word a form applies is kept under, as text.
 pub const OPERATOR: &str = "syntax-form/operator";
@@ -1798,6 +1799,9 @@ impl Lowering {
 
     /// The pattern over the value of the node `node` says.
     fn pattern(&mut self, node: &Syntax) -> Result<Syntax, Error> {
+        if let Some(written) = as_written(node) {
+            return Ok(quote(written));
+        }
         if fixed(node, false) {
             return Ok(quote(node));
         }

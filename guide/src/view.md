@@ -14,7 +14,7 @@ A line of the list on a page is a list element with a checkbox and a name. In th
 [:li [:input {:type "checkbox" :checked false}] "Butter"]
 ```
 
-A value can be what a rule concludes. `view/html` writes such a rule:
+A value can be what a rule deduces. `view/html` writes such a rule:
 
 ```clj
 ; An item as a line with a checkbox.
@@ -41,7 +41,7 @@ It has the shape of the rules in the data model: a fact, and the conditions unde
 
 The row is a derived fact about the flour. Its value is a record with the markup under `:html`, which is where `view/html` puts it. No page exists yet, and nothing has been drawn. This is data, and any question or rule can read it.
 
-`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view needs no claim in the text that defines it, since `view/html` knows what its relation holds. Another device asks for it by a claim, which [Sharing the List](./sharing.md#what-arrives) adds.
+`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
 
 ## A handler is a fact
 
@@ -53,7 +53,7 @@ The checkbox has `:onchange`, and its value is not code. It is the command of th
 
 In the answer above it reads `(:grocery/toggle! {:item item:4})`. Nothing has invoked it. It says which fact to write when this checkbox changes. The page will be told that there is something to do on a change, and when it happens, the command is built from the row and invoked. The page never holds the command, and cannot send one the view did not write.
 
-`view/html` checks a handler against the command's claim. A handler that leaves out `:item`, or names a member the command does not have, is refused where the view is defined. So is a string, `:onclick "alert(1)"`, since a handler is a command and nothing else.
+`view/html` checks a handler against the command's concept. A handler that leaves out `:item`, or names a member the command does not have, is refused where the view is defined. So is a string, `:onclick "alert(1)"`, since a handler is a command and nothing else.
 
 ## A list is rows, spread
 
@@ -91,6 +91,42 @@ The page is the shops, spread the same way:
 ```
 
 It is a fact about one entity, `app:grocery`, which Bob made up to have something for the page to be about.
+
+## What may be missing
+
+Bob does not always say how many he needs, so an item's `quantity` [may be missing](./definitions.md#what-may-be-missing). A condition reads it with `(option ?n)`, and the markup says with the same mark what to do without it:
+
+```clj
+; An item with how many to get, where Bob said.
+(view/html (?item :grocery/line [:li ?name (option [:b ?n])])
+  (?item :grocery/name ?name)
+  (?item :grocery/quantity (option ?n)))
+```
+
+```clj
+(select (?item :grocery/line {:html ?line}))
+```
+
+```clj
+(item:1 :grocery/line {:html [:li "Oat milk" [:b 2]]})
+(item:2 :grocery/line {:html [:li "Eggs"]})
+```
+
+The mark goes around what should be gone when the value is:
+
+| In the markup | An item with no quantity |
+|---|---|
+| `[:li ?name (option [:b ?n])]` | `<li>Eggs</li>` |
+| `... (distinct (option [:li ?name [:b ?n]]))` | the item has no row |
+| `[:li ?name [:b (option ?n)]]` | `<li>Eggs<b></b></li>` |
+| `[:li {:title (option ?n)} ?name]` | the attribute is left out |
+| `[:li {:title (option ["Get " ?n])} ?name]` | the same, with the text around it |
+| `(:grocery/note! {:item ?item :n (option ?n)})` | the command is invoked without `:n` |
+| `{:onclick (option (:grocery/note! {:item ?item :n ?n}))}` | there is no handler |
+
+What is marked is left out as a whole when any plain variable in it has no value. A mark further in speaks for its own part only: `(option [:b ?n (option ?unit)])` needs `?n`, and shows the unit where there is one.
+
+A plain `?n` is refused here as it is in a condition, with a message that says what to write. When Bob adds the quantity, the page gets one edit, and the item's row stays the element it was.
 
 ## Drawing it
 
@@ -135,20 +171,20 @@ Bob taps the checkbox next to the butter.
 
 1. The page says that the butter's checkbox changed. It says which element, and nothing about what that means.
 2. The view layer finds the handler of that element's row and builds its command: `(:grocery/toggle! {:item id:2m1Z…})`. It is invoked.
-3. The toggle [effect](./commands.md#an-effect) receives it, reads the butter's line, and writes one fact: the butter is done.
+3. The toggle [rule](./commands.md#a-rule-that-writes) receives it, reads the butter's line, and writes one fact: the butter is done.
 4. That fact is in what the subscription read. The butter's line follows from it, the butter's row from the line, the market's list from the row, and the page from the list.
 5. Of all that, one thing is different: the `done` in one row. The view layer gets one edit, *set `done` to true in the butter's row of the market*.
 6. The page sets `checked` on one checkbox.
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 730 170" width="730" height="170" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A tap on the page becomes a command, an effect writes a fact, rules derive the view from it, and one edit goes back to the page">
+<svg class="dg" viewBox="0 0 730 170" width="730" height="170" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A tap on the page becomes a command, a rule writes a fact, rules derive the view from it, and one edit goes back to the page">
 <defs><marker id="view-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
 <rect x="10" y="44" width="100" height="36" rx="4"/>
 <text x="60" y="67" text-anchor="middle">page</text>
 <rect class="attribute" x="165" y="44" width="100" height="36" rx="4"/>
 <text x="215" y="67" text-anchor="middle">command</text>
 <rect class="attribute" x="320" y="44" width="100" height="36" rx="4"/>
-<text x="370" y="67" text-anchor="middle">effect</text>
+<text x="370" y="67" text-anchor="middle">rule</text>
 <rect class="value" x="475" y="44" width="100" height="36" rx="4"/>
 <text x="525" y="67" text-anchor="middle">stored fact</text>
 <rect class="entity" x="620" y="44" width="100" height="36" rx="4"/>
@@ -185,11 +221,11 @@ An edit does not have to start with a tap. The market is renamed with a plain `(
 
 ## What a view is
 
-A view is a rule that concludes a tree. The view layer is whatever keeps a select of that tree standing and applies its edits to something a person can see. For `view/html` the tree is HTML, and the view layer is a page. The rule, the subscription and the edits are not about HTML at all: they are the rules of the [data model](./model.md) and the subscriptions of the [Queries](./queries.md#subscriptions) chapter, used for one more thing.
+A view is a rule that deduces a tree. The view layer is whatever keeps a select of that tree standing and applies its edits to something a person can see. For `view/html` the tree is HTML, and the view layer is a page. The rule, the subscription and the edits are not about HTML at all: they are the rules of the [data model](./model.md) and the subscriptions of the [Queries](./queries.md#subscriptions) chapter, used for one more thing.
 
-So the app is not a program that walks the data and paints it. It is the rules that say what follows from the groceries, three of them concluding markup, the effects that say what a request means, and a page that applies edits.
+So the app is not a program that walks the data and paints it. It is the rules that say what follows from the groceries, three of them deducing markup, the rules that say what a request means, and a page that applies edits.
 
-A view is stored and synced as every rule is. A phone that never read Bob's text can ask for the list and draw it, once the view's relation has a [claim that travelled too](./sharing.md#what-arrives): the view layer finds the view among the synced facts, checks its markup and its handlers as it checks one written there, and draws it with the same edits. A view with markup the page does not allow is not drawn. The select still answers it, with a warning that says why.
+A view is stored and synced as every rule is. A phone that never read Bob's text can [ask for the list and draw it](./sharing.md#what-arrives): the view layer finds the view among the synced facts, checks its markup and its handlers as it checks one written there, and draws it with the same edits. A view with markup the page does not allow is not drawn. The select still answers it, with a warning that says why.
 
 So far there is one phone and one person. The next chapter brings in Alice.
 
@@ -200,6 +236,7 @@ So far there is one phone and one person. The next chapter brings in Alice.
 | `(view/html (?e :name MARKUP) condition…)` | A rule whose fact holds markup, checked as HTML, under `:html` |
 | `[:tag {attributes} inside…]` | An element. The record of attributes may be left out |
 | `... (distinct ?x)` in markup | Every `?x` the conditions give, one after another |
+| `(option FORM)` in markup | Left out where a plain variable in it has no value |
 | `(?e :name {:html ?x})` as a condition | The markup of another view |
 | `:onclick (:command! {…})` | When the event happens, invoke the command, built from this row |
 | `:onsubmit {:assert (:command! {…}) :prevent-default true}` | The same, and keep the browser from doing what it would |

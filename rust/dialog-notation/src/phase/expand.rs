@@ -168,7 +168,6 @@ pub(crate) const SPARE: usize = 1024;
 /// `list` and `fact` the kind of node it is, as written (specification
 /// 001, "Premises beside the pattern"); `relation`, a relation written
 /// in full, is one the specification does not have.
-#[cfg(feature = "repository")]
 pub(crate) const SHAPES: [&str; 9] = [
     "keyword",
     "text",
@@ -1892,6 +1891,10 @@ pub(crate) fn stray_handler(form: &Syntax) -> Option<Error> {
 
 /// The first handler anywhere in `tree` ([`stray_handler`]).
 fn stray(tree: &Syntax) -> Option<String> {
+    // What follows `:syntax` is of a definition, whatever that holds.
+    if super::ask::asks_stored(tree) {
+        return None;
+    }
     match tree {
         Syntax::Tuple(items) => {
             // A name as a tag or an attribute writes it, `:button`.
