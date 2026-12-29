@@ -181,9 +181,9 @@ impl Sorted {
             (self.attributes.entry(fact.of.clone()).or_default()).push(fact);
         } else if the.starts_with(META) {
             self.meta.push(fact);
-        } else if fact.the == transient_attr() && fact.is == Value::Boolean(true) {
-            self.take(fact);
-        } else if the == CLAIM_VALUE && is_claim(&fact.is) {
+        } else if (fact.the == transient_attr() && fact.is == Value::Boolean(true))
+            || (the == CLAIM_VALUE && is_claim(&fact.is))
+        {
             self.take(fact);
         } else if fact.the == revoked_attr() {
             match revocation(&fact.is) {
