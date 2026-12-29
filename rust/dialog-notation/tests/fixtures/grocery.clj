@@ -1,7 +1,7 @@
 ; Bob's grocery list, as `guide/src/definitions.md` ("What Bob wrote")
 ; writes it, a command's entity derived from what it says. A concept's
-; or a view's attribute is a claim declared for it, or its relation
-; spelled in full in its head: `item` and `row` each derive into a claim
+; or a view's attribute is a concept declared for it, or its relation
+; spelled in full in its head: `item` and `row` each derive into a concept
 ; declared for it, which the chapter's listing leaves out.
 
 ; A grocery item's name.
