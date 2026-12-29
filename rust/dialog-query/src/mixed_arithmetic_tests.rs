@@ -6,7 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::attribute::{AttributeStatement, Relation};
-use crate::corpus::CorpusRelation;
+use crate::corpus::{CorpusRelation, Type};
 use crate::query::Application as _;
 use crate::query::Output as _;
 use crate::rule::DeductiveRuleDescriptor;
@@ -415,6 +415,96 @@ async fn it_reads_a_computed_number_as_the_head_does() -> anyhow::Result<()> {
                             assert_eq!(Some(&made), expected.as_ref(), "{place}");
                         }
                     }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A decimal that a rule computes carries the places of its head, where those
+/// hold every sum of its operands, and is found by its number. A head that may
+/// not hold one is refused, as it is where the places of an operand are not
+/// known.
+#[dialog_common::test]
+async fn it_gives_a_computed_decimal_the_places_of_the_head() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let who = Entity::new()?;
+    branch
+        .transaction()
+        .assert(statement("cell/a", &who, Value::Decimal("1.239".parse()?))?)
+        .assert(statement("cell/b", &who, Value::Decimal("1".parse()?))?)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let read = |the: &str, kind: &str, name: &str| {
+        json!({
+            "assert": { "with": { "v": { "the": the, "as": kind, "cardinality": "many" } } },
+            "where": { "this": var("this"), "v": var(name) }
+        })
+    };
+    let whole = Value::Decimal("2.239".parse()?);
+    let placed = whole.clone().viewed_as(Type::DecimalPlaces(4));
+    let placed = placed.expect("a number");
+    for (operands, head, expected) in [
+        ("decimal:3", "decimal:", Some(&whole)),
+        ("decimal:3", "decimal:4", Some(&placed)),
+        ("decimal:3", "decimal:2", None),
+        ("decimal:", "decimal:", Some(&whole)),
+        ("decimal:", "decimal:4", None),
+    ] {
+        let case = format!("{operands} into {head}");
+        let premises = [
+            read("cell/a", operands, "a"),
+            read("cell/b", operands, "b"),
+            json!({
+                "assert": "decimal/sum",
+                "where": { "of": var("a"), "with": var("b"), "is": var("r") }
+            }),
+        ];
+        for order in orders(&premises) {
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": { "with": { "r": { "the": "cell/made", "as": head } } },
+                "when": order
+            }))?;
+            let Some(expected) = expected else {
+                let refused = rule
+                    .compile()
+                    .expect_err("a head that may not hold the sum");
+                assert!(
+                    matches!(refused, crate::TypeError::TypeInference { .. }),
+                    "{case}: {refused}"
+                );
+                continue;
+            };
+            let mut registry = RuleRegistry::new();
+            registry.register(rule.compile()?)?;
+            let source = TestEnv::new(&branch, &operator, registry);
+            for asked in [
+                Term::var("r"),
+                Term::Constant(whole.clone()),
+                Term::Constant(placed.clone()),
+            ] {
+                let mut terms = Parameters::new();
+                terms.insert("this".into(), Term::Constant(Value::Entity(who.clone())));
+                terms.insert("r".into(), asked.clone());
+                let rows = ConceptQuery {
+                    terms,
+                    // Read with no type, which shows what the rule concludes.
+                    predicate: serde_json::from_value(
+                        json!({ "with": { "r": { "the": "cell/made" } } }),
+                    )?,
+                }
+                .evaluate(Match::new().seed(), &source)
+                .try_vec()
+                .await?;
+                assert_eq!(rows.len(), 1, "{case}, asked {asked:?}");
+                if asked.name().is_some() {
+                    let made = rows[0].lookup(&Term::<Any>::var("r"))?.content()?;
+                    assert_eq!(format!("{made:?}"), format!("{expected:?}"), "{case}");
                 }
             }
         }
