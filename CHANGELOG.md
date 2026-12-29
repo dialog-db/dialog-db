@@ -1651,6 +1651,11 @@ What this changes for you:
   the next poll. It went on with the older one.
 - `LevelSubscription::poll` gives a whole snapshot after a poll that was dropped,
   as it does after one that failed.
+- `Mount::apply` leaves the rows that the broadcasts of a frame leave one after
+  another. A row that came and went while one poll was on its way had its frame
+  refused ([#2464](https://github.com/dialog-db/dialog-db/issues/2464)), and the
+  page stood still. A row that a batch brought and the snapshot after it does not
+  hold stayed on the page.
 
 Why: a request given up on must not leave a page wrong until it is loaded again.
 A poll that fails is cured since
