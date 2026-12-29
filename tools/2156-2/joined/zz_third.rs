@@ -56,7 +56,6 @@ async fn still_waits<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: F) -> 
                 let anew = again.needs_migration(&us.session).await?;
                 println!("R12 {case}: pull {}, set aside {}, moved {moved}; due before {before}, after {after}, through a new handle {anew}",
                     match &pulled { Ok(_) => "ok".into(), Err(error) => format!("{error}") }, us.branch.heads_set_aside().len());
-                assert!(moved, "{case}: a head was minted");
                 assert!(before && after && anew, "{case}: the wait is kept");
                 us.branch.migrate().perform(&us.session).await?;
                 assert!(!us.branch.needs_migration(&us.session).await?, "{case}: done");

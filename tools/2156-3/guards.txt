@@ -1,0 +1,49 @@
+1 HELD test malformed_tests::it_migrates_once_what_a_damaged_older_head_brings ... FAILED 3
+2 HELD test malformed_tests::it_migrates_once_what_a_damaged_older_head_brings ... FAILED 3
+4 HELD test malformed_tests::it_publishes_no_head_that_waits_for_its_migration ... FAILED 6
+6 HELD test migrate_once_tests::left::it_migrates_from_the_head_another_tab_left ... FAILED 12
+10 HELD test malformed_tests::it_migrates_once_what_a_damaged_older_head_brings ... FAILED 3
+11 HELD test transaction::induce::trigger::tests::owed::waits::it_fires_nothing_again_on_a_device_that_pulls_a_migration_on_a_volatile_replica ... FAILED 72
+13 HELD test migrate_once_tests::left::it_leaves_an_edit_over_the_value_a_rule_concludes ... FAILED 17
+14 SURVIVED 78
+35 HELD test migrate_once_tests::passed_on::it_carries_no_reference_from_under_a_later_value ... FAILED 12
+33 SURVIVED 75
+43 HELD test malformed_tests::it_migrates_once_what_a_damaged_older_head_brings ... FAILED 3
+21 HELD test migrate_once_tests::passed_on::it_ends_a_migration_and_nothing_else_as_one ... FAILED 12
+32 HELD test migrate_once_tests::passed_on::it_ends_a_migration_and_nothing_else_as_one ... FAILED 12
+38 HELD test migrate_once_tests::it_runs_nothing_again_on_a_device_that_syncs ... FAILED 11
+7 HELD test migrate_once_tests::it_refuses_a_push_until_the_migration ... FAILED 10
+8 HELD test migrate_once_tests::joined::it_migrates_nothing_where_a_block_does_not_come ... FAILED 12
+9 HELD test malformed_tests::it_waits_for_a_migration_under_a_head_that_mends_an_older_one ... FAILED 8
+22 HELD test migrate_once_tests::passed_on::it_ends_the_migration_of_a_branch_without_rules ... FAILED 13
+23 HELD test migrate_once_tests::it_agrees_on_two_devices ... FAILED 9
+24 HELD test migrate_once_tests::it_tells_an_application_which_of_its_effects_has_no_end ... FAILED 10
+25 HELD test migrate_once_tests::it_converts_the_rules_no_application_replaces ... FAILED 9
+26 HELD test migrate_once_tests::it_converts_the_rules_no_application_replaces ... FAILED 9
+27 HELD test migrate_once_tests::it_reads_one_value_or_every_one_as_the_rule_did ... FAILED 10
+28 HELD test migrate_once_tests::left::it_leaves_no_match_for_a_value_that_is_there ... FAILED 13
+29 SURVIVED 81
+30 HELD test migrate_once_tests::left::it_replaces_a_value_by_an_effect_with_a_trigger_alone ... FAILED 14
+31 HELD test migrate_once_tests::it_leaves_and_reports_what_it_would_undo ... FAILED 10
+34 HELD test effect_label_tests::an_upgrade_moves_what_is_said_of_a_rule_on_a_volatile_branch ... FAILED 65
+36 HELD test migrate_once_tests::it_fires_for_what_came_beside_a_name_it_carries ... FAILED 9
+37 SURVIVED 81
+41 HELD test migrate_once_tests::it_fires_for_what_came_beside_a_name_it_carries ... FAILED 9
+42 HELD test migrate_once_tests::left::it_fires_for_a_reference_that_came_under_its_new_name ... FAILED 12
+44 HELD test migrate_once_tests::it_tells_an_application_which_of_its_effects_has_no_end ... FAILED 9
+45 HELD test migrate_once_tests::it_tells_an_application_which_of_its_effects_has_no_end ... FAILED 11
+46 SURVIVED 87
+47 SURVIVED 83
+48 HELD test migrate_once_tests::left::it_leaves_what_a_person_said_of_a_rule_it_withdraws ... FAILED 13
+49 HELD test migrate_once_tests::left::it_asks_the_tree_under_a_head_that_says_nothing ... FAILED 14
+50 HELD test migrate_once_tests::chained::it_migrates_a_space_0_5_0_never_opened ... FAILED 10
+51 HELD test migrate_once_tests::left::it_migrates_beside_what_does_not_read ... FAILED 14
+52 HELD test transaction::left_rule_migration::it_moves_a_rule_of_which_a_value_no_commit_writes_is_said ... FAILED 77
+53 SURVIVED 85
+54 HELD test effect_label_tests::an_upgrade_moves_what_is_said_of_a_rule_on_a_volatile_branch ... FAILED 60
+55 HELD test migrate_once_tests::left::it_migrates_beside_what_does_not_read ... FAILED 13
+56 HELD test effect_label_tests::an_upgrade_moves_an_effects_names_with_it_on_a_volatile_branch ... FAILED 58
+57 HELD test migrate_once_tests::it_replicates_once_migrated_and_says_so_once ... FAILED 10
+58 DIED -15
+59 HELD test migrate_once_tests::it_tells_a_live_query_when_its_rules_no_longer_wait ... FAILED 12
+finished
