@@ -1,0 +1,44 @@
+concept!: &task-item
+  description: "something to do"
+  with:
+    title:
+      description: "what"
+      the: my.item/title
+      as: text
+    size:
+      description: "how big"
+      the: my.item/size
+      as: float
+    label:
+      description: "labels"
+      the: my.item/label
+      as: text
+      cardinality: many
+---
+concept!: &big-item
+  description: "an item over ten"
+  with:
+    size-of:
+      description: "its size"
+      the: my.big/size
+      as: float
+---
+concept!: &rename
+  description: "a command"
+  transient:
+  with:
+    item:
+      description: "which"
+      the: my.rename/item
+      as: entity
+    name:
+      description: "new title"
+      the: my.rename/name
+      as: text
+---
+concept!: &titled
+  with:
+    title:
+      description: "what"
+      the: my.item/title
+      as: text

@@ -1,0 +1,15 @@
+rule!:
+  description: "big when over ten"
+  assert: big-item
+  when:
+    - assert: task-item
+      where: { this: ?this, size: ?size-of, title: ?t, label: ?l }
+    - assert: ">"
+      where: { of: ?size-of, with: 10.0 }
+---
+rule!:
+  description: "a rename sets the title"
+  assert!: titled
+  when:
+    - assert: rename
+      where: { this: ?c, item: ?this, name: ?title }

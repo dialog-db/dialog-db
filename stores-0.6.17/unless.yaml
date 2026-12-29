@@ -1,0 +1,16 @@
+concept!: &loud
+  with:
+    title:
+      description: "what"
+      the: my.loud/title
+      as: text
+---
+rule!:
+  description: "loud unless big"
+  assert: loud
+  when:
+    - assert: titled
+      where: { this: ?this, title: ?title }
+  unless:
+    - assert: big-item
+      where: { this: ?this }
