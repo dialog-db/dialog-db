@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A concept can say that only rules give it a value: `(virtual integer)`
 
-For [#2313](https://github.com/dialog-db/dialog-db/issues/2313).
+[#2346](https://github.com/dialog-db/dialog-db/pull/2346), for [#2313](https://github.com/dialog-db/dialog-db/issues/2313).
 
 A count that a rule deduces and somebody also types is a number that is right
 until the next change. Until now both were allowed for every relation, and a
