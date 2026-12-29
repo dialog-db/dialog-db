@@ -1,8 +1,8 @@
 use crate::nodes::{Preload, Read};
 use dialog_capability::Provider;
 use std::{
-    collections::{HashMap, HashSet},
-    future::Future,
+    collections::{HashMap, HashSet, VecDeque},
+    future::{Future, poll_fn},
     marker::PhantomData,
     ops::{Bound, RangeBounds},
     pin::Pin,
@@ -1692,8 +1692,12 @@ where
         (node, first, above)
     };
     // The nodes asked for and not come yet, each with whether the range begins
-    // below it, and the path to it, which only what is sought asks for.
+    // below it, and the path to it, which only what is sought asks for. Each is
+    // polled once as it is asked for: `FuturesUnordered` gives up its turn
+    // before it has polled all, and a reader that begins meanwhile would ask
+    // for its nodes between these.
     let mut out = FuturesUnordered::new();
+    let mut there = VecDeque::new();
     let mut left = READ_WHOLE;
     let mut next = Some((below.0, true, below.1));
     loop {
@@ -1719,10 +1723,19 @@ where
                     way.extend(above.iter().cloned());
                     way.push((node.clone(), Some(at)));
                 }
-                out.push(ask(index.hash_at(at)?.clone(), first && at == from, way));
+                let name = index.hash_at(at)?.clone();
+                let mut read = Box::pin(ask(name, first && at == from, way));
+                match poll_fn(|context| Poll::Ready(read.as_mut().poll(context))).await {
+                    Poll::Ready(come) => there.push_back(come),
+                    Poll::Pending => out.push(read),
+                }
             }
         }
-        match out.next().await {
+        let come = match there.pop_front() {
+            Some(come) => Some(come),
+            None => out.next().await,
+        };
+        match come {
             Some((Ok(Some(node)), first, above)) => next = Some((node, first, above)),
             Some(_) => {}
             None => return Ok(()),
