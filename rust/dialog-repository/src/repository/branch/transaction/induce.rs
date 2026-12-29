@@ -538,6 +538,13 @@ where
     // Those a stored effect acts on without an end, each left out of what it
     // fires on, and how many times the rounds ran again for them.
     let mut left: BTreeMap<Entity, (u32, HashSet<Bound>)> = BTreeMap::new();
+    // The rules this commit's author installs, who can act on a refusal: one
+    // written with no trigger has to end what it acts on here too. One stored
+    // already, or moved by an upgrade, runs as it did.
+    let authored = match reads.restates {
+        true => BTreeSet::new(),
+        false => installed_rules(changes),
+    };
     loop {
         if every.stimulus.is_empty() && behind.is_empty() {
             // The commit has settled: no match an effect acted on may still
@@ -1180,6 +1187,7 @@ where
                     judge,
                     aside: &mut reasons,
                     leaves: left.get(&entity).map(|(_, leaves)| leaves),
+                    follows: authored.contains(&entity) || !rule.fires_on().is_empty(),
                     acted: Vec::new(),
                 };
                 match (full, &trigger) {
@@ -1250,12 +1258,10 @@ where
                     .await?;
                 }
                 let met = take(&mut emits.acted);
-                if !met.is_empty()
-                    && let Some(trigger) = Trigger::of(&rule)
-                {
+                if !met.is_empty() {
                     let acted = acted.entry(entity.clone()).or_insert_with(|| Acted {
                         rule: rule.clone(),
-                        trigger,
+                        trigger: Trigger::of(&rule).unwrap_or_else(|| Trigger::required(&rule)),
                         matches: Vec::new(),
                     });
                     acted.matches.extend(met);
@@ -2600,6 +2606,9 @@ struct Emits<'e> {
     aside: &'e mut Vec<String>,
     /// The matches of an effect to write nothing for.
     leaves: Option<&'e HashSet<Bound>>,
+    /// Whether to note the matches in `acted`, to ask of each whether it has
+    /// ended once the commit has settled.
+    follows: bool,
     /// The matches an effect's heads were written for, whether or not they
     /// changed anything.
     acted: Vec<Match>,
@@ -2705,6 +2714,7 @@ impl Scratch {
             judge: Judge { held: None },
             aside: &mut self.aside,
             leaves: None,
+            follows: false,
             acted: Vec::new(),
         }
     }
@@ -3410,7 +3420,7 @@ async fn emit_matches<'a>(
         matches.retain(|matched| !leaves.contains(&bound(matched)));
     }
     let heads = written_heads(rule, &matches);
-    if !rule.fires_on().is_empty() {
+    if emits.follows {
         emits.acted.extend(matches.iter().cloned());
     }
 
@@ -4099,6 +4109,7 @@ mod oracle {
                 judge: emits.judge,
                 aside: &mut aside,
                 leaves: emits.leaves,
+                follows: emits.follows,
                 acted: Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;

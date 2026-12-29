@@ -409,10 +409,45 @@ impl Trigger {
         if relations.is_empty() {
             return None;
         }
+        Some(Self::over(rule, relations, rule.trigger_premises()))
+    }
+
+    /// Every relation `rule` reads where it must hold, for a rule written with
+    /// no trigger: what the matches it acted on are read by, to tell whether
+    /// they hold still.
+    pub(super) fn required(rule: &InductiveRule) -> Self {
+        let (mut relations, mut premises) = (Vec::new(), Vec::new());
+        for (at, premise) in rule.analysis().premises.iter().enumerate() {
+            let reaches: Vec<Reach> = match premise {
+                Premise::Assert(Proposition::Concept(query)) => {
+                    let fields = query.predicate.with().iter();
+                    fields
+                        .map(|(_, field)| Reach::of(field.descriptor().the()))
+                        .collect()
+                }
+                Premise::Assert(read @ Proposition::Attribute(_)) => {
+                    direct_reach(read).into_iter().collect()
+                }
+                _ => continue,
+            };
+            premises.push(at);
+            for reach in reaches {
+                if let Reach::Relation(the) = reach
+                    && !relations.contains(&the)
+                {
+                    relations.push(the);
+                }
+            }
+        }
+        Self::over(rule, relations, premises)
+    }
+
+    /// `rule` read by `relations`, which its premises at `reading` read.
+    fn over(rule: &InductiveRule, relations: Vec<Relation>, reading: Vec<usize>) -> Self {
         let fires = |reach: &Reach| relations.iter().any(|the| reach.covers(the));
         let mut premises = rule.analysis().premises.clone();
         let mut reads = Vec::new();
-        for at in rule.trigger_premises() {
+        for at in reading {
             let Premise::Assert(premise) = &mut premises[at] else {
                 continue;
             };
@@ -490,12 +525,12 @@ impl Trigger {
             }
         }
         let guards = guards(rule, &relations);
-        Some(Trigger {
+        Trigger {
             relations,
             premises,
             reads,
             guards,
-        })
+        }
     }
 
     /// Whether what a round `retracted`, `asserted`, or changed derivedly can

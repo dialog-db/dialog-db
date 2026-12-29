@@ -622,7 +622,8 @@ pub enum CommitError {
     /// the same values, once the commit has settled: it would act on them
     /// again for good. An effect an earlier commit installed, this replica's
     /// or a peer's, is set aside for that match alone and reported under
-    /// `dialog.rule/set-aside`, and the commit lands.
+    /// `dialog.rule/set-aside`, and the commit lands. A rule written with no
+    /// trigger is asked this by the commit that installs it, and never after.
     #[error(
         "the rule {effect} acted on {}, and what it reads holds as before. A rule that writes has to \
          end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \

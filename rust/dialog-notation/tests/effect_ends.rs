@@ -166,6 +166,52 @@ where
     Ok(())
 }
 
+/// An `induce` that names no `:on` is held to the same by the document that
+/// installs it: over a fact it would never be done with it is refused, nothing
+/// is written, and what a person wrote stays. One that ends its matches is
+/// taken. One stored before a fact comes runs as it did, as every rule of 0.5
+/// is written so.
+async fn asks_an_end_of_one_with_no_trigger<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let always = r#"(induce {:when #{(?i :g/title _)} :assert #{(?i :g/aisle "unsorted")}})"#;
+    let guarded = r#"(induce {:when #{(?i :g/title _) (unless (?i :g/aisle _))}
+        :assert #{(?i :g/aisle "unsorted")}})"#;
+    let moves = r#"(induce {:when #{(?i :g/inbox ?t)}
+        :assert #{(?i :g/queue ?t)} :retract #{(?i :g/inbox ?t)}})"#;
+    let aisle = "(select (i:milk :g/aisle ?a))";
+    let dairy = [r#"(i:milk :g/aisle "dairy")"#];
+
+    let mut desk = replica(&operator, &repository, "").await?;
+    desk.submit(r#"(assert (i:milk :g/title "Milk")) (assert (i:milk :g/aisle "dairy"))"#)
+        .await?;
+    let revision = desk.branch.revision();
+    assert!(is_held(desk.submit(always).await));
+    assert_eq!(desk.branch.revision(), revision, "nothing is written");
+    assert_eq!(rows(&mut desk, aisle).await?, dairy);
+    desk.submit(guarded).await?;
+    assert_eq!(rows(&mut desk, aisle).await?, dairy);
+
+    desk.submit(r#"(assert (i:milk :g/inbox "buy"))"#).await?;
+    desk.submit(moves).await?;
+    let queue = rows(&mut desk, "(select (i:milk :g/queue ?t))").await?;
+    assert_eq!(queue, [r#"(i:milk :g/queue "buy")"#]);
+
+    let mut desk = replica(&operator, &repository, always).await?;
+    desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+    let unsorted = [r#"(i:milk :g/aisle "unsorted")"#];
+    assert_eq!(rows(&mut desk, aisle).await?, unsorted);
+    desk.submit(r#"(assert (i:milk :g/aisle "dairy"))"#).await?;
+    desk.submit(r#"(assert (i:milk :g/note "fresh"))"#).await?;
+    assert_eq!(rows(&mut desk, aisle).await?, dairy);
+    assert!(aside(&mut desk).await?.is_empty());
+    Ok(())
+}
+
 /// One match without an end stops no other. An effect moves what is in the
 /// inbox, and a rule keeps one text there, as a peer's may: that one is not
 /// moved and is reported, and the one beside it is. Another replica that
@@ -707,6 +753,9 @@ on_both_providers! {
     refuses_one_that_never_ends:
         it_refuses_one_that_never_ends_on_a_volatile_branch,
         it_refuses_one_that_never_ends_on_a_filesystem_branch;
+    asks_an_end_of_one_with_no_trigger:
+        it_asks_an_end_of_one_with_no_trigger_on_a_volatile_branch,
+        it_asks_an_end_of_one_with_no_trigger_on_a_filesystem_branch;
     stops_nothing_beside_what_has_no_end:
         it_stops_nothing_beside_what_has_no_end_on_a_volatile_branch,
         it_stops_nothing_beside_what_has_no_end_on_a_filesystem_branch;
