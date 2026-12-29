@@ -1,0 +1,18 @@
+the,of,as,is,cause
+xyz.tonk.repo/name,did:key:z6MkjG3PZC2dAZ3gVXuonvnyEcSGUkphf2Jzk4HqvZHzTTqA,text,d062,
+db.concept.with/label,garden:plot,entity,the:AzcgsxYPCLmhBvjcUYKfCQyZbwALZ5CLDzhbo6mVjAMg,
+db.meta/concept,garden:plot,entity,db:concept,
+db.meta/description,garden:plot,text,A garden plot.,
+db.name/referent,id:plot,entity,garden:plot,
+db.name/referent,id:space-home,entity,space:home,
+db.name/referent,id:tonk/space,entity,space:home,
+db.concept.with/subject,space:home,entity,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,
+db.meta/concept,space:home,entity,db:concept,
+db.meta/description,space:home,text,"The space home page, keyed by the repository's own subject DID.",
+xyz.tonk.view/ui,space:home,text,"<tonk-display model=plot />
+",
+db.meta/description,the:6kXmYBXtgh7BD4vrdeizZ1o9s8ikSeSV3Y1uBP22cWzR,text,The repository's subject DID.,
+db.attribute/as,the:AzcgsxYPCLmhBvjcUYKfCQyZbwALZ5CLDzhbo6mVjAMg,entity,text:,
+db.attribute/id,the:AzcgsxYPCLmhBvjcUYKfCQyZbwALZ5CLDzhbo6mVjAMg,text,xyz.example.plot/label,
+db.attribute/pick,the:AzcgsxYPCLmhBvjcUYKfCQyZbwALZ5CLDzhbo6mVjAMg,entity,last:,
+db.meta/description,the:AzcgsxYPCLmhBvjcUYKfCQyZbwALZ5CLDzhbo6mVjAMg,text,What is planted.,

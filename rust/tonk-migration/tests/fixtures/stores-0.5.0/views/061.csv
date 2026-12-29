@@ -1,0 +1,16 @@
+the,of,as,is,cause
+xyz.tonk.repo/name,did:key:z6MkmX2ixpQy2NEkkLFhhzyQHPqcqSbhbWo3K7GmG5WfDdhi,text,d061,
+db.name/referent,id:obsolete-profile-library,entity,id:obsolete-profile-library,
+xyz.tonk.route/concept,id:obsolete-profile-library,entity,tonk:space,
+xyz.tonk.route/path,id:obsolete-profile-library,text,/obsolete-profile-library,
+db.meta/description,the:3XC6fTfHHK5YBWu5oJJ39q82Bm5eB91t1s5vN5ALAupz,text,The model rendered for the path.,
+db.meta/description,the:4w1tdnCYDdRmPqZharzYe3aA4fK5FWtthYPAywc1rKow,text,The path pattern.,
+db.attribute/as,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,entity,entity:,
+db.attribute/id,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,text,xyz.tonk.space/subject,
+db.attribute/pick,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,entity,last:,
+db.meta/description,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,text,The repository subject.,
+db.meta/description,tonk:route,text,A route from a path to a model.,
+db.concept.with/subject,tonk:space,entity,the:CYdTSEbWTLLHjpkMA6EcWBfUu8HyfzATeNDnp1jwcfQD,
+db.meta/description,tonk:space,text,A space on this account.,
+xyz.tonk.view/directory,tonk:space,text,"<div class=""stack""><div class=""sempty"">no spaces yet</div></div>
+",

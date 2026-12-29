@@ -1,0 +1,8 @@
+the,of,as,is,cause
+xyz.tonk.repo/name,did:key:z6MkrR8xvzGX4vaB8A4rKfhX7F3zzZoXAgeY9MD7iEnGEK8u,text,d039,
+xyz.tonk.view.font/gestalte,tonk:demo,bytes,8wr,
+xyz.tonk.view.style/ui,tonk:demo,text,"body { color: red; }
+",
+xyz.tonk.view/embeds,tonk:demo,record,AfdoBFHuUrD9ufjXsVUga926wRF4kjvRwdq8ocrgGBnnwqnU6ooznoN33SiriGcxJtmcMmtmB5yFh2fbMvVCz,
+xyz.tonk.view/ui,tonk:demo,text,"<link rel=stylesheet with:src="""">
+",

@@ -1,0 +1,50 @@
+the,of,as,is,cause
+db.concept.with/count,concept:2PxMVU94pgEgrW3KmKs3teBhgURjUHMZCbTd5UNK8ahj,entity,the:HrkeEc9zDfH2NHRvswWARHdMeyDGCJth6D6vxi32gM3,
+db.meta/concept,concept:2PxMVU94pgEgrW3KmKs3teBhgURjUHMZCbTd5UNK8ahj,entity,db:concept,
+xyz.tonk.view/bindings,concept:2PxMVU94pgEgrW3KmKs3teBhgURjUHMZCbTd5UNK8ahj,record,2fAt367WqFck9Le5Hjq88yeFNiWXtLF3C4hh2iH3ZCphaLLtMoJUqfZb6VGq2WFi9oWsq9pVzgUT5aMXvuEVPakTpUQm2KLFVWwvM9mZ4B8vvJD1umBEkhR5RCnRUnC9MRARRYQ2kZLg3XJC8eC7j4PS2T7w5MMxUefbWN1BwDWapqKG6VGaN2LCo8ZDHBLxTAsaYxKHfYnUUgkowKUb9d6P8hgHyD,
+xyz.tonk.view/ui,concept:2PxMVU94pgEgrW3KmKs3teBhgURjUHMZCbTd5UNK8ahj,text,"<tally-widget count={count} on:tally-bump=tally/bump></tally-widget>
+",
+db.concept.with/amount,concept:WH3VDawVyCeYGULUoZB9MrqVQ89XXY7PkN4dMYBVVyE,entity,the:3fBLWa2fdYW4iuYrUGEpSRJkVYcucEiY7G9Bd6KSWtSx,
+db.concept.with/subject,concept:WH3VDawVyCeYGULUoZB9MrqVQ89XXY7PkN4dMYBVVyE,entity,the:BYjDfSAYmoAsrrkBgztR9BGDNS6DNFRJRbX1raCsxgkt,
+db.meta/concept,concept:WH3VDawVyCeYGULUoZB9MrqVQ89XXY7PkN4dMYBVVyE,entity,db:concept,
+dialog.concept/transient,concept:WH3VDawVyCeYGULUoZB9MrqVQ89XXY7PkN4dMYBVVyE,boolean,true,
+xyz.tonk.element.method/attribute-changed,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,"(self, name, before, after) => {
+  if (name === 'count') self.textContent = `count: ${after ?? 0}`;
+}
+",
+xyz.tonk.element.method/bump,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,"(self) => self.dispatchEvent(
+  new CustomEvent('bump', { bubbles: true, detail: { amount: 1 } }))
+",
+xyz.tonk.element.method/connected,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,"(self) => {
+  self.textContent = `count: ${self.getAttribute('count') ?? 0}`;
+  self.__click ??= () => self.bump();
+  self.addEventListener('click', self.__click);
+}
+",
+xyz.tonk.element/description,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,text,A running tally; a click on it dispatches a bump event,
+xyz.tonk.event.where/amount,did:key:z6MkEXFYDEACPvxkxB1wT6EAYsLwWp6gA8jU3W9Bj28FRD2R,text,.detail.amount,
+xyz.tonk.event.where/subject,did:key:z6MkEXFYDEACPvxkxB1wT6EAYsLwWp6gA8jU3W9Bj28FRD2R,text,{this},
+xyz.tonk.event/type,did:key:z6MkEXFYDEACPvxkxB1wT6EAYsLwWp6gA8jU3W9Bj28FRD2R,text,bump,
+xyz.tonk.repo/name,did:key:z6MkgFC4LQLx75pmBp7VjwvCEH3GryEKqh3veSFHta8gvrb5,text,d051,
+db.name/referent,id:on/tally-bump,entity,did:key:z6MkEXFYDEACPvxkxB1wT6EAYsLwWp6gA8jU3W9Bj28FRD2R,
+db.name/referent,id:tally,entity,concept:2PxMVU94pgEgrW3KmKs3teBhgURjUHMZCbTd5UNK8ahj,
+db.name/referent,id:tally-widget,entity,did:key:z6Mk6BkknNjVr23T8oDffAKezKtrkCwD9aB9enFqiZ8BwJeA,
+db.name/referent,id:tally/bump,entity,concept:WH3VDawVyCeYGULUoZB9MrqVQ89XXY7PkN4dMYBVVyE,
+db.name/referent,id:tally/count,entity,the:HrkeEc9zDfH2NHRvswWARHdMeyDGCJth6D6vxi32gM3,
+dialog.rule/induces,rule:J93uLBseLWRUNvvbU8oL6moKWj9LERK7inXrReaUaPeJ,entity,concept:2PxMVU94pgEgrW3KmKs3teBhgURjUHMZCbTd5UNK8ahj,
+dialog.rule/on,rule:J93uLBseLWRUNvvbU8oL6moKWj9LERK7inXrReaUaPeJ,entity,on:xyz.tonk.tally.bump/amount,
+dialog.rule/on,rule:J93uLBseLWRUNvvbU8oL6moKWj9LERK7inXrReaUaPeJ,entity,on:xyz.tonk.tally.bump/subject,
+dialog.rule/on,rule:J93uLBseLWRUNvvbU8oL6moKWj9LERK7inXrReaUaPeJ,entity,on:xyz.tonk.tally/count,
+dialog.rule/source,rule:J93uLBseLWRUNvvbU8oL6moKWj9LERK7inXrReaUaPeJ,bytes,ngn4ftNF5mCGFsGDkvdjWbV3g3U971JDzZP9Um5ZLuqWQMWA1jxYHfxpYrjgfTWbDe9cVT6HUgcWpHffSXAzTrHiKrZnYtjH2Tf3kxDmFuKEyeAusH5zu4tiq3pEkZvrbAVZmmYnPVVUWdcLW3VtAvzDrJxBHNbBhjHGEkYAjhjygkXv1UFvZAjEFMJcNDr7De9ZxmgiRvUeFN5U2JWG9GBGEKxHkqghWq9Y7TQgkXH4M12s3GNWxduQrcy2XBYLcghWdpo3TF5W88ap14ZUow3AXavJBQ74487JgpgdNL3JnzeGzcSQdfQMUK3iHi52hu1AGpmQiggSdFKsfYZRsjzNXcdwmUNrN1a1kJExind8UfyNKsg6hbiQPeoYpHWsDdz8iGWZXKcvRyFm9EXJYNDf6ZHPiiFRaxQHqKzrYk7Zd3Duixwd34berz9Asb9dRatBKDEFrVb2jjFFy8jYFDvgwntjDAdCzuVH6xPbbrQbTxm4U3XAK7xeevHwP8iFV1tLKSXokTfKSHMzpHTfjihtUWKzUA1XcBMxumebitBgNVcEXLgPWZ4ooLFeBXPdmAgULgYU7LiRzeaJ99WdzPjsM1KXF84z659SXcHDT3DKuTvg6STeXDXbawbYTJpBDCi7YJsKdL,
+db.attribute/as,the:3fBLWa2fdYW4iuYrUGEpSRJkVYcucEiY7G9Bd6KSWtSx,entity,natural:,
+db.attribute/id,the:3fBLWa2fdYW4iuYrUGEpSRJkVYcucEiY7G9Bd6KSWtSx,text,xyz.tonk.tally.bump/amount,
+db.attribute/pick,the:3fBLWa2fdYW4iuYrUGEpSRJkVYcucEiY7G9Bd6KSWtSx,entity,last:,
+db.meta/description,the:3fBLWa2fdYW4iuYrUGEpSRJkVYcucEiY7G9Bd6KSWtSx,text,How much to add,
+db.attribute/as,the:BYjDfSAYmoAsrrkBgztR9BGDNS6DNFRJRbX1raCsxgkt,entity,entity:,
+db.attribute/id,the:BYjDfSAYmoAsrrkBgztR9BGDNS6DNFRJRbX1raCsxgkt,text,xyz.tonk.tally.bump/subject,
+db.attribute/pick,the:BYjDfSAYmoAsrrkBgztR9BGDNS6DNFRJRbX1raCsxgkt,entity,last:,
+db.meta/description,the:BYjDfSAYmoAsrrkBgztR9BGDNS6DNFRJRbX1raCsxgkt,text,The tally to bump,
+db.attribute/as,the:HrkeEc9zDfH2NHRvswWARHdMeyDGCJth6D6vxi32gM3,entity,natural:,
+db.attribute/id,the:HrkeEc9zDfH2NHRvswWARHdMeyDGCJth6D6vxi32gM3,text,xyz.tonk.tally/count,
+db.attribute/pick,the:HrkeEc9zDfH2NHRvswWARHdMeyDGCJth6D6vxi32gM3,entity,last:,
+db.meta/description,the:HrkeEc9zDfH2NHRvswWARHdMeyDGCJth6D6vxi32gM3,text,The tally's current value,

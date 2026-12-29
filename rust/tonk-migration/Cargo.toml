@@ -25,6 +25,8 @@ dialog-credentials = { path = "../dialog-credentials" }
 dialog-effects = { path = "../dialog-effects" }
 dialog-html = { path = "../dialog-html" }
 dialog-peer = { path = "../dialog-peer", features = ["helpers"] }
+dialog-remote-fs = { path = "../dialog-remote-fs", features = ["helpers"] }
+dialog-repository = { path = "../dialog-repository", features = ["helpers"] }
 dialog-storage = { path = "../dialog-storage" }
 dialog-varsig = { path = "../dialog-varsig" }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }

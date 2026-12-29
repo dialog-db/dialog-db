@@ -1,0 +1,623 @@
+the,of,as,is,cause
+db.concept.with/column,concept:3rjfGHtoCeZuoSCJRWEvMP5Wd62xKcQZKzAyw6Tau6gM,entity,the:BsXtNGiGXEUUqZ6Fd84suHzB287Q4NQ52teCZK8HmkaP,
+db.concept.with/name,concept:3rjfGHtoCeZuoSCJRWEvMP5Wd62xKcQZKzAyw6Tau6gM,entity,the:CzXhvoEqehE87tkNby2Xk6LvS8qYpaKTP1L62PuAPkQ4,
+db.meta/concept,concept:3rjfGHtoCeZuoSCJRWEvMP5Wd62xKcQZKzAyw6Tau6gM,entity,db:concept,
+db.meta/description,concept:3rjfGHtoCeZuoSCJRWEvMP5Wd62xKcQZKzAyw6Tau6gM,text,"A named board (hierarchical v1, owns columns directly)",
+xyz.tonk.view/directory,concept:3rjfGHtoCeZuoSCJRWEvMP5Wd62xKcQZKzAyw6Tau6gM,text,"<tonk-display entity={this} model={dom.host/model} view={dom.host/view} />
+",
+xyz.tonk.view/ui,concept:3rjfGHtoCeZuoSCJRWEvMP5Wd62xKcQZKzAyw6Tau6gM,text,"<tonk-strip>
+  <style>
+    /* Board layout travels with the view, so any route that
+       mounts `model=board` renders the strip identically
+       (board route, bare display route, embedded tile). The strip
+       caps its OWN height at the viewport (`block-size: 100dvh`)
+       rather than borrowing a fixed height from the document — so
+       its columns scroll vertically inside a bounded box and the
+       strip scrolls horizontally, without locking the page. (Other
+       views let the page scroll; the board is a self-contained
+       fixed-height scroller.)
+
+       The `tonk-display`/`tonk-view` layers that wrap each
+       level are pure rendering wrappers, not layout boxes;
+       `display: contents` makes them transparent so the strip
+       is a flex container over real `<tonk-column>` items. */
+    tonk-display:has(> tonk-view > tonk-strip),
+    tonk-display > tonk-view:has(> tonk-strip) {
+      display: contents;
+    }
+
+    tonk-strip {
+      --pitch: 16px;
+      --cell: 64px;
+      /* Narrow gutter between columns — just enough that the
+         contrasting strip fill reads as a seam. */
+      --gap: 4px;
+
+      display: flex;
+      flex-direction: row;
+      align-items: stretch;
+      gap: var(--gap);
+      padding: 0;
+      box-sizing: border-box;
+      block-size: 100dvh;
+      inline-size: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scroll-snap-type: x proximity;
+      /* The strip's fill shows through every seam — between
+         columns AND between tiles within a column (since
+         `<tonk-column>` is transparent). The neutral-fill token
+         adapts with dark / light mode. */
+      background-color: var(--wa-color-neutral-fill-normal);
+    }
+
+    /* The `tonk-display`/`tonk-view` wrappers between the strip
+       and each column are transparent to the strip's flex flow,
+       so each `<tonk-column>` is a direct flex item (its
+       `flex: 0 0 calc(--col-w * --cell)` sizes the column, not
+       the wrapping display). */
+    tonk-strip > tonk-display,
+    tonk-strip > tonk-display > tonk-view {
+      display: contents;
+    }
+  </style>
+  <tonk-display entity={column} model=column-view />
+</tonk-strip>
+",
+db.concept.with/order,concept:ADPKeK6YR5YvJddpZjgPqnujVp7RNZ3b3ZKZiSWoPLgH,entity,the:6dNMTHSRAgZqkbuypocpuH3Jgi6PRJ1P9y5XdKAsE5ZS,
+db.concept.with/tile,concept:ADPKeK6YR5YvJddpZjgPqnujVp7RNZ3b3ZKZiSWoPLgH,entity,the:DjfN3gmz2Hg9dKVUhPW552NjcfZt1AizHTczJdpvPTCN,
+db.concept.with/width,concept:ADPKeK6YR5YvJddpZjgPqnujVp7RNZ3b3ZKZiSWoPLgH,entity,the:4y7wJBdkkUTZYfWXgya4xLdQEE6qxNVwp7abNpFFtcub,
+db.meta/concept,concept:ADPKeK6YR5YvJddpZjgPqnujVp7RNZ3b3ZKZiSWoPLgH,entity,db:concept,
+db.meta/description,concept:ADPKeK6YR5YvJddpZjgPqnujVp7RNZ3b3ZKZiSWoPLgH,text,A column on a board,
+xyz.tonk.view/ui,concept:ADPKeK6YR5YvJddpZjgPqnujVp7RNZ3b3ZKZiSWoPLgH,text,"<tonk-column style=""--col-w: {width};"">
+  <style>
+    tonk-column {
+      /* Width is driven by `--col-w` set on the element by this
+         template (one --cell unit is 64px). Tiles stack
+         top-to-bottom inside; overflow is handled here at the
+         column level so the column's dot-grid background scrolls
+         together with the tiles. */
+      flex: 0 0 calc(var(--col-w, 12) * 64px);
+      block-size: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scroll-snap-align: start;
+      min-block-size: 0;
+      /* Transparent so the strip's seam fill shows through the
+         column-to-column and tile-to-tile gaps. The column's
+         grid layer still paints (a `background-image`, not a
+         fill) against whatever the strip provides underneath. */
+      background-color: transparent;
+    }
+
+    tonk-column::-webkit-scrollbar { display: none; }
+
+    /* Tiles size to their content along the column's main axis
+       and stack top-to-bottom. Overflow happens at the COLUMN
+       level (the column is the scroller), never inside a tile,
+       so a tile renders its content unclipped and the user
+       scrolls the whole column. Tiles paint the dark canvas
+       fill; the gaps expose the strip's lighter seam fill. */
+    tonk-column > .tile {
+      flex: 0 0 auto;
+      inline-size: 100%;
+      box-sizing: border-box;
+      background-color: var(--wa-color-neutral-fill-quiet);
+
+      /* Two-layer engineering graph-paper background, applied to
+         each tile (the surface the dark canvas occupies). The
+         grid travels with the tile content because the tile is
+         the visible canvas. `background-attachment: local` ties
+         the grid to the column's scroll so the dots travel with
+         vertical scroll. */
+      --dot-gap: 16px;
+      --dot-size-dim: 0.5px;
+      --dot-size-bright: 0.5px;
+      --dot-color-dim: color-mix(in oklab, currentColor 16%, transparent);
+      --dot-color-bright: color-mix(in oklab, currentColor 25%, transparent);
+      background-image:
+        radial-gradient(
+          circle,
+          var(--dot-color-bright) var(--dot-size-bright),
+          transparent calc(var(--dot-size-bright) + 0.5px)
+        ),
+        radial-gradient(
+          circle,
+          var(--dot-color-dim) var(--dot-size-dim),
+          transparent calc(var(--dot-size-dim) + 0.5px)
+        );
+      background-size:
+        calc(var(--dot-gap) * 4) calc(var(--dot-gap) * 4),
+        var(--dot-gap) var(--dot-gap);
+      background-position:
+        calc(var(--dot-gap) * -2) calc(var(--dot-gap) * -2),
+        calc(var(--dot-gap) / -2) calc(var(--dot-gap) / -2);
+      background-attachment: local;
+    }
+
+    /* The inner `<tonk-display>` participates in the column's
+       scroll — it must NOT clip or scroll on its own. */
+    tonk-column > .tile > tonk-display,
+    tonk-column > .tile > tonk-display > tonk-view {
+      display: block;
+      inline-size: 100%;
+      overflow: visible;
+    }
+  </style>
+  <div class=""tile"" subject={tile}>
+    <tonk-display entity={tile} model=tile />
+  </div>
+</tonk-column>
+",
+db.concept.with/entity,concept:BgXRgexJrLbmg7jEv3DZMk94tHJuKSNES4HwEGP2xYde,entity,the:B9fY9YFC6jRPUUSgsHUkjdQqRnn7wwGAiHE9rTRGvBq3,
+db.concept.with/model,concept:BgXRgexJrLbmg7jEv3DZMk94tHJuKSNES4HwEGP2xYde,entity,the:34bSmtKcJScmkRGh2YaZE1rkgGyQAcFM9bmeLXHSABvu,
+db.concept.with/order,concept:BgXRgexJrLbmg7jEv3DZMk94tHJuKSNES4HwEGP2xYde,entity,the:2jcEKRjuiShBBfioWFaeRbZ9WeB6Yobs6mGcQy2nyU1W,
+db.meta/concept,concept:BgXRgexJrLbmg7jEv3DZMk94tHJuKSNES4HwEGP2xYde,entity,db:concept,
+db.meta/description,concept:BgXRgexJrLbmg7jEv3DZMk94tHJuKSNES4HwEGP2xYde,text,One tile in a column,
+xyz.tonk.view/ui,concept:BgXRgexJrLbmg7jEv3DZMk94tHJuKSNES4HwEGP2xYde,text,"<tonk-display entity={entity} model={model} />
+",
+db.concept.with/name,dialog:diagnose,entity,the:2e3mLhpJngioNc47ge588W5acRKrUbcVZcFNfjbM4gkv,
+db.meta/concept,dialog:diagnose,entity,db:concept,
+db.meta/description,dialog:diagnose,text,Marker model for the search-tree inspector view.,
+xyz.tonk.view/directory,dialog:diagnose,text,"<tonk-tree></tonk-tree>
+",
+xyz.tonk.repo/name,did:key:z6MkhJmuBLkTUg2Tea2rH8reXBngNiAW4j7Kh5urwiAAgKJV,text,d065,
+db.name/referent,id:board,entity,concept:3rjfGHtoCeZuoSCJRWEvMP5Wd62xKcQZKzAyw6Tau6gM,
+db.name/referent,id:column-view,entity,concept:ADPKeK6YR5YvJddpZjgPqnujVp7RNZ3b3ZKZiSWoPLgH,
+db.name/referent,id:diagnose,entity,dialog:diagnose,
+db.name/referent,id:route/adhoc,entity,id:tonk:route/adhoc,
+db.name/referent,id:route/artifact,entity,id:tonk:route/artifact,
+db.name/referent,id:route/directory,entity,id:tonk:route/directory,
+db.name/referent,id:route/space,entity,id:tonk:route/space,
+db.name/referent,id:tile,entity,concept:BgXRgexJrLbmg7jEv3DZMk94tHJuKSNES4HwEGP2xYde,
+xyz.tonk.route/concept,id:tonk:route/adhoc,entity,tonk:adhoc/route,
+xyz.tonk.route/path,id:tonk:route/adhoc,text,/{*entity}@{*model}!{*view},
+xyz.tonk.route/concept,id:tonk:route/artifact,entity,tonk:artifact/route,
+xyz.tonk.route/path,id:tonk:route/artifact,text,/{*entity}@{*model},
+xyz.tonk.route/concept,id:tonk:route/directory,entity,tonk:directory/route,
+xyz.tonk.route/path,id:tonk:route/directory,text,/{*model},
+xyz.tonk.route/concept,id:tonk:route/space,entity,tonk:workspace/shell,
+xyz.tonk.route/path,id:tonk:route/space,text,/,
+dialog.rule/induces,rule:4nDR6Re6RS4v8dws4eKd5vk5h2mVdh9j8e3kT6daR8mW,entity,concept:2eEuSsBT4eNvc7zDL3tGTAUteioiwwLAziwyfRM62ERt,
+dialog.rule/on,rule:4nDR6Re6RS4v8dws4eKd5vk5h2mVdh9j8e3kT6daR8mW,entity,on:xyz.tonk.rename-repository/name,
+dialog.rule/on,rule:4nDR6Re6RS4v8dws4eKd5vk5h2mVdh9j8e3kT6daR8mW,entity,on:xyz.tonk.rename-repository/subject,
+dialog.rule/source,rule:4nDR6Re6RS4v8dws4eKd5vk5h2mVdh9j8e3kT6daR8mW,bytes,EmiRjVD9v5Jenkr26HzxpoYPX7zYoXpgNonnuind7WvE6Lq4rdvntNBcDkDWbhgfTbs7Jobvd8T6KWssouecRQKYY4fp8U5iCQfo8EMv4Thxi24fabdLeD5J6D1yYU5WLf8cWuxkVAjvCksyb8fGdpccB3i1E2rnpV1QtMvzrWyDCh9qDf1jP2m6vn5PZbzy1XdDpEZCxZhphUtqkRnArrMgCdQ99CejvntFoSSpUGgtQ7HZk5sDHTvu3GV4VgLY7KFk5Lq3Pq3bCudejqRyocgNFFMxzXX4crBLVwMKURrMTnXZ9FFgYTDBJcdY84oVJPgGbMxW,
+dialog.rule/conclusion,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,concept:Stfj7BCjXRJ3KmVk6ZB7DnMkPjdu1AfVp8YJDmHjw2L,
+dialog.rule/derives,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,on:xyz.tonk.agent-invite/account,
+dialog.rule/derives,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,on:xyz.tonk.agent-invite/link,
+dialog.rule/derives,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,on:xyz.tonk.repo/name,
+dialog.rule/reads,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,on:xyz.tonk.agent-handoff/account,
+dialog.rule/reads,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,on:xyz.tonk.agent-handoff/link,
+dialog.rule/reads,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,on:xyz.tonk.agent-handoff/status,
+dialog.rule/reads,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,entity,on:xyz.tonk.repo/name,
+dialog.rule/source,rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN,bytes,2H8guqkTbUn2JPGEmtRd3Xbq7k8t3ddvYvA97jKJDkQUsWcTEdGBfnpEHhRk66GGjAtvkxj6cuFVxvyTb89BtST1dhMwk2134Rw4DQC3EhGPZ9Z3YXiNM1RT79e6zrXsYcNAwuFzXMvpcbjWRVxjtFp7Zc7Z2pWeEWi9e5r9y79LhJqJpWM6p4sg5ZA8ZERfM3MehkMbDPryB5RTsB6FJkxbjzUUpFmY1eqe2oSRgUzE8m8Yt48xCsV2C9B6yJMYH2mNfB96BNburL4gMwhnBu5kKcp1nKCAFPJ4pxVz4K5R3fVJohqAFgtWYs1KFQrAgrkht7wLqATGjVGjM5hVRz5tUPHYdJCHis8Usv2191vjjAjPy1FqQWw8tSYQyPpQWd6VGcG2WqNeouBbfpJRTxY2XLhnFDXFt9ZC4fuoxRC7xMeGm1VJYp1W7dWx7drmPAAJPCtEVoX8NyC98a7Ff19JLUs7Tb8YdvGxYDfmdBVSUnbrQYXjZtUh1pzPrQLjvuLUQSqF2C39RqWYUtQpD6tqdcXR9r4BKTobBFTEZniqa3FW5v7eTaFkctRo9FXN7Pd4pJ64RvpJGyD3xj3s6G6sHFc72hm54a4L8jZv4MGTu9P6CmoAPxTYYJdZ7i8LZ8zJHaZ3Nj2ADGFx5gxm5Qdx1rsUxa,
+db.attribute/as,the:2e3mLhpJngioNc47ge588W5acRKrUbcVZcFNfjbM4gkv,entity,text:,
+db.attribute/id,the:2e3mLhpJngioNc47ge588W5acRKrUbcVZcFNfjbM4gkv,text,db.diagnose/name,
+db.attribute/pick,the:2e3mLhpJngioNc47ge588W5acRKrUbcVZcFNfjbM4gkv,entity,last:,
+db.meta/description,the:2e3mLhpJngioNc47ge588W5acRKrUbcVZcFNfjbM4gkv,text,A label for the inspector (unused; satisfies the concept shape).,
+db.attribute/as,the:2jcEKRjuiShBBfioWFaeRbZ9WeB6Yobs6mGcQy2nyU1W,entity,text:,
+db.attribute/id,the:2jcEKRjuiShBBfioWFaeRbZ9WeB6Yobs6mGcQy2nyU1W,text,xyz.tonk.tile/order,
+db.attribute/pick,the:2jcEKRjuiShBBfioWFaeRbZ9WeB6Yobs6mGcQy2nyU1W,entity,last:,
+db.meta/description,the:2jcEKRjuiShBBfioWFaeRbZ9WeB6Yobs6mGcQy2nyU1W,text,Order key within the column,
+db.attribute/as,the:34bSmtKcJScmkRGh2YaZE1rkgGyQAcFM9bmeLXHSABvu,entity,entity:,
+db.attribute/id,the:34bSmtKcJScmkRGh2YaZE1rkgGyQAcFM9bmeLXHSABvu,text,xyz.tonk.tile/model,
+db.attribute/pick,the:34bSmtKcJScmkRGh2YaZE1rkgGyQAcFM9bmeLXHSABvu,entity,last:,
+db.meta/description,the:34bSmtKcJScmkRGh2YaZE1rkgGyQAcFM9bmeLXHSABvu,text,Concept the tile body renders,
+db.attribute/as,the:4y7wJBdkkUTZYfWXgya4xLdQEE6qxNVwp7abNpFFtcub,entity,natural:,
+db.attribute/id,the:4y7wJBdkkUTZYfWXgya4xLdQEE6qxNVwp7abNpFFtcub,text,xyz.tonk.column/width,
+db.attribute/pick,the:4y7wJBdkkUTZYfWXgya4xLdQEE6qxNVwp7abNpFFtcub,entity,last:,
+db.meta/description,the:4y7wJBdkkUTZYfWXgya4xLdQEE6qxNVwp7abNpFFtcub,text,Column width in grid units (1 unit is 64px),
+db.attribute/as,the:53y7PdAiNh2gj4xjcT9k7153N7RKNWVRRr9HkAGzGQho,entity,float:,
+db.attribute/id,the:53y7PdAiNh2gj4xjcT9k7153N7RKNWVRRr9HkAGzGQho,text,xyz.tonk.command.invite/time,
+db.attribute/pick,the:53y7PdAiNh2gj4xjcT9k7153N7RKNWVRRr9HkAGzGQho,entity,last:,
+db.meta/description,the:53y7PdAiNh2gj4xjcT9k7153N7RKNWVRRr9HkAGzGQho,text,"The activation's timestamp; makes each dispatch distinct so a repeat
+click reliably re-fires the handler and rotates the credential.
+
+It used to be accompanied by a marker field read from a
+`data-invite` attribute, whose whole job was to stop a
+`tonk:pause-sync` transient — an identical {this, time} otherwise —
+from also decoding as an invite. Each command now owns its
+attribute namespace, so the two are disjoint and the marker is gone.
+",
+db.meta/description,the:62EHM452um5tLRdPnHfZ4UqLHC2vbbTXQ7euMRCZSykH,text,Required account when ready; a device placeholder while unavailable.,
+db.attribute/as,the:6dNMTHSRAgZqkbuypocpuH3Jgi6PRJ1P9y5XdKAsE5ZS,entity,text:,
+db.attribute/id,the:6dNMTHSRAgZqkbuypocpuH3Jgi6PRJ1P9y5XdKAsE5ZS,text,xyz.tonk.column/order,
+db.attribute/pick,the:6dNMTHSRAgZqkbuypocpuH3Jgi6PRJ1P9y5XdKAsE5ZS,entity,last:,
+db.meta/description,the:6dNMTHSRAgZqkbuypocpuH3Jgi6PRJ1P9y5XdKAsE5ZS,text,LexoRank-style order key within the board,
+db.attribute/as,the:A4q2fXsjv1AQR8YtTX66eM5LMYkgjesjixxaQKut93ic,entity,entity:,
+db.attribute/id,the:A4q2fXsjv1AQR8YtTX66eM5LMYkgjesjixxaQKut93ic,text,dialog.replica/profile,
+db.attribute/pick,the:A4q2fXsjv1AQR8YtTX66eM5LMYkgjesjixxaQKut93ic,entity,last:,
+db.meta/description,the:A4q2fXsjv1AQR8YtTX66eM5LMYkgjesjixxaQKut93ic,text,"Profile entity (as did:key) representing persistent identity on this device
+",
+db.attribute/as,the:B9fY9YFC6jRPUUSgsHUkjdQqRnn7wwGAiHE9rTRGvBq3,entity,entity:,
+db.attribute/id,the:B9fY9YFC6jRPUUSgsHUkjdQqRnn7wwGAiHE9rTRGvBq3,text,xyz.tonk.tile/entity,
+db.attribute/pick,the:B9fY9YFC6jRPUUSgsHUkjdQqRnn7wwGAiHE9rTRGvBq3,entity,last:,
+db.meta/description,the:B9fY9YFC6jRPUUSgsHUkjdQqRnn7wwGAiHE9rTRGvBq3,text,Entity the tile body renders,
+db.attribute/as,the:BsXtNGiGXEUUqZ6Fd84suHzB287Q4NQ52teCZK8HmkaP,entity,entity:,
+db.attribute/id,the:BsXtNGiGXEUUqZ6Fd84suHzB287Q4NQ52teCZK8HmkaP,text,xyz.tonk.board/column,
+db.attribute/pick,the:BsXtNGiGXEUUqZ6Fd84suHzB287Q4NQ52teCZK8HmkaP,entity,all:,
+db.meta/description,the:BsXtNGiGXEUUqZ6Fd84suHzB287Q4NQ52teCZK8HmkaP,text,Columns in this board,
+db.attribute/as,the:CLry3iZ97VQ4iNXaB2Y4rgJ4wPuXwxcNnHLh8D8gaC6f,entity,float:,
+db.attribute/id,the:CLry3iZ97VQ4iNXaB2Y4rgJ4wPuXwxcNnHLh8D8gaC6f,text,xyz.tonk.share/time,
+db.attribute/pick,the:CLry3iZ97VQ4iNXaB2Y4rgJ4wPuXwxcNnHLh8D8gaC6f,entity,last:,
+db.meta/description,the:CLry3iZ97VQ4iNXaB2Y4rgJ4wPuXwxcNnHLh8D8gaC6f,text,Timestamp of the invite request this refusal answers.,
+db.attribute/as,the:CzXhvoEqehE87tkNby2Xk6LvS8qYpaKTP1L62PuAPkQ4,entity,text:,
+db.attribute/id,the:CzXhvoEqehE87tkNby2Xk6LvS8qYpaKTP1L62PuAPkQ4,text,xyz.tonk.board/name,
+db.attribute/pick,the:CzXhvoEqehE87tkNby2Xk6LvS8qYpaKTP1L62PuAPkQ4,entity,last:,
+db.meta/description,the:CzXhvoEqehE87tkNby2Xk6LvS8qYpaKTP1L62PuAPkQ4,text,Display name,
+db.meta/description,the:DaVutDzyRZQAW2Wy3QJJJCopZCLfFa2dMDVKas7NEQkh,text,The browser account the agent must connect as.,
+db.attribute/as,the:DjfN3gmz2Hg9dKVUhPW552NjcfZt1AizHTczJdpvPTCN,entity,entity:,
+db.attribute/id,the:DjfN3gmz2Hg9dKVUhPW552NjcfZt1AizHTczJdpvPTCN,text,xyz.tonk.column/tile,
+db.attribute/pick,the:DjfN3gmz2Hg9dKVUhPW552NjcfZt1AizHTczJdpvPTCN,entity,all:,
+db.meta/description,the:DjfN3gmz2Hg9dKVUhPW552NjcfZt1AizHTczJdpvPTCN,text,Tiles in this column,
+db.meta/description,the:FPVnax48yh38ff3M3rZrFEbYmmkTs32KBGhNGDmSuSHi,text,The complete account-scoped handoff URL.,
+db.attribute/as,the:NRdpGspfeWnTughVFwedkAJsGYunRomc5WiY4mdgfMg,entity,float:,
+db.attribute/id,the:NRdpGspfeWnTughVFwedkAJsGYunRomc5WiY4mdgfMg,text,xyz.tonk.agent-handoff/time,
+db.attribute/pick,the:NRdpGspfeWnTughVFwedkAJsGYunRomc5WiY4mdgfMg,entity,last:,
+db.meta/description,the:NRdpGspfeWnTughVFwedkAJsGYunRomc5WiY4mdgfMg,text,The time this handoff was requested.,
+xyz.tonk.view/ui,tonk:agent-connection,text,"<details open class=""agent-connection"" data-this={this}>
+  <summary aria-label=""Dismiss agent connection notification"">×</summary>
+  <span role=""status"">Your agent connected</span>
+  <style>
+    .agent-connection {
+      position: fixed;
+      left: 50%;
+      bottom: max(64px, calc(env(safe-area-inset-bottom) + 56px));
+      z-index: 12;
+      box-sizing: border-box;
+      border: 0;
+      border-radius: 0;
+      margin: 0;
+      width: min(432px, calc(100vw - 48px));
+      min-height: 44px;
+      padding: 12px 52px 12px 24px;
+      background: rgb(253 252 252 / 72%);
+      color: #38182a;
+      box-shadow: 0 0 0 1px rgb(56 24 42 / 85%);
+      -webkit-backdrop-filter: blur(12px) saturate(1.5);
+      backdrop-filter: blur(12px) saturate(1.5);
+      font: 400 13px/1.45 var(--wa-font-family-body);
+      text-align: center;
+      transform: translateX(-50%);
+      animation: agent-connection-enter .4s cubic-bezier(.25,.46,.45,.94) both,
+        agent-connection-exit .4s ease-out 120s forwards;
+    }
+    .agent-connection:not([open]) { display: none; }
+    .agent-connection > summary {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      border-radius: 0;
+      position: absolute;
+      top: 0;
+      right: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      height: 100%;
+      min-height: 44px;
+      list-style: none;
+      cursor: pointer;
+      font-size: 20px;
+      line-height: 1;
+    }
+    .agent-connection > summary::after { display: none; }
+    .agent-connection > summary::-webkit-details-marker { display: none; }
+    .agent-connection > summary:hover { background: rgb(56 24 42 / 6%); }
+    .agent-connection > summary:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: -3px;
+    }
+    @keyframes agent-connection-enter {
+      from { opacity: 0; transform: translateX(-50%) translateY(70px); }
+      to { opacity: 1; transform: translateX(-50%); }
+    }
+    @keyframes agent-connection-exit {
+      from { opacity: 1; transform: translateX(-50%); }
+      to { opacity: 0; transform: translateX(-50%) translateY(12px); visibility: hidden; }
+    }
+    @media (prefers-color-scheme: dark) {
+      .agent-connection > summary:hover { background: rgb(226 223 221 / 9%); }
+      .agent-connection {
+        background: rgb(29 24 25 / 72%);
+        color: #e2dfdd;
+        box-shadow: 0 0 0 1px rgb(226 223 221 / 55%);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .agent-connection { animation-duration: 0s; }
+    }
+  </style>
+</details>
+",
+db.concept.with/time,tonk:agent-handoff,entity,the:NRdpGspfeWnTughVFwedkAJsGYunRomc5WiY4mdgfMg,
+db.meta/description,tonk:agent-handoff-state,text,"Session-only account-scoped handoff response, independent of ordinary sharing.",
+xyz.tonk.view/ui,tonk:agent-handoff-state,text,"<p data-agent-handoff-status>{status}</p>
+",
+db.meta/description,tonk:agent-invite,text,An account-scoped handoff joined with the repository name for the agent prompt.,
+xyz.tonk.view/ui,tonk:agent-invite,text,"<div class=""agent-prompt"">
+  <style>
+    .agent-prompt { padding: var(--wa-space-l); border-radius: var(--wa-border-radius-l); background: var(--wa-color-surface-lowered); display: flex; flex-direction: column; gap: var(--wa-space-m); }
+    .agent-prompt p { margin: 0; line-height: var(--wa-line-height-normal); text-wrap: pretty; }
+    .agent-prompt__action { display: flex; gap: var(--wa-space-s); align-items: center; }
+    .agent-prompt__copy {
+      --agent-copy-ink: var(--fabb-ink, #38182a);
+      --agent-copy-surface: var(--fabb-on-ink, #f7f6f5);
+    }
+    .agent-prompt__copy::part(button) {
+      box-sizing: border-box;
+      min-width: 144px;
+      min-height: 44px;
+      padding: 0 16px;
+      border: 0;
+      border-radius: 0;
+      align-items: center;
+      justify-content: center;
+      background: var(--agent-copy-surface);
+      color: var(--agent-copy-ink);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent-copy-ink) 28%, transparent);
+      font: 600 13px/1 'IBM Plex Sans Condensed', 'Bahnschrift', 'Arial Narrow', sans-serif;
+      letter-spacing: .02em;
+      text-transform: lowercase;
+      transition: scale 150ms ease-out, background-color 150ms ease-out;
+    }
+    .agent-prompt__copy::part(button):hover {
+      background: color-mix(in srgb, var(--agent-copy-ink) 6%, var(--agent-copy-surface));
+      color: var(--agent-copy-ink);
+    }
+    .agent-prompt__copy::part(button):active {
+      scale: .96;
+      background: color-mix(in srgb, var(--agent-copy-ink) 12%, var(--agent-copy-surface));
+      color: var(--agent-copy-ink);
+    }
+    .agent-prompt__copy::part(button):focus-visible {
+      background: var(--agent-copy-surface);
+      color: var(--agent-copy-ink);
+      outline: 2px solid var(--agent-copy-ink);
+      outline-offset: 3px;
+    }
+    .agent-prompt__copy::part(copy-icon),
+    .agent-prompt__copy::part(success-icon),
+    .agent-prompt__copy::part(error-icon) {
+      color: inherit;
+      animation: none;
+    }
+    .agent-prompt__copy[disabled]::part(button) { opacity: .4; cursor: not-allowed; scale: 1; }
+    .agent-prompt__copy::part(tooltip__base) { display: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .agent-prompt__copy::part(button) { transition: none; }
+      .agent-prompt__copy::part(button):active { scale: 1; }
+    }
+    .agent-prompt__note { color: var(--wa-color-text-quiet); font-size: var(--wa-font-size-s); }
+  </style>
+  <p>Copy the prompt and give it to an agent of your choice. Then tell it what you want to build.</p>
+  <p class=""agent-prompt__note"">Your agent will connect to this space. If it needs to link your account, Tonk will open a browser approval. Keep this space open to see the connection confirmed and watch your changes arrive.</p>
+  <div class=""agent-prompt__action"">
+    <wa-copy-button class=""agent-prompt__copy"" copy-label=""Copy prompt"" success-label=""Prompt copied"" error-label=""Could not copy"" value=""You're helping build the &quot;{name}&quot; Tonk space.
+
+Connect to the exact space this prompt came from:
+
+  npx --yes @tonk/cli connect '{link}'
+
+The command uses the space’s synced name for local registration and prints the chosen local name. Use --name only if you want a different local alias. This handoff requires account {account}. If the CLI reports a different account, explain the mismatch and ask me before switching. Only after I consent, rerun the same command with `--switch-account {account}`. Browser passkey approval is still required; tell me to approve the requested account in my Tonk browser. Do not log out first. It pulls this space and sends a connection acknowledgement back to its UI. Allow the command to finish, including browser approval. Only report connected after it prints &quot;Agent connection confirmed&quot;. If interrupted after joining, run `npx --yes @tonk/cli --space NAME connect` (using the local name printed by the command). A synced status alone does not confirm the agent connection. If that resume reports revoked authority, rerun the original invite with a different local name: `npx --yes @tonk/cli connect INVITE --name NEW_NAME`.
+
+Then run `npx --yes @tonk/cli status` and `npx --yes @tonk/cli help tutorial`. The command binds your working directory to the connected space; elsewhere, pass --space with the printed local name. Ask me what I want to build. Use `npx --yes @tonk/cli` for each CLI command that changes data, schemas, or views; changes sync directly into this space. Finish with `npx --yes @tonk/cli space home &lt;concept&gt;` to put the result on the space home."">
+      <span slot=""copy-icon"" aria-hidden=""true"">copy prompt</span>
+      <span slot=""success-icon"" aria-hidden=""true"">prompt copied</span>
+      <span slot=""error-icon"" aria-hidden=""true"">could not copy</span>
+    </wa-copy-button>
+  </div>
+</div>
+",
+db.meta/description,tonk:blank,text,A lean repo's starting canvas — connect an agent or build by hand.,
+xyz.tonk.view/bindings,tonk:blank,record,9GxUoyUVHwE3xnDsXq9o3YtqYcS71xqWVVTgCEASmGbcR1ZUuRB91WPf7ZrihSNN4chWDUGqkvQR7Fe4U2QfBjK9m9sHquAPtvtbYEuueiY275c575AjZJHqM8zmV2WpeGhX4kaHzSggn5gRkX8Aq87dANZNkng4kZReudKPqUuMJQyFcMqsbR,
+xyz.tonk.view/ui,tonk:blank,text,"<div class=""blank-canvas"">
+  <style>
+    .blank-canvas {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      min-height: 100dvh;
+      gap: var(--wa-space-2xl);
+      width: 100%;
+      max-width: 620px;
+      margin: 0 auto;
+      padding: var(--wa-space-3xl) var(--wa-space-2xl);
+      color: var(--wa-color-text-normal);
+      font-family: var(--wa-font-family-body);
+    }
+    .blank-canvas__label {
+      font-family: var(--wa-font-family-code);
+      font-size: var(--wa-font-size-xs);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--wa-color-text-quiet);
+    }
+    .blank-canvas__deeplink {
+      display: flex;
+      flex-direction: column;
+      gap: var(--wa-space-xs);
+      align-items: flex-start;
+    }
+    /* `tonk-display` is light DOM and projects lifecycle slots by
+       toggling `hidden`. Its custom-element display rule outranks the UA
+       default, so enforce the inactive state here. */
+    .blank-canvas__deeplink tonk-display > [slot][hidden] {
+      display: none !important;
+    }
+  </style>
+  <section class=""blank-canvas__deeplink"">
+    <tonk-page on:invite=tonk:agent-handoff></tonk-page>
+    <tonk-origin>
+      <tonk-display
+        entity={subject}
+        bind:base=""data-base""
+        model=tonk:agent-invite
+        data-page=""this repo"">
+        <tonk-display
+          slot=""no-entity""
+          entity={subject}
+          model=tonk:agent-handoff-state>
+          <div slot=""no-entity"" class=""blank-canvas__label"">Generating link…</div>
+        </tonk-display>
+      </tonk-display>
+    </tonk-origin>
+  </section>
+</div>
+",
+db.concept.with/time,tonk:invite,entity,the:53y7PdAiNh2gj4xjcT9k7153N7RKNWVRRr9HkAGzGQho,
+xyz.tonk.view/directory,tonk:member,text,"<div class=""roster"">
+  <style>
+    /* Share-dialog roster section: a labelled block under the invite
+       link. (Styled here because the roster view always mounts with
+       it, and the share dialog has no <style> of its own.) */
+    .roster-section {
+      margin-top: var(--wa-space-l);
+    }
+    .roster-section__label {
+      margin: 0 0 var(--wa-space-2xs);
+      font-size: var(--wa-font-size-xs);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--wa-color-text-quiet);
+    }
+    .roster {
+      display: flex;
+      flex-direction: column;
+    }
+    /* Each member instance mounts as a nested <tonk-display>; let the
+       row fill the width so avatar / did / badge lay out across it. */
+    .roster > tonk-display,
+    .roster > tonk-display > tonk-view {
+      display: block;
+    }
+    .roster__row {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-s);
+      padding: var(--wa-space-xs) 0;
+      border-bottom: 1px solid var(--wa-color-surface-border);
+      font-size: var(--wa-font-size-s);
+    }
+    .roster > tonk-display:last-child .roster__row {
+      border-bottom: none;
+    }
+    /* The sigil-glyph avatar: a deterministic identity glyph hashed
+       from the member DID, CLIPPED to a circle. The sigil renders a
+       square SVG; `border-radius:50%` + `overflow:hidden` on the host
+       clips it round (matching the wireframe avatars). The sprite is
+       supplied by the sealed guest, so it paints inside the opaque
+       iframe. */
+    .roster__avatar {
+      flex: none;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 1px solid var(--wa-color-surface-border);
+      overflow: hidden;
+    }
+    /* The DID's LAST 8 chars: `direction:rtl` makes the overflow clip
+       the head (with a leading ellipsis), so the tail stays visible.
+       `<bdi>` keeps the DID itself rendering left-to-right inside the
+       rtl box. Monospace, quiet — a fallback identity until names land. */
+    /* The name + DID column. Grows to fill the row, pushing the role
+       badge to the right edge. */
+    .roster__identity {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    /* The display name — the primary identifier. */
+    .roster__name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: var(--wa-font-size-s);
+      color: var(--wa-color-text-normal);
+    }
+    .roster__did {
+      /* Cap to about the last 8 chars (+ the leading ellipsis); the
+         full DID is in `title`. A quiet sub-line under the name. */
+      max-width: 9ch;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      direction: rtl;
+      text-align: left;
+      font-family: var(--wa-font-family-code);
+      font-size: var(--wa-font-size-xs);
+      color: var(--wa-color-text-quiet);
+    }
+    /* The raw role URI is hidden; the badge label comes from ::after
+       keyed on data-role. Square brutalist chip, matching the wireframe:
+       founder is filled (loud), member is outline. */
+    .roster__role {
+      flex: none;
+      font-size: 0;
+      line-height: 0;
+      color: transparent;
+    }
+    .roster__role::after {
+      display: inline-block;
+      font-family: var(--wa-font-family-code);
+      font-size: 11px;
+      line-height: 1.4;
+      letter-spacing: 0.02em;
+      text-transform: lowercase;
+      padding: 1px 7px;
+      border: 1px solid var(--wa-color-text-normal);
+      color: var(--wa-color-text-normal);
+      content: attr(data-role);
+    }
+    .roster__role[data-role=""tonk:founder""]::after {
+      content: ""founder"";
+      background: var(--wa-color-text-normal);
+      color: var(--wa-color-surface-default);
+    }
+    .roster__role[data-role=""tonk:admin""]::after {
+      content: ""admin"";
+    }
+    .roster__role[data-role=""tonk:member""]::after {
+      content: ""member"";
+      color: var(--wa-color-text-quiet);
+      border-color: var(--wa-color-surface-border);
+    }
+  </style>
+  <tonk-display entity={this} model={dom.host/model} />
+</div>
+",
+xyz.tonk.view/ui,tonk:member,text,"<div class=""roster__row"" data-role={role}>
+  <tonk-sigil class=""roster__avatar"" did={member}></tonk-sigil>
+  <span class=""roster__identity"">
+    <span class=""roster__name"">{name}</span>
+    <span class=""roster__did"" title={member}><bdi>{member}</bdi></span>
+  </span>
+  <span class=""roster__role"" data-role={role}>{role}</span>
+</div>
+",
+db.concept.with/profile,tonk:replica,entity,the:A4q2fXsjv1AQR8YtTX66eM5LMYkgjesjixxaQKut93ic,
+xyz.tonk.view/title,tonk:repository,text,"<tonk-title text=""{name} — Tonk""></tonk-title>
+",
+xyz.tonk.view/ui,tonk:repository,text,"<tonk-editable
+  class=""workspace__title-input""
+  value={name}
+  data-subject={this}
+  on:repository-rename=tonk/rename-repository
+  aria-label=""Space name""
+></tonk-editable>
+",
+db.concept.with/time,tonk:share/blocked,entity,the:CLry3iZ97VQ4iNXaB2Y4rgJ4wPuXwxcNnHLh8D8gaC6f,
+xyz.tonk.view/ui,tonk:workspace/shell,text,"<div class=""workspace-shell"" style=""display:flex; flex-direction:column; min-height:100dvh;"">
+  <tonk-display entity=""id:tonk:agent-connection"" model=tonk:agent-connection with=""{branch}@{repo}"">
+    <span slot=""no-entity""></span>
+  </tonk-display>
+  <div class='display-view-slot'>
+    <tonk-display entity={replica} model=tonk/space with=""{branch}@{repo}"" />
+  </div>
+</div>
+",

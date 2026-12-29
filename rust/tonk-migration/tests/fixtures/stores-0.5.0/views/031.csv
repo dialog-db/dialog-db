@@ -1,0 +1,11 @@
+the,of,as,is,cause
+xyz.tonk.repo/name,did:key:z6Mkr6FmfhEmxmscAqDZAKJGC6M2FeCSCLFYNqUAdYARNAtx,text,d031,
+xyz.tonk.view.style/base,tonk:demo,text,"body { color: red; }
+",
+xyz.tonk.view.style/extra,tonk:demo,text,"p { margin: 0; }
+",
+xyz.tonk.view/directory,tonk:demo,text,"<link rel=stylesheet with:src=extra>
+",
+xyz.tonk.view/embeds,tonk:demo,record,UrgJwPGucxtXNeQtuvQhP6fcngPUMYvdQiWr24o7wQ7nn8jCFk2U9MVC9Gwas1PGj2nfhmZpYX2vsQmYWD2ZfKBgw9845WDMyTUGRDEW7tordQVcR9NvxZAiPgAZUfJnfTNTQdsxUe,
+xyz.tonk.view/ui,tonk:demo,text,"<link rel=stylesheet with:src=base>
+",
