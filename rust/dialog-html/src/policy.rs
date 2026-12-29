@@ -505,6 +505,8 @@ fn shaped(name: &str) -> Result<(), &'static str> {
 /// end escapes. A name the page `listed` for the element needs no other
 /// leave for its hyphen.
 fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<(), Error> {
+    // What may be left out is as safe as what is drawn where it is not.
+    let attribute = attribute.shown();
     let refuse = |why: &str| Err(Error::Unsafe(format!("[:{tag} {{:{name} …}}]: {why}")));
     let written = |attribute: &Attribute| match attribute {
         Attribute::Variable(_) => true,
@@ -548,6 +550,7 @@ fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<()
             },
             Attribute::Variable(_) | Attribute::Value(_) => false,
             Attribute::Present => true,
+            Attribute::Option(..) => false,
         };
         if !safe {
             return refuse(
