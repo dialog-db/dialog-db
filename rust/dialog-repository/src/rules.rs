@@ -599,9 +599,9 @@ pub struct RuleCache {
     /// tell one from a commit whose program was looked at.
     #[cfg(test)]
     pub(crate) cleared: AtomicUsize,
-    /// Whether a test turned off the comparison of what a commit is judged
-    /// by with every rule held, which reads them all: only one counting
-    /// what a commit reads does.
+    /// Whether a test turned off the comparisons with every rule held, of
+    /// what a commit is judged by and of what is said of one rule, which
+    /// read them all: only one counting what a commit or a read does.
     #[cfg(test)]
     pub(crate) uncompared: AtomicBool,
     /// Whether a test has a typed read of a relation evaluate every rule
