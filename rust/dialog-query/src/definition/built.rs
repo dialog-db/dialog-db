@@ -927,6 +927,17 @@ fn value<T: Typed>(term: &EngineTerm<T>) -> Said<Shape> {
     })
 }
 
+/// What a `coalesce` gives, with the type it is read through: a row it gives a
+/// value of another type is no match, so two rules that say another type here
+/// answer differently.
+fn given_as(is: &EngineTerm<Any>) -> Said<Shape> {
+    Ok(match value(is)? {
+        // It always gives a value.
+        Shape::Optional(held) => *held,
+        held => held,
+    })
+}
+
 /// A term where its place says its type: an entity, a key, a layer.
 fn bare<T: Typed>(term: &EngineTerm<T>) -> Said<Term> {
     Ok(match term {
@@ -1231,7 +1242,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
                     cell("fallback", &held.fallback)?,
                 ]),
                 name: full_of(COALESCE),
-                output: Shape::Term(bare(&held.is)?),
+                output: given_as(&held.is)?,
             })))
         }
         EngineConstraint::TypeOf(held) => type_said(held),
