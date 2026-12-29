@@ -103,7 +103,7 @@ const PREMISES: &[&str] = &[
     "(?p :c/r {:k ?t})",
     "(?p :c/r {:k ?t :m (option ?m)})",
     "(?p :c/r ?r)",
-    "(?p :c/w ?w)",
+    "(?p :c/w ?o)",
     "(?p :c/w {:l ?l :t ?t})",
     "(?p :c/a ({:k text} ?r))",
     "(?p :c/a ([:a :b] ?l))",
