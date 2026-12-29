@@ -11,7 +11,7 @@ The `!` is a short way to name a layer. These two lines write the same fact:
 (assert (:grocery/toggle {:item item:3} :in :channel))
 ```
 
-A command is a fact in `:channel`, and there is nothing more to it. Its relation has a concept like any other, under its plain name. A rule receives either spelling, and a turn that holds both holds one fact.
+A command is a fact in `:channel`, and there is nothing more to it. Its relation has a concept like any other, under its plain name. A rule reads either spelling, and a turn that holds both holds one fact.
 
 That gives the full table of what a fact means when it does not spell its layer out, the same for reading and for writing:
 
@@ -60,7 +60,7 @@ Afterwards no question finds the command, whichever layer it asks in:
 
 Both answer nothing. Three things follow from a command being this short-lived.
 
-**A command is never synced.** Alice's laptop does not learn that Bob tapped. It learns that the bread is done, which is what the tap came to. A rule on a command therefore runs once, on the device where the command was invoked, and never again when the result reaches another device.
+**A command is never synced.** Alice's laptop does not learn that Bob tapped. It learns that the bread is done, which is what the tap came to. The conditions of a rule that reads a command are therefore met on one device only, the one where the command was invoked, and for one turn. When what it wrote reaches another device, no command comes with it.
 
 **Nothing has to clean up.** A request that was written to `:memory` would stay there as a fact, and something would have to retract it once it was handled, on every device it synced to.
 
@@ -82,7 +82,7 @@ Only something that happens can put a fact in a channel: a person, the app, or a
 
 The list would be more use at the shop if it said what things cost. Dialog cannot know the price of butter. Something outside it can: a price service, which the app reaches over the network. The list needs a way to say "someone find out what this costs" without knowing who will.
 
-That is a command again, with one difference. `:channel` is the channel an app's own rules listen on. A channel can also have a name of its own, and such a channel has an **outside end**, where the program that embeds Dialog reads what was written. A rule writes there by naming the layer, with no `!`:
+That is a command again, with one difference. `:channel` is the channel an app's own rules read. A channel can also have a name of its own, and such a channel has an **outside end**, where the program that embeds Dialog reads what was written. A rule writes there by naming the layer, with no `!`:
 
 ```clj
 (concept :shop/quote :the demo.shop/quote :as {:item entity :name text})
@@ -149,7 +149,7 @@ The host does its work, which here is a request to a price service, and then it 
 What the price means for the list is in the list, as a rule, and not in Rust. The condition guards the write as it did for a [rename](./commands.md#a-condition-guards-a-write): a price that comes back for something cleared in the meantime is dropped. The price itself is a fact in `:memory`, so it syncs. Alice sees what the butter costs though her laptop never asked anyone.
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 640 150" width="640" height="150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="An add command fires two rules; one writes a quote to channel:prices, the host reads it, asks a price service, and invokes a priced command whose rule stores the price">
+<svg class="dg" viewBox="0 0 640 150" width="640" height="150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="An add command is read by two rules; one writes a quote to channel:prices, the host reads it, asks a price service, and invokes a priced command whose rule stores the price">
 <defs><marker id="out-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
 <rect class="attribute" x="10" y="20" width="96" height="34" rx="4"/>
 <text class="small" x="58" y="41" text-anchor="middle">add!</text>
