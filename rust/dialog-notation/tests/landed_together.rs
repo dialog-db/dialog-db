@@ -897,8 +897,8 @@ async fn it_reads_an_authors_documents_as_they_were_written() -> Result<()> {
         &[
             "(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as any)",
             "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
-            "(concept :k/n :the app.k/n :as any)",
-            "(rule (deduce (?t :k/u ?n)) (?t :k/n (any ?n)))",
+            "(concept :k/n :the app.k/n :as integer)",
+            "(rule (deduce (?t :k/u ?n)) (?t :k/n (integer ?n)))",
         ],
         &[
             "(concept :k/s :the app.k/s :as text) (concept :k/n :the app.k/n :as any)",
@@ -1261,12 +1261,12 @@ async fn it_reads_each_conclusion_of_a_rule_as_the_branch_holds_it() -> Result<(
 #[dialog_common::test]
 async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
     let programs: [&[&[&str]]; 5] = [
-        &[&[
-            "(concept :b/x :the app.one/bx :as any)
+        &[
+            &["(concept :b/x :the app.one/bx :as any)
 (rule (deduce (?t :b/x ?n)) (?t :a/x ?n))
-(concept :a/x :the app.one/ax :as any)",
-            "(concept :a/x :the app.two/ax :as text)",
-        ]],
+(concept :a/x :the app.one/ax :as any)"],
+            &["(concept :a/x :the app.two/ax :as text)"],
+        ],
         // An effect whose relation is a concept's since.
         &[&[
             "(concept :a/x :the app.one/ax :as text)",
@@ -1280,14 +1280,14 @@ async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
                 "(concept :a/y :the app.one/ay :as text) (concept :b/x :the app.one/bx :as any)
 (concept :b/z :the app.one/bz :as any)
 (rule (deduce (?t :b/x ?n)) (?t :a/y ?n))",
-                "(concept :a/y :the app.two/ay :as any)",
                 "(rule (deduce (?t :b/z ?n)) (?t :b/x ?n))",
             ],
+            &["(concept :a/y :the app.two/ay :as any)"],
             &["(concept :b/x :the app.two/bx :as any)"],
         ],
         // A name read by another claim than the one beside it.
         &[&[
-            "(concept :b/x :the app.one/bx :as any) (concept :a/x :the app.one/ax :as any)",
+            "(concept :b/x :the app.one/bx :as {:left any}) (concept :a/x :the app.one/ax :as any)",
             "(concept :b/x :the app.one/bx :as integer)
 (rule (deduce (?t :a/x ?n)) (?t :b/x {:left ?n}))",
         ]],
