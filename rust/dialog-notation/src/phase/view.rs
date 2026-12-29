@@ -152,6 +152,9 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
         ));
     };
     let at_value = vec![Segment::Item(0), Segment::Item(1)];
+    if let Some(refused) = crate::view::shape::outermost(value) {
+        return Err((at_value, refused.into()));
+    }
     match value {
         Syntax::Tuple(_) => {}
         Syntax::Variable(variable) => {
@@ -487,7 +490,6 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         return Vec::new();
     };
     let mut optional = BTreeSet::new();
-    optionally(tree, false, &mut optional, &mut BTreeSet::new());
     // A variable a read binds outside any `(option …)` has a value in
     // every row, whatever else reads it optional.
     let mut required = BTreeSet::new();
@@ -496,6 +498,7 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         .map(|operand| &operand.items[1..])
         .unwrap_or_default()
     {
+        optionally(premise, false, &mut optional, &mut BTreeSet::new());
         let binds = fact_parts(premise).is_some()
             || formula_parts(premise).is_some_and(|(_, name, _)| name != "=");
         if binds {
@@ -3454,10 +3457,16 @@ fn posted(
                 .fields
                 .iter()
                 .filter_map(|(label, input)| match input {
-                    crate::view::Input::Variable(name) if optional.contains(name) => claim
-                        .iter()
-                        .find(|(field, kind)| field == label && !kind.optional)
-                        .map(|_| (label, name)),
+                    // One the handler, or an element around it, is left out
+                    // without is there where it is sent.
+                    crate::view::Input::Variable(name)
+                        if optional.contains(name) && !event.sure.contains(name) =>
+                    {
+                        claim
+                            .iter()
+                            .find(|(field, kind)| field == label && !kind.optional)
+                            .map(|_| (label, name))
+                    }
                     _ => None,
                 });
             for (label, name) in empty {
@@ -3684,6 +3693,7 @@ fn read_fits(read: &str, kind: &Type) -> bool {
 /// an element's member by its place, an attribute by its entry.
 fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found: &mut Vec<Path>) {
     let posts = |entry: &Syntax| {
+        let entry = super::option(entry).unwrap_or(entry);
         let send = match entry {
             Syntax::Map(entries) => entries
                 .iter()
@@ -3691,7 +3701,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 .map(|(_, send)| send),
             other => Some(other),
         };
-        send.and_then(|send| match send {
+        send.and_then(|send| match super::option(send).unwrap_or(send) {
             Syntax::Application(relation, _) => match &**relation {
                 Syntax::Reference(name) => Some(name.as_str()),
                 other => other.as_label(),
@@ -3718,7 +3728,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 }
             }
         }
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST || word == "option") => {
             for (index, item) in operand.items.iter().enumerate() {
                 handlers_at(item, kind, command, &inside(Segment::Item(index)), found);
             }
@@ -3747,6 +3757,9 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// through.
 fn events(markup: &Syntax) -> Result<Syntax, Error> {
     match markup {
+        _ if let Some(held) = super::option(markup) => {
+            Ok(super::apply("option", vec![events(held)?]))
+        }
         Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(markup) => {
             Ok(Syntax::Application(
                 operator.clone(),
@@ -3803,6 +3816,10 @@ fn kind(name: &str) -> Result<&str, Error> {
 
 /// The event a handler under `:{name}` is, as a template writes it.
 fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
+    // One left out where a value it sends is missing.
+    if let Some(held) = super::option(value) {
+        return Ok(super::apply("option", vec![handler(name, held)?]));
+    }
     let refused = || {
         Error::Refused(format!(
             ":{name} {value}: a handler is a send, `:{name} (:todo/rename! {{:item ?todo :title \
@@ -3866,6 +3883,8 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     for (label, term) in &operand.terms {
         match term {
             Syntax::Variable(_) | Syntax::Constant(_) => {}
+            // `:note (option ?note)`: sent where it has a value.
+            _ if matches!(super::option(term), Some(Syntax::Variable(_))) => {}
             Syntax::Reference(path) if path.starts_with('.') => {
                 let steps: Vec<String> = path[1..].split('.').map(str::to_string).collect();
                 let instead = match steps.iter().any(String::is_empty) && path != "." {
