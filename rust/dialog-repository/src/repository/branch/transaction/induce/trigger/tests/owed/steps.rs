@@ -19,11 +19,13 @@ use crate::CHANNEL;
 const LOOK: Duration = Duration::from_millis(1);
 const STILL: usize = 10;
 
-/// An env that holds each write, and each read of a cell, until the save can
-/// go no further without one. What it holds then is one step.
-#[derive(Clone)]
-struct Steps<P> {
-    inner: P,
+/// Holds each write, and each read of a cell, until the save can go no further
+/// without one. What it holds then is one step.
+///
+/// A part of [`Cells`], and no env of its own: each env the tests have is one
+/// more that the whole engine is compiled for.
+#[derive(Clone, Default)]
+pub(super) struct Steps {
     state: Arc<Mutex<State>>,
 }
 
@@ -58,12 +60,57 @@ impl Drop for Running {
     }
 }
 
-impl<P> Steps<P> {
-    fn new(inner: P) -> Self {
-        Self {
-            inner,
-            state: Arc::default(),
-        }
+impl Steps {
+    /// Whether anything is held at all.
+    pub(super) fn on(&self) -> bool {
+        self.state.lock().on
+    }
+
+    /// Answer `input` from `inner`, once it is made where it is held.
+    pub(super) fn through<'a, C, P>(
+        &'a self,
+        inner: &'a P,
+        input: C::Input,
+    ) -> Resume<'a, C::Output>
+    where
+        C: Command + 'static,
+        C::Input: ConditionalSend + 'static,
+        C::Output: ConditionalSend + 'static,
+        P: Provider<C> + ConditionalSync,
+    {
+        let of = &input as &dyn Any;
+        let name = if of.is::<nodes::Write<CorpusNode>>() {
+            Some("write nodes".to_string())
+        } else if let Some(read) = of.downcast_ref::<Capability<Resolve>>() {
+            Some(format!("read {}", CellScope::of(read).cell))
+        } else {
+            let write = of.downcast_ref::<Capability<Publish>>();
+            write.map(|write| format!("write {}", CellScope::of(write).cell))
+        };
+        let made = name.map(|name| {
+            let mut state = self.state.lock();
+            let (make, made) = oneshot::channel();
+            state.moves += 1;
+            state.held.push((name, make));
+            made
+        });
+        let Some(made) = made else {
+            return match inner.execute(input).into_now() {
+                Ok(answer) => Resume::now(answer),
+                Err(later) => {
+                    let running = Running::begin(&self.state);
+                    Resume::later(async move {
+                        let _running = running;
+                        later.await
+                    })
+                }
+            };
+        };
+        Resume::later(async move {
+            let _ = made.await;
+            let _running = Running::begin(&self.state);
+            inner.execute(input).await
+        })
     }
 
     /// Run `save` until it is done, or waits for what is held alone.
@@ -110,7 +157,7 @@ impl<P> Steps<P> {
     }
 
     /// Run `save` to its end and say each step it waited for.
-    async fn steps<T>(&self, save: impl Future<Output = Result<T>>) -> Result<Vec<Vec<String>>> {
+    async fn run<T>(&self, save: impl Future<Output = Result<T>>) -> Result<Vec<Vec<String>>> {
         let mut save = pin!(save);
         self.state.lock().on = true;
         let mut steps = Vec::new();
@@ -164,66 +211,6 @@ struct Ended {
     held: Vec<String>,
 }
 
-impl<P: Holds> Holds for Steps<P> {
-    fn held(&self, key: &str) -> Option<Held> {
-        self.inner.held(key)
-    }
-
-    fn hold(&self, key: String, handle: Held) {
-        self.inner.hold(key, handle)
-    }
-
-    fn held_or(&self, key: &str, make: &dyn Fn() -> Held) -> Held {
-        self.inner.held_or(key, make)
-    }
-}
-
-impl<C, P> Provider<C> for Steps<P>
-where
-    C: Command + 'static,
-    C::Input: ConditionalSend + 'static,
-    C::Output: ConditionalSend + 'static,
-    P: Provider<C> + ConditionalSync,
-{
-    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
-        let of = &input as &dyn Any;
-        let name = if of.is::<nodes::Write<CorpusNode>>() {
-            Some("write nodes".to_string())
-        } else if let Some(read) = of.downcast_ref::<Capability<Resolve>>() {
-            Some(format!("read {}", CellScope::of(read).cell))
-        } else {
-            let write = of.downcast_ref::<Capability<Publish>>();
-            write.map(|write| format!("write {}", CellScope::of(write).cell))
-        };
-        let made = name.and_then(|name| {
-            let mut state = self.state.lock();
-            state.on.then(|| {
-                let (make, made) = oneshot::channel();
-                state.moves += 1;
-                state.held.push((name, make));
-                made
-            })
-        });
-        let Some(made) = made else {
-            return match self.inner.execute(input).into_now() {
-                Ok(answer) => Resume::now(answer),
-                Err(later) => {
-                    let running = Running::begin(&self.state);
-                    Resume::later(async move {
-                        let _running = running;
-                        later.await
-                    })
-                }
-            };
-        };
-        Resume::later(async move {
-            let _ = made.await;
-            let _running = Running::begin(&self.state);
-            self.inner.execute(input).await
-        })
-    }
-}
-
 /// By what a save is made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum By {
@@ -242,7 +229,7 @@ const BY: [By; 3] = [By::Branch, By::Transaction, By::Assert];
 async fn save<S: PeerSpace>(
     branch: &Branch,
     stack: &Stack,
-    env: &Steps<Peer<S, Session>>,
+    env: &Cells<Peer<S, Session>>,
     by: By,
     changes: Changes,
     commands: Option<Changes>,
@@ -310,7 +297,7 @@ async fn waits<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
             let name = format!("{by:?}-{}", layer.replace(':', "-"));
             let place = if layer == CHANNEL { PRIMARY } else { layer };
             reading(&repo, &operator, &name, place).await?;
-            let env = Steps::new(operator.clone());
+            let env = Cells::new(operator.clone());
             let branch = repo.branch(&name).open().perform(&env).await?;
             if layer == CHANNEL {
                 let var = |name: &str| json!({ "?": { "name": name } });
@@ -341,7 +328,7 @@ async fn waits<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
                         (_, false) => changes = write(place, "doc/body", &of, "b")?,
                     }
                     let saving = save(&branch, &stack, &env, by, changes, commands);
-                    let took = env.steps(saving).await?;
+                    let took = env.steps.run(saving).await?;
                     // The first saves of a handle read the store.
                     if at > 0 {
                         assert_eq!(took, steps(place, woken), "{case}");
@@ -425,7 +412,7 @@ async fn end_at<S: PeerSpace>(
 
     // As a page that loads, which knows nothing of the branch.
     HeldCaches::of(operator).clear();
-    let env = Steps::new(operator.clone());
+    let env = Cells::new(operator.clone());
     let stopping = repo.branch(&name).open().perform(&env).await?;
     let stack = stopping.stack().perform(&env).await?;
     let said: Mutex<Vec<String>> = Mutex::default();
@@ -442,7 +429,7 @@ async fn end_at<S: PeerSpace>(
     let saves = async {
         join_all(saves).await;
     };
-    let Some(ended) = env.end(saves, at, only).await else {
+    let Some(ended) = env.steps.end(saves, at, only).await else {
         return Ok(None);
     };
 
@@ -537,24 +524,28 @@ async fn first<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     let repo = test_repo(&operator, &peer).await;
     let together = ["write nodes", "write owed"];
     for by in BY {
-        let env = Steps::new(operator.clone());
+        let env = Cells::new(operator.clone());
         let branch = repo.branch(format!("{by:?}")).open().perform(&env).await?;
         let stack = branch.stack().perform(&env).await?;
         let saving = save(&branch, &stack, &env, by, note("doc:1")?, None);
-        let took = env.steps(saving).await?;
+        let took = env.steps.run(saving).await?;
         let steps = [&together[..], &["write revision"], &["write induction"]];
         assert_eq!(took, steps, "{by:?}");
 
         for (at, only) in [(0, None), (0, Some(0)), (0, Some(1)), (1, None), (2, None)] {
             let name = format!("{by:?}-{at}-{}", only.unwrap_or(9));
-            let env = Steps::new(operator.clone());
+            let env = Cells::new(operator.clone());
             let branch = repo.branch(&name).open().perform(&env).await?;
             let stack = branch.stack().perform(&env).await?;
             let saving = async {
                 let saved = save(&branch, &stack, &env, by, note("doc:1").unwrap(), None);
                 saved.await.expect("nothing refuses it");
             };
-            let ended = env.end(saving, at, only).await.context(name.clone())?;
+            let ended = env
+                .steps
+                .end(saving, at, only)
+                .await
+                .context(name.clone())?;
             HeldCaches::of(&operator).clear();
             let branch = repo.branch(&name).open().perform(&operator).await?;
             stacked!(branch, &operator, note("doc:2")?);

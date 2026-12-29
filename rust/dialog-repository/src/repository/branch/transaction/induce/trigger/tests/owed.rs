@@ -46,6 +46,8 @@ struct Cells<P> {
     /// Where the next write of tree nodes is to fail: what the next write of
     /// `owed` says once it is made, and what those nodes wait for.
     cut: Arc<Mutex<Option<Cut>>>,
+    /// Holds a save at each step it waits for, where a test asks it to.
+    steps: Steps,
 }
 
 /// See [`Cells::cut`].
@@ -58,6 +60,7 @@ impl<P> Cells<P> {
             log: Arc::default(),
             armed: Arc::default(),
             cut: Arc::default(),
+            steps: Steps::default(),
         }
     }
 
@@ -105,6 +108,9 @@ where
 {
     fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
         let of = &input as &dyn Any;
+        if self.steps.on() {
+            return self.steps.through(&self.inner, input);
+        }
         let read = of.downcast_ref::<Capability<Resolve>>();
         let write = of.downcast_ref::<Capability<Publish>>();
         if of.is::<nodes::Write<CorpusNode>>()
@@ -170,6 +176,8 @@ mod once;
 mod saved;
 mod steps;
 mod waits;
+
+use steps::Steps;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
