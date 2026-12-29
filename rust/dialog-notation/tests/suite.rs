@@ -20,6 +20,8 @@
 mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
+#[path = "added_on_each_device.rs"]
+mod added_on_each_device;
 #[path = "answer_places.rs"]
 mod answer_places;
 #[path = "answer_shapes.rs"]
@@ -74,6 +76,8 @@ mod competing_values;
 mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
+#[path = "concepts_of_two_types.rs"]
+mod concepts_of_two_types;
 #[path = "conformance.rs"]
 mod conformance;
 #[path = "core_form.rs"]
@@ -102,6 +106,10 @@ mod definition_built;
 mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_lowered.rs"]
+mod definition_lowered;
+#[path = "definition_round.rs"]
+mod definition_round;
 #[path = "definition_syntax.rs"]
 mod definition_syntax;
 #[path = "definition_types.rs"]
