@@ -365,7 +365,8 @@ fn shaped(
     // What it comes to follows from its value, its premises and the fact it
     // concludes alone, which is what `stored_of` holds.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
-        let (shown, reads, mut needed) = crate::view::shape::elided(value, premises.clone(), to);
+        let (shown, reads, mut needed) =
+            crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
         needed.extend(placed);
         crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))

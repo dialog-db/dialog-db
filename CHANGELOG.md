@@ -1950,6 +1950,56 @@ What this changes for you:
 Why: a page that shows the tree had to be written against the engine's own form
 of a rule.
 
+### Breaking: a list written `... (distinct ROW)` holds each equal row once
+
+[#2306](https://github.com/dialog-db/dialog-db/issues/2306).
+
+`(distinct ?name)` in a field is a set, as in Datomic. After the dots it was
+not: `[... (distinct ?name)]` and `[:ul ... (distinct [:li ?name])]` had a row
+for each item, so two items called "Milk" gave "Milk" twice. Now it is a set
+there too, and stands in the order a set does:
+
+```clj
+[... (distinct ?name)]              ; was ["Tea" "Milk" "Eggs" "Milk"]
+                                    ; is  ["Eggs" "Milk" "Tea"]
+[:ul ... (distinct [:li ?name])]    ; one <li>Milk</li>
+```
+
+What this changes for you:
+
+- Two rows are one where they show the same: what the row writes outside the
+  lists inside it, what a handler sends, and what an element shows that may be
+  left out. To keep two items of one name apart, show or send the item:
+  `[:li ?name [:button {:onclick (:item/check! {:item ?item})} "Done"]]`.
+- The rows stand in the order of what they show, names by their letters' codes
+  and numbers by how great they are, and no longer in the order of the items. It
+  is the same on every device, whoever wrote first. A row that shows its item
+  still stands in the order of the items. For an order of your own write
+  `... {?key ROW}`, which has a row for each item as before.
+- A row that shows only a name is one of the name. When an item is called
+  something else, one row goes and another comes in its place, where the text
+  of the one row changed before. A row that shows or sends its item stays the
+  same element.
+- Lists inside such rows are put together too. Two shops called "Corner" in
+  `... (distinct {:shop ?name :items [... (distinct ?item)]})` are one row with
+  the items of both. Show the shop to have two.
+- A row that places another rule's value whole, `... (distinct ?r)`, holds that
+  value: two shops of one name that sell other things are two. A page draws
+  such a card for each shop, with that shop's items. Two cards alike to the
+  last item are drawn twice there, which is a limit and not the rule ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)).
+- `(count ?name)` beside `[... (distinct ?name)]` is the list's length.
+- What may be left out, `[:li ?name (option [:em ?note])]`, tells its row apart
+  by the note, as before. Two items of one name and no note are one row, and an
+  element that is not there tells nothing: in `(option [:em ?note ?unit])` a
+  unit without a note is not seen, and makes no second row. A handler that is
+  left out sends nothing, and its item tells no row apart either.
+- `({:of ?record :with ["note" "unit"]} collection-whole ?whole)`, which such
+  views are stored with, is new: the record where it has each of those keys,
+  and `{}` where it lacks one.
+
+Why: one word means one thing in every place. The maintainer decided it for
+data and for pages on 2026-12-28.
+
 ### Breaking: a read under `unless` is of the type its variable has outside
 
 [#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
@@ -2191,6 +2241,60 @@ how a claim comes to hold.
 - An older release refuses a document written with the new word. It reads and
   syncs the rules such a document stored. A macro whose template writes
   `assert` with premises is refused there where it is used.
+
+### Breaking: a number in the notation is the number written, with every digit
+
+[#2344](https://github.com/dialog-db/dialog-db/pull/2344), for
+[#2161](https://github.com/dialog-db/dialog-db/issues/2161) and
+[#2177](https://github.com/dialog-db/dialog-db/issues/2177).
+
+```clj
+(assert (x:1 :s/v 0.12345678901234567890))
+(assert (x:1 :s/v 18446744073709551616))
+```
+
+A number with a point or an exponent was read as the 64-bit float nearest it, so
+the first was stored as `0.12345678901234568`, `1e-400` as `0`, and
+`18446744073709551616.0` was compared as 18446744073709552000. The second, a
+whole number past 64 bits, was refused.
+
+What this changes for you:
+
+- **Accepted**: a whole number of any size, with a point or without. A `natural`
+  and an `integer` claim take one of up to 128 bits.
+- **Results differ**: a number of more digits than a float holds is stored,
+  compared, concluded and printed with every digit. `4.0`, `0.1`, `1.50` and
+  `1e30` are what they were, and so are the names of rules that hold them.
+- **Results differ**: a `deduce` map that ties what arithmetic makes to a whole
+  number past 64 bits concludes what a select of the same premises answers.
+- **Results differ**: arithmetic under `unless` that makes a whole number past 64
+  bits leaves out the rows the same premise takes.
+- **Results differ**: a sum, a difference and a product of whole numbers written
+  out are exact up to 128 bits, with a point or without.
+  `({:of 18446744073709551617.0 :with 0} math-sum ?x)` makes that number, where
+  it made the float 18446744073709552000, so a `float` read does not meet it.
+  Past 128 bits they are floats. A quotient is a float, as before.
+- A number written into a `float` claim, or a fraction into arithmetic, is still
+  the float nearest it, and `1e400` is still refused there. Under `any` it is stored, and a
+  read as `float` does not see it.
+- **Refused**: a number Dialog does not hold, such as `1e999999999` or one of more
+  than 271,291 places, by name and before anything of that size is built.
+- `Syntax::printed` prints a decimal no float is, which it refused, and a value
+  that holds one reads back from its text.
+
+Why: a number was changed without a word, and `1e-400` became zero.
+
+#### Compatibility and migration
+
+Nothing is rewritten. What was written before with more digits than a float holds
+was stored as the float nearest it, and a replica may hold it:
+`18446744073709551616.0` as 18446744073709552000, `1e-400` as 0. It stays that
+number, and `18446744073709551616` does not find it. Write the fact again to have
+it as written. A rule stored before keeps the number it was stored with,
+the float, and submitting its text again makes another rule where the digits are
+not those of the float. Upgrade every reader before you share such a number: 0.5.0
+knows no decimal, so it may read the fact as the float nearest it, and it does not
+read a rule that holds one, a whole number past 64 bits among them.
 
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
@@ -2661,6 +2765,34 @@ that along.
 - A name that was dropped before is stored when its document is applied again,
   beside the rule it already gave.
 - An older release reads the new facts as it reads those of any other definition.
+
+### What a stored body is judged is remembered for every rule
+
+[#2359](https://github.com/dialog-db/dialog-db/pull/2359), for [#1566](https://github.com/dialog-db/dialog-db/issues/1566).
+
+Why a stored body is no rule was remembered for 64 bodies. A branch with more of
+them judged each again on every read of a relation they conclude: one that an
+earlier release wrote and that is not upgraded yet, with more than 64 rules, or
+one where a peer stored many bodies beside a rule's own.
+
+What this changes for you:
+
+- As many are remembered as rules are (`CacheBudget::rules`, 2,048 where nothing
+  is set).
+- Of many bodies under one rule's entity, which one is the rule's own is
+  remembered for as long as they stay the same, however many there are.
+- A repeated read of `dialog.rule/error` or `dialog.rule/invalid` does not work
+  out again what the upgrade does with a body.
+- With more refused bodies than are remembered, a read of `dialog.rule/error`
+  still judges each again.
+- The answers are the same.
+
+Why: reading a space before its upgrade was slow for having more than 64 rules,
+and a peer could slow the reads of a rule for good by writing beside it.
+
+#### Compatibility and migration
+
+- Nothing stored changes.
 
 ### Breaking: a rule is named with `@name`, and `:name` in one is refused
 
@@ -22916,6 +23048,11 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A list or a view with `... (distinct ROW)` whose row does not show its item**
+  (#2306) is stored as other rules than before. A list that an unreleased build
+  stored goes on answering as it did, and such a view is not drawn: apply its text
+  again. A row that shows or sends its item, a keyed list and a count are stored as
+  before. No release has stored either, and nothing is rewritten.
 - **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
   stored go on working: none holds the word. A macro keeps its template as it was
   written. One that writes an older word is refused where it is used, and one that
