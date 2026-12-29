@@ -613,7 +613,7 @@ impl Bound {
                 Syntax::Constant(Value::Boolean(_)) => "boolean",
                 Syntax::Constant(Value::UnsignedInt(_)) => "natural",
                 Syntax::Constant(Value::SignedInt(_)) => "integer",
-                Syntax::Constant(Value::Float(_)) => "float",
+                Syntax::Constant(Value::Float(_) | Value::Decimal(_)) => "float",
                 Syntax::Constant(Value::Bytes(_)) => "bytes",
                 Syntax::Constant(Value::Symbol(_)) => "symbol",
                 Syntax::Constant(Value::Entity(_)) if value.as_label().is_some() => "keyword",
@@ -870,9 +870,10 @@ fn formula_result(
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" | "collection-concatenate" | "collection-firsts" => {
-            Some(Bound::Typed(Type::Any))
-        }
+        "collection-member"
+        | "collection-concatenate"
+        | "collection-firsts"
+        | "collection-whole" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }
@@ -1032,7 +1033,7 @@ fn numeric(value: &dialog_corpus::Value) -> bool {
     use dialog_corpus::Value;
     matches!(
         value,
-        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)
+        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
     )
 }
 
@@ -2539,6 +2540,15 @@ pub(crate) fn compared_nearest(
         // Of what several premises bind it to, the one type, as of a
         // variable read as it and tied to the others.
         let bound = types.get(variable)?;
+        // Arithmetic makes no number of more digits than a float holds but a
+        // whole one, so what it makes is compared with the float nearest one
+        // that is no whole number, as a float claim's value is.
+        if matches!(bound, Bound::Number | Bound::Float)
+            && matches!(constant, Syntax::Constant(dialog_corpus::Value::Decimal(_)))
+        {
+            let near = super::resolve::nearest(constant, &Type::Word("float".into()));
+            return (near != *constant).then_some(near);
+        }
         let mut kinds = match bound {
             Bound::Tied(each) => each.as_slice(),
             one => std::slice::from_ref(one),
@@ -3636,9 +3646,9 @@ fn constant_kind(value: &Syntax) -> &'static str {
     match value {
         Syntax::Constant(Value::String(_)) => "text",
         Syntax::Constant(Value::Boolean(_)) => "a boolean",
-        Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)) => {
-            "a number"
-        }
+        Syntax::Constant(
+            Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
+        ) => "a number",
         Syntax::Constant(Value::Entity(_)) => "a keyword or an entity",
         _ => "a value",
     }

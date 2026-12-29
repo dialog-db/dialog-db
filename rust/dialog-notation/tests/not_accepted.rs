@@ -474,7 +474,7 @@ async fn it_refuses_a_bare_fact_at_the_top_level() -> Result<()> {
     for case in [r#"(todo:1 :todo/title "milk")"#, r#"(:todo/title "milk")"#] {
         let refusal = refused(case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Bare(form) if form == case),
+            matches!(&refusal, Error::Bare(form, _) if form == case),
             "{refusal:?}"
         );
         assert!(
