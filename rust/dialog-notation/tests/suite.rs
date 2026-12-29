@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_of_a_cycle.rs"]
+mod asked_of_a_cycle;
 #[path = "assert_rule.rs"]
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
@@ -40,6 +42,8 @@ mod attribute_named_of;
 mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
+#[path = "channel_select.rs"]
+mod channel_select;
 #[path = "channel_shorthand.rs"]
 mod channel_shorthand;
 #[path = "chat.rs"]
@@ -64,6 +68,8 @@ mod collection_member;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "competing_values.rs"]
+mod competing_values;
 #[path = "computed_numbers.rs"]
 mod computed_numbers;
 #[path = "concept_layer.rs"]
@@ -232,6 +238,8 @@ mod landed;
 mod landed_together;
 #[path = "landed_words.rs"]
 mod landed_words;
+#[path = "large_picked.rs"]
+mod large_picked;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -407,6 +415,8 @@ mod recursive_retraction;
 mod refreshed;
 #[path = "refusal_codes.rs"]
 mod refusal_codes;
+#[path = "refused_reads.rs"]
+mod refused_reads;
 #[path = "relations.rs"]
 mod relations;
 #[path = "required_member.rs"]
@@ -545,6 +555,10 @@ mod unless_beyond_floats;
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unless_parts.rs"]
+mod unless_parts;
+#[path = "unless_trips.rs"]
+mod unless_trips;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
 #[path = "view.rs"]
