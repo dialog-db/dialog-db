@@ -91,3 +91,8 @@ mod updated_layers_tests;
 /// the whole process's, and `cargo test` runs the tests of a crate at once.
 #[cfg(test)]
 static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+mod everyday_shim;
+#[cfg(test)]
+mod everyday_tests;
