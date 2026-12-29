@@ -4912,6 +4912,7 @@ impl QueryEnv<'_> {
             overlay,
             layers,
             format,
+            only,
             verdict,
             own,
             plans,
@@ -4927,11 +4928,13 @@ impl QueryEnv<'_> {
             reporting: false,
             shared: Report::default(),
             fixpoint: None,
+            only,
             ahead: Arc::default(),
             memo: Memo::default(),
             own,
             plans,
             verdict,
+            judged: None,
             env: near,
         }
     }
