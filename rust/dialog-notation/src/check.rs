@@ -64,6 +64,10 @@ pub struct Checked {
     pub(crate) taken: Vec<crate::claimed::Taken>,
     /// Whether a relation it names in the primitive form was looked up.
     pub(crate) looked_up: bool,
+    /// What it stores that no rule the analyzer knows counts into
+    /// ([`crate::competing`]).
+    #[cfg(feature = "repository")]
+    pub(crate) stored: Vec<crate::competing::Stored>,
     /// What a database held under a name the document uses, set aside.
     pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// The forms rules about syntax made of the document's, each name its
@@ -273,6 +277,8 @@ impl Checked {
                 written: parsed.written,
                 taken: Vec::new(),
                 looked_up: false,
+                #[cfg(feature = "repository")]
+                stored: Vec::new(),
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
@@ -771,6 +777,7 @@ fn checked_without(
         checked.step_forms = forms;
         checked.analyzed_forms = analysis.origin.clone();
         refiring(&mut checked, &trees, &trial);
+        crate::competing::warn(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
         checked.landing = trial.landing(before, trees.len(), &BTreeSet::new());
@@ -943,6 +950,9 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
 /// commit that installs it over facts, and is set aside where they arrive
 /// later. Two effects that fire each other are not told of.
 ///
+/// One that adds to a number it reads is told that each device adds for itself
+/// ([`crate::adding`]), whatever has it run.
+///
 /// What it reads through a rule counts too. A retraction of what it reads
 /// takes away what it fired on, and is not told of.
 fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
@@ -964,10 +974,12 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         if tree.applies() != Some("induce") {
             continue;
         }
-        let Some(asserted) = Definition::read(tree)
-            .ok()
-            .and_then(|definition| Some(definition.refires(rests_on)?.to_string()))
-        else {
+        let Ok(definition) = Definition::read(tree) else {
+            continue;
+        };
+        let adds = crate::adding::adds(&definition);
+        let refires = definition.refires(rests_on);
+        let Some(asserted) = adds.as_ref().map(|adds| adds.the).or(refires) else {
             continue;
         };
         let written = trees.get(*at).and_then(|form| {
@@ -988,13 +1000,39 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
             Some(form) => form.to_string(),
             None => format!("a write of `:{asserted}`"),
         };
-        let message = format!(
-            "this rule reads no command, and {written} is what it reads: {REFIRES}. Unless it \
-             comes to rest by itself it does not run: where there are facts for it as it is \
-             defined the commit fails, and where they come later the rule is set aside for \
-             them and writes nothing. To have its conditions met for one turn alone, put a command \
-             among them, `(_ :todo/toggle! {{:todo ?todo}})`"
-        );
+        let rest = "Unless it comes to rest by itself it does not run: where there are facts for \
+                    it as it is defined the commit fails, and where they come later the rule is \
+                    set aside for them and writes nothing.";
+        let message = match adds {
+            Some(adds) => {
+                let name = adds.name(analyzer.relations());
+                let instead = trees.get(*at).and_then(|form| adds.instead(form));
+                let instead = match instead {
+                    Some(rule) => format!(
+                        "A rule that deduces the count stores nothing, and is right on every \
+                         device: `{rule}`."
+                    ),
+                    None => "A total worked out from the facts themselves is right on every \
+                             device: count them in a rule that deduces, `(count ?x)`, or store \
+                             what is added as facts of their own."
+                        .to_string(),
+                };
+                let refires = refires
+                    .map(|_| format!(" Beside that, {REFIRES}. {rest}"))
+                    .unwrap_or_default();
+                format!(
+                    "this rule reads no command, and {written} adds to the `:{name}` it reads. \
+                     Each device the facts reach does so for itself: one fact may be added on \
+                     several, and of two devices that add at once a read finds the total of one. \
+                     {instead}{refires}"
+                )
+            }
+            None => format!(
+                "this rule reads no command, and {written} is what it reads: {REFIRES}. {rest} To \
+                 have its conditions met for one turn alone, put a command among them, \
+                 `(_ :todo/toggle! {{:todo ?todo}})`"
+            ),
+        };
         found.push(Diagnostic::warned(
             trees.get(*at).cloned(),
             vec![Segment::Item(*at)],
@@ -1291,8 +1329,8 @@ struct Foreseen {
     compiled: Vec<Result<Vec<Step>, Error>>,
 }
 
-/// The steps `tree` compiles to under `analyzer`. A select of a shaped
-/// rule's value is its subscription, and any other read of one reads what
+/// The steps `tree` compiles to under `analyzer`. A select of a view is its
+/// subscription, and any other read of a shaped rule's value reads what
 /// it is stored as, as it would any relation; a write of one is refused,
 /// since the rule is what it holds. A shaped rule is kept by `analyzer`,
 /// for the selects after it.
@@ -1320,6 +1358,10 @@ fn compiled_under(
         )));
     }
     for step in &mut steps {
+        #[cfg(feature = "repository")]
+        if let Step::Query(query) = step {
+            query.know(analyzer.shapes());
+        }
         let Step::Shaped(shaped) = step else {
             continue;
         };
@@ -1793,6 +1835,7 @@ fn read_forms(
     }
     unread(&mut checked, &trees, analyzer, &refused);
     refiring(&mut checked, &trees, analyzer);
+    crate::competing::warn(&mut checked, &trees, analyzer);
     let before = retracted.as_ref().unwrap_or(before);
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.

@@ -13,10 +13,10 @@ use crate::{
     TreeReference,
 };
 use dialog_capability::{Did, Provider, Subject};
-use dialog_common::ConditionalSync;
+use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::Entity;
 use dialog_corpus::history::{RevisionRecord, Version};
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_effects::memory::{Publish, Resolve, Version as Edition};
 use serde::{Deserialize, Serialize};
 
 use super::twin::Doubts;
@@ -478,6 +478,38 @@ pub(crate) struct Bases {
     /// what it writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dropped: Vec<RevisionRecord>,
+    /// The heads pulls set aside. An older release leaves them out of what
+    /// it writes, and the next pull that meets one puts it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aside: Vec<HeadSetAside>,
+}
+
+/// The head of an upstream that a pull could not use and set aside: it does
+/// not decode, its signature does not hold, or nothing tells what it has seen. The pull took nothing from it,
+/// and a push replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadSetAside {
+    /// The upstream whose head it is.
+    pub upstream: Target,
+    /// The version of it, as the remote names it.
+    pub version: Edition,
+    /// What of it is damaged.
+    pub damage: Damage,
+    /// What is wrong with it.
+    pub reason: String,
+}
+
+/// What of a head that was set aside is damaged, which decides whether a push
+/// may replace it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Damage {
+    /// The head itself, as it was read. A push reads it again: it may have
+    /// been damaged on the way here only, or a later release may read it.
+    Head,
+    /// What the head says it has seen, which is in its tree, though the head
+    /// itself is as its writer signed it. The tree was read by its hash, so
+    /// reading it again says nothing new.
+    Context,
 }
 
 /// One upstream's sync base, the revision whose tree it is, and the head
@@ -507,6 +539,17 @@ impl Bases {
     /// Hold `records` as those of the dropped merges.
     pub(crate) fn keep_dropped(&mut self, records: Vec<RevisionRecord>) {
         self.dropped = records;
+    }
+
+    /// The heads set aside.
+    pub(crate) fn aside(&self) -> &[HeadSetAside] {
+        &self.aside
+    }
+
+    /// Hold `aside` as what was set aside of `upstream`, or that nothing is.
+    fn set_aside(&mut self, upstream: &Target, aside: Option<HeadSetAside>) {
+        self.aside.retain(|held| held.upstream != *upstream);
+        self.aside.extend(aside);
     }
 
     /// The revision whose tree `tree` is, as last recorded for `target`,
@@ -571,6 +614,7 @@ impl Bases {
         (version, doubts): (Version, Option<Doubts>),
         held: Version,
     ) {
+        self.set_aside(&target, None);
         self.doubted.retain(|base| base.target != target);
         if let Some(doubts) = doubts {
             self.doubt(target.clone(), tree.clone(), doubts);
@@ -607,6 +651,30 @@ impl Bases {
 }
 
 impl Branch {
+    /// The heads of this branch's upstreams that its last pulls set aside,
+    /// since this release cannot use them: damaged or forged ones. A head
+    /// leaves the list once a pull finds a sound one in its place, or a push
+    /// replaces it.
+    pub fn heads_set_aside(&self) -> Vec<HeadSetAside> {
+        self.based().aside().to_vec()
+    }
+
+    /// Record `aside` as what was set aside of `upstream`, or that nothing
+    /// is. Writes nothing where that is what the record says.
+    pub(crate) async fn record_aside<Env, E>(
+        &self,
+        upstream: &Target,
+        aside: Option<HeadSetAside>,
+        env: &Env,
+    ) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
+        self.revise_bases(|bases| bases.set_aside(upstream, aside.clone()), env)
+            .await
+    }
+
     /// Record `doubts` of `target`'s sync base before `tree` becomes it, and
     /// before our head takes over what that says: were it written after, as
     /// [`record_base`](Self::record_base) is, a crash between the two would
@@ -623,13 +691,32 @@ impl Branch {
         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
         E: From<PublishError> + From<ResolveError>,
     {
+        let doubt = |bases: &mut Bases| {
+            if bases.doubts(target, tree) != Some(doubts) {
+                bases.doubt(target.clone(), tree.clone(), doubts.clone());
+            }
+        };
+        self.revise_bases(doubt, env).await
+    }
+
+    /// Apply `revise` to the bases cell, on what another write left in it
+    /// where one came first. Writes nothing where it changes nothing.
+    async fn revise_bases<Env, E>(
+        &self,
+        revise: impl Fn(&mut Bases) + ConditionalSend,
+        env: &Env,
+    ) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
         loop {
             let marker = self.bases.checkpoint();
             let mut bases = self.based();
-            if bases.doubts(target, tree) == Some(doubts) {
+            revise(&mut bases);
+            if bases == self.based() {
                 return Ok(());
             }
-            bases.doubt(target.clone(), tree.clone(), doubts.clone());
             match marker.publish(bases, env).await {
                 Ok(_) => return Ok(()),
                 Err(PublishError::VersionMismatch { .. }) => {

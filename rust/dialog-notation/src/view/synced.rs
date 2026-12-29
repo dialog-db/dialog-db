@@ -517,6 +517,8 @@ mod from_branch {
     ///
     /// Of several the one stored last is drawn, or the last before it that
     /// can be: a peer's view that this page refuses takes no other's place.
+    /// A read of the relation as data elects for each subject, so the two may
+    /// differ, and the warning says so (#2149).
     fn keep(
         relation: &str,
         found: &BTreeMap<String, Held>,
@@ -567,7 +569,10 @@ mod from_branch {
                 let first = match drawn {
                     Some(rule) => format!(
                         "{} rules conclude {relation}, and the view stored last is drawn, \
-                         {rule}. To keep it alone, {}",
+                         {rule}, for every subject. A read of {relation} as data chooses \
+                         among these rules for each subject, and not by which was stored \
+                         last, so for some it may answer what another of these rules says, \
+                         or a subject this view leaves out. To have one answer, and keep this view alone, {}",
                         rules.len(),
                         others.join(" and ")
                     ),
