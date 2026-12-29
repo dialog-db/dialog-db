@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an `induce` with no `:on` replaces nothing for what a pull brings
 
-[#2380](https://github.com/dialog-db/dialog-db/issues/2380).
+[#2455](https://github.com/dialog-db/dialog-db/pull/2455), for [#2380](https://github.com/dialog-db/dialog-db/issues/2380).
 
 Such a rule ran over what a pull brought as over a commit made here, and wrote
 over an edit that came beside the fact it reads. It now fills what is empty.
