@@ -11,6 +11,7 @@
 //!
 //! | a type | as data |
 //! |---|---|
+//! | one a subject may have no value of, `(option text)` | `{"option" "text"}`, around any type but a record or a collection |
 //! | a word, `any`, `keyword` | its text, `"integer"` |
 //! | an enum, `[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
@@ -36,6 +37,12 @@
 //! its name back, is a claim of that relation that no name means, and one
 //! found under a name alone is what the name means. Applying a document that
 //! makes the claim stores whichever is missing.
+//!
+//! Whether a subject may have no value is part of what a claim says, so a claim
+//! with `(option …)` and one without are stored as two. They are one relation of
+//! one type all the same, and a name both are stored under is not left open: a
+//! subject may have no value where either says so, and a read has to say it.
+//! What a document claims itself is what the name means there.
 //!
 //! A view needs no claim: where none declares its name, it brings one of its
 //! own, of the relation `concept.todo/page` for `:todo/page`, and that is
@@ -155,7 +162,12 @@ impl Statement for StoredClaim {
 impl StoredClaim {
     /// `claim` as it is stored.
     pub fn of(claim: &Claim) -> Result<StoredClaim, Error> {
-        let value = map([("the", symbol(&claim.the)?), ("type", data(&claim.value)?)])?;
+        let kind = data(&claim.value)?;
+        let kind = match claim.optional() {
+            true => map([("option", kind)])?,
+            false => kind,
+        };
+        let value = map([("the", symbol(&claim.the)?), ("type", kind)])?;
         Ok(StoredClaim {
             this: entity(&value)?,
             name: bare(&claim.name).to_string(),

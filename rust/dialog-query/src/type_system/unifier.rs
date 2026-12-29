@@ -14,7 +14,7 @@ use crate::type_system::Primitive;
 use crate::type_system::Type as StaticType;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::mem::take;
+use std::mem::{replace, take};
 
 /// A unique identifier for a type variable within a unification
 /// context.
@@ -89,10 +89,9 @@ pub struct Context {
     /// Lexically-scoped name → `VarId` map; ensures that the same
     /// name within a scope refers to the same variable.
     names: HashMap<String, VarId>,
-    /// The name of each variable that has one.
-    called: HashMap<VarId, String>,
-    /// What moved since it was last taken ([`Self::moved`]).
-    moved: Moved,
+    /// What moved since it was last asked ([`Self::each_moved`]), kept from
+    /// [`FEW`] names on. A context of fewer looks at each of them.
+    moved: Option<Moved>,
     /// Counter for fresh `VarId` allocation within this context.
     next_id: u32,
     /// Whether the unification under way meets number types as sets of
@@ -100,12 +99,27 @@ pub struct Context {
     by_value: bool,
 }
 
+/// How many names are looked at one by one for what moved: more than all but
+/// few rules have.
+pub(crate) const FEW: usize = 32;
+
+fn most() -> usize {
+    #[cfg(test)]
+    if let Some(set) = few::set() {
+        return set;
+    }
+    FEW
+}
+
 /// The variables whose type may have moved.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Moved {
+    /// The name of each variable that has one.
+    called: HashMap<VarId, String>,
     vars: Vec<VarId>,
-    /// Whether a variable was linked to another, so that what moves one moves
-    /// the other.
+    /// Whether any may have: before the first ask, and once a variable was
+    /// linked to another, so that what moves one moves the other.
+    all: bool,
     linked: bool,
 }
 
@@ -142,42 +156,74 @@ impl Context {
         }
         let id = self.fresh(Primitive::ANY);
         self.names.insert(name.to_string(), id);
-        self.called.insert(id, name.to_string());
-        self.moved.vars.push(id);
+        if let Some(moved) = &mut self.moved {
+            moved.called.insert(id, name.to_string());
+            moved.vars.push(id);
+        } else if self.names.len() > most() {
+            let called = self.names.iter();
+            self.moved = Some(Moved {
+                called: called.map(|(name, var)| (*var, name.clone())).collect(),
+                vars: Vec::new(),
+                all: true,
+                linked: self.links(),
+            });
+        }
         id
     }
 
-    /// The named variables whose type may have moved since this was last
-    /// asked, in the order of their names. Asked after each premise of a rule,
-    /// it is as long as what the premise says and not as the rule. Once a
-    /// variable is linked to another it is every one of them.
-    pub(crate) fn moved(&mut self) -> Vec<(String, VarId)> {
-        let vars = take(&mut self.moved.vars);
-        let mut moved: Vec<(String, VarId)> = if self.moved.linked {
-            let named = self.names.iter();
-            named.map(|(name, var)| (name.clone(), *var)).collect()
-        } else {
-            vars.into_iter()
-                .filter_map(|var| Some((self.called.get(&var)?.clone(), var)))
-                .collect()
+    /// Give `each` the named variables whose type may have moved since this
+    /// was last asked, in the order of their names. Asked after each premise
+    /// of a rule, it is as long as what the premise says and not as the rule,
+    /// where the rule has more than a [`FEW`]. Once a variable is linked to
+    /// another it is every one of them.
+    pub(crate) fn each_moved(&mut self, mut each: impl FnMut(&Self, &str, VarId)) {
+        let vars = match &mut self.moved {
+            Some(moved) => {
+                let vars = take(&mut moved.vars);
+                let all = replace(&mut moved.all, moved.linked);
+                (!all).then_some(vars)
+            }
+            None => None,
         };
-        moved.sort_by(|one, other| one.0.cmp(&other.0));
-        moved.dedup_by(|one, other| one.1 == other.1);
-        moved
+        let mut names: Vec<(&str, VarId)> = match (&self.moved, vars) {
+            (Some(moved), Some(vars)) => vars
+                .into_iter()
+                .filter_map(|var| Some((moved.called.get(&var)?.as_str(), var)))
+                .collect(),
+            _ => {
+                let names = self.names.iter();
+                names.map(|(name, var)| (name.as_str(), *var)).collect()
+            }
+        };
+        names.sort_by_key(|(name, _)| *name);
+        names.dedup();
+        for (name, var) in names {
+            each(self, name, var);
+        }
+    }
+
+    /// Whether a variable is linked to another.
+    fn links(&self) -> bool {
+        let mut resolved = self.substitution.values();
+        resolved.any(|ty| matches!(ty, Type::Variable(_)))
     }
 
     /// Say what `var`, which stands for itself, resolves to.
     fn substitute(&mut self, var: VarId, ty: Type) -> Option<Type> {
-        match &ty {
-            Type::Variable(_) => self.moved.linked = true,
-            Type::Static(_) => self.moved.vars.push(var),
+        if let Some(moved) = &mut self.moved {
+            match &ty {
+                Type::Variable(_) => (moved.linked, moved.all) = (true, true),
+                Type::Static(_) => moved.vars.push(var),
+            }
         }
         self.substitution.insert(var, ty)
     }
 
     /// Say what `var`, which stands for itself, may be.
     fn constrain(&mut self, var: VarId, constraint: Primitive) {
-        self.moved.vars.push(var);
+        if let Some(moved) = &mut self.moved {
+            moved.vars.push(var);
+        }
         self.constraints.insert(var, constraint);
     }
 
@@ -381,6 +427,28 @@ impl Context {
     }
 }
 
+/// Contexts with another limit than [`FEW`], in this thread.
+#[cfg(test)]
+pub(crate) mod few {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SET: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn set() -> Option<usize> {
+        SET.with(Cell::get)
+    }
+
+    /// What `work` gives where contexts of up to `names` look at each.
+    pub(crate) fn typing<Done>(names: usize, work: impl FnOnce() -> Done) -> Done {
+        SET.with(|set| set.set(Some(names)));
+        let done = work();
+        SET.with(|set| set.set(None));
+        done
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,23 +472,51 @@ mod tests {
         assert_eq!(ctx.constraint(a), Primitive::NUMERIC);
     }
 
-    /// Only the variables a premise says something of are given back, each
-    /// once, in the order of their names; once two are linked, all are, as
-    /// what moves one then moves the other.
+    /// Past a few names only the variables a premise says something of are
+    /// given, each once, in the order of their names; once two are linked, all
+    /// are, as what moves one then moves the other. Of a few, all are.
     #[dialog_common::test]
     fn it_gives_the_variables_that_moved() {
         let names = |ctx: &mut Context| -> Vec<String> {
-            ctx.moved().into_iter().map(|(name, _)| name).collect()
+            let mut names = Vec::new();
+            ctx.each_moved(|_, name, _| names.push(name.to_string()));
+            names
         };
+        let steps = || {
+            let mut ctx = Context::new();
+            let [b, a, c] = ["b", "a", "c"].map(|name| ctx.var_for_name(name));
+            let mut given = vec![names(&mut ctx), names(&mut ctx)];
+            ctx.unify(&Type::Variable(b), &p(ValueType::String))
+                .unwrap();
+            given.push(names(&mut ctx));
+            ctx.var_for_name("d");
+            given.push(names(&mut ctx));
+            ctx.unify(&Type::Variable(a), &Type::Variable(c)).unwrap();
+            given.push(names(&mut ctx));
+            given.push(names(&mut ctx));
+            given.into_iter().map(|names| names.concat()).collect()
+        };
+        let noted: Vec<String> = few::typing(0, steps);
+        assert_eq!(noted, ["abc", "", "b", "d", "abcd", "abcd"]);
+        let looked: Vec<String> = steps();
+        assert_eq!(looked, ["abc", "abc", "abc", "abcd", "abcd", "abcd"]);
+    }
+
+    /// A context that comes to have more than a few names as it goes gives,
+    /// at the first ask after, all of them, and then what moved.
+    #[dialog_common::test]
+    fn it_notes_what_moves_from_the_name_past_a_few() {
         let mut ctx = Context::new();
-        let [b, a, c] = ["b", "a", "c"].map(|name| ctx.var_for_name(name));
-        assert_eq!(names(&mut ctx), ["a", "b", "c"]);
-        assert!(names(&mut ctx).is_empty(), "nothing moved since");
-        ctx.unify(&Type::Variable(b), &p(ValueType::String))
-            .unwrap();
-        assert_eq!(names(&mut ctx), ["b"]);
-        ctx.unify(&Type::Variable(a), &Type::Variable(c)).unwrap();
-        assert_eq!(names(&mut ctx), ["a", "b", "c"]);
+        let mut given = Vec::new();
+        for at in 0..=FEW + 1 {
+            ctx.var_for_name(&format!("v{at}"));
+            let mut count = 0;
+            ctx.each_moved(|_, _, _| count += 1);
+            given.push(count);
+        }
+        let mut expected: Vec<usize> = (1..=FEW + 1).collect();
+        expected.push(1);
+        assert_eq!(given, expected);
     }
 
     /// Static-static unification returns the meet, not merely a

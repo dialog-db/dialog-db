@@ -596,7 +596,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
-                   (?view = [:li ?name [:small ?note]]))"#;
+                   (?view = [:li ?name (option [:small ?note])]))"#;
     let (expanded, resolved) = phases(view)?;
     assert_eq!(
         expanded,
@@ -604,7 +604,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
             r#"(deduce
                  {:when   #{(?item :grocery/name ?name)
                             (?item :grocery/note (option ?note))}
-                  :assert #{(?item :grocery/card {:html [:li ?name [:small ?note]]})}
+                  :assert #{(?item :grocery/card {:html [:li ?name (option [:small ?note])]})}
                   :name   :grocery/card})"#
         )
     );
@@ -612,7 +612,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
          {:when   #{(:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
                     (:memory claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
           :assert #{(_ claim-one {:the :demo.grocery/card :of ?item
-                                  :is {:html [:li ?name [:small ?note]]}})}})"#;
+                                  :is {:html [:li ?name (option [:small ?note])]}})}})"#;
     assert_eq!(
         resolved,
         core_form(&primitive.replace("]}})}})", "]}})}\n :name :grocery/card})"))
@@ -661,7 +661,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     Ok(())
 }
 
-/// A handler field filled by an optional read, `?note` of `(?item
+/// A handler field marked `(option ?note)`, read by `(?item
 /// :grocery/note (option ?note))`, sends the command without that field
 /// where the read finds nothing, so the command declares it optional,
 /// `:note (option text)`: an item with no note sends `{:item item:2}`,
@@ -673,7 +673,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
 -> Result<()> {
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
-                   (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
+                   (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note (option ?note)})} ?name]))"#;
     let optional = "(concept :grocery/annotate :the demo.grocery/annotate
                       :as {:item entity :note (option text)})";
     let required = "(concept :grocery/annotate :the demo.grocery/annotate
@@ -881,11 +881,17 @@ fn it_refuses_an_attribute_named_by_no_keyword() -> Result<()> {
 #[dialog_common::test]
 async fn it_says_which_whole_record_markup_places() -> Result<()> {
     let caller = |read: &str| {
+        // What may be missing is marked where it is shown too.
+        let shown = if read == "(option ?part)" {
+            read
+        } else {
+            "?part"
+        };
         format!(
             "(view/html (?page :page/whole ?whole)
                (?page :page/title ?title)
                (?page :page/part {read})
-               (?whole = [:div ?title ?part]))"
+               (?whole = [:div ?title {shown}]))"
         )
     };
     let mut notebook = Notebook::open().await?;
