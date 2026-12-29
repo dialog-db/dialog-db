@@ -733,7 +733,7 @@ fn gathers(body: &[u8]) -> bool {
 }
 
 /// The rule or the effect whose body is stored under `of`.
-fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
+pub(crate) fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
     match InductiveRule::read(body) {
         Ok(rule) if rule.stored_as(of) => {
             let induce = rule.descriptor().induce;
@@ -817,7 +817,7 @@ fn says(kind: &Type, word: &str) -> bool {
 
 /// `is` with each type its claim, of the type `kind`, says already left out:
 /// `(text ?n)` of a `text` is `?n`.
-fn untyped(is: &Syntax, kind: &Type) -> Syntax {
+pub(crate) fn untyped(is: &Syntax, kind: &Type) -> Syntax {
     if let Some(inner) = option(is) {
         return apply("option", vec![untyped(inner, kind)]);
     }

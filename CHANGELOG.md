@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### A value stored where a rule counts gets a warning
+
+PRLINK, for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
+
+A rule counts what a shop has left, `(rule (deduce (?shop :shop/left (count
+?item))) …)`, and somebody stores `(assert (shop:bakery :shop/left 9))`. A read
+gives the newest of the two. So the 9 hides the count until the count changes,
+and is read again when that change is undone. Nothing said so.
+
+What this changes for you:
+
+- Such an `assert` gets a warning, on its own or in a rule. It names the relation
+  and what the rule deduces, says that the newest is read, and shows the
+  `retract` that ends it. The value is stored as before. Nothing is refused.
+- It is given for `count`, `distinct`, `list`, `max` and `min`, in the fact a rule
+  deduces or in one of its conditions, and for what a formula makes of one.
+- A rule that counts gets it too, where another rule the program knows stores a
+  value there.
+- A rule that the program never read, a peer's or an earlier session's, is found
+  in the database when the value is stored. The warning is then among those of
+  the applied document, `Applied::diagnostics` or `DocumentReport::diagnostics`.
+- Nothing is said of a rule that only hands on a fact, of a name written with a
+  `*`, of a fact in another layer than `:memory`, or of values stored before the
+  rule was.
+
+Compatibility and migration: nothing stored changes. Applying a document waits
+for no round trip more.
+
+Why: a typed total can be right, so it is not refused. But the author has to be
+told that the count is hidden.
+
 ### A deduction may read a command, and no message calls it a mistake
 
 [#2352](https://github.com/dialog-db/dialog-db/pull/2352)
