@@ -1173,6 +1173,13 @@ pub(in super::super) async fn withdrew(
     archive: &ArchiveScope,
     store: &dyn TreeEnv,
 ) {
+    crate::repository::branch::transaction::WITHDREW_RAN
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if crate::repository::branch::transaction::WITHDREW_OFF.load(std::sync::atomic::Ordering::SeqCst)
+        || std::env::var("WITHDREW_OFF").is_ok()
+    {
+        return;
+    }
     let source = source_attr();
     let stood = join_all(writes.iter().map(async |(layer, rule, installs)| {
         if *installs {
