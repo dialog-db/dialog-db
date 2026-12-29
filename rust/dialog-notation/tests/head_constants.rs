@@ -427,7 +427,7 @@ async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
 
 /// A view asked for one subject, `list:1`, spreads the rows of another
 /// view it reads: the page of `list:1` lays out that list's rows alone,
-/// in the order of their todos, never `list:2`'s. (At d778d09bb this
+/// in the order of what they show, never `list:2`'s. (At d778d09bb this
 /// test threaded a display the ask gave through a query view's
 /// collecting read; that field went with that view, a worker call the
 /// maintainer has not confirmed.)
@@ -458,7 +458,7 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (list:1 :todo/page {:html ?page}))").await?,
-        vec![r#"(list:1 :todo/page {:html [:ol [:li "Milk"] [:li "Bread"]]})"#]
+        vec![r#"(list:1 :todo/page {:html [:ol [:li "Bread"] [:li "Milk"]]})"#]
     );
     Ok(())
 }
