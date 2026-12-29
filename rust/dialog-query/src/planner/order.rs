@@ -16,6 +16,7 @@ use super::feasibility::Needs;
 use super::{Planner, RelativeBound, compares_key_with};
 use super::{Waits, awaits_relative_bound, compared};
 use super::{keyed_cost, narrowed_cost, relative_cost};
+use crate::attribute::The;
 use crate::error::TypeError;
 use crate::rule::canonical;
 use crate::{Cardinality, Environment, Premise, Proposition, Term, Value};
@@ -613,8 +614,8 @@ impl<'a> Order<'a> {
     }
 
     /// What a premise is called: a read by the relation it names, one of a
-    /// concept by its first field, a comparison by its own name. It tells
-    /// most premises apart without encoding them.
+    /// concept by the first by name of those its fields read, a comparison by
+    /// its own name. It tells most premises apart without encoding them.
     fn called(&self, index: usize) -> (Option<&Relation>, Option<&str>) {
         let Premise::Assert(proposition) = &self.costs.premises[index] else {
             return (None, None);
@@ -623,8 +624,12 @@ impl<'a> Order<'a> {
             Proposition::Attribute(query) => query.the(),
             Proposition::OptionalAttribute(query) => query.query().the(),
             Proposition::Concept(query) => {
-                let field = query.predicate.with().iter().next();
-                return (None, field.map(|(name, _)| name));
+                let fields = query.predicate.with().iter();
+                let read = fields.map(|(_, field)| match field.the() {
+                    The::Relation(relation) => relation.as_str(),
+                    The::Collection { domain, .. } => domain.as_str(),
+                });
+                return (None, read.min());
             }
             Proposition::Constraint(constraint) => return (None, Some(constraint.name())),
             _ => return (None, None),
@@ -665,7 +670,9 @@ impl<'a> Order<'a> {
                 .iter()
                 .enumerate()
                 .map(|(at, structure)| {
-                    let held: Vec<_> = body.held(at).map(stand).collect();
+                    let held = body.held(at).map(|(key, name)| (key, stand(name)));
+                    let mut held: Vec<_> = held.collect();
+                    held.sort();
                     (structure, held, at)
                 })
                 .collect();
@@ -1300,6 +1307,106 @@ mod tests {
                     premises.swap(at, draw.below(at + 1));
                 }
                 assert_eq!(plan(premises.clone())?, known, "{when:?}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 500, "{compared} compared");
+        Ok(())
+    }
+
+    /// A body is planned the same, at the same cost, whatever the fields of its
+    /// concepts are called and whichever side of an equality is written first,
+    /// its premises shuffled: with several reads of one relation, a concept
+    /// that reads one relation twice, and comparisons.
+    #[dialog_common::test]
+    fn it_plans_a_body_the_same_whatever_its_fields_are_called() -> Result<()> {
+        let mut draw = Draw(5);
+        let fields = ["a", "b", "c", "x", "z", "value"];
+        let mut compared = 0;
+        for round in 0..300 {
+            // What each premise is, and then the ways it is written.
+            let count = if round % 30 == 0 {
+                40
+            } else {
+                3 + draw.below(8)
+            };
+            let shapes: Vec<[usize; 5]> = (0..count)
+                .map(|_| [6, 3, 3, 6, 6].map(|below| draw.below(below)))
+                .collect();
+            let write = |draw: &mut Draw| {
+                let mut when = field(0, 0, "this", "out");
+                when.extend(field(1, 1, "this", "s"));
+                for (at, [kind, relation, of, one, other]) in shapes.iter().enumerate() {
+                    let of = ["this", "s", "out"][*of];
+                    let the = format!("test.order/n{relation}");
+                    let (one, other) = (format!("n{one}"), format!("n{other}"));
+                    // Each number compared is read.
+                    when.extend([&one, &other].map(|name| {
+                        let name_of = fields[draw.below(fields.len())];
+                        json!({
+                            "assert": { "with": { name_of: { "the": the, "as": "natural:" } } },
+                            "where": { "this": var(of), name_of: var(name) }
+                        })
+                    }));
+                    let turned = draw.below(2) == 0;
+                    let (first, second) = if turned {
+                        (&other, &one)
+                    } else {
+                        (&one, &other)
+                    };
+                    when.push(match kind {
+                        0 | 1 => json!({
+                            "assert": "==", "where": { "this": var(first), "is": var(second) }
+                        }),
+                        2 => json!({
+                            "assert": "<=", "where": { "of": var(&one), "with": var(&other) }
+                        }),
+                        _ => {
+                            let from = draw.below(fields.len());
+                            let name = |at: usize| fields[(from + at) % fields.len()];
+                            let read = json!({ "the": the, "as": "natural:" });
+                            let may = json!({
+                                "the": "test.order/m", "as": "natural:", "optional": true
+                            });
+                            json!({
+                                "assert": { "with": {
+                                    name(0): read, name(1): read, name(2): may
+                                } },
+                                "where": {
+                                    "this": var(of),
+                                    name(0): var(&one),
+                                    name(1): var(&format!("w{at}")),
+                                    name(2): var(&format!("m{at}"))
+                                }
+                            })
+                        }
+                    });
+                }
+                for at in (1..when.len()).rev() {
+                    when.swap(at, draw.below(at + 1));
+                }
+                when
+            };
+            // A concept is shown by its identity, which is of no field's name.
+            let does = |when: &[Json]| {
+                let rule = compiled(when, &[])?;
+                let plan = rule.plan(&Environment::new());
+                let steps = plan.steps.iter().map(|step| {
+                    let read = step.as_premise().to_string();
+                    let read = read.split(" {").next().unwrap_or_default().to_string();
+                    let binds: BTreeSet<String> = step.binds().iter().map(String::from).collect();
+                    (step.cost(), read, binds)
+                });
+                Some((rule.this(), plan.cost, steps.collect::<Vec<_>>()))
+            };
+            let first = write(&mut draw);
+            let Some(known) = does(&first) else {
+                continue;
+            };
+            for _ in 0..3 {
+                let other = write(&mut draw);
+                let planned = does(&other).expect("one rule, written another way");
+                assert_eq!(planned, known, "{first:?}\n{other:?}");
                 compared += 1;
             }
         }

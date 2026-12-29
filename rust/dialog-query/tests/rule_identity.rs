@@ -18,8 +18,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 
-use dialog_query::DeductiveRule;
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::{DeductiveRule, Environment};
 use serde_json::{Value, json};
 
 /// How many random rules are checked.
@@ -412,6 +412,45 @@ fn compiled(spelled: &Value) -> Result<DeductiveRule, String> {
     descriptor.compile().map_err(|error| format!("{error:?}"))
 }
 
+/// The plans of `rule` with nothing bound and with its entity bound: of each
+/// step what it costs, what it reads and which variables it binds. A concept
+/// is shown by its identity, and the head's variables, which each writing
+/// calls something else, alike.
+fn plans(rule: &DeductiveRule) -> Vec<(usize, Vec<String>)> {
+    let mut about = Environment::new();
+    about.add("this");
+    [Environment::new(), about]
+        .iter()
+        .map(|scope| {
+            let plan = rule.plan(scope);
+            let steps = plan.steps.iter().map(|step| {
+                let premise = HEADS
+                    .iter()
+                    .fold(step.as_premise().to_string(), |premise, head| {
+                        premise.replace(&format!("?{head}<"), "?head<")
+                    });
+                let read = match premise.split_once(" {") {
+                    Some((concept, _)) if concept.contains("concept:") => concept,
+                    _ => premise.split("of:").next().unwrap_or_default(),
+                };
+                let names = step.binds().iter().map(|name| match HEADS.contains(&name) {
+                    true => "head",
+                    false => name,
+                });
+                let mut names: Vec<&str> = names.collect();
+                names.sort();
+                format!("{} {read} {names:?}", step.cost())
+            });
+            (plan.cost, steps.collect())
+        })
+        .collect()
+}
+
+/// The [`plans`] of `spelled`, or none where it does not compile.
+fn compiled_plans(spelled: &Value) -> Option<Vec<(usize, Vec<String>)>> {
+    compiled(spelled).ok().map(|rule| plans(&rule))
+}
+
 /// The premises `rule` runs, compiled as a rule of their own.
 fn running(case: usize, rule: &DeductiveRule) -> DeductiveRule {
     DeductiveRule::new(
@@ -780,6 +819,7 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
         let rule = generate(&mut random);
         let first = spell(&rule, &mut random);
         let given = compile(&first);
+        let planned = compiled_plans(&first);
         for _ in 0..SPELLINGS {
             let other = spell(&rule, &mut random);
             let respelled = compile(&other);
@@ -792,6 +832,11 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
                     assert_eq!(
                         given.1, respelled.1,
                         "case {case}: one rule, two bodies\n{first}\n{other}"
+                    );
+                    assert_eq!(
+                        planned,
+                        compiled_plans(&other),
+                        "case {case}: one rule, two plans\n{first}\n{other}"
                     );
                 }
                 (Err(_), Err(_)) => {}

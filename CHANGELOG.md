@@ -44,6 +44,29 @@ Nothing stored or synced changes its form.
 Why: a repeat was told by its form alone, whatever came between, so the
 answer was the one before last with nothing said.
 
+### A plan does not depend on what fields are called, nor on which side of an `=` is first
+
+[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), for [#2363](https://github.com/dialog-db/dialog-db/issues/2363).
+
+Two writings of one rule could be planned in another order and at another cost. Among
+premises that cost the same, the planner took first a concept whose first field had the
+earlier name, and read the two sides of an `=` as they were written. And what a concept
+costs where its entity is not known left out a field that reads the same relation in
+the same way as the field its entities are found by.
+
+What this changes for you:
+
+- Two writings of one rule, which have one identity, get one plan at one cost. Rename a
+  field of a concept, or turn an `=` around, and its reads are made in the same order.
+- Premises that cost the same may run in another order than before. The answers are the
+  same.
+- A concept that reads one relation the same way in two fields is estimated one lookup
+  dearer where its entity is not known.
+
+Compatibility and migration: nothing stored is rewritten and no identity moves.
+
+Why: no name and no order an author chooses changes what a rule does or costs.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and

@@ -1421,14 +1421,40 @@ pub(crate) fn held(premise: &Premise) -> Vec<(String, String)> {
     held
 }
 
-/// `premise` with every variable a hole, encoded: what it is, whatever its
-/// variables are called and whichever of them it holds twice. A premise
-/// with no wire form is written out instead.
-pub(crate) fn shape(premise: &Premise) -> Vec<u8> {
-    let holes: Rename = held(premise)
+/// `premise` spelled as the identity spells it, whichever side of an equality
+/// is written first and whatever a concept's fields are called, and the
+/// variables it holds by slot. Two slots only names tell apart have one key.
+fn plain(premise: &Premise) -> Result<(Premise, Vec<(String, String)>), TypeError> {
+    let turned = turned(premise, false)?;
+    let premise = turned.as_ref().unwrap_or(premise);
+    let holes = holes(premise);
+    let (premise, named) = unnamed(&unsaid(premise)?, &holes)?;
+    let mut slots = held(&premise);
+    if let Some(classes) = tied(named) {
+        class_slots(&mut slots, &classes);
+    }
+    if interchangeable(&premise, false)? {
+        one_side(&mut slots);
+    }
+    Ok((premise, slots))
+}
+
+/// A hole for each variable `premise` holds.
+fn holes(premise: &Premise) -> Rename {
+    held(premise)
         .into_iter()
         .map(|(_, name)| (name, HOLE.to_string()))
-        .collect();
+        .collect()
+}
+
+/// `premise` with every variable a hole, encoded: what it is, whatever its
+/// variables and a concept's fields are called, whichever variable it holds
+/// twice, and whichever side of an equality is written first. A premise with
+/// no wire form is written out instead.
+pub(crate) fn shape(premise: &Premise) -> Vec<u8> {
+    let plain = plain(premise).ok().map(|(premise, _)| premise);
+    let premise = plain.as_ref().unwrap_or(premise);
+    let holes = holes(premise);
     let renamed = rename_premises(from_ref(premise), &holes).unwrap_or_default();
     let holed = renamed.first().unwrap_or(premise);
     premise_key(holed).unwrap_or_else(|| format!("{holed:?}").into_bytes())
@@ -1464,7 +1490,7 @@ impl Body {
             .zip(shapes)
             .map(|(premise, shape)| Atom {
                 shape,
-                slots: held(premise),
+                slots: plain(premise).map_or_else(|_| held(premise), |(_, slots)| slots),
             })
             .collect();
         let locals: BTreeSet<String> = atoms
@@ -1488,9 +1514,13 @@ impl Body {
         }
     }
 
-    /// The variables the premise at `index` holds, in the order of its slots.
-    pub fn held(&self, index: usize) -> impl Iterator<Item = &String> {
-        self.atoms[index].slots.iter().map(|(_, name)| name)
+    /// The variables the premise at `index` holds, each with the key of its
+    /// slot, in the order of the keys. Two under one key are in no order.
+    pub fn held(&self, index: usize) -> impl Iterator<Item = (&String, &String)> {
+        self.atoms[index]
+            .slots
+            .iter()
+            .map(|(key, name)| (key, name))
     }
 
     /// What each premise is among the others, whatever the variables are
@@ -1506,9 +1536,14 @@ impl Body {
             .iter()
             .map(|atom| {
                 let mut hasher = begin(&[&atom.shape]);
-                for (key, name) in &atom.slots {
+                let slots = atom.slots.iter();
+                let mut slots: Vec<_> = slots
+                    .map(|(key, name)| (key, colours.get(name.as_str())))
+                    .collect();
+                slots.sort();
+                for (key, colour) in slots {
                     absorb(&mut hasher, key.as_bytes());
-                    if let Some(colour) = colours.get(name.as_str()) {
+                    if let Some(colour) = colour {
                         absorb(&mut hasher, *colour);
                     }
                 }
@@ -1553,8 +1588,11 @@ impl Body {
                     .iter()
                     .map(|atom| {
                         let slots = atom.slots.iter();
-                        let slots = slots.map(|(key, name)| (key, names.get(name).unwrap_or(name)));
-                        (&atom.shape, slots.collect::<Vec<_>>())
+                        let mut slots: Vec<_> = slots
+                            .map(|(key, name)| (key, names.get(name).unwrap_or(name)))
+                            .collect();
+                        slots.sort();
+                        (&atom.shape, slots)
                     })
                     .collect();
                 spelled.sort();
