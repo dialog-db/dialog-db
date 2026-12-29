@@ -315,11 +315,11 @@ The `?name` above needs no mark. No premise reads it with `(option …)`, so it 
 A formula, a comparison and another premise need a value to work with, so they take `(some ?n)`, and do not hold where there is none:
 
 ```clj
-(concept :grocery/pairs :the demo.grocery/pairs :as natural)
+(concept :grocery/halves :the demo.grocery/halves :as natural)
 
-(rule (deduce (?item :grocery/pairs ?m))
+(rule (deduce (?item :grocery/halves ?m))
   (?item :grocery/name _ :grocery/quantity (option ?n))
-  ({:of (some ?n) :by 2} math-quotient ?m))
+  ({:of (some ?n) :by 2} math-product ?m))
 ```
 
 One formula is made for a missing value. `coalesce` takes the mark on its source, `({:source (option ?n) :fallback 1} coalesce ?m)`, and gives the fallback where there is none. No other formula takes `(option ?n)`.

@@ -87,28 +87,11 @@ pub(crate) fn used(
     premises: &[&Syntax],
     relations: &Relations,
 ) -> Vec<(usize, Error)> {
-    let mut may = Vec::new();
-    let mut there = Vec::new();
-    for premise in premises {
-        marks(premise, &mut |mark, name| match mark {
-            Mark::Option => may.push(name.to_string()),
-            Mark::Some => there.push(name.to_string()),
-        });
-        if let Some((_, Syntax::Variable(name))) = written_type(premise) {
-            there.push(name.clone());
-        }
-        if folded(premise) {
-            plain_in(premise, &mut there);
-        }
-    }
-    let names: BTreeSet<String> = may
-        .into_iter()
-        .filter(|name| !there.contains(name))
-        .collect();
+    let written: Vec<Syntax> = premises.iter().map(|premise| (*premise).clone()).collect();
+    let names = may_miss(&written);
     if names.is_empty() {
         return Vec::new();
     }
-    let written: Vec<Syntax> = premises.iter().map(|premise| (*premise).clone()).collect();
     let types = super::view::types_written(&written, relations);
     let missing = Missing { names, types };
     let given = given(premises);
@@ -136,6 +119,29 @@ pub(crate) fn used(
         }
     }
     refused
+}
+
+/// The variables that `(option ?x)` reads in `premises`, all that must hold
+/// together, and none of these says is there.
+pub(super) fn may_miss(premises: &[Syntax]) -> BTreeSet<String> {
+    let mut may = BTreeSet::new();
+    let mut there = Vec::new();
+    for premise in premises {
+        marks(premise, &mut |mark, name| match mark {
+            Mark::Option => {
+                may.insert(name.to_string());
+            }
+            Mark::Some => there.push(name.to_string()),
+        });
+        if let Some((_, Syntax::Variable(name))) = written_type(premise) {
+            there.push(name.clone());
+        }
+        if folded(premise) {
+            plain_in(premise, &mut there);
+        }
+    }
+    may.retain(|name| !there.contains(name));
+    may
 }
 
 /// Whether `premise` is one a read that folds, `(?s :item/size* (count ?n))`,
@@ -851,7 +857,7 @@ pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Vec<(usize, Er
     for (at, premise) in premises.iter().enumerate() {
         match fact_parts(premise) {
             Some((Some(subject), _, value)) if option(&value).is_some() => {
-                left.push((at, subject, value));
+                left.push((at, some(subject).unwrap_or(subject), value));
             }
             _ => premise.variables(&mut said),
         }

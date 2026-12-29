@@ -355,7 +355,8 @@ fn it_refuses_a_plain_variable_and_says_what_to_write() -> Result<()> {
         if !rule.contains('?') || case.rule.contains("(?i :item/size %size)") {
             continue;
         }
-        if !case.rule.contains('%') {
+        // A plain one in what `(option FORM)` marks is what that leaves out.
+        if !case.rule.contains('%') || case.rule.contains("(option [:b %note])") {
             continue;
         }
         let found = refusals(&rule)?;
@@ -551,11 +552,11 @@ async fn it_marks_a_macros_forms_and_not_its_pattern() -> Result<()> {
             if said.contains("`:tag ?tag`") && said.contains("`:tag (option ?tag)`")),
         "{found:?}"
     );
-    assert!(refusals(&PATTERN.replace("TAG", "?tag"))?.is_empty());
 
     let mut notebook = Notebook::open().await?;
     notebook.submit(CONCEPTS).await?;
     notebook.submit(FACTS).await?;
+    notebook.submit(&PATTERN.replace("TAG", "?tag")).await?;
     notebook
         .submit(
             "(rule (deduce (?f :syntax-expansion* `(rule (deduce (?i :item/any ?value)) \

@@ -42,6 +42,9 @@ What this changes for you:
 - `(some ?x)` is also taken where a premise reads an optional concept,
   `(?item :grocery/quantity (some ?n))`. A plain `?n` elsewhere in that rule is
   then right. A premise that names the type, `(natural ?n)`, still says so too.
+- Two values that are both missing are not equal. `((some ?a) = (some ?b))`
+  skips them, and `(unless ((some ?a) = (some ?b)))` keeps the match. The plain
+  `(unless (?a = ?b))` used to leave it out.
 - `coalesce` marks its source: `({:source (option ?n) :fallback 0} coalesce ?m)`.
   A plain `?n` that may be missing is refused there. No other formula takes
   `(option ?n)`.
@@ -65,6 +68,10 @@ the answer differed from place to place.
   refused. It is shown with `(some ?x)`, which can be submitted again. One
   exception: a stored rule whose rows after `...` are ordered by a `(some ?x)`
   is shown as a refusal and has to be found by its name.
+- Two spellings make a rule of their own, under a new entity: an `unless` that
+  compares two values which may both be missing, since it now answers
+  differently, and a macro whose template gets a mark, since a template is
+  stored as written. Where the old one is stored already, `(uninstall …)` it.
 - A document that is applied at each start and uses such a plain variable is
   refused as a whole. Write the mark the error names.
 

@@ -25,7 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::core::{Core, Kind, Member};
-use super::optional::{Folded, How, PAGE, plain, present_in};
+use super::optional::{Folded, How, PAGE, may_miss, plain, present_in};
+use super::place::Places;
 use super::primitive::{Definition, Premise};
 use super::{SOME, apply, fact_parts, formula_parts, is_data, member, option, some, wrapped};
 use crate::pattern::replaced;
@@ -121,15 +122,15 @@ pub(crate) fn bare(written: &Syntax) -> Syntax {
 pub(crate) fn taken(core: &Core) -> Core {
     let mut core = core.clone();
     let mut left = Left::of(&core);
+    let mut may = may_miss(&forms(&core.when));
     for premise in &mut core.when {
-        // A record is built without a member that is missing.
+        // A record is built without a member that is missing, and two that
+        // are missing are equal.
         if let Some((_, "=", _)) = formula_parts(&premise.form) {
             built(&premise.form, &mut left.there);
+            left.there.extend(equated(&premise.form));
         }
         premise.form = bare(&sourced(&premise.form));
-    }
-    for premise in &mut core.unless {
-        premise.form = bare(&premise.form);
     }
     let deduces = core.kind == Kind::Deduce;
     let mut made = Vec::new();
@@ -164,8 +165,52 @@ pub(crate) fn taken(core: &Core) -> Core {
             premise.form = present_in(&premise.form, &left.there);
         }
     }
+    may.retain(|name| !left.there.contains(name));
+    let places = Places::of(&forms(&core.when));
+    for premise in &mut core.unless {
+        premise.form = excluded(&premise.form, &may, &places);
+    }
     core.when.extend(made);
     core
+}
+
+fn forms(members: &[Member]) -> Vec<Syntax> {
+    members.iter().map(|member| member.form.clone()).collect()
+}
+
+/// `premise`, one that must not hold, with no `(some ?x)` in it.
+///
+/// It doesn't hold where what it asks for is missing, but the engine takes two
+/// that are both missing for equal. So an equality of two of `may` is asked as
+/// one that is there and is the other, `({:source ?a :fallback ?a} coalesce
+/// ?b)`: with no `?a` there is nothing to be `?b`. `places` puts the two in
+/// one order, however the equality is written.
+fn excluded(premise: &Syntax, may: &BTreeSet<String>, places: &Places) -> Syntax {
+    let mut both = equated(premise);
+    if both.len() != 2 || both.iter().any(|name| !may.contains(name)) || both[0] == both[1] {
+        return bare(premise);
+    }
+    both.sort_by_cached_key(|name| places.of_variable(name));
+    let [one, other] = [&both[0], &both[1]].map(|name| Syntax::Variable(name.clone()));
+    let source = Syntax::Map(vec![
+        (Syntax::Reference("source".into()), one.clone()),
+        (Syntax::Reference("fallback".into()), one),
+    ]);
+    super::apply_parts(source, "coalesce", other)
+}
+
+/// The two variables of `premise`, an equality that [`excluded`] wrote.
+fn excluded_equal(premise: &Premise) -> Option<(&Syntax, &Syntax)> {
+    let Premise::Constraint { left, name, right } = premise else {
+        return None;
+    };
+    let (Syntax::Map(entries), "coalesce") = (left, &**name) else {
+        return None;
+    };
+    match entries.as_slice() {
+        [(_, one @ Syntax::Variable(_)), (_, other)] if one == other => Some((one, right)),
+        _ => None,
+    }
 }
 
 /// The select `tree` with no `(some ?x)` in it, asking the same.
@@ -175,11 +220,25 @@ pub(crate) fn asked(tree: &Syntax) -> Syntax {
     let Syntax::Application(_, operand) = &mut tree else {
         return tree;
     };
+    let written = operand.items.clone();
+    let mut may = may_miss(&written);
     for premise in &mut operand.items {
         if let Some((_, "=", _)) = formula_parts(premise) {
             built(premise, &mut there);
+            there.extend(equated(premise));
         }
-        *premise = bare(&sourced(premise));
+        if premise.applies() != Some("unless") {
+            *premise = bare(&sourced(premise));
+        }
+    }
+    may.retain(|name| !there.contains(name));
+    let places = Places::of(&written);
+    for premise in &mut operand.items {
+        if let Some(inner) = wrapped(premise, "unless") {
+            *premise = apply("unless", vec![excluded(inner, &may, &places)]);
+        } else if premise.applies() == Some("unless") {
+            *premise = bare(premise);
+        }
     }
     if !there.is_empty() {
         for premise in &mut operand.items {
@@ -267,6 +326,15 @@ fn unmarked(shown: &Definition) -> Option<Definition> {
     }
     let mark = |word: &str, term: &mut Syntax| mark(term, word, &may);
     let mut shown = shown.clone();
+    for premise in &mut shown.unless {
+        if let Some((one, other)) = excluded_equal(premise) {
+            *premise = Premise::Constraint {
+                left: one.clone(),
+                name: "=".into(),
+                right: other.clone(),
+            };
+        }
+    }
     for premise in shown.when.iter_mut().chain(&mut shown.unless) {
         match premise {
             Premise::Fact(fact) => {
@@ -400,6 +468,19 @@ fn built(written: &Syntax, there: &mut BTreeSet<String>) {
     }
 }
 
+/// The variables that `premise`, an equality, says `(some ?x)` of as one of
+/// its sides.
+pub(super) fn equated(premise: &Syntax) -> Vec<String> {
+    let Some((this, "=", is)) = formula_parts(premise) else {
+        return Vec::new();
+    };
+    [this, is]
+        .into_iter()
+        .filter_map(|side| some(side).and_then(plain))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Where in a fact a value stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum At {
@@ -501,8 +582,20 @@ impl Left {
                 }
                 How::Row => self.rows(&folded),
             },
+            Syntax::Tuple(_) if at == At::Whole && !self.page => self.list(written),
             _ => self.parts(written, &mut |left, part| left.value(part, At::Part)),
         }
+    }
+
+    /// `written`, a list that is the whole value or a part of such a one. There
+    /// is none where a part of it is missing, so that says by itself what
+    /// `(some ?x)` says.
+    fn list(&mut self, written: &Syntax) -> Syntax {
+        self.parts(written, &mut |left, part| match part {
+            _ if let Some(held) = some(part) => bare(held),
+            Syntax::Tuple(_) => left.list(part),
+            _ => left.value(part, At::Part),
+        })
     }
 
     /// `written` with each part of it as `each` gives it.

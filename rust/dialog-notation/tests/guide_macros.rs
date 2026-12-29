@@ -100,7 +100,7 @@ const MENDED: &str = r#"
                                            (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
-const MENDED_IS: &str = "deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3";
+const MENDED_IS: &str = "deduce:1:GYMdKMSUjG2YeHaNGn7x2x2TwihRXmM57sR9FJAt83VB";
 
 /// The effect Bob's rule made of the weekly line, by the name the chapter
 /// retracts it by.

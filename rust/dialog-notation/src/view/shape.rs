@@ -297,8 +297,9 @@ pub enum ShapeError {
     /// always had one.
     #[error(
         "?{variable} may be missing, and the markup shows it as if it were always there: write \
-         `(option ?{variable})` to leave out the value alone{}",
-        around.as_ref().map(|around| format!(", or `{around}` to leave out the element or part it \
+         `(option ?{variable})` to leave out the value alone{}, or `(some ?{variable})` to leave \
+         out the row, or the page where it is in no row",
+        around.as_ref().map(|around| format!(", `{around}` to leave out the element or part it \
          stands in")).unwrap_or_default()
     )]
     Unmarked {

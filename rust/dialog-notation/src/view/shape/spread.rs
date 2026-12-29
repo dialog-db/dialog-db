@@ -260,7 +260,11 @@ pub(crate) fn said(tree: &Syntax) -> String {
         return format!("({} {row})", gather.word());
     }
     match parts(tree) {
-        Some((row, Some(key))) => format!("... {{?{key} {row}}}"),
+        Some((row, Some(_))) => match tree.operand().and_then(|each| each.items.get(1)) {
+            // The key with its mark, `{(some ?at) ROW}`.
+            Some(key) => format!("... {{{key} {row}}}"),
+            None => tree.to_string(),
+        },
         Some((row, None)) => format!("... (distinct {row})"),
         None => tree.to_string(),
     }

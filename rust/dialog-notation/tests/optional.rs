@@ -228,7 +228,7 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
                 "(concept :account/same :the xyz.account/same :as {:is text})
                  (rule (deduce (?a :account/same {:is ?r}))\n  \
                    (?a :account/retired-at (option ?r))\n  \
-                   (?a :account/label ?r))\n\
+                   (?a :account/label (some ?r)))\n\
                  (select (?a :account/same ?v))"
             )
             .await?

@@ -193,7 +193,7 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
 /// whichever of the two stands first, as beside a direct read.
 #[dialog_common::test]
 async fn it_leaves_out_a_row_missing_a_member_another_premise_reads() -> Result<()> {
-    let raw = "(?t :todo/raw {:y ?y})";
+    let raw = "(?t :todo/raw {:y (some ?y)})";
     for optional in [
         "(?t :todo/title ?x) (?t :todo/flag (option ?y))",
         "(?t :concept.c/opt {:x ?x :y (option ?y)})",
@@ -367,9 +367,9 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
     for (rule, name) in CONCLUDING {
         for body in OPTIONAL {
             for held in [
-                "(?t :todo/flag ?y)",
-                r#"(?y > "a")"#,
-                "(?t :todo/raw {:y ?y})",
+                "(?t :todo/flag (some ?y))",
+                r#"((some ?y) > "a")"#,
+                "(?t :todo/raw {:y (some ?y)})",
             ] {
                 let mut notebook = Notebook::open().await?;
                 for document in [DEFINED, TODOS, CONCLUDED] {

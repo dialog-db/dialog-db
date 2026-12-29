@@ -179,7 +179,7 @@ async fn it_uses_what_may_be_missing_as_the_section_says() -> Result<()> {
     notebook
         .submit(
             r#"(concept :grocery/shop :the demo.grocery/shop :as entity)
-(concept :grocery/pairs :the demo.grocery/pairs :as natural)
+(concept :grocery/halves :the demo.grocery/halves :as natural)
 (concept :grocery/some :the demo.grocery/some :as natural)
 (concept :grocery/other :the demo.grocery/other :as text)
 (concept :shop/counts :the demo.shop/counts :as {:quantities natural :known natural :pairs natural})
@@ -190,11 +190,11 @@ async fn it_uses_what_may_be_missing_as_the_section_says() -> Result<()> {
         .await?;
     for (rule, select, rows) in [
         (
-            "(rule (deduce (?item :grocery/pairs ?m))
+            "(rule (deduce (?item :grocery/halves ?m))
   (?item :grocery/name _ :grocery/quantity (option ?n))
-  ({:of (some ?n) :by 2} math-quotient ?m))",
-            "(select (?item :grocery/pairs ?m))",
-            vec!["(item:1 :grocery/pairs 1)"],
+  ({:of (some ?n) :by 2} math-product ?m))",
+            "(select (?item :grocery/halves ?m))",
+            vec!["(item:1 :grocery/halves 4)"],
         ),
         (
             "(rule (deduce (?item :grocery/some ?m))
