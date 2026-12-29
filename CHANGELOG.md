@@ -18769,6 +18769,45 @@ their body is stored under, or one replaces the other and neither fires.
   release does not look. Sync carries that state to replicas on this
   release, where `Branch::upgrade_rules` has to run again.
 
+### Breaking: a document is in force after opening, whichever other documents are told
+
+[#2384](https://github.com/dialog-db/dialog-db/pull/2384), for [#2160](https://github.com/dialog-db/dialog-db/issues/2160).
+
+A form that uses a name its document does not claim is accepted where the
+database holds the claim. `landed`, which a host calls when it opens a branch,
+set the same form aside unless it was also told the document with the claim.
+
+What this changes for you:
+
+- `landed` looks up each name that no document it is told claims, and each
+  relation written in the primitive form, and reads the form by the claims the
+  branch holds. Tell it the documents you have.
+- A name that a document told claims is not looked up. A form whose author meant
+  another claim of it, one no document told holds, is still set aside with the
+  reason.
+- A claim found so is the branch's. The analyzer does not keep it, so a later
+  document may claim the name as if it had not been found.
+- What the branch holds under such a name and is no claim is in
+  `Checked::set_aside` of the documents that write the name.
+- Opening waits no longer for it, but where the names of a form have so many
+  claims that not every reading is tried: more than 8 of one name, or 64
+  combinations of several. It is one or two round trips more there.
+- A rule a document keeps is stored with one fact more, `dialog.source/form`: the
+  first 16 bytes of the reference of the form it came of. Layout, comments,
+  `@name` and `@description` are no part of it. Uninstalling or retracting the
+  rule takes the fact with it. No application writes it.
+- A form with such a name whose rule stores no such fact, as one saved in Rust
+  or before this release, is still set aside with the reason unless the document
+  that claims the name is told. Apply its document again to store the fact.
+- A peer can write a false one. A form with a name that is not told is then taken
+  to be in force though no rule of it runs. No answer changes, and
+  `dialog.source/form` can be queried.
+- An uninstalled deduction is not held for an index of effects a peer writes
+  beside its body, nor an uninstalled effect for one of deductions.
+
+Why: what the check accepts has to work afterwards, and which documents a host
+happens to have is no part of what a document means.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
@@ -22569,6 +22608,13 @@ and names the rule.
   changes its identity. A rule tying a count or a length to a number of another
   type, written by this release, is set aside and reported by an older one that
   cannot type it.
+- **Which form a rule came of** ([#2384](https://github.com/dialog-db/dialog-db/pull/2384)):
+  nothing stored is rewritten, and no rule's identity changes. A document applied
+  again adds `dialog.source/form` to the rules it keeps. An older release syncs
+  the fact and does not read it. It leaves the fact in place when it uninstalls a
+  rule: a form with a name that is not told is then taken to be in force by this
+  release until the rule is uninstalled again. An import takes the fact with its
+  rule, and `Branch::upgrade_rules` moves it.
 - A stored rule that divides, one stored by 0.5.0 included, keeps its identity,
   and nothing is rewritten or has to be run. It answers by the rules of this release: `1.5` for a
   `natural8` 3 by 2, where it answered `1.0`, and nothing for a division by
