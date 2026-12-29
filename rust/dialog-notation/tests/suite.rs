@@ -40,6 +40,8 @@ mod attribute_named_of;
 mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
+#[path = "channel_select.rs"]
+mod channel_select;
 #[path = "channel_shorthand.rs"]
 mod channel_shorthand;
 #[path = "chat.rs"]
