@@ -15,7 +15,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::result;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     Cardinality, Changes, Entity, Fact, Relation, Selector, Statement as _, Update as _, Value,
@@ -1742,13 +1742,9 @@ async fn control_rename_scenario<S: PeerSpace>(
             associate(&mut stored, source_attr(), &rule.this(), Value::Bytes(body));
         }
         // The `seen` rule written again naming `channel:`, as its author
-        // would, beside the old body.
-        associate(
-            &mut stored,
-            source_attr(),
-            &channel[1].this(),
-            Value::Bytes(channel[1].encode()),
-        );
+        // would, with its index facts, beside the old body. Its body alone is
+        // what an uninstall leaves (see `unindexed_body_scenario`).
+        channel[1].assert_into(&mut stored);
         // What else an earlier release wrote naming `control:`: a channel
         // it declared `control:mail`, and a fact whose value is the
         // loopback, as a rule binding a ping's layer recorded it.
@@ -2997,6 +2993,103 @@ async fn rule_facts<S: PeerSpace>(
     Ok(facts)
 }
 
+/// 0.5.0 stored rules that differ only in the layer they name under one
+/// entity, with one set of index facts. Retracting one of them there took the
+/// index of the other, whose body stayed
+/// (`fixtures/v0.5.0-one-of-two-retracted.json`). An `uninstall` of that other
+/// rule on this release finds no such body, and the upgrade does not install
+/// the rule again from it: it withdraws the body and says so. A rule that was
+/// not uninstalled is moved from such a body as from any.
+async fn unindexed_body_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    use dialog_query::rule::statement::{RuleFact, index_attrs};
+    use dialog_query::rule::{DeductiveRule, Rule};
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../repository/branch/transaction/fixtures/v0.5.0-one-of-two-retracted.json"
+    ))?;
+    let source = "dialog.rule/source";
+    for captured in fixture["rules"].as_array().context("rules")? {
+        let kind = captured["kind"].as_str().context("a kind")?;
+        let shared: Entity = captured["left"].as_str().context("an entity")?.parse()?;
+        let facts = captured["facts"].as_array().context("facts")?;
+        let [fact] = facts.as_slice() else {
+            anyhow::bail!("0.5.0 left the body alone: {facts:?}");
+        };
+        assert_eq!(fact[0], source);
+        let hex = fact[2]["bytes:"].as_str().context("a body")?;
+        let left: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16))
+            .collect::<Result<_, _>>()?;
+        let (rule, own, body) = match kind {
+            "deduce" => {
+                let rule = DeductiveRule::decode(&left).map_err(anyhow::Error::msg)?;
+                let (own, body) = (rule.this(), rule.encode());
+                (Rule::Deductive(rule), own, body)
+            }
+            _ => {
+                let rule = InductiveRule::decode(&left).map_err(anyhow::Error::msg)?;
+                let (own, body) = (rule.this(), rule.encode());
+                (Rule::Inductive(rule), own, body)
+            }
+        };
+        assert_ne!(own, shared, "{kind}");
+        for uninstalled in [true, false] {
+            let repo = test_repo(operator, peer).await;
+            let branch = repo.branch("main").open().perform(operator).await?;
+            let mut brought = Changes::new();
+            let is = Value::Bytes(left.clone());
+            associate(&mut brought, source.parse()?, &shared, is);
+            arrive(&branch, operator, brought).await?;
+            branch.refresh(operator).await?;
+            if uninstalled {
+                let installs = branch.transaction().assert(&rule);
+                installs.commit().publish().perform(operator).await?;
+                branch.refresh(operator).await?;
+                let mut takes = branch.transaction();
+                for the in index_attrs() {
+                    for fact in committed(&branch, operator, the.as_str(), &own).await? {
+                        takes = takes.retract(RuleFact {
+                            the: fact.the,
+                            of: fact.of,
+                            is: fact.is,
+                        });
+                    }
+                }
+                takes.commit().publish().perform(operator).await?;
+                branch.refresh(operator).await?;
+                let stays = committed(&branch, operator, source, &shared).await?;
+                assert_eq!(stays.len(), 1, "{kind}: nothing finds the body");
+            }
+            let upgraded = branch.upgrade_rules().perform(operator).await?;
+            branch.refresh(operator).await?;
+            let moved = vec![(shared.clone(), own.clone())];
+            let (listed, other) = match uninstalled {
+                true => (&upgraded.uninstalled, &upgraded.reinstalled),
+                false => (&upgraded.reinstalled, &upgraded.uninstalled),
+            };
+            assert_eq!(*listed, moved, "{kind}: {upgraded:?}");
+            assert!(other.is_empty(), "{kind}: {upgraded:?}");
+            let stays = committed(&branch, operator, source, &shared).await?;
+            assert!(stays.is_empty(), "{kind}: {stays:?}");
+            let bodies = committed(&branch, operator, source, &own).await?;
+            assert!(
+                matches!(bodies.as_slice(), [one] if one.is == Value::Bytes(body.clone())),
+                "{kind}: {bodies:?}"
+            );
+            for the in index_attrs() {
+                let found = committed(&branch, operator, the.as_str(), &own).await?;
+                assert!(!uninstalled || found.is_empty(), "{kind}: {found:?}");
+            }
+            let again = branch.upgrade_rules().perform(operator).await?;
+            assert_eq!(again, crate::RulesUpgraded::default(), "{kind}");
+        }
+    }
+    Ok(())
+}
+
 /// The release before this one stored rules that differ only in the
 /// layer they name under one entity, that of the rule naming none, with
 /// every fact an install writes. A rule naming `mail:box` stored there
@@ -3225,6 +3318,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 upgrade_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_installs_no_uninstalled_rule_from_a_body_without_its_index() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                unindexed_body_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]
