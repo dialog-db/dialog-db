@@ -3860,3 +3860,145 @@ async fn zz_trips() -> Result<()> {
     }
     Ok(())
 }
+
+/// The primary holds the value written, and another layer covers it.
+#[dialog_common::test]
+async fn zz_covered() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    for ruled in [false, true] {
+        for cell in Cell::ALL {
+            for layer in ["session:a", "memory:a"] {
+                for (own, theirs) in [(0, 0), (0, 3), (3, 0)] {
+                    let repo = test_repo(&peers.0, &peers.1).await;
+                    let branch = repo.branch("main").open().perform(env).await?;
+                    let stack = branch.stack().perform(env).await?;
+                    let mut setup = one("doc/key", cell.key().unwrap_or("a"))?;
+                    crate::LayerDeclaration::new(entity("memory:a"), crate::LayerType::Branch)
+                        .assert(&mut setup);
+                    if ruled {
+                        cell.deriving()?.assert(&mut setup);
+                    }
+                    let line = Line::Stack(stack.clone());
+                    line.commit(env, setup).await?;
+                    let the = cell.relation()?;
+                    let the = the.to_string().parse::<dialog_corpus::Relation>()?;
+                    let of = entity("doc:1");
+                    let covered = |the: dialog_corpus::Relation, is: &str| {
+                        let mut changes = Changes::new();
+                        changes.associate_in(
+                            entity(layer),
+                            the,
+                            entity("doc:1"),
+                            Value::String(is.into()),
+                            Cardinality::One,
+                        );
+                        changes
+                    };
+                    let _ = of;
+                    line.commit(env, one(&the.to_string(), "mine")?).await?;
+                    for n in 0..own {
+                        line.commit(env, one("doc/other", &format!("{n}"))?).await?;
+                    }
+                    for n in 0..theirs {
+                        stack
+                            .assert(covered("doc/beside".parse()?, &format!("{n}")))
+                            .perform(env)
+                            .await?;
+                    }
+                    stack
+                        .assert(covered(the.clone(), "theirs"))
+                        .perform(env)
+                        .await?;
+                    let before = line.read(env, cell).await?;
+                    let head = line.zz_branch().revision();
+                    line.commit(env, one(&the.to_string(), "mine")?).await?;
+                    let landed = line.zz_branch().revision() != head;
+                    let after = line.read(env, cell).await?;
+                    println!(
+                        "ZZC ruled {ruled} {cell:?} {layer} {own}/{theirs}: {before:?} -> {after:?} landed {landed}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule concludes into another layer, which holds the value written.
+#[dialog_common::test]
+async fn zz_concluded_in_a_layer() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    for (layer, ruled) in [
+        ("memory:notes", "none"),
+        ("memory:notes", "primary"),
+        ("memory:notes", "layer"),
+        ("session:", "none"),
+        ("session:", "primary"),
+        ("session:", "layer"),
+        ("session:own", "none"),
+        ("session:own", "primary"),
+        ("session:own", "layer"),
+    ] {
+        for named in [false, true] {
+            for later in [0, 1, 4] {
+                let ran: Result<()> = async {
+                let repo = test_repo(&peers.0, &peers.1).await;
+                let branch = repo.branch("main").open().perform(env).await?;
+                let stack = branch.stack().perform(env).await?;
+                let from = |the: &str| match named {
+                    true => json!({ "the": the, "as": "Text", "cardinality": "one", "in": layer }),
+                    false => json!({ "the": the, "as": "Text", "cardinality": "one" }),
+                };
+                let mut setup = Changes::new();
+                crate::LayerDeclaration::new(entity("memory:notes"), crate::LayerType::Branch)
+                    .assert(&mut setup);
+                let line = Line::Stack(stack.clone());
+                line.commit(env, setup).await?;
+                let mut setup = Changes::new();
+                if ruled != "none" {
+                    let rule: dialog_query::rule::DeductiveRuleDescriptor =
+                        serde_json::from_value(json!({
+                            "deduce": { "with": { "tag": { "the": "doc/tag", "as": "Text", "cardinality": "one", "in": layer } } },
+                            "when": [{
+                                "assert": { "with": { "label": from("doc/label") } },
+                                "where": { "this": var("this"), "label": var("tag") }
+                            }]
+                        }))?;
+                    let rule: DeductiveRule = rule.compile()?;
+                    match ruled {
+                        "layer" => rule.at(entity(layer)).assert(&mut setup),
+                        _ => rule.assert(&mut setup),
+                    }
+                    line.commit(env, setup).await?;
+                }
+                let cell = Cell::Attribute;
+                line.commit(env, zz_in("doc/tag", "mine", layer, false)?).await?;
+                for n in 0..later {
+                    line.commit(env, zz_in("doc/other", &format!("{n}"), layer, false)?).await?;
+                }
+                let into = if named { layer } else { "memory:" };
+                line.commit(env, zz_in("doc/label", "concluded", into, false)?).await?;
+                let before = zz_read(env, &stack, cell, layer, false).await?;
+                line.commit(env, zz_in("doc/tag", "mine", layer, false)?).await?;
+                let held = match layer {
+                    "memory:notes" => zz_stored(env, &stack, cell, 1).await?,
+                    _ => zz_read(env, &stack, cell, layer, true).await?,
+                };
+                let after = zz_read(env, &stack, cell, layer, false).await?;
+                line.commit(env, zz_in("doc/tag", "new", layer, false)?).await?;
+                let new = zz_read(env, &stack, cell, layer, false).await?;
+                println!("ZZC layer {layer} ruled {ruled} from-notes {named} later {later}: {before:?} -> {after:?} (stored {held:?}), new -> {new:?}");
+                Ok(())
+                }.await;
+                if let Err(error) = ran {
+                    println!(
+                        "ZZC layer {layer} ruled {ruled} from-notes {named} later {later}: ERROR {error:#}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
