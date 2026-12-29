@@ -1998,8 +1998,8 @@ struct Reading {
     parts: Vec<Part>,
     /// Each part's row as written, its repeats in it.
     written: Vec<Syntax>,
-    /// Whether it stands in a page, `{:html …}`: a list of rows in an element
-    /// is more of its children, where a list in a list is one item of it.
+    /// Whether it stands in a page, `{:html …}`, whose items are elements: a
+    /// list of rows alone is none, and is refused ([`ShapeError::Unplaced`]).
     page: bool,
 }
 
