@@ -1212,9 +1212,13 @@ async fn ping_pong_scenario<S: PeerSpace>(
     };
     assert_eq!(said.rule.as_ref(), Some(&installed));
     assert_eq!(said.beside, [theirs.this()]);
-    for rule in [&installed, &theirs.this()] {
-        assert!(said.to_string().contains(rule.as_str()), "{said}");
-    }
+    // The text is for whoever wrote the rule, who wrote no identity.
+    let text = said.to_string();
+    assert!(
+        text.contains("and another keep firing one another"),
+        "{text}"
+    );
+    assert!(!text.contains("rule:"), "{text}");
     for the in ["cmd.step/a", "cmd.step/b"] {
         assert_eq!(stored(&branch, session, the).await?, Vec::<String>::new());
     }
