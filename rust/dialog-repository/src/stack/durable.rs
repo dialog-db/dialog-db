@@ -140,6 +140,7 @@ use crate::repository::branch::context::{
     Known, covering_records, full_context, held, record_covered,
 };
 use crate::repository::branch::induction::Missing;
+use crate::repository::branch::line::OwnLine;
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::session::Erased;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
@@ -1474,6 +1475,10 @@ pub(crate) struct Durables {
     /// The repository, the profile and the primary's name the lines are
     /// derived from.
     line_of: (Did, Did, String),
+    /// What the primary mints under in place of its name, which the lines
+    /// are then derived from: a branch made again under its name has layers
+    /// of the same names too.
+    made_again: OwnLine,
     /// The repository the layers' trees live in.
     subject: Subject,
     /// The primary's caches, whose content-addressed parts the layers'
@@ -1574,6 +1579,7 @@ impl Durables {
                 profile.clone(),
                 primary.name().to_string(),
             ),
+            made_again: primary.own_line().clone(),
             subject: primary.subject(),
             caches: primary.caches(),
             pinned: RwLock::new(Pinned::default()),
@@ -1926,7 +1932,17 @@ impl Durables {
             records: dialog_search_tree::Cache::deferred(entries),
             ..self.caches.clone()
         };
-        Snapshot::detached(self.subject.clone(), caches, self.lineages[index].clone())
+        Snapshot::detached(self.subject.clone(), caches, self.own(index))
+    }
+
+    /// The line the layer at `index` mints on where every claim of it reads.
+    fn own(&self, index: usize) -> Entity {
+        let Some(line) = self.made_again.entity() else {
+            return self.lineages[index].clone();
+        };
+        let (of, profile, _) = &self.line_of;
+        let layer = &self.layers[index];
+        crate::branch_of(of, profile, &format!("{line}\u{1f}{layer}"))
     }
 
     /// The line the layer at `index` mints on while `beside`, claims of
@@ -1942,7 +1958,7 @@ impl Durables {
     /// cannot: the line is new whenever the claims are.
     pub(crate) fn lineage(&self, index: usize, beside: &[Pointed]) -> Entity {
         if beside.is_empty() {
-            return self.lineages[index].clone();
+            return self.own(index);
         }
         let mut names: Vec<String> = beside
             .iter()
@@ -1951,6 +1967,8 @@ impl Durables {
         names.sort();
         names.dedup();
         let (of, profile, name) = &self.line_of;
+        let line = self.made_again.entity();
+        let name = line.as_ref().map_or(name.as_str(), Entity::as_str);
         crate::branch_of(
             of,
             profile,
@@ -1971,7 +1989,7 @@ impl Durables {
                 let unread = pinned.unread.get(index).cloned().unwrap_or_default();
                 DurableLayer {
                     layer: layer.clone(),
-                    lineage: self.lineages[index].clone(),
+                    lineage: self.own(index),
                     apart: (!unread.is_empty()).then(|| self.lineage(index, &unread)),
                     revision: pinned.revisions.get(index).cloned().flatten(),
                     contested: pinned.contested.get(index).cloned().unwrap_or_default(),

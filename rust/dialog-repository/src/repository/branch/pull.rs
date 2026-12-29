@@ -19,12 +19,12 @@ use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, State};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::{
     Cache, Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree,
     Wanted, nodes,
 };
-use futures_util::future::{Either, join, join_all, ready, try_join, try_join_all};
+use futures_util::future::{Either, join, join_all, ready, try_join, try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, poll, stream};
 use tracing::warn;
 
@@ -650,7 +650,7 @@ async fn mended<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Result<Option<Me
     let tree = Index::at(subject.clone(), NodeHash::from(*local.tree.hash()));
     let mut tree = repaired(&subject, tree, &local, &known.context, store, env).await?;
     let authority = Identify.perform(env).await?;
-    let line = crate::branch_of(branch.of(), authority.profile(), branch.name());
+    let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
     let root = TreeReference::from(*tree.root().as_bytes());
     let revision = local
         .advance(root, line, authority.did())
@@ -1479,8 +1479,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 }
 
                 let authority = Identify.perform(env).await?;
-                let branch_entity =
-                    crate::branch_of(branch.of(), authority.profile(), branch.name());
+                let (branch_entity, _) =
+                    branch.commit_identity(authority.profile(), &authority.did());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
                 let revision = local
@@ -1662,8 +1662,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 // merged ancestry is both parents', and both watermarks
                 // are in hand.
                 let authority = Identify.perform(env).await?;
-                let branch_entity =
-                    crate::branch_of(branch.of(), authority.profile(), branch.name());
+                let (branch_entity, _) =
+                    branch.commit_identity(authority.profile(), &authority.did());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
                 let revision = local
@@ -1778,8 +1778,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
             // root is replaced once those records are in the tree.
             local => {
                 let authority = Identify.perform(env).await?;
-                let branch_entity =
-                    crate::branch_of(branch.of(), authority.profile(), branch.name());
+                let (branch_entity, _) =
+                    branch.commit_identity(authority.profile(), &authority.did());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
                 let (revision, parents) = match &local {
@@ -2634,10 +2634,27 @@ where
 {
     let owed = branch.owed();
     let stood = branch.revision();
-    try_join(branch.save_dropped::<_, PullError>(env), async {
-        let settled = owed.settle(branch.induction_cell(), stood.as_ref(), env);
-        settled.await.map_err(PullError::from)
-    })
+    // A first head is refused where the name got another line since this
+    // handle read it: the pull may have minted on the one it knew, which may
+    // be used up.
+    let held = branch.own_line().entity();
+    let line = async {
+        match stood.is_some() || branch.own_line().stands(held.as_ref(), env).await? {
+            true => Ok(()),
+            false => Err(PullError::from(PublishError::VersionMismatch {
+                expected: None,
+                current: Current::Unknown,
+            })),
+        }
+    };
+    try_join3(
+        branch.save_dropped::<_, PullError>(env),
+        async {
+            let settled = owed.settle(branch.induction_cell(), stood.as_ref(), env);
+            settled.await.map_err(PullError::from)
+        },
+        line,
+    )
     .await?;
     let moved = |landed: &mut dyn FnMut()| branch.shown().moved(revision, landed);
     head.publish_as(revision.clone(), env, moved).await?;

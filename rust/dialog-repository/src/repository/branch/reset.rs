@@ -8,6 +8,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::nodes;
+use futures_util::future::join;
 
 use super::context::{full_context, head_observes};
 use crate::repository::archive::erased;
@@ -103,11 +104,7 @@ impl Reset<'_> {
                 ),
             }));
         }
-        self.branch
-            .revision
-            .publish(self.revision)
-            .perform(env)
-            .await
+        move_to(self.branch, self.revision, env).await
     }
 
     /// Move the head to the revision without checking that it holds the
@@ -120,16 +117,32 @@ impl Reset<'_> {
     /// pushes on this release have to meet them.
     pub(crate) async fn perform_unchecked<Env>(self, env: &Env) -> Result<(), PublishError>
     where
-        Env: Provider<Publish>,
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
     {
         let writer = self.branch.writer();
         let _writing = writer.lock().await;
-        self.branch
-            .revision
-            .publish(self.revision)
-            .perform(env)
-            .await
+        move_to(self.branch, self.revision, env).await
     }
+}
+
+/// Move the head of `branch` to `revision`, and read the line of the branch
+/// again beside it where it had no head: the name may have got another since
+/// this handle was opened, and the next commit mints on it.
+async fn move_to<Env>(branch: &Branch, revision: Revision, env: &Env) -> Result<(), PublishError>
+where
+    Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
+{
+    let first = branch.revision().is_none();
+    let held = branch.own_line().entity();
+    let line = async {
+        match first {
+            true => branch.own_line().stands(held.as_ref(), env).await,
+            false => Ok(true),
+        }
+    };
+    let (moved, line) = join(branch.revision.publish(revision).perform(env), line).await;
+    line.map_err(|error| PublishError::Storage(error.to_string()))?;
+    moved
 }
 
 /// Whether `revision` holds `head`: its context observes `head`'s version.

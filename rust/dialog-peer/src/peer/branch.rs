@@ -311,6 +311,11 @@ where
                 }
             }
             Some(head) if Some(&head) == expected.as_ref() => {
+                // The next branch of this name mints on a line of its own:
+                // on this one's it would give out versions that this one has
+                // used. Written first, so that no name is ever without a
+                // head while its line is used up.
+                reference.renew(self).await.map_err(failed)?;
                 // The retraction names the version just read, so a commit
                 // that lands between the check above and this point is
                 // refused by the store rather than destroyed.
@@ -326,17 +331,7 @@ where
             Some(_) => return Err(moved()),
         }
 
-        let tracking = reference.tracking();
-        tracking.resolve().perform(self).await.map_err(failed)?;
-        if tracking.content().is_some() {
-            tracking.retract().perform(self).await.map_err(failed)?;
-        }
-
-        let induction = reference.induction();
-        induction.resolve().perform(self).await.map_err(failed)?;
-        if induction.content().is_some() {
-            induction.retract().perform(self).await.map_err(failed)?;
-        }
+        reference.clear(self).await.map_err(failed)?;
 
         // And the fact goes last: the branch is gone before it stops
         // being listed, never the other way around.

@@ -95,11 +95,7 @@ where
         let (context, (), ()) = try_join!(
             published_context(&theirs, Whose::Ours, &contexts, &subject, &store)
                 .map_err(CommitError::from),
-            branch
-                .bases
-                .resolve()
-                .perform(env)
-                .map_err(CommitError::from),
+            branch.own_line().resolve(env).map_err(CommitError::from),
             branch
                 .owed()
                 .settle(branch.induction_cell(), Some(&theirs), env)
@@ -253,7 +249,7 @@ where
     // record signed before it enters the tree, the head once its root is
     // final.
     let authority = Identify.perform(env).await?;
-    let branch_entity = crate::branch_of(branch.of(), authority.profile(), branch.name());
+    let (branch_entity, _) = branch.commit_identity(authority.profile(), &authority.did());
     // The tree is the head's for now; it is replaced once the merged
     // root is final, below.
     let mut revision = theirs

@@ -482,6 +482,10 @@ pub(crate) struct Bases {
     /// it writes, and the next pull that meets one puts it back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     aside: Vec<HeadSetAside>,
+    /// A copy of what the line cell holds (see `line::Line`), for where that
+    /// is gone. An older release leaves it out of what it writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<Entity>,
 }
 
 /// The head of an upstream that a pull could not use and set aside: it does
@@ -531,6 +535,19 @@ struct DoubtedBase {
 }
 
 impl Bases {
+    /// The bases of a branch without any, made to mint on `line`.
+    pub(crate) fn of_line(line: Entity) -> Self {
+        Self {
+            line: Some(line),
+            ..Self::default()
+        }
+    }
+
+    /// The copy of what the line cell holds.
+    pub(crate) fn line(&self) -> Option<&Entity> {
+        self.line.as_ref()
+    }
+
     /// The records of dropped merges.
     pub(crate) fn dropped(&self) -> &[RevisionRecord] {
         &self.dropped
