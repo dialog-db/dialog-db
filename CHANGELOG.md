@@ -21423,6 +21423,19 @@ What this changes for you:
 Why: an election must not depend on the order it meets its candidates
 in, and the narrowest type is what the band itself reads the number as.
 
+### A read of the newest entries asks ahead for as much as it has read
+
+[#2493](https://github.com/dialog-db/dialog-db/pull/2493), for [#2187](https://github.com/dialog-db/dialog-db/issues/2187).
+
+A read from the end of a range, such as one of the newest messages of a list, waited for each block of the tree by itself. It also read the block before the range, only to find that the range had ended. It now ends where the range starts, reads two neighbouring blocks together as a read forward does, and past the first block asks for as many more as it has read: one, then three, then seven.
+
+What this changes for you:
+
+- A cold read of many of the greatest keys of a collection waits far less often. A log of 6,000 entries read whole from its end takes 5 round trips where it took one for each of its blocks, 19 to 23.
+- A reader that stops has asked for at most about twice the blocks it read. One that wants a single row asks for the second block too where the range holds exactly two, and may ask for an index node more in a longer one. It waits no longer for its row.
+
+Why: over a network, what a reader waits for is one round trip after another. Many blocks asked for at once cost little.
+
 ### Two opens of one credential racing both open it
 
 [#878](https://github.com/dialog-db/dialog-db/pull/878)
