@@ -69,7 +69,7 @@ const TAKES: &[&str] = &[
        (assert (?i :item/any ?card)))",
     "(select READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
     "(rule (deduce (?i :item/any ?card)) READ (?i :item/label (option ?label))
-       (?in = {:note %}) ({:source ?label :fallback ?in} coalesce ?card))",
+       (?in = {:note %}) ({:source (option ?label) :fallback ?in} coalesce ?card))",
 ];
 
 fn filled(text: &str, member: &str) -> String {
@@ -122,8 +122,8 @@ fn it_says_what_to_write_where_the_member_is_needed() -> Result<()> {
     assert_eq!(
         error.to_string(),
         "(:item/print! {:item ?i :note ?note}) needs :note, and ?note may have no value, since \
-         only an `(option …)` reads it: add the premise `(text ?note)` to keep only the rows \
-         with one, or declare :note as `(option text)` and write `:note (option ?note)`"
+         only an `(option …)` reads it: write `:note (some ?note)`, which skips the whole \
+         where there is none, or declare :note as `(option text)` and write `:note (option ?note)`"
     );
     assert_eq!(refusals(&rule("(text ?note) "))?, vec![]);
     Ok(())
@@ -135,15 +135,15 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
     let wrong: Vec<_> = [
         // A plain condition that finds nothing does not match.
         "(?i :item/label ?note)",
-        "(?i :item/note (option ?note)) (?i :item/label ?note)",
-        "(?i :item/note (option ?n)) ({:source ?n :fallback \"none\"} coalesce ?note)",
+        "(?i :item/note (option ?note)) (?i :item/label (some ?note))",
+        "(?i :item/note (option ?n)) ({:source (option ?n) :fallback \"none\"} coalesce ?note)",
         "(?i :item/card ?card) (?card = {:note (option ?note) ... _}) (text ?note)",
         "(?i :item/any {:note ?note ... _})",
         // Nor does a record that is taken apart, however it is come by.
-        "(?i :item/note (option ?note)) (?i :item/any ?card) (?in = {:note ?note}) (?card = {:in ?in})",
-        "(?i :item/note (option ?note)) (?i :item/any ?card) (?in = {:note ?note}) (?in = ?card)",
-        "(?i :item/note (option ?note)) (?in = {:note ?name}) (?in = {:note ?note})",
-        "(?i :item/note (option ?note)) (?in = {:note ?name}) (?in = ?card) (?card = {:note ?note})",
+        "(?i :item/note (option ?note)) (?i :item/any ?card) (?in = {:note (some ?note)}) (?card = {:in ?in})",
+        "(?i :item/note (option ?note)) (?i :item/any ?card) (?in = {:note (some ?note)}) (?in = ?card)",
+        "(?i :item/note (option ?note)) (?in = {:note ?name}) (?in = {:note (some ?note)})",
+        "(?i :item/note (option ?note)) (?in = {:note ?name}) (?in = ?card) (?card = {:note (some ?note)})",
     ]
     .into_iter()
     .map(|read| {
@@ -161,7 +161,7 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
     // A `coalesce` leaves its source as it is, and one that is only equal to
     // what may be missing may be missing too.
     for read in [
-        "(?i :item/note (option ?note)) ({:source ?note :fallback \"none\"} coalesce ?shown) \
+        "(?i :item/note (option ?note)) ({:source (option ?note) :fallback \"none\"} coalesce ?shown) \
          (?i :item/label ?shown)",
         "(?i :item/note (option ?n)) (?n = ?note)",
         "(?i :item/note (option ?n)) (?note = ?n)",

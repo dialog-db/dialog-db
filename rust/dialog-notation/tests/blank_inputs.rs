@@ -85,7 +85,7 @@ const PATTERNS: [&str; 18] = [
 const CLOSED: [&str; 4] = [
     "({:k ?a} = _)",
     "({:k ?a} = {:k _})",
-    "({:k ?m} = _)",
+    "({:k (some ?m)} = _)",
     "({:k (option ?m)} = _)",
 ];
 

@@ -118,13 +118,14 @@ The mark goes around what should be gone when the value is:
 |---|---|
 | `[:li ?name (option [:b ?n])]` | `<li>Eggs</li>` |
 | `... (distinct (option [:li ?name [:b ?n]]))` | the item has no row |
+| `... (distinct [:li ?name [:b (some ?n)]])` | the item has no row |
 | `[:li ?name [:b (option ?n)]]` | `<li>Eggs<b></b></li>` |
 | `[:li {:title (option ?n)} ?name]` | the attribute is left out |
 | `[:li {:title (option ["Get " ?n])} ?name]` | the same, with the text around it |
 | `(:grocery/note! {:item ?item :n (option ?n)})` | the command is sent without `:n` |
 | `{:onclick (option (:grocery/note! {:item ?item :n ?n}))}` | there is no handler |
 
-What is marked is left out as a whole when any plain variable in it has no value. A mark further in speaks for its own part only: `(option [:b ?n (option ?unit)])` needs `?n`, and shows the unit where there is one.
+What is marked is left out as a whole when any plain variable in it has no value. A mark further in speaks for its own part only: `(option [:b ?n (option ?unit)])` needs `?n`, and shows the unit where there is one. [`(some ?n)`](./definitions.md#where-a-missing-value-is-used) skips the row it stands in, or outside a row the whole page.
 
 A plain `?n` is refused here as it is in a condition, with a message that says what to write. When Bob adds the quantity, the page gets one edit, and the item's row stays the element it was.
 

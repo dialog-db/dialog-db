@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind};
+use super::fold::is_folded;
 use super::view::Bound;
 use super::{
     fact_parts, formula_parts, is_data, listing, member, option, some, wrapped, written_type,
@@ -91,6 +92,9 @@ pub(crate) fn used(
         if let Some((_, Syntax::Variable(name))) = written_type(premise) {
             there.push(name.clone());
         }
+        if folded(premise) {
+            plain_in(premise, &mut there);
+        }
     }
     let names: BTreeSet<String> = may
         .into_iter()
@@ -106,6 +110,7 @@ pub(crate) fn used(
     let mut refused = Vec::new();
     for (at, premise) in asked.iter().enumerate() {
         if written_type(premise).is_some()
+            || folded(premise)
             || (record_equal(premise).is_some() && builds(asked, &given, at))
         {
             continue;
@@ -126,6 +131,15 @@ pub(crate) fn used(
         }
     }
     refused
+}
+
+/// Whether `premise` is one a read that folds, `(?s :item/size* (count ?n))`,
+/// was made into. What it gives a value to is always there.
+fn folded(premise: &Syntax) -> bool {
+    let read = fact_parts(premise).and_then(|(_, relation, _)| member(&relation).map(is_folded));
+    let made =
+        |source: &Syntax| matches!(source, Syntax::Variable(name) if name.ends_with("fold]"));
+    read.unwrap_or(false) || coalesced(premise).is_some_and(made)
 }
 
 /// The source of `premise`, a `coalesce`.
@@ -1179,6 +1193,11 @@ impl std::fmt::Display for Omitted {
         let only = format!(
             "as if {variable} always had a value, and only an `(option …)` reads it: write"
         );
+        // A condition reads it too, so the mark isn't alone in that.
+        let beside = format!(
+            "as if {variable} always had a value, and an `(option …)` says that it may have \
+             none: write"
+        );
         match way {
             Way::Member(None) => write!(
                 f,
@@ -1213,12 +1232,12 @@ impl std::fmt::Display for Omitted {
             ),
             Way::Used => write!(
                 f,
-                "{form} takes {variable} {only} `(some {value})`, which holds only where there is \
-                 one"
+                "{form} takes {variable} {beside} `(some {value})`, which holds only where there \
+                 is one"
             ),
             Way::Source => write!(
                 f,
-                "{form} takes {variable} {only} `:source (option {value})`"
+                "{form} takes {variable} {beside} `:source (option {value})`"
             ),
         }
     }

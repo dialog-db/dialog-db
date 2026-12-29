@@ -59,7 +59,7 @@ async fn it_selects_the_items_the_section_says() -> Result<()> {
     );
     for (text, item) in [
         (
-            "(select (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))",
+            "(select (?item :grocery/name _ :grocery/quantity (some ?n)))",
             "item:1",
         ),
         (
@@ -167,6 +167,83 @@ async fn it_ends_a_list_before_what_may_be_missing() -> Result<()> {
             r#"(item:2 :grocery/line ["Eggs"])"#
         ]
     );
+    Ok(())
+}
+
+/// The rules of "Where a missing value is used" compute from the quantity that
+/// is there, give a fallback for the one that isn't, and count both ways; a
+/// plain `?n` in each is refused.
+#[dialog_common::test]
+async fn it_uses_what_may_be_missing_as_the_section_says() -> Result<()> {
+    let mut notebook = grocery().await?;
+    notebook
+        .submit(
+            r#"(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :grocery/pairs :the demo.grocery/pairs :as natural)
+(concept :grocery/some :the demo.grocery/some :as natural)
+(concept :grocery/other :the demo.grocery/other :as text)
+(concept :shop/counts :the demo.shop/counts :as {:quantities natural :known natural :pairs natural})
+(assert (item:3 :grocery/name "Bread"))
+(assert (item:1 :grocery/shop shop:market)) (assert (item:2 :grocery/shop shop:market))
+(assert (item:3 :grocery/shop shop:bakery))"#,
+        )
+        .await?;
+    for (rule, select, rows) in [
+        (
+            "(rule (deduce (?item :grocery/pairs ?m))
+  (?item :grocery/name _ :grocery/quantity (option ?n))
+  ({:of (some ?n) :by 2} math-quotient ?m))",
+            "(select (?item :grocery/pairs ?m))",
+            vec!["(item:1 :grocery/pairs 1)"],
+        ),
+        (
+            "(rule (deduce (?item :grocery/some ?m))
+  (?item :grocery/name _ :grocery/quantity (option ?n))
+  ({:source (option ?n) :fallback 1} coalesce ?m))",
+            "(select (?item :grocery/some ?m))",
+            vec![
+                "(item:1 :grocery/some 2)",
+                "(item:2 :grocery/some 1)",
+                "(item:3 :grocery/some 1)",
+            ],
+        ),
+        (
+            "(rule (deduce (?item :grocery/other ?name))
+  (?item :grocery/name ?name :grocery/quantity (option ?n))
+  (unless ((some ?n) = 2)))",
+            "(select (?item :grocery/other ?name))",
+            vec![
+                r#"(item:2 :grocery/other "Eggs")"#,
+                r#"(item:3 :grocery/other "Bread")"#,
+            ],
+        ),
+        (
+            "(rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
+                                   :known (count (some ?n))
+                                   :pairs (count [?item (some ?n)])}))
+  (?item :grocery/shop ?shop :grocery/name _)
+  (?item :grocery/quantity (option ?n)))",
+            "(select (?shop :shop/counts ?counts))",
+            vec![
+                "(shop:bakery :shop/counts {:known 0 :pairs 0 :quantities 1})",
+                "(shop:market :shop/counts {:known 1 :pairs 1 :quantities 2})",
+            ],
+        ),
+    ] {
+        for mark in ["(some ?n)", ":source (option ?n)", "(count (option ?n))"] {
+            if rule.contains(mark) {
+                let plain = mark.replace("(some ?n)", "?n").replace("(option ?n)", "?n");
+                let plain = rule.replace(mark, &plain);
+                let error = refusal(&mut notebook, &plain).await?;
+                assert!(
+                    matches!(error, Error::WritesUnmarked(_)),
+                    "{plain}: {error:?}"
+                );
+            }
+        }
+        notebook.submit(rule).await.context(rule)?;
+        assert_eq!(notebook.submit(select).await?.0, rows, "{rule}");
+    }
     Ok(())
 }
 

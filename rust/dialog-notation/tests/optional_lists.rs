@@ -238,7 +238,9 @@ fn it_refuses_a_plain_variable_that_may_be_missing() -> Result<()> {
             continue;
         };
         let error = error.to_string();
-        if !error.contains("(option ?note)") || !error.contains("add the premise `(text ?note)`") {
+        if !error.contains("(option ?note)")
+            || !(error.contains("(some ?note)") || error.contains("by which it is not"))
+        {
             wrong.push(format!("{text}: {error}"));
         }
         let end = text.len() - 1;
@@ -283,7 +285,7 @@ fn it_says_what_to_write() -> Result<()> {
     };
     let error = error.to_string();
     assert!(
-        error.contains("add the premise `(text ?note)`") && !error.contains("write `(option"),
+        error.contains("write `(some ?note)`") && !error.contains("write `(option"),
         "{error}"
     );
     let marked = format!("(rule (deduce (?i :item/told (option ?note))) {ITEM})");

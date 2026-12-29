@@ -76,20 +76,20 @@ const ALL: [&str; 4] = [
 async fn it_requires_a_member_a_premise_reads() -> Result<()> {
     let optional = "(?t :todo/flag (option ?y))";
     for reads in [
-        &["(?t :todo/raw {:y ?y})"][..],
-        &["(?t :todo/raw {:y (text ?y)})"],
-        &["(?t :todo/raw {:in {:y ?y}})"],
-        &["(?t :todo/raw ?r)", "(?r = {:x ?a :y ?y :in ?i})"],
-        &["(?t :todo/raw ?r)", "({:x ?a :y ?y :in ?i} = ?r)"],
+        &["(?t :todo/raw {:y (some ?y)})"][..],
+        &["(?t :todo/raw {:y (some (text ?y))})"],
+        &["(?t :todo/raw {:in {:y (some ?y)}})"],
+        &["(?t :todo/raw ?r)", "(?r = {:x ?a :y (some ?y) :in ?i})"],
+        &["(?t :todo/raw ?r)", "({:x ?a :y (some ?y) :in ?i} = ?r)"],
         &[
             "(?t :todo/raw ?r)",
             "(?r = ?s)",
-            "(?s = {:x ?a :y ?y :in ?i})",
+            "(?s = {:x ?a :y (some ?y) :in ?i})",
         ],
         &[
             "(?t :todo/raw ?r)",
             "(?r = {:x ?a :y ?b :in ?s})",
-            "(?s = {:y ?y})",
+            "(?s = {:y (some ?y)})",
         ],
     ] {
         let mut premises = vec!["(?t :todo/title ?x)", optional];
@@ -143,8 +143,8 @@ async fn it_builds_a_record_without_a_missing_member() -> Result<()> {
 async fn it_requires_a_member_of_a_record_it_looks_up() -> Result<()> {
     let optional = ["(?t :todo/title ?x)", "(?t :todo/flag (option ?y))"];
     for looked_up in [
-        &["(?t :todo/plain {:x ?x :y ?y})"][..],
-        &["(?r = {:x ?x :y ?y})", "(?t :todo/plain ?r)"],
+        &["(?t :todo/plain {:x ?x :y (some ?y)})"][..],
+        &["(?r = {:x ?x :y (some ?y)})", "(?t :todo/plain ?r)"],
     ] {
         let mut premises = optional.to_vec();
         premises.extend(looked_up);
@@ -164,7 +164,7 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
         .submit(
             "(concept :todo/copy :the app.todo/copy :as text)
              (rule (deduce (?t :todo/copy (text ?y)))
-               (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
+               (?t :todo/flag (option ?y)) (?t :todo/raw {:y (some ?y)}))",
         )
         .await?;
     let rows = notebook.submit("(select (?t :todo/copy ?v))").await?.0;
@@ -179,21 +179,21 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
 async fn it_requires_a_member_of_a_record_spread_into_another() -> Result<()> {
     let optional = ["(?t :todo/title ?x)", "(?t :todo/flag (option ?y))"];
     for spread in [
-        &[r#"({:a "k" ... ?r} = {:a "k" :x ?b :y ?y})"#][..],
+        &[r#"({:a "k" ... ?r} = {:a "k" :x ?b :y (some ?y)})"#][..],
         &[
             r#"(?q = {:a "k" ... ?r})"#,
             r#"(?q = {:a "k" ... ?s})"#,
-            "(?s = {:x ?b :y ?y})",
+            "(?s = {:x ?b :y (some ?y)})",
         ],
         &[
             r#"({:a "k" ... ?r} = {:a "k" ... ?s})"#,
-            "(?s = {:x ?b :y ?y})",
+            "(?s = {:x ?b :y (some ?y)})",
         ],
         &[
             "(?m = [?r])",
             r#"(?q = ["k" ... ?m])"#,
             r#"(?q = ["k" ... ?n])"#,
-            "(?n = [{:x ?b :y ?y}])",
+            "(?n = [{:x ?b :y (some ?y)}])",
         ],
     ] {
         let mut premises = optional.to_vec();
@@ -315,7 +315,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         let wrappers = wrappers(&mut dice);
         let whole = nested(&mut dice, "?r", &wrappers, "p", &mut premises);
         let pattern = if given {
-            "{:x ?a :y ?y :in ?i}"
+            "{:x ?a :y (some ?y) :in ?i}"
         } else {
             "{:x ?x :y (option ?y)}"
         };
@@ -365,7 +365,7 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
     let premises = [
         "(?t :todo/title ?x)",
         "(?t :todo/flag (option ?y))",
-        "(?t :app.c/oth {:y ?y})",
+        "(?t :app.c/oth {:y (some ?y)})",
     ];
     for order in [
         [0, 1, 2],

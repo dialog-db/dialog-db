@@ -54,7 +54,7 @@ const LINE: &str = r#"
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:source (option ?ticked) :fallback false} coalesce ?done))
 "#;
 
 const LEFT: &str = r#"

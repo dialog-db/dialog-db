@@ -266,13 +266,13 @@ An optional premise never leaves an item out. It gives a row with the quantity o
 - **A plain `?n` is refused.** `(?item :grocery/quantity ?n)` would drop the eggs, and nothing on the page would say so. The message says what to write.
 - **It cannot stand alone.** If it holds whether or not there is a fact, it holds of every entity there is. Some other premise has to say which are meant. Here that is the name. `(select (?item :grocery/quantity (option ?n)))` is refused.
 
-To ask only for items that have a quantity, say so with a premise that a missing value does not meet. The type is one:
+To ask only for items that have a quantity, write `(some ?n)`. It takes the value where there is one, and skips the item where there is none:
 
 ```clj
-(select (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
+(select (?item :grocery/name _ :grocery/quantity (some ?n)))
 ```
 
-A rule needs the same premise before it can conclude `?n`, since it cannot conclude a value that is not there. When the value itself does not matter, `_` asks that there is one, and `unless` asks that there is none:
+The two marks are the two ways to say what happens without a value. `(option ?n)` goes on without it, and `(some ?n)` skips. When the value itself does not matter, `_` asks that there is one, and `unless` asks that there is none:
 
 ```clj
 (select (?item :grocery/name _) (?item :grocery/quantity _))
@@ -295,7 +295,7 @@ A record that a rule writes says it too. The same goes for a command that a rule
   (assert (:grocery/print! {:name ?name :quantity (option ?n)})))
 ```
 
-The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.
+The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then write `:quantity (some ?n)`, and no command is sent for them.
 
 A list says it of its last part, and ends before it where there is nothing:
 
@@ -308,7 +308,50 @@ A list says it of its last part, and ends before it where there is nothing:
 
 The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last part can be left out, since anything behind it would move into its place. `[(option ?n) ?name]` is refused, and a record says it instead: `{:quantity (option ?n) :name ?name}`.
 
-A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
+The `?name` above needs no mark. No premise reads it with `(option …)`, so it is always there: an item without a name does not match.
+
+### Where a missing value is used
+
+A formula, a comparison and another premise need a value to work with, so they take `(some ?n)`, and do not hold where there is none:
+
+```clj
+(concept :grocery/pairs :the demo.grocery/pairs :as natural)
+
+(rule (deduce (?item :grocery/pairs ?m))
+  (?item :grocery/name _ :grocery/quantity (option ?n))
+  ({:of (some ?n) :by 2} math-quotient ?m))
+```
+
+One formula is made for a missing value. `coalesce` takes the mark on its source, `({:source (option ?n) :fallback 1} coalesce ?m)`, and gives the fallback where there is none. No other formula takes `(option ?n)`.
+
+Under `unless` the mark skips the comparison and not the item, so `(unless ((some ?n) = 2))` keeps the eggs.
+
+Many values made into one are where the marks differ most:
+
+```clj
+(concept :shop/counts :the demo.shop/counts :as {:quantities natural :known natural :pairs natural})
+
+(rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
+                                   :known (count (some ?n))
+                                   :pairs (count [?item (some ?n)])}))
+  (?item :grocery/shop ?shop :grocery/name _)
+  (?item :grocery/quantity (option ?n)))
+```
+
+A `count` counts different values. `(count (option ?n))` counts a missing value as one more, however many items miss it. `(count (some ?n))` counts the quantities there are, and gives 0 for a shop where no item has one. To count the items, count a pattern that names each, as `:pairs` does.
+
+`(some ?n)` skips the smallest thing it stands in:
+
+| `(some ?n)` stands in | Where there is none, what is skipped |
+| --- | --- |
+| a `count`, a `distinct`, a `max` or a `min` | the value, for that one alone |
+| a row after `...` | the row |
+| an `(option …)` part of a page | the part |
+| one of several facts a rule writes | that fact |
+| a premise under `unless` | the comparison, so the `unless` holds |
+| anything else in a rule | the match: nothing is concluded or written from it |
+
+A plain `?n` is refused in each of these places, and the message names both marks where both fit. Two things say already that there is a value, so `?n` may stand plain beside them: `(some ?n)` in a premise, and a premise that names its type, `(natural ?n)`.
 
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 

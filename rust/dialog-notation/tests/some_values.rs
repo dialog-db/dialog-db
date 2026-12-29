@@ -29,7 +29,10 @@ const MATCHES: &[Case] = &[
         select: ANY,
         answers: [
             &[r#"(i:1 :item/any "oat")"#],
-            &[r#"(i:1 :item/any "oat")"#, r#"(i:2 :item/any "free range")"#],
+            &[
+                r#"(i:1 :item/any "oat")"#,
+                r#"(i:2 :item/any "free range")"#,
+            ],
             &[],
         ],
     },
@@ -240,9 +243,7 @@ const GATHERED: &[Case] = &[
         select: LIST,
         answers: [
             &[r#"(l:1 :list/all #{{:name "Milk" :note "oat"}})"#],
-            &[
-                r#"(l:1 :list/all #{{:name "Eggs" :note "free range"} {:name "Milk" :note "oat"}})"#,
-            ],
+            &[r#"(l:1 :list/all #{{:name "Eggs" :note "free range"} {:name "Milk" :note "oat"}})"#],
             &["(l:1 :list/all #{})"],
         ],
     },
@@ -372,8 +373,14 @@ fn it_refuses_a_plain_variable_and_says_what_to_write() -> Result<()> {
 fn it_takes_an_optional_input_in_coalesce_only() -> Result<()> {
     const GIVEN: &str = "(rule (deduce (?i :item/any {:name ?name :out ?out})) ITEM";
     for (condition, taken) in [
-        ("({:source (option ?note) :fallback \"-\"} coalesce ?out)", true),
-        ("({:source (some ?note) :fallback \"-\"} coalesce ?out)", true),
+        (
+            "({:source (option ?note) :fallback \"-\"} coalesce ?out)",
+            true,
+        ),
+        (
+            "({:source (some ?note) :fallback \"-\"} coalesce ?out)",
+            true,
+        ),
         ("({:source ?note :fallback \"-\"} coalesce ?out)", false),
         ("((some ?note) text-length ?out)", true),
         ("((option ?note) text-length ?out)", false),

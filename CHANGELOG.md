@@ -14,6 +14,60 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `(some ?x)` skips what has no value, and a plain `?x` that may have none is refused wherever it is used
+
+For [#2325](https://github.com/dialog-db/dialog-db/issues/2325) and
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308), rows 6 and 7.
+
+A variable read with `(option ?x)` may have no value. Each place that uses it
+now says what happens then: `(option ?x)` goes on without the value, and
+`(some ?x)` skips.
+
+```clj
+(rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
+                                   :known (count (some ?n))}))
+  (?item :grocery/shop ?shop :grocery/name _)
+  (?item :grocery/quantity (option ?n)))
+```
+
+What this changes for you:
+
+- A plain `?x` is refused as the input of a formula, in a comparison, in
+  another premise, in `count`, `distinct`, `max`, `min` and the like, and in a
+  row after `...`. The error names the variable and what to write. It used to
+  be accepted, and the match, the value or the row was lost without a word.
+- `(some ?x)` skips the smallest thing it stands in: the value in a `count`, the
+  row after `...`, the `(option …)` part of a page, the one fact of a rule that
+  writes several, the comparison under `unless`, and otherwise the match.
+- `(some ?x)` is also taken where a premise reads an optional concept,
+  `(?item :grocery/quantity (some ?n))`. A plain `?n` elsewhere in that rule is
+  then right. A premise that names the type, `(natural ?n)`, still says so too.
+- `coalesce` marks its source: `({:source (option ?n) :fallback 0} coalesce ?m)`.
+  A plain `?n` that may be missing is refused there. No other formula takes
+  `(option ?n)`.
+- `(count (option ?n))` counts a missing value as one value. `(count (some ?n))`
+  is 0 for a group in which every value is missing. A group with no match has no
+  value, as before.
+- `some` is a reserved word, as `option` is: no formula or macro can have that
+  name.
+- The entry for #2324 below said that a variable another premise reads plainly
+  is there. That premise is now refused, and `(some ?x)` in it says the same.
+
+Why: with a plain variable, reading a rule did not tell which rows it loses, and
+the answer differed from place to place.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and nothing new is stored. A rule in which `(some ?x)`
+  does what the plain `?x` did is stored as that rule was, under the same
+  entity, and an older release runs it.
+- A stored rule runs and answers as before, also one whose spelling is now
+  refused. It is shown with `(some ?x)`, which can be submitted again. One
+  exception: a stored rule whose rows after `...` are ordered by a `(some ?x)`
+  is shown as a refusal and has to be found by its name.
+- A document that is applied at each start and uses such a plain variable is
+  refused as a whole. Write the mark the error names.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and

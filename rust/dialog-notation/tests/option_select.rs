@@ -160,7 +160,7 @@ async fn it_reports_the_first_read_beside_a_filter_unless_or_another_subject() -
         (
             // `?t` is bound by the required read, so the optional read
             // of it holds only where its fact is there and equal: z:2.
-            "(select (?p :a/t ?t) (?p :a/n (option ?n)) (?p :b/t (option ?t)))",
+            "(select (?p :a/t (some ?t)) (?p :a/n (option ?n)) (?p :b/t (option ?t)))",
             vec![r#"(z:2 :a/t "two")"#],
         ),
         (
@@ -230,7 +230,7 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
         ("(select (?p :a/n (option ?n)) (?q :a/t ?t))", "?p"),
         ("(select (?q :a/t ?t) (?p :a/n (option ?n)))", "?p"),
         (
-            "(select (?p :a/n (option ?n)) ({:source ?n :fallback 9} coalesce ?w))",
+            "(select (?p :a/n (option ?n)) ({:source (option ?n) :fallback 9} coalesce ?w))",
             "?p",
         ),
     ] {
@@ -274,10 +274,10 @@ async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number(
     notebook.branch.refresh(&notebook.operator).await?;
 
     for select in [
-        "(select (?q :a/n8 (option ?y)) (?q :a/n ?y))",
-        "(select (?q :a/n ?y) (?q :a/n8 (option ?y)))",
-        "(select (?q :a/n (option ?y)) (?q :a/n8 ?y))",
-        "(select (?q :a/n8 ?y) (?q :a/n (option ?y)))",
+        "(select (?q :a/n8 (option ?y)) (?q :a/n (some ?y)))",
+        "(select (?q :a/n (some ?y)) (?q :a/n8 (option ?y)))",
+        "(select (?q :a/n (option ?y)) (?q :a/n8 (some ?y)))",
+        "(select (?q :a/n8 (some ?y)) (?q :a/n (option ?y)))",
     ] {
         let (rows, said) = notebook.submit(select).await?;
         assert!(

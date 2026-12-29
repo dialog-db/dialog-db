@@ -281,7 +281,7 @@ Neither rule gives Bob what he would like best: the market's aisle, wherever the
   (?item :grocery/product ?product)
   (?product :product/aisle ?listed)
   (?item :grocery/moved (option ?moved))
-  ({:source ?moved :fallback ?listed} coalesce ?aisle))
+  ({:source (option ?moved) :fallback ?listed} coalesce ?aisle))
 ```
 
 The milk is found in 4, in 7 once Bob has moved it, and in the market's aisle again when he takes his choice back.

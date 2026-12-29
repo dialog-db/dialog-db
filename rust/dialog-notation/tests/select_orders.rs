@@ -120,7 +120,7 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
             &[
                 "(?p :a/t ?t)",
                 "(?p :a/n (option ?n))",
-                "(unless ({:k ?n} = _))",
+                "(unless ({:k (option ?n)} = _))",
             ],
             &[],
         ),

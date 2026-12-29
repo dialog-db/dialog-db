@@ -84,7 +84,7 @@ async fn it_refuses_a_plain_variable_in_every_form() -> Result<()> {
             error.to_string(),
             "(?p :app/nick ?n) reads :app/nick as if it always had a value, and its concept types \
              it `(option text)`: write `(option ?n)`, which gives a row with the value or with \
-             none, and add the premise `(text ?n)` to keep only the rows with one",
+             none, or `(some ?n)`, which gives only the rows with one",
             "{form}"
         );
     }
@@ -128,7 +128,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
             error.to_string(),
             "(?p :app/card {:nick ?n}) reads :nick as if it always had a value, and its concept \
              types it `(option text)`: write `(option ?n)`, which gives a row with the value or \
-             with none, and add the premise `(text ?n)` to keep only the rows with one",
+             with none, or `(some ?n)`, which gives only the rows with one",
             "{form}"
         );
     }
@@ -168,8 +168,8 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
         "(?p :app/nick (option ?n)) (?p :app/title (option ?t))",
         "(_ :app/nick (option ?n)) (?p :app/name _)",
         // Two that name only each other's subject, and a chain of them.
-        "(?p :app/pal (option ?q)) (?q :app/pal (option ?p)) (?n = 1)",
-        "(?p :app/pal (option ?q)) (?q :app/nick (option ?n))",
+        "((some ?p) :app/pal (option ?q)) ((some ?q) :app/pal (option ?p)) (?n = 1)",
+        "(?p :app/pal (option ?q)) ((some ?q) :app/nick (option ?n))",
     ];
     for premises in alone {
         for (form, text) in forms(premises) {

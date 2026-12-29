@@ -95,7 +95,7 @@ const DEFINITIONS: &[&str] = &[
      ({:of ?r :by ?n} math-quotient ?h))",
     "(rule (deduce (?t :task/rank ?n)) (?t :task/title ?x) (?x text-length ?n))",
     "(rule (deduce (?t :task/title ?x)) (?t :task/place _) (?t :task/note (option ?n)) \
-     ({:source ?n :fallback \"none\"} coalesce ?x))",
+     ({:source (option ?n) :fallback \"none\"} coalesce ?x))",
     "(rule (deduce (?t :task/next ?o)) (?t :task/title ?x) ({:title ?x} entity-from ?o))",
     "(rule (deduce (?t :task/done true)) (?t :task/state :open :task/rank ?r) (?r >= 2) (?r <= 8))",
     "(rule (deduce (?t :task/done false)) (?t :task/title ?x) (?x text-lower-case \"a\") \

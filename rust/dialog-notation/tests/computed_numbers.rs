@@ -415,13 +415,18 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                         continue;
                     }
                     let value = if optional { "(option ?n)" } else { "?n" };
+                    // How many there are is always there.
+                    let there = match optional && made != "count" {
+                        true => "(some ?n)",
+                        false => "?n",
+                    };
                     let mut premises: Vec<String> = makes
                         .iter()
-                        .map(|premise| premise.replace('%', "?n"))
+                        .map(|premise| premise.replace('%', there))
                         .collect();
                     premises.push(format!("(?c :c/{read} {value})"));
                     if divides {
-                        premises.push("({:of 6 :by ?n} math-quotient ?q)".to_string());
+                        premises.push(format!("({{:of 6 :by {there}}} math-quotient ?q)"));
                     }
                     let refused = if made != "count" && optional && matches!(read, "i" | "f") {
                         Some("may be missing")

@@ -266,7 +266,7 @@ Alice mends it there. A flag that is missing should count as false. `(option ?va
 ```clj
 (rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
                                            (?item ?flag (option ?value))
-                                           ({:source ?value :fallback false} coalesce ?now)
+                                           ({:source (option ?value) :fallback false} coalesce ?now)
                                            (?now boolean-not ?flipped)
                                            (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))

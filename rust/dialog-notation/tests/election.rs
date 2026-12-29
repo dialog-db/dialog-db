@@ -396,12 +396,12 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
             "layer",
         ),
         (
-            "(?t :todo/route (option ?r)) (?t :todo/status ?s :in ?r)",
+            "(?t :todo/route (option ?r)) (?t :todo/status ?s :in (some ?r))",
             "app.todo/status",
             "r",
         ),
         (
-            "(?t :todo/status ?s :in ?r) (?t :todo/route (option ?r))",
+            "(?t :todo/status ?s :in (some ?r)) (?t :todo/route (option ?r))",
             "app.todo/status",
             "r",
         ),
@@ -422,7 +422,7 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
     for body in [
         "(?t :todo/route ?layer) (?t :todo/status ?s :in ?layer)",
         "(?t :todo/route ?r) (?r = ?layer) (?t :todo/status ?s :in ?layer)",
-        "(?t :todo/route ?r) (?t :todo/route (option ?r)) (?t :todo/status ?s :in ?r)",
+        "(?t :todo/route ?r) (?t :todo/route (option ?r)) (?t :todo/status ?s :in (some ?r))",
     ] {
         let refused = refusal(&format!(
             "{STATUS}\n(concept :todo/seen :the app.todo/seen :as {{:status text}})
