@@ -19,20 +19,23 @@ says how to cut a release.
 [#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
 [#2165](https://github.com/dialog-db/dialog-db/issues/2165).
 
-A program that saves a rule about syntax again now writes it as it writes
-every other rule. It used to leave out the body when it held the rule already,
+A program that saves a rule about syntax through the Rust API writes it each
+time, and now writes it whole, as it writes every other rule. It used to leave out the body when it held the rule already,
 so where another device had retracted all of the rule meanwhile, as older
 releases do, the two came together as a rule with no body, which answers
 nothing.
 
 What this changes for you:
 
-- A macro saved again on one device while another uninstalls it, or retracts all
-  of its facts, stands on both after they sync, and expands.
+- A macro saved again from Rust on one device while another uninstalls it, or
+  retracts all of its facts, stands on both after they sync, and expands. A text
+  applied again unchanged saves nothing
+  ([#2368](https://github.com/dialog-db/dialog-db/pull/2368)), so there the
+  retraction holds.
 - A macro counts from the first write of its body that still stands, so saving
   it again makes it no newer than it was. Uninstalling a macro keeps its body,
   so one installed again after that counts from before it was uninstalled.
-- Saving a macro that is stored already writes one more fact than it did.
+- Saving a stored macro again from Rust writes one more fact than it did.
 
 Why: a retraction takes out only what it saw. What the save adds has to be
 enough for the rule to stand on.
