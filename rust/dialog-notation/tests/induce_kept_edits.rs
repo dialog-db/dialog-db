@@ -3,11 +3,15 @@
 //! hold, and what a person wrote since stands, whatever else the commit
 //! changes in the relations the rule reads.
 //!
+//! Of what a pull brings it fills what is empty and replaces nothing: a value
+//! that came beside the facts it reads may be an edit made after them.
+//!
 //! Each runs on the volatile and the filesystem providers.
 
 use anyhow::Result;
 use dialog_notation::apply::Writer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_repository::Download;
 
 #[path = "support/session.rs"]
 mod session;
@@ -256,6 +260,189 @@ where
     Ok(())
 }
 
+/// Brings `into` what `from` holds, with no commit of its own.
+async fn bring<S: PeerSpace + 'static>(
+    into: &mut Notebook<Peer<S, Session>>,
+    from: &Notebook<Peer<S, Session>>,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// As [`bring`], with the commit its rules run in.
+async fn pull<S: PeerSpace + 'static>(
+    into: &mut Notebook<Peer<S, Session>>,
+    from: &Notebook<Peer<S, Session>>,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    bring(into, from).await?;
+    into.submit("(assert (i:none :g/count 0))").await?;
+    into.submit("(retract (i:none :g/count 0))").await?;
+    Ok(())
+}
+
+/// An edit stands on every device it reaches: on one that holds the rule, on a
+/// new one, and on the first once it hears from them.
+async fn keeps_an_edit_a_pull_brings<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let edited = [r#"(i:milk :g/label "Oat milk")"#];
+    for (reads, body) in RULES {
+        let mut first = notebook(&operator, &repository).await?;
+        first.submit(&labels(body)).await?;
+        let mut second = notebook(&operator, &repository).await?;
+        pull(&mut second, &first).await?;
+        first.submit(&item("i:milk", "Milk")).await?;
+        first
+            .submit(r#"(assert (i:milk :g/label "Oat milk"))"#)
+            .await?;
+
+        pull(&mut second, &first).await?;
+        assert_eq!(label(&mut second, "i:milk").await?, edited, "{reads}");
+        let mut new = notebook(&operator, &repository).await?;
+        pull(&mut new, &first).await?;
+        assert_eq!(label(&mut new, "i:milk").await?, edited, "{reads}: new");
+        new.submit(&item("i:eggs", "Eggs")).await?;
+        let eggs = label(&mut new, "i:eggs").await?;
+        assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}: new");
+        for _ in 0..2 {
+            pull(&mut first, &second).await?;
+            pull(&mut second, &new).await?;
+            pull(&mut new, &first).await?;
+        }
+        for desk in [&mut first, &mut second, &mut new] {
+            assert_eq!(label(desk, "i:milk").await?, edited, "{reads}: all");
+            let eggs = label(desk, "i:eggs").await?;
+            assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}: all");
+        }
+    }
+    Ok(())
+}
+
+/// What a device without the rule wrote is labelled where there is no label.
+/// A changed title leaves the label there is, until a commit made beside the
+/// rule changes it.
+async fn fills_what_a_pull_left_empty<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for (reads, body) in RULES {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit(&labels(body)).await?;
+        let mut plain = notebook(&operator, &repository).await?;
+        plain.submit(&item("i:milk", "Milk")).await?;
+        pull(&mut desk, &plain).await?;
+        let milk = label(&mut desk, "i:milk").await?;
+        assert_eq!(milk, [r#"(i:milk :g/label "Milk")"#], "{reads}");
+
+        plain.submit(&item("i:milk", "Oat milk")).await?;
+        bring(&mut desk, &plain).await?;
+        desk.submit(&item("i:eggs", "Eggs")).await?;
+        let kept = label(&mut desk, "i:milk").await?;
+        assert_eq!(kept, [r#"(i:milk :g/label "Milk")"#], "{reads}");
+        let eggs = label(&mut desk, "i:eggs").await?;
+        assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}");
+
+        plain.submit(&item("i:rice", "Rice")).await?;
+        bring(&mut desk, &plain).await?;
+        desk.submit(&item("i:milk", "Skimmed milk")).await?;
+        let own = label(&mut desk, "i:milk").await?;
+        assert_eq!(own, [r#"(i:milk :g/label "Skimmed milk")"#], "{reads}");
+        let rice = label(&mut desk, "i:rice").await?;
+        assert_eq!(rice, [r#"(i:rice :g/label "Rice")"#], "{reads}");
+    }
+    Ok(())
+}
+
+/// A rule that reads what another one filled for a pull fills too: the shelf
+/// that came with the title stands, though nothing had labelled it. One that
+/// follows a commit made here replaces.
+async fn fills_after_another_rule<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = notebook(&operator, &repository).await?;
+    desk.submit(&labels("(?i :g/title ?title)")).await?;
+    let shelves = "(induce {:when #{(?i :g/label ?label)} :assert #{(?i :g/shelf ?label)}})";
+    desk.submit(shelves).await?;
+    let mut plain = notebook(&operator, &repository).await?;
+    plain.submit(&item("i:milk", "Milk")).await?;
+    plain.submit(&item("i:eggs", "Eggs")).await?;
+    plain.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
+    pull(&mut desk, &plain).await?;
+    let label = label(&mut desk, "i:milk").await?;
+    assert_eq!(label, [r#"(i:milk :g/label "Milk")"#]);
+    let milk = "(select (i:milk :g/shelf* ?shelf))";
+    assert_eq!(desk.submit(milk).await?.0, [r#"(i:milk :g/shelf "3")"#]);
+    let eggs = "(select (i:eggs :g/shelf* ?shelf))";
+    assert_eq!(desk.submit(eggs).await?.0, [r#"(i:eggs :g/shelf "Eggs")"#]);
+
+    plain.submit(&item("i:rice", "Rice")).await?;
+    bring(&mut desk, &plain).await?;
+    desk.submit(&item("i:milk", "Oat milk")).await?;
+    let shelf = [r#"(i:milk :g/shelf "Oat milk")"#];
+    assert_eq!(desk.submit(milk).await?.0, shelf);
+    Ok(())
+}
+
+/// A rule that ends its match by what it writes replaces what came with it: it
+/// takes the title it read, or reads the label it writes.
+async fn replaces_where_it_ends_its_match<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for (body, title) in [
+        (
+            "(induce {:when #{(?i :g/title ?t)} :assert #{(?i :g/label ?t)}
+                :retract #{(?i :g/title ?t)}})",
+            Vec::new(),
+        ),
+        (
+            "(induce {:when #{(?i :g/title ?t) (unless (?i :g/label ?t))}
+                :assert #{(?i :g/label ?t)}})",
+            vec![r#"(i:milk :g/title "Milk")"#],
+        ),
+    ] {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit(body).await?;
+        let mut plain = notebook(&operator, &repository).await?;
+        plain
+            .submit(r#"(assert (i:milk :g/label "Old")) (assert (i:milk :g/title "Milk"))"#)
+            .await?;
+        pull(&mut desk, &plain).await?;
+        let milk = label(&mut desk, "i:milk").await?;
+        assert_eq!(milk, [r#"(i:milk :g/label "Milk")"#], "{body}");
+        let left = desk.submit("(select (i:milk :g/title* ?t))").await?.0;
+        assert_eq!(left, title, "{body}");
+    }
+    Ok(())
+}
+
 async fn volatile() -> Result<(
     Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
     Repository,
@@ -303,6 +490,18 @@ on_both_providers! {
     writes_without_an_optional_fact:
         it_writes_without_an_optional_fact_on_a_volatile_branch,
         it_writes_without_an_optional_fact_on_a_filesystem_branch;
+    keeps_an_edit_a_pull_brings:
+        it_keeps_an_edit_a_pull_brings_on_a_volatile_branch,
+        it_keeps_an_edit_a_pull_brings_on_a_filesystem_branch;
+    fills_what_a_pull_left_empty:
+        it_fills_what_a_pull_left_empty_on_a_volatile_branch,
+        it_fills_what_a_pull_left_empty_on_a_filesystem_branch;
+    fills_after_another_rule:
+        it_fills_after_another_rule_on_a_volatile_branch,
+        it_fills_after_another_rule_on_a_filesystem_branch;
+    replaces_where_it_ends_its_match:
+        it_replaces_where_it_ends_its_match_on_a_volatile_branch,
+        it_replaces_where_it_ends_its_match_on_a_filesystem_branch;
     feeds_itself_and_ends:
         it_feeds_itself_and_ends_on_a_volatile_branch,
         it_feeds_itself_and_ends_on_a_filesystem_branch;

@@ -177,6 +177,16 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
 
 The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the rule reads. Where a rule that writes reads no command, `:on` is the relation it reads, or the set of them where it reads several: `:on #{:demo.grocery/done :demo.grocery/shop}`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
+An `induce` written by hand may leave `:on` out. It then writes for each match that comes to hold, whichever of its facts came last, and what it wrote for the matches that held before stays as people have changed it since.
+
+```clj
+(induce
+  {:when   #{(?item :grocery/name ?name)}
+   :assert #{(?item :grocery/sign ?name)}})
+```
+
+Of what a sync brings, such a rule fills what is empty. The butter that Alice added on a phone without the rule gets a sign on Bob's. If she wrote a sign for it too, hers stands. And if she renames the butter there, it keeps the sign it had, so the sign can fall behind the name. A sign that has to follow the name is a deduction, `(rule (deduce (?item :grocery/sign ?name)) (?item :grocery/name ?name))`. A rule that should write over any other sign says so with `(unless (?item :grocery/sign ?name))`: it has something to do for as long as the sign is not the name.
+
 A name is looked up in the text's own concepts first, and then among the concepts the repository stores. Two people may have declared one name. Where their concepts differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two concepts is refused, and the error lists them, with the concept to write in the text. Once resolved, the choice is part of the rule. A concept that arrives later cannot change it.
 
 Beside the form, resolving keeps a list of **uses**: for each short name, the concept it referred to and the part of the form it produced.

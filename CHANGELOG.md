@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: an `induce` with no `:on` replaces nothing for what a pull brings
+
+[#2380](https://github.com/dialog-db/dialog-db/issues/2380).
+
+Such a rule ran over what a pull brought as over a commit made here, and wrote
+over an edit that came beside the fact it reads. It now fills what is empty.
+
+What this changes for you:
+
+- A device that pulls a name and the label somebody edited keeps the label, and
+  so does a new device, and the first one when it pulls from them.
+- Where a device without the rule changes the name, the label stays as it is.
+  To have it follow the name, deduce it. To have the rule write over any other
+  label, add `(unless (?who :user/label ?name))`.
+- Nothing changes for a rule that writes or retracts something it reads, for one
+  with an `:on`, a `(rule …)` among them, for a relation of many values, or for
+  a commit made here.
+
+Why: a label that is behind can be written again, and an edit that is gone from
+every device cannot.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A device on an earlier release still writes
+  over such an edit when it pulls it.
+
 ### Breaking: an `induce` with no `:on` keeps what was written since
 
 [#2375](https://github.com/dialog-db/dialog-db/pull/2375), for
@@ -39,8 +65,8 @@ What this changes for you:
   overwrote every edited value. Give the rule an `unless`, such as
   `(unless (?who :user/label _))`.
 - A rule that was installed before there was anything to match is accepted, and
-  keeps edits on the device where they are made. Without an `unless` it still
-  runs for all that a pull brings, and writes over an edit that came with it.
+  keeps edits on the device where they are made. What it does for what a pull
+  brings is above.
 
 Why: a commit that names one person has no business with the label of another,
 and what it overwrote was lost on every device after the next sync.

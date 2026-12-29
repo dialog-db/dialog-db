@@ -140,7 +140,7 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
-use std::iter::once;
+use std::iter::{empty, once};
 use std::mem::take;
 use std::ops::Range;
 use std::pin::pin;
@@ -639,6 +639,8 @@ where
     // first round, which starts from the head without what arrived.
     // Boxed, as few commits run a second round.
     let mut previous: Option<(Box<QueryEnv<'_>>, usize)> = None;
+    // What the round before wrote for what a pull brought.
+    let mut refilled = Changes::new();
     // What a read for a rule's firing answered. Where it met a layer that does
     // not read, the rule waits for the layer if it may, and the round goes on.
     macro_rules! or_later {
@@ -942,6 +944,8 @@ where
         // an assertion under one succeeds (see `note_held_claim`).
         let mut held_claims = HeldClaims::default();
         let mut emitted_transients = Changes::new();
+        // What rules wrote in this round for what a pull brought.
+        let mut fillings = Changes::new();
         // One pass runs the rules over what the round reacts to. In the
         // first, each layer that was behind the others then runs its own
         // over what came since it last did.
@@ -1344,6 +1348,12 @@ where
             let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
             // The state before the round, once a rule asks for it.
             let mut stood = None;
+            // That state with what a pull brought, or a rule wrote for it.
+            let mut with_pulled = None;
+            let pulled = match &previous {
+                Some(_) => !refilled.is_empty(),
+                None => stimulus.placed(arrived).next().is_some(),
+            };
             for ((entity, named, rule, trigger, (wakes, lifted)), transient_head) in
                 woken.into_iter().zip(transient_heads)
             {
@@ -1520,9 +1530,26 @@ where
                         }
                     });
                 }
+                // What a peer wrote beside the facts a pull brought stands, as
+                // a value written here since does: the rule fills what is
+                // empty. One that touches what it reads ends its matches by
+                // that, and writes as it does for a commit made here.
+                let fills = pulled
+                    && rule.fires_on().is_empty()
+                    && !installs.contains(&entity)
+                    && !touches_its_reads(&rule);
+                if fills && with_pulled.is_none() {
+                    with_pulled = Some(match &previous {
+                        Some((view, landing)) => with(before(view, *landing), &refilled),
+                        None => arrivals_undone(&view, composite, empty(), &[]),
+                    });
+                }
+                let mut filled = Changes::new();
                 let mut emits = Emits {
                     rule: &entity,
                     stood: stood.as_ref().filter(|_| comes_to_hold),
+                    brought: with_pulled.as_ref().filter(|_| fills),
+                    filled: &mut filled,
                     novelty: &mut derived,
                     held_claims: &mut held,
                     transients: &mut emitted,
@@ -1635,6 +1662,12 @@ where
                     acted.matches.extend(met);
                 }
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
+                if !filled.is_empty() {
+                    absorb(&mut fillings, filled.clone());
+                    // What the commit's own matches write goes over it.
+                    absorb(&mut filled, derived);
+                    derived = filled;
+                }
                 if !derived.is_empty() || !emitted.is_empty() {
                     contributed.insert(entity.clone());
                 }
@@ -1750,6 +1783,7 @@ where
         }
         transient_overlay = emitted_transients;
         previous = Some((Box::new(view), landing));
+        refilled = fillings;
     }
 
     if let Some(report) = reads.report {
@@ -3284,7 +3318,12 @@ struct Emits<'e> {
     /// The state before the round, for a rule that writes nothing for a match
     /// it holds.
     stood: Option<&'e QueryEnv<'e>>,
-    /// The durable heads the matches derive.
+    /// The state with what a pull brought alone, for a rule that fills empty
+    /// cells for a match that holds there and replaces nothing.
+    brought: Option<&'e QueryEnv<'e>>,
+    /// The durable heads those matches derive.
+    filled: &'e mut Changes,
+    /// The durable heads the other matches derive.
     novelty: &'e mut Changes,
     /// What the heads say of the claims the view holds.
     held_claims: &'e mut HeldClaims,
@@ -3388,6 +3427,7 @@ fn staged(composite: &Composite, changes: &Changes) -> (Staged, Composite, Vec<S
 #[derive(Default)]
 struct Scratch {
     novelty: Changes,
+    filled: Changes,
     held_claims: HeldClaims,
     transients: Changes,
     aside: Vec<String>,
@@ -3404,6 +3444,8 @@ impl Scratch {
             aside: &mut self.aside,
             leaves: None,
             stood: None,
+            brought: None,
+            filled: &mut self.filled,
             ends: false,
             acted: Vec::new(),
         }
@@ -3647,6 +3689,32 @@ fn premise_reach(rule: &InductiveRule) -> PremiseReach {
         }
     }
     reach
+}
+
+/// Whether `rule` writes a relation it reads: its match ends by what it
+/// writes, or is judged by it.
+fn touches_its_reads(rule: &InductiveRule) -> bool {
+    let PremiseReach {
+        positive,
+        unless,
+        direct,
+    } = premise_reach(rule);
+    rule.writes().iter().any(|(_, write)| {
+        let writes = Reach::of(write.the());
+        let mut reads = positive.iter().chain(&unless).chain(&direct);
+        reads.any(|read| read.overlaps(&writes))
+    })
+}
+
+/// `view` with `written`, each layer's share in that layer.
+fn with<'a>(view: QueryEnv<'a>, written: &Changes) -> QueryEnv<'a> {
+    let mut own = written.clone();
+    let shares = own.take_shares();
+    let mut layers = view.staged().to_vec();
+    layers.push(Staged::from(own));
+    let shares = shares.into_iter();
+    layers.extend(shares.map(|(layer, share)| Staged::from(share).in_layer(layer)));
+    view.restaged(layers)
 }
 
 /// What a rule's premises read, as [`premise_reach`] splits it.
@@ -4149,6 +4217,36 @@ async fn emit_matches<'a>(
             }
         }
     }
+    if let Some(brought) = emits.brought {
+        let split = Box::pin(come_to_hold(rule, matches.clone(), brought)).await?;
+        let own = match split {
+            Ok(own) => own,
+            Err(reason) => {
+                emits.aside.push(reason);
+                return Ok(());
+            }
+        };
+        let known: HashSet<Bound> = own.iter().map(bound).collect();
+        matches.retain(|matched| !known.contains(&bound(matched)));
+        write_matches(rule, transient_head, matches, view, true, emits).await?;
+        matches = own;
+    }
+    write_matches(rule, transient_head, matches, view, false, emits).await
+}
+
+/// Writes the heads of `matches`, as [`emit_matches`] says. Where it `fills`,
+/// an assertion under one is left out where its cell holds a value.
+async fn write_matches<'a>(
+    rule: &InductiveRule,
+    transient_head: bool,
+    matches: Vec<Match>,
+    view: &QueryEnv<'a>,
+    fills: bool,
+    emits: &mut Emits<'_>,
+) -> Result<(), CommitError> {
+    if matches.is_empty() {
+        return Ok(());
+    }
     let heads = written_heads(rule, &matches);
     if emits.ends || !rule.fires_on().is_empty() {
         emits.acted.extend(matches.iter().cloned());
@@ -4299,6 +4397,13 @@ async fn emit_matches<'a>(
                 }
                 continue;
             }
+            if fills && polarity == Polarity::Assert && cardinality == Cardinality::One {
+                let from = layer.clone().unwrap_or_else(memory_layer);
+                let held = super::succession::held_in(view, &from, &fact.the, &fact.of);
+                if !Box::pin(held).await?.0.is_empty() {
+                    continue;
+                }
+            }
             match (layer, polarity) {
                 (Some(layer), Polarity::Retract) => {
                     shared.push((layer, Instruction::Retract(fact), Polarity::Retract));
@@ -4361,7 +4466,11 @@ async fn emit_matches<'a>(
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
         }
-        let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
+        let novelty = match fills {
+            true => &mut *emits.filled,
+            false => &mut *emits.novelty,
+        };
+        let held_claims = &mut *emits.held_claims;
         for (layer, instruction, polarity) in shared {
             let held = held_by(view, &instruction, Some(&layer)).await?;
             note_held_claim(
@@ -4830,6 +4939,7 @@ mod oracle {
         // What these reads leave out is not the firing's to report.
         let view = &view.isolated();
         let per_row = seeded_matches(rule, rows, view, Seeding::PerRow, &mut aside).await?;
+        let mut filled = Changes::new();
         if !per_row.is_empty() {
             let mut expected = Emits {
                 rule: emits.rule,
@@ -4840,11 +4950,17 @@ mod oracle {
                 aside: &mut aside,
                 leaves: emits.leaves,
                 stood: emits.stood,
+                brought: emits.brought,
+                filled: &mut filled,
                 ends: false,
                 acted: Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }
+        assert_eq!(
+            *emits.filled, filled,
+            "grouped seeding must fill what seeding row by row fills"
+        );
         let (novelty, held_claims, transients) =
             (&*emits.novelty, &*emits.held_claims, &*emits.transients);
         assert_eq!(
