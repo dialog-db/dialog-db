@@ -9,13 +9,14 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result, ensure};
-use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::migration::Unmapped;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::{Premise, Proposition};
+use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -266,6 +267,23 @@ async fn every_layer<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -
     Ok(())
 }
 
+/// Everything stored of the rule stored first, its body among it.
+async fn kept<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(String, Value)>> {
+    let of: Entity = BEFORE[0].parse()?;
+    let stream = branch.claims().select(Selector::new().of(of));
+    let held: Vec<_> = stream.perform(session).await?.collect().await;
+    let mut facts = Vec::new();
+    for fact in held {
+        let fact = fact?.to_owned()?;
+        facts.push((fact.the.to_string(), fact.is));
+    }
+    facts.sort_by_key(|(the, is)| (the.clone(), format!("{is:?}")));
+    Ok(facts)
+}
+
 /// What `dialog.rule/error` says of the rule stored first.
 async fn said<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<String>> {
     let read = json!({
@@ -335,7 +353,14 @@ async fn left<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resul
         let again = "uninstall the rule and write it again";
         ensure!(error.contains(again), "{why}: {error}");
 
+        // The body stays as it was stored, so a later release can still carry
+        // it, and its author can read what it was.
+        let whole = kept(&branch, session).await?;
+        let source = (source_attr().to_string(), Value::Bytes(bytes(body)?));
+        ensure!(whole.contains(&source), "{why}: {whole:?}");
+
         let upgraded = upgrade(&branch, session).await?;
+        assert_eq!(kept(&branch, session).await?, whole, "{why}");
         match unmapped {
             Some(unmapped) => {
                 assert_eq!(upgraded.unmapped, [(BEFORE[0].parse()?, vec![unmapped])]);
