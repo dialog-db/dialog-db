@@ -5323,7 +5323,7 @@ impl<'a> QueryEnv<'a> {
         input: Selector<Constrained>,
     ) -> Result<FactStream<'a>, DialogCorpusError> {
         let bodies = self
-            .rule_bodies_held()
+            .rule_bodies_held(None)
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         // A variable a refusal names is said as its author wrote it.
@@ -5387,6 +5387,18 @@ impl<'a> QueryEnv<'a> {
             .rule_errors(input.entity())
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("rule errors: {error}")))?;
+        #[cfg(test)]
+        if let Some(of) = input.entity() {
+            let judged = judged::take();
+            let every = Box::pin(self.isolated().rule_errors(None)).await;
+            judged::set(judged);
+            let every = every.expect("the rules one of which was read are read");
+            assert_eq!(
+                errors,
+                (every.into_iter().filter(|(rule, _)| rule == of)).collect::<Vec<_>>(),
+                "what is said of one rule must be what is said of it among all"
+            );
+        }
         let rows: Vec<Fact> = errors
             .into_iter()
             .map(|(rule, said)| Fact {
@@ -5470,7 +5482,7 @@ impl<'a> QueryEnv<'a> {
     /// declarations are read for the relations such an `unless` names alone,
     /// so a branch whose rules hold none reads nothing.
     pub(crate) async fn warnings(&self) -> Result<Vec<(Entity, Warning)>, EvaluationError> {
-        let bodies = self.rule_bodies_held().await?;
+        let bodies = self.rule_bodies_held(None).await?;
         let mut warnings: Vec<(Entity, Warning)> = Vec::new();
         let mut undecided = Vec::new();
         for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
@@ -5593,7 +5605,7 @@ impl<'a> QueryEnv<'a> {
             return Ok(Vec::new());
         }
         let mut dormant: Vec<(Entity, CorpusRelation)> = Vec::new();
-        let bodies = self.rule_bodies_held().await?;
+        let bodies = self.rule_bodies_held(None).await?;
         for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
             let Some(Hydrated::Inductive(rule)) = rule else {
                 continue;
@@ -5646,15 +5658,31 @@ impl<'a> QueryEnv<'a> {
     ///
     /// What the upgrade does with a body of an earlier release is worked out
     /// here, where it is said, and by no other read: it rewrites the body.
-    /// Of the rules of an entity alone where the read names one, `of`.
+    /// Of the rule `of` alone, where it names one: that reads its own bodies,
+    /// and the rules a read of what it concludes reaches, and no other.
     pub(crate) async fn rule_errors(
         &self,
         of: Option<&Entity>,
     ) -> Result<Vec<(Entity, String)>, EvaluationError> {
-        // Read together: neither read says what the other asks for.
-        let (_, bodies) = try_join(self.read_every_rule(), self.rule_bodies_held()).await?;
+        let bodies = match of {
+            Some(_) => self.rule_bodies_held(of).await?,
+            // Read together: neither read says what the other asks for.
+            None => {
+                try_join(self.read_every_rule(), self.rule_bodies_held(None))
+                    .await?
+                    .1
+            }
+        };
+        let held = self.held_rules(bodies);
+        let alone: Vec<DeductiveRule> = (held.iter())
+            .filter(|_| of.is_some())
+            .filter_map(|held| match &held.rule {
+                Some(Hydrated::Deductive(rule)) => Some(rule.clone()),
+                _ => None,
+            })
+            .collect();
         // What is said of one rule waits for nothing another's reads find.
-        let said = try_join_all(self.held_rules(bodies).into_iter().map(
+        let said = try_join_all(held.into_iter().map(
             |HeldRule {
                  entity,
                  rule,
@@ -5692,7 +5720,11 @@ impl<'a> QueryEnv<'a> {
                 errors.into_iter().map(move |error| (entity.clone(), error))
             })
             .collect();
-        for quarantine in self.quarantined().await? {
+        let quarantined = match of {
+            Some(_) => self.quarantined_among(alone).await?,
+            None => self.quarantined().await?,
+        };
+        for quarantine in quarantined {
             for rule in &quarantine.held {
                 errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
@@ -5710,6 +5742,7 @@ impl<'a> QueryEnv<'a> {
                 errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
         }
+        errors.retain(|(rule, _)| of.is_none_or(|of| of == rule));
         errors.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(errors)
     }
@@ -5807,9 +5840,18 @@ impl<'a> QueryEnv<'a> {
         // rules, which a read of one of its entries by relation runs none
         // of), and says nothing of what this one answers.
         let (_, every) = try_join(self.read_every_rule(), self.every_rule()).await?;
+        self.quarantined_among(every).await
+    }
+
+    /// What the program analysis of each relation `rules` conclude sets aside
+    /// of the rules concluding it.
+    async fn quarantined_among(
+        &self,
+        rules: Vec<DeductiveRule>,
+    ) -> Result<Vec<Quarantine>, EvaluationError> {
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut concluded: Vec<ConceptDescriptor> = Vec::new();
-        for rule in every {
+        for rule in rules {
             for (_, field) in rule.conclusion().with().iter() {
                 let descriptor = ConceptDescriptor::of_attribute(field);
                 if seen.insert(descriptor.this()) {
@@ -5850,7 +5892,7 @@ impl<'a> QueryEnv<'a> {
     /// per-query changes. A body under an entity it does not hash to is
     /// inert, as at resolution.
     async fn every_rule(&self) -> Result<Vec<DeductiveRule>, EvaluationError> {
-        let bodies = self.rule_bodies_held().await?;
+        let bodies = self.rule_bodies_held(None).await?;
         // Inductive rules share the attribute and are no deductive rule;
         // a body that is no rule is inert.
         let rules = self.held_rules(bodies).into_iter();
@@ -5964,11 +6006,19 @@ impl<'a> QueryEnv<'a> {
     ///
     /// Each line is recorded, so a subscription re-evaluates when a durable
     /// layer is read at another tree.
-    async fn rule_bodies_held(&self) -> Result<Vec<HeldSource>, EvaluationError> {
+    ///
+    /// Those of the entity `of` alone, where it names one.
+    async fn rule_bodies_held(
+        &self,
+        of: Option<&Entity>,
+    ) -> Result<Vec<HeldSource>, EvaluationError> {
         let source = source_attr();
         let selectors: Vec<_> = once(source.clone())
             .chain(finding_attrs())
-            .map(|the| Selector::new().the(the))
+            .map(|the| match of {
+                Some(of) => Selector::new().the(the).of(of.clone()),
+                None => Selector::new().the(the),
+            })
             .collect();
         let manifest = &self.format().await?.manifest;
         let mut bodies: Vec<HeldSource> = Vec::new();

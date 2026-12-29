@@ -822,10 +822,12 @@ What this changes for you:
   effect does not run on a command beside it, and a rule about syntax expands no form
   there. What the document writes in its place does.
 - A definition uninstalled and written in one document, the `uninstall` first, stays in
-  force. So does one that another replica writes again before it hears of it.
-- An effect written again in a later document is a new effect to the engine. One that
-  reads what is stored runs over all of it again, and writes over what a person has
-  changed since.
+  force. One that another replica applied again, unchanged, before it heard of the
+  `uninstall` is out of force there too: a text that is stored already writes nothing.
+  Written again once the `uninstall` has arrived, it is back in force.
+- An effect written again after it was uninstalled is a new effect to the engine. One
+  that reads what is stored runs over all of it again, and writes over what a person has
+  changed since. One that is stored still is not written again.
 - A claim is one fact, so uninstalling it leaves nothing to read.
 - Gone from `dialog_notation`: `Step::Revoke`, `Did::Revoked`, `Did::Strayed`,
   `Did::NoRule`, `apply::Stray` and `UNREVOCABLE`, with its warning. Gone from
@@ -1069,8 +1071,8 @@ What this changes for you:
 - Of several views of one relation the page draws the one stored last, also where
   its own program defines one. `Followed::said` gives the warnings: that several
   stand, or that one is not drawn and why.
-- A program that applies its text again stores its view again, and that one is
-  the last from then on.
+- A program that applies its text again does not store its view again, so a newer
+  one stays the last until it is uninstalled.
 - `Live::watch` keeps a select by the view it was checked with, as before.
 - A poll that fails for one list of a page, its blocks out of reach, keeps what
   the other lists said, and the next poll that does not fail tells it. Before,
@@ -2175,6 +2177,60 @@ how a claim comes to hold.
   syncs the rules such a document stored. A macro whose template writes
   `assert` with premises is refused there where it is used.
 
+### Breaking: a number in the notation is the number written, with every digit
+
+[#2344](https://github.com/dialog-db/dialog-db/pull/2344), for
+[#2161](https://github.com/dialog-db/dialog-db/issues/2161) and
+[#2177](https://github.com/dialog-db/dialog-db/issues/2177).
+
+```clj
+(assert (x:1 :s/v 0.12345678901234567890))
+(assert (x:1 :s/v 18446744073709551616))
+```
+
+A number with a point or an exponent was read as the 64-bit float nearest it, so
+the first was stored as `0.12345678901234568`, `1e-400` as `0`, and
+`18446744073709551616.0` was compared as 18446744073709552000. The second, a
+whole number past 64 bits, was refused.
+
+What this changes for you:
+
+- **Accepted**: a whole number of any size, with a point or without. A `natural`
+  and an `integer` claim take one of up to 128 bits.
+- **Results differ**: a number of more digits than a float holds is stored,
+  compared, concluded and printed with every digit. `4.0`, `0.1`, `1.50` and
+  `1e30` are what they were, and so are the names of rules that hold them.
+- **Results differ**: a `deduce` map that ties what arithmetic makes to a whole
+  number past 64 bits concludes what a select of the same premises answers.
+- **Results differ**: arithmetic under `unless` that makes a whole number past 64
+  bits leaves out the rows the same premise takes.
+- **Results differ**: a sum, a difference and a product of whole numbers written
+  out are exact up to 128 bits, with a point or without.
+  `({:of 18446744073709551617.0 :with 0} math-sum ?x)` makes that number, where
+  it made the float 18446744073709552000, so a `float` read does not meet it.
+  Past 128 bits they are floats. A quotient is a float, as before.
+- A number written into a `float` claim, or a fraction into arithmetic, is still
+  the float nearest it, and `1e400` is still refused there. Under `any` it is stored, and a
+  read as `float` does not see it.
+- **Refused**: a number Dialog does not hold, such as `1e999999999` or one of more
+  than 271,291 places, by name and before anything of that size is built.
+- `Syntax::printed` prints a decimal no float is, which it refused, and a value
+  that holds one reads back from its text.
+
+Why: a number was changed without a word, and `1e-400` became zero.
+
+#### Compatibility and migration
+
+Nothing is rewritten. What was written before with more digits than a float holds
+was stored as the float nearest it, and a replica may hold it:
+`18446744073709551616.0` as 18446744073709552000, `1e-400` as 0. It stays that
+number, and `18446744073709551616` does not find it. Write the fact again to have
+it as written. A rule stored before keeps the number it was stored with,
+the float, and submitting its text again makes another rule where the digits are
+not those of the float. Upgrade every reader before you share such a number: 0.5.0
+knows no decimal, so it may read the fact as the float nearest it, and it does not
+read a rule that holds one, a whole number past 64 bits among them.
+
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
 [#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -2898,6 +2954,43 @@ now open to authors.
 - Nothing stored is rewritten. A stored macro says `:dialog.syntax/form`, as
   before, and keeps its identity.
 
+### A definition a text says again unchanged is not written again
+
+[#2368](https://github.com/dialog-db/dialog-db/pull/2368), for [#2146](https://github.com/dialog-db/dialog-db/issues/2146).
+
+An app applies its text each time it starts. A rule, a macro or a view that the
+branch stores already, as the text writes it, is now left as it is.
+
+What this changes for you:
+
+- An app that starts makes no revision where its text says nothing new.
+- A definition that another replica uninstalled stays out of force where an app
+  applied its text before it had heard of that. The app's write used to bring it back
+  on every replica.
+- An app with an older view no longer puts it over a newer one that is stored beside
+  it. The page keeps the newer one.
+- `apply` and `stage` report such a definition as `Did::Stored(kind, entity)`, not as
+  `Did::Installed`. That says nothing of whether it is in force: a rule can be stored
+  and set aside, and a view stored under a newer one. A match on `Did` needs the new
+  arm.
+- `not_in_force(&branch, &checked, &applied.report, &env)` says so, a warning for each:
+  why a stored rule is not in force, and for an older view the `(uninstall rule:…)`
+  that leaves it alone. Call it wherever an author is shown what a text did.
+- To go back to an older view, write that line. The older text by itself changes
+  nothing while it is stored.
+- A definition that was uninstalled, and that this replica knows to be, is written and
+  in force again as before.
+- A rule saved through the Rust API is written each time, as before.
+
+Why: a text applied at each start says nothing new, and Dialog took it for a new
+decision, which stood over an uninstall and over a newer view.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no format changes. A definition written many times by
+  an older release is read as before. An older release beside this one still writes its
+  definitions at each start, so there the old behaviour stays until it is upgraded.
+
 ### Breaking: a word is Dialog's with no slash or under `dialog/`, and every other is open to macros
 
 For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
@@ -3419,6 +3512,25 @@ What this changes for you:
   what to write instead: the members of the record that may be missing.
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
+
+### A definition says the type a `coalesce` gives its value through
+
+[#2388](https://github.com/dialog-db/dialog-db/pull/2388), for [#1664](https://github.com/dialog-db/dialog-db/issues/1664).
+
+`({:source ?a :fallback ?b} coalesce (natural ?c))` drops a row whose value is no
+`natural`. The definition of such a rule says so now.
+
+What this changes for you:
+
+- `Definition::try_from(&rule)` gives two definitions for two rules that say
+  another type there, or none. It gave one for both.
+- `Definition::lower` takes the type back into the rule.
+
+Why: a rule is to be stored and named by its definition, and two rules that
+answer differently may not share one.
+
+Compatibility and migration: nothing stored changes, since no rule is named by
+its definition yet.
 
 ### Breaking: a rule concludes no case that its target does not list
 
