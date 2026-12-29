@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 use dialog_corpus::{Composite, CompositeDraft, CompositeError, CompositePart, Value};
 
-use super::{Parameters, Said, Syntax, unkept, written_decimal};
+use super::{Parameters, Said, Syntax, as_read, past_places, unkept};
 use crate::pattern::{REST, called, rest, rest_of};
 use crate::select::{is_empty_set, is_set};
 use crate::view::shape::set_of;
@@ -249,17 +249,14 @@ fn form(value: &Value) -> Result<Syntax, Error> {
                 "a form that holds bytes: the notation writes none".into(),
             ));
         }
-        // The notation has no decimal spelling: a decimal reads as the float
-        // that is the same number, the constant its printed text reads back
-        // as, and one no float is is refused as bytes are.
-        Value::Decimal(_) => match written_decimal(value) {
-            Some(float) => Syntax::Constant(Value::Float(float)),
-            None => {
-                return Err(Error::Unsupported(
-                    "a decimal constant no float is: the notation writes none".into(),
-                ));
-            }
-        },
+        // A decimal is the number its printed text reads back as. One of more
+        // places than a number may have is written by no document.
+        Value::Decimal(_) if past_places(value) => {
+            return Err(Error::Unsupported(
+                "a decimal of more places than a number may have".into(),
+            ));
+        }
+        Value::Decimal(_) => Syntax::Constant(as_read(value)),
         Value::Composite(held) if held.is_map() => Syntax::Map(
             held.entries()
                 .map(|(key, value)| {
