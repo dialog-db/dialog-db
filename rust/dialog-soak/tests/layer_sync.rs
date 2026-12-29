@@ -184,6 +184,7 @@ async fn cost(layers: usize, ahead: bool) -> Result<(u64, u64, u64)> {
 
 #[tokio::test(start_paused = true)]
 async fn it_syncs_layers_without_asking_for_a_tree_twice() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     // A sync now and then takes a trip more than usual, for the order its
     // answers come in: usually 12, 22 and 57. Where every push asked for a
     // tree again, they were 13, 25 and 67.
