@@ -453,11 +453,17 @@ const WHOLE: &[Case] = &[
             ),
             (
                 "(rule (deduce (?t :out/v* ?b)) %)",
-                &["(?t :c/card {:name ?b :nick (option ?n)})", "(?n = \"a\")"],
+                &[
+                    "(?t :c/card {:name ?b :nick (option ?n)})",
+                    "((some ?n) = \"a\")",
+                ],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* ?b)}})",
-                &["(?t :c/card {:name ?b :nick (option ?n)})", "(\"a\" = ?n)"],
+                &[
+                    "(?t :c/card {:name ?b :nick (option ?n)})",
+                    "(\"a\" = (some ?n))",
+                ],
             ),
         ],
     ),
@@ -467,11 +473,11 @@ const WHOLE: &[Case] = &[
             ("(rule (deduce (?t :out/v* ?b)) %)", &[B, "(?t :c/s \"a\")"]),
             (
                 "(rule (deduce (?t :out/v* ?b)) %)",
-                &[B, "(?t :c/s (option ?s))", "(?s = \"a\")"],
+                &[B, "(?t :c/s (option ?s))", "((some ?s) = \"a\")"],
             ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* ?b)}})",
-                &[B, "(?t :c/s (option ?s))", "(?s = \"a\")"],
+                &[B, "(?t :c/s (option ?s))", "((some ?s) = \"a\")"],
             ),
         ],
     ),
