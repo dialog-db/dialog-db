@@ -81,6 +81,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::{Manifest, nodes};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
+use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -103,6 +104,7 @@ use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
 use dialog_query::concept::query::affected::{
     Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
+    rules_about_the_head,
 };
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
@@ -117,7 +119,11 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
 use super::Erased;
-use super::session::{Composite, QueryEnv, QueryLayer, layer_unread, refuse_laid, refused_laid};
+use super::missing::Missing;
+use super::session::nearby::Nearby;
+use super::session::{
+    Capabilities, Composite, QueryEnv, QueryLayer, layer_unread, refuse_laid, refused_laid,
+};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
 use crate::rules::is_noted_attribute;
@@ -134,6 +140,11 @@ use kept::Kept;
 /// window of 16 comes within 2% of the best modeled time on mobile,
 /// and a wider one holds more reads open for little gain.
 const MAINTAIN_WINDOW: usize = 16;
+
+/// How many things a maintained poll looks at for the report alone, in what
+/// this replica holds: those the search for the things to derive again left a
+/// row out of for a value past a limit.
+const DOUBTFUL: usize = 64;
 
 /// The demand cover of one evaluation: every index key range the
 /// evaluation's selects read, recorded at the `Select` boundary.
@@ -672,6 +683,8 @@ pub struct Subscription<Q: Application> {
     /// evaluation begins a new one, so a rule left out that is gone since
     /// is no longer said.
     report: Report,
+    /// The rows the retained results miss for a value past a limit.
+    missing: Missing,
 }
 
 impl Branch {
@@ -739,6 +752,7 @@ impl<Q: Application> Subscription<Q> {
             laid: Changes::new(),
             relaid: false,
             report: Report::default(),
+            missing: Missing::default(),
         }
     }
 
@@ -1048,7 +1062,7 @@ struct Reading<'a> {
 impl Reading<'_> {
     /// An environment that reads this state, and says in `report` what is
     /// left out.
-    fn environment<'e>(&self, env: &'e Erased, report: &Report) -> QueryEnv<'e> {
+    fn environment<'e>(&self, env: &'e Erased<'e>, report: &Report) -> QueryEnv<'e> {
         let composite = self.over(
             self.primary.clone(),
             Some(self.session.clone()),
@@ -1333,6 +1347,20 @@ where
     /// reported, and what each poll maintained since reported, each once.
     /// The evaluation that gave the rows reported it, so reading it
     /// evaluates nothing again.
+    ///
+    /// Of the rows left out for a value past a limit
+    /// ([`Entry::RowsLeftOut`]), a maintained poll says what it finds of the
+    /// things it derives again, and no poll derives anything for the report
+    /// alone. A rule is said to leave rows out until each thing it left one
+    /// out of is derived again without it. Where the thing is not known, as
+    /// of a rule the query reads through another thing, of a group, on a
+    /// cycle, or past the first 256 things, it is said until the query is
+    /// evaluated whole again. A premise that the query never came to ask,
+    /// since it left the row out first, is no part of its
+    /// [`demand`](Self::demand): a fact of that premise alone wakes no poll,
+    /// and changes what is said once the thing is derived again. What was not
+    /// looked at, as it lies in blocks that are not on this replica, is not
+    /// said.
     pub fn report(&self) -> &Report {
         &self.report
     }
@@ -1594,7 +1622,7 @@ where
         // is said of them: the next poll finds by it that a layer reads since.
         let report = Report::default();
         let fixpoint = Continuation::new(self.fixpoint.clone());
-        let results = self
+        let (results, missing) = self
             .evaluate(
                 env,
                 &reading,
@@ -1604,11 +1632,13 @@ where
                 fixpoint.clone(),
             )
             .await?;
+        report.miss(&missing);
         self.recomputes += 1;
 
         let delta = self.results.replace(results);
         fixpoint.settle();
         self.report = report;
+        self.missing = missing;
         self.demand = demand;
         self.placed = placed;
         self.noted = noted;
@@ -2227,6 +2257,11 @@ where
             //
             // The discovery evaluates against the demand-recording
             // environment, so the reads it depends on join the cover.
+            // The things a row was left out of for a value past a limit, which
+            // the search did not find for it, and the rules whose missing rows
+            // are of the thing that is derived again.
+            let mut doubtful: BTreeSet<Entity> = BTreeSet::new();
+            let mut direct: BTreeSet<Option<Entity>> = BTreeSet::new();
             let entities: BTreeSet<Entity> = if let Some(concept) = self.query.concept() {
                 // Typed with the *named* env lifetime (owned branch
                 // clone, no generator-local borrows) so the poll
@@ -2295,7 +2330,7 @@ where
                     if self.query.terms().is_some_and(absent) {
                         continuation = continuation.whole();
                     }
-                    let results = self
+                    let (results, missing) = self
                         .evaluate(
                             env,
                             reading,
@@ -2305,9 +2340,15 @@ where
                             continuation.clone(),
                         )
                         .await?;
+                    self.missing.extend(missing);
+                    self.say_missing();
                     let delta = self.take_in(results, continuation.moved());
                     continuation.settle();
                     return Ok(Some(delta));
+                }
+                if !self.missing.is_empty() {
+                    let rules = rules_about_the_head(Some(&read), None, &query_env).await?;
+                    direct.extend(rules.into_iter().map(Some));
                 }
                 // The state the changes were applied to: the pinned
                 // revision under the session overlay as it stood at
@@ -2327,14 +2368,17 @@ where
                             .with_demand(self.demand.clone()),
                     )
                 };
-                match affected_entities(&read, asserted, retracted, &query_env, || {
+                let found = affected_entities(&read, asserted, retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
-                })
-                .await?
-                {
-                    Some(entities) => entities,
-                    None => return Ok(None),
+                });
+                let Some(entities) = found.await? else {
+                    return Ok(None);
+                };
+                let before = before.get().and_then(Option::as_ref);
+                for env in [&query_env].into_iter().chain(before) {
+                    doubtful.extend(env.doubtful_things(DOUBTFUL).await);
                 }
+                entities
             } else if let Some(body) = self.query.body() {
                 // A body asked with no rule (a premise query): its heads
                 // are found over its premises as a rule's are over the
@@ -2345,6 +2389,10 @@ where
                     .environment(env, &self.report)
                     .with_demand(self.demand.clone());
                 let elected = elected_attributes_of_body(body, &query_env).await?;
+                if !self.missing.is_empty() {
+                    let rules = rules_about_the_head(None, Some(body), &query_env).await?;
+                    direct.extend(rules.into_iter().map(Some).chain([None]));
+                }
                 let (asserted, retracted) =
                     widened(&query_env, asserted, retracted, &elected).await?;
                 let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
@@ -2354,14 +2402,17 @@ where
                             .with_demand(self.demand.clone()),
                     )
                 };
-                match affected_by_body(body, &asserted, &retracted, &query_env, || {
+                let found = affected_by_body(body, &asserted, &retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
-                })
-                .await?
-                {
-                    Some(entities) => entities,
-                    None => return Ok(None),
+                });
+                let Some(entities) = found.await? else {
+                    return Ok(None);
+                };
+                let before = before.get().and_then(Option::as_ref);
+                for env in [&query_env].into_iter().chain(before) {
+                    doubtful.extend(env.doubtful_things(DOUBTFUL).await);
                 }
+                entities
             } else {
                 subjects.clone()
             };
@@ -2389,24 +2440,48 @@ where
             }
             let demand = self.demand.clone();
             let this = &*self;
+            // Each says what it leaves out apart, so that which thing it is of
+            // is known.
+            let reports: Vec<Report> = scoped.iter().map(|_| Report::default()).collect();
             let mut evaluations = Vec::with_capacity(scoped.len());
-            for (_, query) in &scoped {
+            for ((_, query), report) in scoped.iter().zip(&reports) {
                 let fixpoint = Continuation::new(self.fixpoint.clone());
-                let report = &this.report;
                 evaluations.push(this.evaluate(env, reading, &demand, query, report, fixpoint));
             }
-            let derived: Vec<Vec<Q::Conclusion>> = stream::iter(evaluations)
+            let derived: Vec<(Vec<Q::Conclusion>, Missing)> = stream::iter(evaluations)
                 .buffered(self.window)
                 .try_collect()
                 .await?;
             let mut rederived = Vec::with_capacity(derived.len());
-            for ((entity, _), rows) in scoped.iter().zip(derived) {
+            let mut found = Vec::new();
+            for ((entity, _), (rows, missing)) in scoped.iter().zip(derived) {
+                if !missing.is_empty() || !self.missing.is_empty() {
+                    found.push(((*entity).clone(), missing));
+                }
                 let rows = rows
                     .into_iter()
                     .map(|row| self.query.adopt(row))
                     .collect::<Result<Vec<_>, _>>()?;
                 rederived.push((*entity, rows));
             }
+
+            // What is said of a thing the search left out is looked at in
+            // what is here, and its rows, which did not move, are not.
+            for thing in doubtful.difference(&entities).take(DOUBTFUL) {
+                if let Restriction::Scoped(query) = self.query.restrict(thing)
+                    && let Ok(missing) = self.look_for_missing(env, reading, &query).await
+                {
+                    found.push((thing.clone(), missing));
+                }
+            }
+            for entry in reports.iter().flat_map(Report::entries) {
+                self.report.record(entry);
+            }
+            for (thing, missing) in found {
+                self.missing.forget(&thing, &direct);
+                self.missing.extend(missing);
+            }
+            self.say_missing();
 
             // Over-delete every retained row of each entity, then put
             // back what it re-derived, in entity order, exactly as a
@@ -2423,6 +2498,32 @@ where
                 retracted,
             }))
         })
+    }
+
+    /// Say in the report what is missing now, and nothing that is not.
+    fn say_missing(&mut self) {
+        self.report = take(&mut self.report).missing(&self.missing);
+    }
+
+    /// The rows of `query` that `reading` misses for a value past a limit, as
+    /// far as what this replica holds says. One whose blocks are not here
+    /// fails.
+    async fn look_for_missing<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        reading: &'a Reading<'a>,
+        query: &'a Q,
+    ) -> Result<Missing, EvaluationError>
+    where
+        Env: Capabilities + 'static,
+    {
+        let near = Nearby(env);
+        let query_env = reading.environment(env, &Report::default());
+        let query_env = query_env.nearby(&near);
+        let rows = query.clone().perform(&query_env);
+        let mut rows = pin!(rows);
+        while rows.try_next().await?.is_some() {}
+        Ok(query_env.missing_rows().await)
     }
 
     /// Keep `rows`, a recursion's answer carried over a change, and say what
@@ -2453,7 +2554,8 @@ where
     }
 
     /// Evaluate the query against `reading`, recording every
-    /// demanded range into `demand` and what is left out into `report`.
+    /// demanded range into `demand` and what is left out into `report`, but
+    /// for the rows missing for a value past a limit, which it answers.
     /// Mirrors the ordinary `branch.select(query).perform(env)` path
     /// with a demand-recording environment. A recursive concept's rows are
     /// read as `fixpoint` carries them.
@@ -2465,7 +2567,7 @@ where
         query: &'a Q,
         report: &'a Report,
         fixpoint: Continuation,
-    ) -> EvaluationFuture<'a, Vec<Q::Conclusion>>
+    ) -> EvaluationFuture<'a, (Vec<Q::Conclusion>, Missing)>
     where
         Env: Provider<BlobRead>
             + Provider<Get>
@@ -2504,7 +2606,7 @@ where
             // does (see `crate::repository::fetch`).
             let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(query.clone().perform(&query_env));
-            Driven::new(
+            let rows = Driven::new(
                 results,
                 vec![reading.primary.clone()],
                 env,
@@ -2512,7 +2614,8 @@ where
                 query_env.ahead(),
             )
             .try_vec()
-            .await
+            .await?;
+            Ok((rows, query_env.missing_rows().await))
         })
     }
 }

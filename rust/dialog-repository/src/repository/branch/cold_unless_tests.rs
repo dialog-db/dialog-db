@@ -354,3 +354,98 @@ async fn it_keeps_the_same_rows_however_an_unless_is_read() -> Result<()> {
     }
     Ok(())
 }
+
+/// A bound written in the type of what an `unless` reads holds however it is
+/// read (#1255): each row looked up or the relation read once, under the
+/// number from which it is read once and from it on. What denies is the newest
+/// value where it lies within the bound, and a newest value outside it denies
+/// nothing, also over an older one within. A replica that holds the rows
+/// fetches nothing more for the bound.
+#[dialog_common::test]
+async fn it_holds_the_bound_of_an_unless_however_it_is_read() -> Result<()> {
+    // The older value first, and whether the newest is at least five.
+    let said = |at: usize| match at % 4 {
+        0 => (vec![7u128], true),
+        1 => (vec![3], false),
+        2 => (vec![7, 3], false),
+        _ => (vec![3, 7], true),
+    };
+    let least = json!({ "?": { "type": { "int": {} }, ">=": 5 } });
+    let reading = |the: &str, value: Json| -> Result<Proposition> {
+        Ok(serde_json::from_value(json!({
+            "assert": { "with": { "value": { "the": the, "cardinality": "one" } } },
+            "where": { "this": var("this"), "value": value }
+        }))?)
+    };
+    let asked = |unless: bool| -> Result<PremiseQuery> {
+        let mut premises = vec![
+            Premise::Assert(read("list/item", "entity:", json!("list:1"), var("this"))?),
+            Premise::Assert(reading("doc/kind", var("kind"))?),
+        ];
+        if unless {
+            let least = json!({ "?": { "type": { "int": {} }, ">=": 5 } });
+            premises.push(Premise::Unless(Negation(reading("log/seen", least)?)));
+        }
+        Ok(PremiseQuery::new(premises, ["this"])?)
+    };
+    assert!(
+        matches!(reading("log/seen", least)?, Proposition::Concept(_)),
+        "the bound is read back"
+    );
+    for (count, beside) in [(15, true), (16, true), (40, true), (15, false), (16, false)] {
+        let mut taken = Vec::new();
+        for unless in [false, true] {
+            let (env, branch) = replica_of(&Seed::new(1441), async |upstream, operator| {
+                let mut commits = [Vec::new(), Vec::new()];
+                for at in 0..count {
+                    let of = document(at);
+                    let item = Value::Entity(of.parse()?);
+                    commits[0].push(fact("list/item", "list:1", item)?);
+                    commits[0].push(fact("doc/kind", &of, Value::String("kind".into()))?);
+                    for note in 0..(if beside { 0 } else { 400 }) {
+                        let note = Value::String(format!("{note:0>300}"));
+                        commits[0].push(fact("doc/note", &of, note)?);
+                    }
+                    for (facts, value) in commits.iter_mut().zip(said(at).0) {
+                        facts.push(fact("log/seen", &of, Value::UnsignedInt(value))?);
+                    }
+                }
+                for facts in commits {
+                    let facts = facts.into_iter().collect::<Changes>();
+                    let written = upstream.transaction().integrate(facts).commit();
+                    written.publish().perform(operator).await?;
+                }
+                Ok(())
+            })
+            .await?;
+            Provider::<Speculation>::execute(&env, ())
+                .await
+                .set_budget(FetchBudget::ZERO);
+            let stack = branch.stack().perform(&env).await?;
+            let source = stack.query();
+            let read = source.select(asked(unless)?).perform(&env).try_vec();
+            let (rows, rounds) = env.rounds(Order::ALL[0], read).await;
+            let mut kept: Vec<String> = Vec::new();
+            for row in &rows? {
+                match row.get("this") {
+                    Some(Value::Entity(of)) => kept.push(of.to_string()),
+                    other => panic!("a row of no document: {other:?}"),
+                }
+            }
+            kept.sort();
+            let expected: Vec<String> = (0..count)
+                .filter(|at| !(unless && said(*at).1))
+                .map(document)
+                .collect();
+            assert_eq!(kept, expected, "{count} rows, beside: {beside}, {unless}");
+            taken.push(rounds);
+        }
+        // The rows are at hand where they lie beside, and are not elsewhere.
+        assert_eq!(
+            taken[0] == taken[1],
+            beside,
+            "{count} rows, beside: {beside}: {taken:?}"
+        );
+    }
+    Ok(())
+}

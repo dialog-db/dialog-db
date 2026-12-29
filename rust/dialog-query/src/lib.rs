@@ -109,6 +109,9 @@ pub mod supplied;
 /// Term types for pattern matching with variables and constants.
 pub mod term;
 
+/// What an evaluation left out because a value would be past a limit.
+pub mod unmade;
+
 mod matching;
 mod memo;
 
