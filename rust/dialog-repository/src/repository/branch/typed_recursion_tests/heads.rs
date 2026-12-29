@@ -266,6 +266,77 @@ async fn it_concludes_the_type_of_the_head_in_a_loop_on_the_filesystem() -> Resu
     heads(&operator, &profile).await
 }
 
+/// A relation of one value answers another value, and not one value fewer,
+/// when a head's type leaves out the newest: `p/c` holds a text and then a
+/// number, and `p/a` is its text, whether or not `p/c` is made of `p/a` too.
+#[dialog_common::test]
+async fn it_concludes_the_type_of_the_head_of_a_relation_of_one_value_in_a_loop() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let one = |the: &str, as_: Option<&str>| -> Result<ConceptQuery> {
+        let mut asked = query(the, as_, None)?;
+        asked.predicate =
+            serde_json::from_value(serde_json::json!({ "with": { "value": field(the, as_) } }))?;
+        Ok(asked)
+    };
+    for order in Order::ALL {
+        let texts = order.rule(serde_json::json!({
+            "deduce": [{
+                "attribute": field("p/a", Some("text:")), "of": var("this"), "is": var("v")
+            }],
+            "when": [{
+                "assert": { "the": { "symbol:": "p/c" }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": var("v") }
+            }]
+        }))?;
+        let back = order.rule(serde_json::json!({
+            "deduce": [{ "attribute": field("p/c", None), "of": var("this"), "is": var("v") }],
+            "when": [{
+                "assert": { "the": { "symbol:": "p/a" }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": var("v") }
+            }]
+        }))?;
+        for (name, rules) in [
+            ("alone", vec![&texts]),
+            ("loop", vec![&texts, &back]),
+            ("loop, told backwards", vec![&back, &texts]),
+        ] {
+            let at = format!("{name} {order:?}");
+            let branch = seeded(&repo, &operator, &at.replace([' ', ','], "-")).await?;
+            for is in [Value::String("new".into()), Value::SignedInt(3)] {
+                let mut facts = Changes::new();
+                facts.associate("p/c".parse()?, "id:alice".parse()?, is, Cardinality::Many);
+                arrive(&branch, &operator, facts).await?;
+            }
+            branch.refresh(&operator).await?;
+            let newest = branch.select(one("p/c", None)?).perform(&operator);
+            let newest = numbers(spelled(&newest.try_vec().await?)?);
+            assert_eq!(newest, ["id:alice integer:3"], "{at}: the newest of p/c");
+            let mut live = branch.subscribe(one("p/a", None)?);
+            live.poll(&operator).await?;
+            for rule in rules {
+                install(&branch, &operator, &[rule]).await?;
+            }
+            branch.refresh(&operator).await?;
+            live.poll(&operator).await?;
+            assert_eq!(
+                spelled(live.results())?,
+                ["id:alice text:new"],
+                "{at}: live"
+            );
+            for as_ in [None, Some("text:")] {
+                let anew = branch.select(one("p/a", as_)?).perform(&operator);
+                let anew = spelled(&anew.try_vec().await?)?;
+                assert_eq!(anew, ["id:alice text:new"], "{at}: p/a as {as_:?}");
+            }
+            let number = branch.select(one("p/a", Some("integer:"))?);
+            let number = number.perform(&operator).try_vec().await?;
+            assert!(number.is_empty(), "{at}: p/a holds no number");
+        }
+    }
+    Ok(())
+}
+
 /// Programs of three to five such rules over three relations, drawn at random:
 /// of whichever rules are in force, every read answers what they conclude.
 #[dialog_common::test]

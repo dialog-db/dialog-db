@@ -26,6 +26,9 @@ What this changes for you:
 
 - A read of such a relation no longer answers values that the rule's head
   cannot conclude. A live query does not either.
+- Of a relation of one value the answer was another value: `3`, the newest of
+  `p/c`, where the head takes texts. Now it is the newest text, as it is outside
+  a loop.
 - It takes rules that lead back to themselves, a head that names a type, and a
   read of the loop that names none. A rule in the notation names the type at the
   read, and answers as before.
