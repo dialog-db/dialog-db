@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a head that claims to have seen commits nobody made hides none
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
+[#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
 
 A head says how far it has seen each writer, and only the writer of the head
 signs that. A peer could say that it had seen commits Bob had yet to make. Whoever
@@ -61,7 +61,7 @@ what somebody else says.
 
 ### Breaking: a revision record can gain fields, and this release still reads it
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
+[#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
 
 Every commit signs a record of itself. A reader left out a field it did not know
 and then found the signature wrong, so a later release could not have added one
