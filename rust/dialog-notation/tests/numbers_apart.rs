@@ -228,13 +228,13 @@ async fn it_writes_no_text_into_a_claim_of_a_number() -> Result<()> {
             .submit(&format!(
                 "(rule (deduce (?b :d/x{at} ?n)) {body})
                  (rule (deduce (?b :r/x{at} {{:a ?n :b \"x\"}})) {body})
-                 (rule (_ :b/go ?b) @name :app.write/x{at} {body} (assert (?b :e/x{at} ?n)))"
+                 (rule (_ :b/go! ?b) @name :app.write/x{at} {body} (assert (?b :e/x{at} ?n)))"
             ))
             .await?;
     }
     for at in 0..3 {
         notebook
-            .submit(&format!("(assert (go:{at} :b/go b:{at}))"))
+            .submit(&format!("(assert (:b/go! b:{at}))"))
             .await?;
     }
     for (at, body) in bodies.into_iter().enumerate() {
@@ -273,7 +273,8 @@ async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
                  (concept :o/by :the fm.o/by :as {head}) (concept :e/out :the fm.e/out :as {head}) \
                  (rule (deduce (?b :o/out ?n)) {body}) \
                  (rule (deduce (?q :o/by ?n)) (?q :q/at ?b) {body}) \
-                 (rule (?b :b/two ?n) @name :app.write/out (?b :b/any ?n) (assert (?b :e/out ?n))) \
+                 (rule (?b :b/two ?n) @name :app.write/out (?b :b/any ?n) \
+                   (unless (?b :e/out _)) (assert (?b :e/out ?n))) \
                  (assert (q:0 :q/at b:0)) (assert (q:1 :q/at b:1))"
             ))
             .await?;
