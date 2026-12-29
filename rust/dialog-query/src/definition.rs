@@ -83,10 +83,6 @@
 //! is taken both as its parts, `[0]`, and as one constant, `'[0]`. The
 //! canonical value has the second.
 //!
-//! `({:of ?0 :by PATTERN} dialog/collection-partition {:match ?1 :rest ?2})`
-//! parts a list or a set into the members that fit a pattern and the others.
-//! What the pattern names is its own, and nothing else in the rule names it.
-//!
 //! A number says the type it is seen through, `(integer 4)`, where one is
 //! known: a rule holds a relation and not the type its author claimed it by,
 //! and with the type the number answers as a variable of that type does. The
