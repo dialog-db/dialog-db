@@ -1,6 +1,14 @@
 //! A branch deleted and made again under its name loses no write, on the
 //! device or at a remote, and goes on syncing (#2402).
+//!
+//! Native only: a device here is a directory. In the browser
+//! `made_again_tests` of `dialog-repository` runs the same on the volatile
+//! provider, without a remote.
 #![cfg(not(target_arch = "wasm32"))]
+// Exercises the one-shot `.commit().publish().perform(..)`, as `e2e.rs` does:
+// a lost race has to fail here, and `Branch::transact` would try again.
+#![allow(deprecated)]
+
 use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
 use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};

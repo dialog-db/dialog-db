@@ -13,15 +13,17 @@ use dialog_corpus::{Entity, Fact, Selector, Statement as _, Value};
 use dialog_effects::MethodExt as _;
 use dialog_effects::authority::{Identify, OperatorExt as _};
 use dialog_effects::branch::prelude::*;
-use dialog_effects::memory::Publish;
+use dialog_effects::memory::{Publish, Resolve};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::the;
 use futures_util::TryStreamExt as _;
 
+use super::upstream::Bases;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
+use crate::registry::forget;
 use crate::{
     Branch, BranchReference, CommitError, Download, LayerDeclaration, LayerType, PublishError,
     RepositoryMemoryExt as _, Revision, branch_of,
@@ -274,7 +276,7 @@ async fn cleared_scenario<S: PeerSpace>(on: Opened<S>) -> Result<()> {
     }
     let side = space.open("side").await?;
     let line = side.own_line().entity().context("a line of its own")?;
-    assert_eq!(side.based(), super::upstream::Bases::of_line(line));
+    assert_eq!(side.based(), Bases::of_line(line));
     Ok(())
 }
 
@@ -291,7 +293,7 @@ async fn delete_as_0_5<S: PeerSpace>(space: &Space<S>, name: &str) -> Result<()>
     }
     let registry = space.subject.registry().open().perform(&space.env).await?;
     let operator = Identify.perform(&space.env).await?;
-    crate::registry::forget(&registry, &operator, name, &space.env).await?;
+    forget(&registry, &operator, name, &space.env).await?;
     Ok(())
 }
 
@@ -338,7 +340,7 @@ async fn it_gives_a_line_to_a_branch_an_earlier_release_deleted_on_the_filesyste
 async fn fill<Env>(branch: BranchReference, name: &str, env: &Env) -> Result<()>
 where
     Env: dialog_capability::Provider<Publish>
-        + dialog_capability::Provider<dialog_effects::memory::Resolve>
+        + dialog_capability::Provider<Resolve>
         + dialog_common::ConditionalSync,
 {
     let cell = branch.cell::<u64>(name);
