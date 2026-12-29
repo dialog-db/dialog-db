@@ -149,7 +149,7 @@ async fn offline_scenario<S: PeerSpace>(
     let before = branch.revision();
     let offline = install(&branch, &operator, &closing).await;
     assert!(
-        matches!(&offline, Err(CommitError::Induction(reason)) if reason.contains("offline")),
+        matches!(&offline, Err(CommitError::RulesUnread { reason }) if reason.contains("offline")),
         "it cannot find what the rules set off: {offline:?}"
     );
     assert_eq!(branch.revision(), before, "nothing is written");

@@ -285,6 +285,21 @@ impl Reach {
         }
     }
 
+    /// The reach `key` files rules under, the inverse of
+    /// [`on_entity`](Self::on_entity): `None` where it names none.
+    pub fn filed_under(key: &Entity) -> Option<Reach> {
+        let key = key.to_string();
+        let named = key.strip_prefix("on:")?;
+        let (domain, name) = named.split_once('/')?;
+        for shape in [NameShape::Position, NameShape::Symbol] {
+            if name == half_name(shape) {
+                let domain = domain.parse().ok()?;
+                return Some(Reach::Domain { domain, shape });
+            }
+        }
+        named.parse().ok().map(Reach::Relation)
+    }
+
     /// The trigger-index entities a touched reach probes: an attribute
     /// probes its own key and its half's cover key, so both a rule
     /// reading that attribute and a rule reading the collection it

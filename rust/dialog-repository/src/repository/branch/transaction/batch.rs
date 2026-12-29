@@ -2310,6 +2310,7 @@ where
             stacked: stack.is_some(),
             state: stack.map(|stack| &*stack.state),
             asleep,
+            unread: false,
             declarations: written.declarations(),
             restates: written.restates(),
             report: written.report(),

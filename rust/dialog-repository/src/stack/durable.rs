@@ -770,6 +770,90 @@ pub(crate) struct Noting<'a> {
     pub(crate) gone: &'a AtomicBool,
 }
 
+/// A store that asks a remote only until `over` is set, and answers from the
+/// local archive alone from then on.
+pub(crate) struct Until<'a> {
+    pub(crate) store: &'a dyn TreeEnv,
+    pub(crate) over: &'a AtomicBool,
+}
+
+impl Until<'_> {
+    fn is_over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
+    }
+}
+
+impl Provider<nodes::Read<CorpusNode>> for Until<'_> {
+    fn execute(
+        &self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'_, <nodes::Read<CorpusNode> as Command>::Output> {
+        let read = match self.is_over() {
+            true => read.locally(),
+            false => read,
+        };
+        Provider::<nodes::Read<CorpusNode>>::execute(self.store, read)
+    }
+}
+
+impl Provider<nodes::Preload<CorpusNode>> for Until<'_> {
+    fn execute(&self, preload: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
+        match self.is_over() {
+            true => Resume::now(()),
+            false => Provider::<nodes::Preload<CorpusNode>>::execute(self.store, preload),
+        }
+    }
+}
+
+impl Provider<nodes::Write<CorpusNode>> for Until<'_> {
+    fn execute(
+        &self,
+        write: <nodes::Write<CorpusNode> as Command>::Input,
+    ) -> Resume<'_, <nodes::Write<CorpusNode> as Command>::Output> {
+        Provider::<nodes::Write<CorpusNode>>::execute(self.store, write)
+    }
+}
+
+impl Provider<Get> for Until<'_> {
+    fn execute(&self, get: <Get as Command>::Input) -> Resume<'_, <Get as Command>::Output> {
+        Provider::<Get>::execute(self.store, get)
+    }
+}
+
+impl Provider<ArchiveLoad> for Until<'_> {
+    fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
+        let load = match self.is_over() {
+            true => load.locally(),
+            false => load,
+        };
+        Provider::<ArchiveLoad>::execute(self.store, load)
+    }
+}
+
+impl Provider<BlobLoad> for Until<'_> {
+    fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
+        let load = match self.is_over() {
+            true => load.locally(),
+            false => load,
+        };
+        Provider::<BlobLoad>::execute(self.store, load)
+    }
+}
+
+impl dialog_common::Holds for Until<'_> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.store.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.store.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.store.held_or(key, make)
+    }
+}
+
 impl Provider<nodes::Read<CorpusNode>> for Noting<'_> {
     fn execute(
         &self,

@@ -635,6 +635,20 @@ pub enum CommitError {
         held: Vec<Fact>,
     },
 
+    /// The commit sends a command, installs or withdraws a rule, or writes
+    /// into a layer no later commit reads, and which rules the branch holds
+    /// does not read here: a pull adopted a head without them and no store
+    /// this replica reaches has them now. A commit that only writes facts
+    /// lands, and the rules run over it once they read.
+    #[error(
+        "which rules the branch holds does not read here, so none can answer what this commit \
+         sends: sync, then try again ({reason})"
+    )]
+    RulesUnread {
+        /// Why they do not read.
+        reason: String,
+    },
+
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
     Induction(String),

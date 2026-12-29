@@ -16,26 +16,30 @@
 //! ([`Turn`]), over what came since they last ran.
 
 use std::cmp::Reverse;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 use std::mem::take;
+use std::ops::RangeInclusive;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dialog_capability::Subject;
+use dialog_capability::{Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{Edition, Version};
-use dialog_corpus::tree::fetch_spilled;
+use dialog_corpus::tree::{fetch_spilled, selector_range};
 use dialog_corpus::{
     Cardinality, Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey,
-    Fact, Instruction, Key, KeyViewConstruct, Relation, State, Value,
+    Fact, Instruction, Key, KeyViewConstruct, Relation, Selector, State, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_effects::memory::Resolve;
 use dialog_query::rule::statement::Reach;
 use dialog_query::selection::Standing;
-use dialog_search_tree::{Change as TreeChange, Prefetch};
+use dialog_search_tree::{Change as TreeChange, Manifest, Prefetch};
 use futures_util::TryStreamExt as _;
-use futures_util::future::{Either, join, join_all, select, try_join, try_join_all, try_join3};
+use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
 
 use super::{
     Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores, lacking,
@@ -50,12 +54,12 @@ use crate::repository::branch::induction::{
 use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::{Source, View};
-use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
+use crate::rules::{derives_attr, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{
-    Here, Local, Noting, Pointed, Unread, cell, claims as indexed, corrupt, first_standing, judge,
-    missing_block, on_entity, read_claim, read_failure, tree_named, unreadable_claim,
+    Here, Local, Noting, Pointed, Unread, Until, cell, claims as indexed, corrupt, first_standing,
+    judge, missing_block, on_entity, read_claim, read_failure, tree_named, unreadable_claim,
 };
-use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
+use crate::{Branch, CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
 
 /// What entered the branch since the last inducing instant.
 #[derive(Default)]
@@ -122,7 +126,7 @@ impl Arrivals<'_> {
         let unfiled: BTreeSet<Entity> = unfiled.filter(|it| !gone.contains(it)).collect();
         let local = Local(store);
         let held = unfiled.into_iter().map(async |effect| {
-            let held = on_entity(archive, &head.tree, &on, &effect, &local).await;
+            let held = cell(archive, &head.tree, &on, &effect, &local).await;
             (effect, held)
         });
         for (effect, held) in join_all(held).await {
@@ -376,15 +380,28 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     } = owes;
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
+    let since = (!still).then_some((&watermark.tree, &head.tree));
+    // It asks no remote, so what is read after it waits for no more.
     let primary = async {
-        if still {
-            return Ok(Difference::default());
+        let stretches = owed.iter().any(|debt| debt.stretches().is_some());
+        if still && !stretches {
+            return Ok(Walked::default());
         }
-        difference(&archive, Some(&watermark.tree), &head.tree, &store, store)
-            .await
-            .map_err(|error| {
-                CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
-            })
+        let mut watched = Watched::of(view, reads, changes, env).await?;
+        // A rule that waits for what no store answered is tried again where
+        // the commit touches what it reads.
+        let marks = behind.iter().flat_map(|behind| &behind.marks);
+        let lacks = marks.filter_map(|mark| mark.lacks.as_ref());
+        watched
+            .keys
+            .extend(lacks.flat_map(|lack| lack.reads.iter().cloned()));
+        entered(&owed, since, !reads.stacked, &watched, &archive, store).await
+    };
+    // Boxed, so a commit nothing arrived before does not carry it.
+    let primary = Box::pin(primary).await?;
+    let reads = Reads {
+        unread: !primary.owed.is_empty(),
+        ..reads
     };
     if !reads.stacked {
         // The rules of the primary that wait for a layer do so here too, as
@@ -394,18 +411,16 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             behind,
             ran: Vec::new(),
         };
-        let primary = Box::pin(primary).await?;
-        let dated = installs(from_ref(&primary));
         let owing = Box::pin(left_owed(
-            owed,
+            layered(&owed).chain(primary.owed).collect(),
             primary.repointed,
-            (&watermark.tree, &head.tree),
+            (pointing(&owed).unwrap_or(&watermark.tree), &head.tree),
             &archive,
             store,
         ));
         let mut arrivals = Arrivals {
             rows: vec![(memory_layer(), primary.rows)],
-            dated: within(&memory_layer(), dated).collect(),
+            dated: within(&memory_layer(), primary.dated).collect(),
             owing: Outstanding {
                 layers: owing.await?,
                 behind: behind.into_iter().map(left).collect(),
@@ -456,11 +471,12 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         }
     };
     // Boxed, so a commit nothing arrived before does not carry it.
-    let reading = Box::pin(try_join3(primary, entered, waiting));
-    let (primary, mut entered, mut lagging) = reading.await?;
-    let dated = installs(from_ref(&primary));
-    entered.dated.extend(within(&memory_layer(), dated));
+    let reading = Box::pin(try_join(entered, waiting));
+    let (mut entered, mut lagging) = reading.await?;
+    entered.dated.extend(within(&memory_layer(), primary.dated));
     entered.rows.insert(0, (memory_layer(), primary.rows));
+    let unread = primary.owed.into_iter().map(Owing::still);
+    entered.owing.extend(unread);
     for behind in starved.iter_mut().chain(behind.values_mut()) {
         let rows = &entered.rows;
         // Boxed, as few commits have one.
@@ -842,7 +858,8 @@ async fn wake<Env: RuleEnv>(
                             %error,
                             "effects that wait for a block do not read without it"
                         );
-                        let next = lacking(&reads, changes, &error, false, erased(env)).await;
+                        let next =
+                            lacking(Some(head), &reads, changes, &error, false, erased(env)).await;
                         let known = |next: &Missing| lack.blocks.contains(next);
                         lack.blocks.extend(next.filter(|next| !known(next)));
                         Some(lack)
@@ -1026,8 +1043,13 @@ async fn turn<Env: RuleEnv>(
     archive: &ArchiveScope,
     env: &Env,
 ) -> Result<Turned, CommitError> {
+    if reads.unread {
+        return Ok(Turned::Waits);
+    }
     let store = erased(env);
     let local = Local(store);
+    let watched = Watched::of(view, reads, changes, env).await?;
+    let scope = &watched.ranges();
     let then = &stand.at.tree;
     let still = *then == head.tree;
     let gone = AtomicBool::new(false);
@@ -1039,13 +1061,13 @@ async fn turn<Env: RuleEnv>(
     let primary = async {
         match still {
             true => Ok(Difference::default()),
-            false => difference(archive, Some(then), &head.tree, &before, store).await,
+            false => difference(archive, Some(then), &head.tree, scope, &before, store).await,
         }
     };
     // Read together. What the primary says of a tree that is gone comes first.
     let entered = layers(view, reads, changes, since, archive, env);
     let (primary, entered) = join(primary, entered).await;
-    let primary = match primary {
+    let mut primary = match primary {
         Ok(difference) => difference,
         Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
             tracing::warn!(
@@ -1056,7 +1078,7 @@ async fn turn<Env: RuleEnv>(
             return Ok(Turned::Joins);
         }
         Err(error) => {
-            let locally = difference(archive, Some(then), &head.tree, &local, &local);
+            let locally = difference(archive, Some(then), &head.tree, scope, &local, &local);
             match judge(error, locally).await? {
                 Ok(difference) => difference,
                 Err(why) => {
@@ -1071,7 +1093,20 @@ async fn turn<Env: RuleEnv>(
         return Ok(Turned::Waits);
     }
     let mut dated = entered.dated;
-    dated.extend(within(&memory_layer(), installs(from_ref(&primary))));
+    let mut own = installs(from_ref(&primary));
+    let stretches: Vec<_> = stand.owed.iter().filter_map(Debt::stretches).collect();
+    if !stretches.is_empty() {
+        let rows = take(&mut primary.rows);
+        match caught(&stretches, then, rows, &watched, archive, store).await? {
+            Some(caught) => {
+                primary.rows = caught.rows;
+                let left = caught.dated.into_iter();
+                left.for_each(|it| oldest(&mut own, it));
+            }
+            None => return Ok(Turned::Waits),
+        }
+    }
+    dated.extend(within(&memory_layer(), own));
     let mut rows = vec![(memory_layer(), primary.rows)];
     rows.extend(entered.rows);
     // What this commit retracts wakes nothing, and firing over it would ask
@@ -1291,15 +1326,39 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         return Ok(());
     }
 
+    // Of the mark, a turn asks for the tree, and the order among turns.
+    let mark = branch.induction_cell().content();
+    let stand = Stand {
+        at: Revision {
+            tree: at.clone(),
+            ..mark.unwrap_or_else(|| head.clone())
+        },
+        owed: Vec::new(),
+    };
+    // What came since holds what does not read here yet, and is not told
+    // apart from it: they run over all of it once that reads.
+    let unread = |owing: &Owing| owing.debt.stretches().is_some();
+    if arrivals.owing.layers.iter().any(unread) {
+        arrivals.owing.restart(&primary, &rules);
+        for rule in &rules {
+            let owing = &mut arrivals.owing;
+            owing.postpone(&primary, rule, &stand, &entities, &None);
+        }
+        return Ok(());
+    }
+
     let still = then.as_ref() == Some(&head.tree);
     let since = match still || !told {
         true => Difference::default(),
         false => {
-            let read = difference(&archive, then.as_ref(), &head.tree, &store, store).await;
+            let read =
+                difference(&archive, then.as_ref(), &head.tree, &whole(), &store, store).await;
             let read = match read {
                 Ok(read) => Ok(read),
                 Err(error) => {
-                    let locally = difference(&archive, then.as_ref(), &head.tree, &local, &local);
+                    let whole = whole();
+                    let locally =
+                        difference(&archive, then.as_ref(), &head.tree, &whole, &local, &local);
                     judge(error, locally).await?
                 }
             };
@@ -1354,15 +1413,6 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         Vec::new()
     };
     arrivals.owing.moved.push((rules.clone(), owing));
-    // Of the mark, a turn asks for the tree, and the order among turns.
-    let mark = branch.induction_cell().content();
-    let stand = Stand {
-        at: Revision {
-            tree: at.clone(),
-            ..mark.unwrap_or_else(|| head.clone())
-        },
-        owed: Vec::new(),
-    };
     arrivals.turns.push(Turn {
         own: Asleep {
             layer: primary,
@@ -1387,6 +1437,264 @@ struct Since<'s> {
     owed: &'s [Debt],
 }
 
+/// What entered or left the primary since the rules ran over it, as far as it
+/// reads.
+#[derive(Default)]
+struct Walked {
+    rows: Vec<Instruction>,
+    /// The installs that left.
+    dated: Vec<Dated>,
+    /// The entities whose pointer to a tree changed with it.
+    repointed: BTreeSet<Entity>,
+    /// The stretches that do not read.
+    owed: Vec<Debt>,
+}
+
+/// What of `owed` is of the durable layers.
+fn layered(owed: &[Debt]) -> impl Iterator<Item = Debt> {
+    let layered = owed.iter().filter(|debt| debt.stretches().is_none());
+    layered.cloned()
+}
+
+/// The tree of the primary that pointed each layer `owed` does not name where
+/// the rules ran over it, where that is not the mark's: commits since read no
+/// layer, and what arrived before them did not read.
+fn pointing(owed: &[Debt]) -> Option<&TreeReference> {
+    let mut alone = owed.iter().filter(|debt| debt.alone);
+    alone.find_map(Debt::stretches).map(|(since, _)| since)
+}
+
+/// What entered or left the primary in the stretches of `owed`, and in what
+/// came `since`, from the mark to the head.
+///
+/// No remote is asked for it: a commit waits for nothing others changed, with
+/// the line there or without. What does not read here is owed, and a sync
+/// asks for it. `alone` is as in [`Debt::stretch`].
+async fn entered(
+    owed: &[Debt],
+    since: Option<(&TreeReference, &TreeReference)>,
+    alone: bool,
+    watched: &Watched,
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Walked, CommitError> {
+    // A commit through a stack says itself what it leaves of the layers.
+    let before = owed.iter().filter(|debt| debt.stretches().is_some());
+    let mut before: Vec<Debt> = before
+        .map(|debt| Debt {
+            alone: debt.alone && alone,
+            ..debt.clone()
+        })
+        .collect();
+    let local = Local(store);
+    let mut walked = Walked::default();
+    if let Some((then, now)) = since {
+        match here(watched.difference(archive, then, now, &local).await)? {
+            Some(difference) => {
+                walked.dated = installs(from_ref(&difference));
+                walked.rows = difference.rows;
+                walked.repointed = difference.repointed;
+            }
+            None => {
+                Debt::go_on(&mut before, then, now, alone);
+                walked.owed = before;
+                return Ok(walked);
+            }
+        }
+    }
+    if before.is_empty() {
+        return Ok(walked);
+    }
+    let stretches: Vec<_> = before.iter().filter_map(Debt::stretches).collect();
+    // Where nothing came since, the last stretch is followed by commits alone,
+    // up to the head, which the caller reads the state at.
+    let Some(mark) = since
+        .map(|(mark, _)| mark)
+        .or(stretches.last().map(|it| it.1))
+    else {
+        return Ok(walked);
+    };
+    let rows = take(&mut walked.rows);
+    match caught(&stretches, mark, rows.clone(), watched, archive, store).await? {
+        Some(caught) => {
+            walked.rows = caught.rows;
+            walked.repointed.extend(caught.repointed);
+            let left = caught.dated.into_iter();
+            left.for_each(|it| oldest(&mut walked.dated, it));
+        }
+        None => {
+            walked.rows = rows;
+            walked.owed = before;
+        }
+    }
+    Ok(walked)
+}
+
+/// `read`, a read of the local store alone: `None` where that does not hold
+/// it. A store that fails, or holds damage, fails.
+fn here<T>(read: Result<T, CommitError>) -> Result<Option<T>, CommitError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(error) if unreadable_claim(&error) && !corrupt(&error) => {
+            tracing::debug!(
+                reason = %read_failure(&error),
+                "what entered the primary does not read here yet, and fires no rule until it does"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// What entered or left in `stretches`, oldest first, and then in `rows`, what
+/// came since the mark at the tree `mark`, with the installs that left in the
+/// stretches: `None` where one does not read here.
+///
+/// The commits between ran the rules over what they wrote, so what they took
+/// back or wrote over is no news, nor is what one stretch brought and a later
+/// one took.
+async fn caught(
+    stretches: &[(&TreeReference, &TreeReference)],
+    mark: &TreeReference,
+    rows: Vec<Instruction>,
+    watched: &Watched,
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Option<Walked>, CommitError> {
+    let local = Local(store);
+    let mut news = News::default();
+    let mut caught = Walked::default();
+    let next = stretches.iter().skip(1).map(|(since, _)| *since);
+    for ((since, upto), next) in stretches.iter().zip(next.chain([mark])) {
+        let came = watched.difference(archive, since, upto, &local).await;
+        let Some(came) = here(came)? else {
+            return Ok(None);
+        };
+        let left = installs(from_ref(&came)).into_iter();
+        left.for_each(|it| oldest(&mut caught.dated, it));
+        caught.repointed.extend(came.repointed);
+        news.came(came.rows);
+        if *upto != next {
+            let wrote = watched.difference(archive, upto, next, &local).await;
+            let Some(wrote) = here(wrote)? else {
+                return Ok(None);
+            };
+            news.wrote(wrote.rows);
+        }
+    }
+    news.came(rows);
+    caught.rows = news.0.into_values().flatten().collect();
+    Ok(Some(caught))
+}
+
+/// What is news to the rules, by the fact: that it entered, that it left, or
+/// both where it was written again.
+#[derive(Default)]
+struct News(BTreeMap<Identity, Vec<Instruction>>);
+
+impl News {
+    /// Add `rows`, which others wrote.
+    fn came(&mut self, rows: Vec<Instruction>) {
+        for (fact, rows) in by_fact(rows) {
+            match self.0.entry(fact) {
+                Entry::Vacant(new) => {
+                    new.insert(rows);
+                }
+                // Written again, it is as it was. Else the two undo each other.
+                Entry::Occupied(mut known) => match (rows.len(), known.get().len()) {
+                    (1, 1) => {
+                        known.remove();
+                    }
+                    (1, _) => {
+                        known.insert(rows);
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+
+    /// Take out what `rows`, which this replica wrote, changed.
+    fn wrote(&mut self, rows: Vec<Instruction>) {
+        for (fact, rows) in by_fact(rows) {
+            if rows.len() == 1 {
+                self.0.remove(&fact);
+            }
+        }
+    }
+}
+
+/// `rows` by the fact each is of.
+fn by_fact(rows: Vec<Instruction>) -> BTreeMap<Identity, Vec<Instruction>> {
+    let mut facts: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for row in rows {
+        facts.entry(identity(row.fact())).or_default().push(row);
+    }
+    facts
+}
+
+/// Ask for what entered `branch` that no commit found here, so that it is held
+/// when the next one looks for it, until `over` is set: then no more is asked
+/// for. What does not come stays owed.
+pub(crate) async fn fetch_stretches<Env>(branch: &Branch, over: &AtomicBool, env: &Env)
+where
+    Env: Provider<Resolve> + TreeEnv,
+{
+    let head = branch.revision();
+    let owed = branch.owed();
+    let owed = owed.beside(branch.induction_cell(), head.as_ref(), env);
+    let (Ok(Some((_, owes))), Some(head)) = (owed.await, &head) else {
+        return;
+    };
+    let marks = owes.behind.iter().flat_map(|behind| &behind.marks);
+    let rest = owes.behind.iter().filter_map(|behind| behind.rest.as_ref());
+    let stands = marks.map(|mark| &mark.stand).chain(rest);
+    let late = owes.moved.iter().flat_map(|late| &late.owed);
+    let owed = owes.layers.iter().chain(late);
+    let owed = owed.chain(stands.flat_map(|it| &it.owed));
+    let mut stretches: Vec<_> = Vec::new();
+    for stretch in owed.filter_map(Debt::stretches) {
+        if !stretches.contains(&stretch) {
+            stretches.push(stretch);
+        }
+    }
+    if stretches.is_empty() {
+        return;
+    }
+    let archive = branch.archive();
+    let store = &Until {
+        store: erased(env),
+        over,
+    };
+    let watched = &Watched::held(&archive, &head.tree, erased(env)).await;
+    let read = stretches.into_iter().map(async |(since, upto)| {
+        fetched(watched.difference(&archive, since, upto, store).await);
+    });
+    join_all(read).await;
+}
+
+/// Bring what the rules of `branch` watch of what differs between the trees
+/// `held`, its head, and `adopted`, which a pull is about to move it to.
+pub(crate) async fn fetch_watched(
+    branch: &Branch,
+    held: &TreeReference,
+    adopted: &TreeReference,
+    store: &dyn TreeEnv,
+) {
+    let archive = branch.archive();
+    let watched = Watched::held(&archive, held, store).await;
+    fetched(watched.difference(&archive, held, adopted, &store).await);
+}
+
+fn fetched(read: Result<Difference, CommitError>) {
+    if let Err(error) = read {
+        tracing::debug!(
+            reason = %read_failure(&error),
+            "what entered the primary did not all come, and fires no rule until it does"
+        );
+    }
+}
+
 /// What a commit on the branch alone leaves owed: what was, and each layer
 /// what arrived points elsewhere than the primary's tree `watermark` did.
 ///
@@ -1405,12 +1713,15 @@ async fn left_owed(
         .filter(|layer| is_layer(layer) && !known.contains(layer));
     let (kind, tree) = (layer_type_attr(), branch_tree_attr());
     let new = try_join_all(new.map(async |layer| {
-        let kinds = on_entity(archive, head, &kind, &layer, store);
-        let trees = on_entity(archive, watermark, &tree, &layer, store);
+        let kinds = cell(archive, head, &kind, &layer, store);
+        let trees = cell(archive, watermark, &tree, &layer, store);
         let (kinds, trees) = try_join(kinds, trees).await?;
         let stands = |kind| matches!(declared(&layer, kind), Declared::Layer(_));
-        let is_declared = kinds.iter().any(stands);
-        let ran = trees.iter().filter_map(tree_named).collect();
+        let is_declared = kinds.iter().any(|(kind, _)| stands(kind));
+        let ran = trees
+            .iter()
+            .filter_map(|(tree, _)| tree_named(tree))
+            .collect();
         Ok::<_, CommitError>(is_declared.then(|| Debt::new(layer, ran)))
     }));
     owed.extend(new.await?.into_iter().flatten());
@@ -1670,6 +1981,72 @@ pub(super) async fn landing<Env: RuleEnv>(view: &View<'_>, changes: &Changes, en
     join_all(cells.map(|(of, the)| on_entity(archive, &head.tree, the, of, store))).await;
 }
 
+/// `error` as a commit gives it back where the rules are held here, and it is
+/// another fault that kept them from being read.
+fn met(error: CommitError) -> CommitError {
+    match error {
+        CommitError::RulesUnread { reason } => CommitError::Induction(reason),
+        error => error,
+    }
+}
+
+/// What a commit at `view` whose rules failed with `error` leaves owed where
+/// what the primary holds of them is not here, and why: none can run, and
+/// everything since they last did is owed, what the commit writes with it. The
+/// error where they are here, or where nothing keeps what is owed.
+///
+/// A pull that brings nothing leaves the rules by reference, and the commit has
+/// to land without the remote.
+pub(super) async fn unindexed<Env: RuleEnv>(
+    view: &View<'_>,
+    error: CommitError,
+    env: &Env,
+) -> Result<(Outstanding, Unread), CommitError> {
+    let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
+        return Err(met(error));
+    };
+    if !matches!(error, CommitError::RulesUnread { .. }) && !error.unfetched() {
+        return Err(error);
+    }
+    let archive = branch.archive();
+    let local = Local(erased(env));
+    let locally = async {
+        for the in [on_attr(), reads_attr(), source_attr()] {
+            indexed(&archive, &head.tree, &the, None, &local).await?;
+        }
+        Ok(())
+    };
+    let locally: Result<(), CommitError> = locally.await;
+    if locally.is_ok() {
+        return Err(met(error));
+    }
+    let Err(why) = judge(error, async { locally }).await.map_err(met)? else {
+        return Err(CommitError::Induction("the rules read after all".into()));
+    };
+    let mark = branch.owed();
+    let mark = mark
+        .beside(branch.induction_cell(), Some(head), env)
+        .await?;
+    // Never induced, the rules have met what stands.
+    let (since, owes) = mark.unwrap_or_else(|| (head.clone(), Owes::default()));
+    let left = |behind: Behind| Lagging {
+        asleep: None,
+        behind,
+        ran: Vec::new(),
+    };
+    let still = |owed: Vec<Debt>| owed.into_iter().map(Owing::still).collect();
+    let moved = owes.moved.into_iter();
+    let owing = Outstanding {
+        layers: still(owes.layers),
+        behind: owes.behind.into_iter().map(left).collect(),
+        moved: moved.map(|late| (late.rules, still(late.owed))).collect(),
+        woke: true,
+        skipped: Some(since.tree),
+        ..Outstanding::default()
+    };
+    Ok((owing, why))
+}
+
 fn pass_over(layer: &Entity, why: &Unread) {
     tracing::warn!(
         %layer,
@@ -1717,7 +2094,7 @@ async fn moved<'d>(
     let ran = match owed.iter().find(|debt| debt.layer == durable.layer) {
         Some(debt) => debt.clone(),
         None => {
-            let Some(watermark) = watermark else {
+            let Some(watermark) = pointing(owed).or(watermark) else {
                 return Ok(None);
             };
             let pointer = branch_tree_attr();
@@ -1776,6 +2153,7 @@ async fn received(
         }
     }
 
+    let whole = whole();
     let mut entered = Vec::new();
     let mut left: Option<Vec<Fact>> = None;
     let mut dated: Vec<Dated> = Vec::new();
@@ -1787,7 +2165,7 @@ async fn received(
         };
         let differences = trees
             .into_iter()
-            .map(|then| difference(archive, then, now, earlier, store));
+            .map(|then| difference(archive, then, now, &whole, earlier, store));
         let mut every: Option<Vec<Fact>> = None;
         let mut any: Vec<Fact> = Vec::new();
         let differences = try_join_all(differences).await?;
@@ -1810,7 +2188,8 @@ async fn received(
     }
     if let Some(wrote) = &ran.wrote {
         let beneath = ran.beneath.iter();
-        let written = beneath.map(|then| difference(archive, Some(then), wrote, earlier, store));
+        let written =
+            beneath.map(|then| difference(archive, Some(then), wrote, &whole, earlier, store));
         let written = try_join_all(written).await?;
         let mut own: Option<Vec<Fact>> = None;
         let mut taken = BTreeSet::new();
@@ -1919,7 +2298,9 @@ fn common(facts: Vec<Fact>, others: &[Fact]) -> Vec<Fact> {
 }
 
 /// What two facts are one by.
-fn identity(fact: &Fact) -> (String, String, u8, Vec<u8>) {
+type Identity = (String, String, u8, Vec<u8>);
+
+fn identity(fact: &Fact) -> Identity {
     (
         fact.of.to_string(),
         fact.the.to_string(),
@@ -1940,17 +2321,170 @@ fn parted(rows: Vec<Instruction>) -> (Vec<Fact>, Vec<Fact>) {
     (added, removed)
 }
 
-/// What differs between the trees `then`, or none, and `now`, the nodes of
-/// `then` read through `earlier`.
+/// What a difference of two trees is confined to.
+type Scope = Vec<RangeInclusive<Key>>;
+
+/// Every fact, each once: the entity order.
+fn whole() -> Scope {
+    vec![
+        <EntityKey<Key> as KeyViewConstruct>::min().into_key()
+            ..=<EntityKey<Key> as KeyViewConstruct>::max().into_key(),
+    ]
+}
+
+/// The relations of the primary a change to which may wake a rule, as the rule
+/// indexes name them ([`Dispatch::wakes`]).
+///
+/// What arrived is read of these alone, and of what the rules themselves are
+/// stored as: a fact no rule reads need not be held here for a commit to say
+/// that it wakes none.
+struct Watched {
+    keys: BTreeSet<Entity>,
+    /// Whether some rule's are not known, so every fact is read.
+    whole: bool,
+}
+
+/// The keys the effects and the deductive rules of each of `trees` are filed
+/// under, and none where no effect is.
+async fn filed(
+    archive: &ArchiveScope,
+    trees: &[TreeReference],
+    store: &dyn TreeEnv,
+) -> Result<BTreeSet<Entity>, DialogCorpusError> {
+    let files = async |the: Relation| {
+        let read = trees
+            .iter()
+            .map(|tree| indexed(archive, tree, &the, None, store));
+        let rows = try_join_all(read).await?;
+        let keys = rows
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, key, _)| match key {
+                Value::Entity(key) => Some(key),
+                _ => None,
+            });
+        Ok::<_, DialogCorpusError>(keys.collect::<BTreeSet<Entity>>())
+    };
+    let mut keys = files(on_attr()).await?;
+    if !keys.is_empty() {
+        keys.extend(files(reads_attr()).await?);
+    }
+    Ok(keys)
+}
+
+impl Watched {
+    /// Those of the rules that stand at `view`, and of the ones `changes`
+    /// installs. Of a layer pointed at several trees the rules of each run, so
+    /// those are read too, and no remote is asked for them.
+    async fn of<Env: RuleEnv>(
+        view: &View<'_>,
+        reads: Reads<'_>,
+        changes: &Changes,
+        env: &Env,
+    ) -> Result<Self, CommitError> {
+        let rules = Dispatch::over(view.clone(), reads.composite, env).await?;
+        let mut keys = rules.wakes(&OverlayTriggers::scan(changes));
+        let mut whole = false;
+        let rivals = |it: &&DurableLayer| !it.contested.is_empty() || in_part(it);
+        for durable in reads.durables.iter().filter(rivals) {
+            let archive = ArchiveScope::new(view.subject());
+            match filed(&archive, &stands(durable), &Local(erased(env))).await {
+                Ok(more) => keys.extend(more),
+                Err(_) => whole = true,
+            }
+        }
+        Ok(Self { keys, whole })
+    }
+
+    /// Those of the rules the primary's tree `tree` holds, and the layers it
+    /// points at, as far as they are held here. No remote is asked for them.
+    async fn held(archive: &ArchiveScope, tree: &TreeReference, store: &dyn TreeEnv) -> Self {
+        let local = &Local(store);
+        let layers = indexed(archive, tree, &branch_tree_attr(), None, local).await;
+        let layers = layers.unwrap_or_default();
+        let layers = layers.iter().filter_map(|(_, tree, _)| tree_named(tree));
+        let trees: BTreeMap<_, _> = layers.map(|tree| (*tree.hash(), tree)).collect();
+        let trees = once(tree.clone()).chain(trees.into_values());
+        let read = trees.map(async |tree| filed(archive, &[tree], local).await.unwrap_or_default());
+        Self {
+            keys: join_all(read).await.into_iter().flatten().collect(),
+            whole: false,
+        }
+    }
+
+    /// Where they lie in a tree: in the attribute order, where each is one
+    /// range.
+    fn ranges(&self) -> Scope {
+        if self.whole {
+            return whole();
+        }
+        let own = [
+            Selector::new().the_starting_with("dialog.rule/"),
+            Selector::new().the(transient_attr()),
+            Selector::new().the(branch_tree_attr()),
+        ];
+        let reaches = self.keys.iter().filter_map(Reach::filed_under);
+        let watched = reaches.map(|reach| match reach {
+            Reach::Relation(the) => Selector::new().the(the),
+            Reach::Domain { domain, shape } => Selector::new()
+                .the_starting_with(format!("{domain}/"))
+                .with_name_shape(shape),
+        });
+        // Only a value is placed by the format of the tree.
+        let format = Manifest::default();
+        let selectors = own.into_iter().chain(watched);
+        selectors.map(|it| selector_range(&it, &format)).collect()
+    }
+
+    /// What differs of them between the trees `then` and `now`, and of what a
+    /// rule read that left in between.
+    async fn difference(
+        &self,
+        archive: &ArchiveScope,
+        then: &TreeReference,
+        now: &TreeReference,
+        store: &dyn TreeEnv,
+    ) -> Result<Difference, CommitError> {
+        let ranges = self.ranges();
+        let read = difference(archive, Some(then), now, &ranges, &store, store).await?;
+        let (on, index) = (on_attr(), reads_attr());
+        let left = read.rows.iter().filter_map(|row| match row {
+            Instruction::Retract(Fact { the, is, .. }) if [&on, &index].contains(&the) => {
+                match is {
+                    Value::Entity(key) => Some(key),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        let left: BTreeSet<Entity> = left
+            .filter(|key| !self.keys.contains(key))
+            .cloned()
+            .collect();
+        if left.is_empty() || self.whole {
+            return Ok(read);
+        }
+        let more = Self {
+            keys: self.keys.union(&left).cloned().collect(),
+            whole: false,
+        };
+        let ranges = more.ranges();
+        difference(archive, Some(then), now, &ranges, &store, store).await
+    }
+}
+
+/// What differs within `scope` between the trees `then`, or none, and `now`,
+/// the nodes of `then` read through `earlier`.
 async fn difference(
     archive: &ArchiveScope,
     then: Option<&TreeReference>,
     now: &TreeReference,
+    scope: &Scope,
     earlier: &dyn TreeEnv,
     store: &dyn TreeEnv,
 ) -> Result<Difference, CommitError> {
-    // Walk the tree diff over the EAV region only: each changed fact
-    // surfaces once. Reads load through the env exactly as a select's do:
+    // Walk the tree diff over one order only: each changed fact surfaces
+    // once. Reads load through the env exactly as a select's do:
     // a pulled head's changed paths may reference remote-only blocks.
     let subject = Subject::from(archive.subject().clone());
     // The all-zero hash is read as the empty tree.
@@ -1958,13 +2492,9 @@ async fn difference(
     let previous = Index::at(subject.clone(), NodeHash::from(previous));
     let next = Index::at(subject, NodeHash::from(*now.hash()));
 
-    let scope = vec![
-        <EntityKey<Key> as KeyViewConstruct>::min().into_key()
-            ..=<EntityKey<Key> as KeyViewConstruct>::max().into_key(),
-    ];
     // The whole difference is read, so its blocks are asked for together.
     let mode = Prefetch::Eager;
-    let diff = previous.differentiate_within_with(&next, &scope, &earlier, &store, mode);
+    let diff = previous.differentiate_within_with(&next, scope, &earlier, &store, mode);
     let mut diff = Box::pin(diff);
 
     let pointer = branch_tree_attr();

@@ -22,7 +22,7 @@ mod quarantine;
 mod refuse_tests;
 #[cfg(test)]
 mod sized_float_migration;
-pub(crate) use induce::{ahead, induction_ignores, probe_lines};
+pub(crate) use induce::{ahead, fetch_stretches, fetch_watched, induction_ignores, probe_lines};
 mod query;
 mod retractions;
 mod succession;
