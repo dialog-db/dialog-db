@@ -30,12 +30,14 @@ use crate::recall::BodyMemo;
 use crate::source::{
     AsideEpoch, DerivesRelation, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
+use crate::unmade::LeavesOut;
 
 /// The full provider bundle premise evaluation requires. Blanket
 /// implemented: any environment providing the effects is a `Scope`.
-/// [`BodyMemo`] is the one non-effect: the per-query memo rule heads
+/// Two are no effects: [`BodyMemo`], the per-query memo rule heads
 /// share their body's rows through, which an environment may decline
-/// to keep.
+/// to keep, and [`LeavesOut`], which is told of the rows left out because
+/// a value would be past a limit.
 pub trait Scope<'a>:
     Provider<Select<'a>>
     + Provider<SelectIn<'a>>
@@ -59,6 +61,7 @@ pub trait Scope<'a>:
     + Provider<Fetches>
     + Provider<EachAtHand>
     + BodyMemo
+    + LeavesOut
     + Holds
     + ConditionalSync
 {
@@ -87,6 +90,7 @@ impl<'a, T> Scope<'a> for T where
         + Provider<Fetches>
         + Provider<EachAtHand>
         + BodyMemo
+        + LeavesOut
         + Holds
         + ConditionalSync
 {
