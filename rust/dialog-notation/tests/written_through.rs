@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 use dialog_corpus::{Cardinality, Changes, Selector, Update as _, Value};
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Kind, engine};
-use dialog_notation::{Analyzer, Step};
+use dialog_notation::{Analyzer, Error, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 use futures_util::TryStreamExt as _;
 
@@ -349,16 +349,18 @@ async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
     Ok(())
 }
 
-/// With no command, the fact read is what fires. A `rule` fires on a fact
-/// that comes to hold and a retraction brings none, so it takes one of the
-/// two and rests, though the other still reads as 4. An `induce` with no
-/// `:on` is read again after a retraction too, and goes on until none is left.
+/// With no command, an effect takes every number its read answers. One that
+/// takes the last alone leaves the other, which reads as 4 as well: what it
+/// acted on holds as before, so the commit that installs it is refused, and
+/// takes neither. Synced by a peer, or of another commit, it is set aside.
 #[dialog_common::test]
-async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()> {
-    const EFFECT: &str = "(rule (?p :i/score ?n) @name :demo.e/all (retract (?p :i/score ?n)))";
+async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
+    const ONE: &str = "(rule (?p :i/score ?n) @name :demo.e/one (retract (?p :i/score ?n)))";
+    const EVERY: &str = "(rule (?p :i/score* ?n) @name :demo.e/all (retract (?p :i/score* ?n)))";
     const INDUCE: &str = "(induce {:when #{(?p :i/score ?n)} :retract #{(?p :i/score ?n)}})";
+    let both = || vec!["Float(4.3)".to_string(), "Float(4.7)".to_string()];
     let mut wrong = Vec::new();
-    for (rule, left) in [(EFFECT, vec!["Float(4.3)".to_string()]), (INDUCE, vec![])] {
+    for (rule, left) in [(ONE, both()), (EVERY, vec![]), (INDUCE, vec![])] {
         for pulled in [false, true] {
             let (mut ours, mut theirs) = Notebook::open_two().await?;
             ours.submit(CLAIMS).await?;
@@ -372,7 +374,12 @@ async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()>
                 ours.branch.refresh(&ours.operator).await?;
             } else {
                 beside(&mut ours, &[4.3, 4.7]).await?;
-                ours.submit(rule).await?;
+                let submitted = ours.submit(rule).await;
+                match submitted.as_ref().map_err(|error| error.downcast_ref()) {
+                    Ok(_) => assert_ne!(rule, ONE),
+                    Err(Some(Error::Unending(_))) => assert_eq!(rule, ONE),
+                    refused => panic!("{rule}: {refused:?}"),
+                }
             }
             // What a pull brought fires at the next commit, whatever that
             // writes. Those after it touch nothing the rule reads, and run

@@ -27,7 +27,7 @@ pub(super) fn rule_on(on: &str) -> Result<InductiveRule> {
         "cardinality": "many",
     });
     let rule: InductiveRule = serde_json::from_value(json!({
-        "assert!": { "with": { "seen": seen } },
+        "assert!": { "with": { "seen": &seen } },
         "when": [
             {
                 "assert": { "with": { "done": text("cmd/done", Some(on)) } },
@@ -37,7 +37,8 @@ pub(super) fn rule_on(on: &str) -> Result<InductiveRule> {
                 "assert": { "with": { "title": text("doc/title", Some(PRIMARY)) } },
                 "where": { "this": var("this"), "title": var("seen") }
             }
-        ]
+        ],
+        "unless": guard("seen", seen)
     }))?;
     let label = Label {
         trigger: Some("cmd/done".into()),

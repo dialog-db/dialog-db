@@ -44,7 +44,7 @@ Bob says what one vocabulary means in the other:
   (?recipe :recipe/needs* ?food))
 ```
 
-A rule concludes one relation, so these are two. The first says a food that some planned dinner needs has a grocery name, the food's own. The second says where to get it.
+Each is a fact of its own, so these are two rules. The first says a food that some planned dinner needs has a grocery name, the food's own. The second says where to get it.
 
 The list was asked for nothing, and answers:
 
@@ -85,7 +85,7 @@ The rye bread is what this week's list had on it already.
 <text class="small" x="320" y="96" text-anchor="middle">is a grocery item</text>
 <line x1="222" y1="84" x2="258" y2="84" marker-end="url(#adapt-arrow)"/>
 <line x1="380" y1="84" x2="418" y2="84" marker-end="url(#adapt-arrow)"/>
-<text class="small muted" x="320" y="170" text-anchor="middle">Neither app changed. The rules read one vocabulary and conclude in the other.</text>
+<text class="small muted" x="320" y="170" text-anchor="middle">Neither app changed. The rules read one vocabulary and deduce in the other.</text>
 </svg>
 </figure>
 
@@ -97,7 +97,7 @@ The recipe app did nothing for this, and its author need never hear of it. That 
 
 ## The tick that outlived its dinner
 
-Bob ticks the flour in the shop. The [toggle](./commands.md#an-effect) reads the flour's line and writes a fact, as for any item:
+Bob ticks the flour in the shop. The [toggle](./commands.md#a-rule-that-writes) reads the flour's line and writes a fact, as for any item:
 
 ```clj
 (food:flour :grocery/done true)
@@ -150,7 +150,7 @@ Written beside the first two rules, these would give the list a second line for 
 (uninstall rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J)
 ```
 
-`retract` is for facts, and `uninstall` is for definitions. An `uninstall` that finds nothing to take out is refused, with everything applied beside it. A rule taken out answers nothing from then on. What it said stays in the space to be read, and writing the rule again puts it back in force. An effect that is written again starts over: one that reads what is stored runs on all of it, as a new effect does. A claim is a single fact, so nothing of it is left once it is uninstalled.
+`retract` is for facts, and `uninstall` is for definitions. An `uninstall` that finds nothing to take out is refused, with everything applied beside it. A rule taken out answers nothing from then on. What it said stays in the space to be read, and writing the rule again puts it back in force. A rule that writes starts over when it is written again: one that reads what is stored runs on all of it, as a new rule does. A concept is a single fact, so nothing of it is left once it is uninstalled.
 
 The list shows the same three lines for Saturday's pancakes. Bob ticks the flour, and the fact is about the need. Next week's pancakes put flour on the list not done, because that is a need nobody has ticked.
 
@@ -158,9 +158,9 @@ The fix was not in the grocery list and not in the recipe app. It was in the rul
 
 ## Clearing the basket
 
-One effect of the list does not carry over. [Clear](./commands.md#one-command-many-writes) takes an item off the list by retracting its name and its shop. A need's name and shop are derived, and there is nothing stored to retract. So clear takes back the only stored fact the need has, its tick, and the flour Bob just bought is on the list again, not done.
+One rule of the list does not carry over. [Clear](./commands.md#one-command-many-writes) takes an item off the list by retracting its name and its shop. A need's name and shop are derived, and there is nothing stored to retract. So clear takes back the only stored fact the need has, its tick, and the flour Bob just bought is on the list again, not done.
 
-What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one effect](./channels.md#an-effect-that-asks-for-more), so Bob adds one to the clear. He also replaces the first of his rules with one that has a condition more, uninstalling the old one by its name:
+What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one rule](./channels.md#a-rule-that-asks-for-more), so Bob adds one to the clear. He also replaces the first of his rules with one that has a condition more, uninstalling the old one by its name:
 
 ```clj
 (concept :grocery/got :the demo.grocery/got :as boolean)
@@ -182,13 +182,13 @@ What it means to clear a need is for the join to say, like everything else about
   (unless (?item :grocery/got true)))
 ```
 
-Bob ticks the flour and clears the market's basket. Both effects receive the command. The list's own finds the flour and takes back its tick. Bob's writes `:grocery/got true` on the need, the need is no longer one, and its name and shop go with it. The eggs and the milk stay on the list, since they were not in the basket.
+Bob ticks the flour and clears the market's basket. Both rules receive the command. The list's own finds the flour and takes back its tick. Bob's writes `:grocery/got true` on the need, the need is no longer one, and its name and shop go with it. The eggs and the milk stay on the list, since they were not in the basket.
 
 ## What is left to want
 
 The list began as one fact about oat milk. It now has a model, commands, a page, a second person, a place for what is one device's own, a way to ask the world for a price, an answer for two people writing at once, and a second app joined to it. Each of those was a few lines in the same notation, kept as data beside the groceries.
 
-One thing has been written out by hand again and again. Every flag on the list would want an effect like the toggle's, and the notation has no word for "a flag with a toggle". [Metaprogramming](./metaprogramming.md) gives it one, with a rule. Before that, [Definitions](./definitions.md) follows one of Bob's effects from the text he typed down to what Dialog stores, since a rule about the notation works on exactly that.
+One thing has been written out by hand again and again. Every flag on the list would want a rule like the toggle's, and the notation has no word for "a flag with a toggle". [Metaprogramming](./metaprogramming.md) gives it one, with a rule. Before that, [Definitions](./definitions.md) follows one of Bob's rules from the text he typed down to what Dialog stores, since a rule about the notation works on exactly that.
 
 <div class="aside">
 
