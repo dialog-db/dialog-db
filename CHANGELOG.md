@@ -87,6 +87,33 @@ else.
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
 
+### Breaking: a rule of many alike parts is numbered part by part, and none is refused for its length
+
+[#2404](https://github.com/dialog-db/dialog-db/pull/2404), for [#2249](https://github.com/dialog-db/dialog-db/issues/2249).
+
+A rule's identity does not depend on what its variables are called, so its variables
+are numbered by how they are joined. Where several looked alike the numbering looked
+at the whole rule again for each, and a rule of four rings was refused as too
+symmetrical. Now each part that shares no variable with the others is numbered by
+itself, and the parts are put in order by what they say.
+
+What this changes for you:
+
+- A rule of 1,000 quotients compiles in about 3 seconds in a test build, where it took
+  over two minutes, and the time follows its length.
+- A rule is refused as too symmetrical only where one connected part has more than
+  1,024 forms to choose from, whatever the rest of it holds. The smallest known is
+  a rule of 35 premises over 15 variables in which every two variables meet once. The
+  error says what to change: give one of the variables that look alike a premise the
+  others do not have, or split the rule in two.
+- A rule that has alike parts, in which variables could trade places, may have another
+  identity than an unreleased build of 0.6 gave it. Of 22,712 rules the tests of
+  the notation store, the 16 that move are written to be symmetrical.
+- `rule::canonical::labelling` answers `Option<Vec<String>>`, the variables in order.
+
+Why: how long a rule is, is its writer's choice, and every replica the rule is synced
+to compiles it. An identity can change only before the first 0.6 release.
+
 ### Breaking: a record says which of its members may be missing
 
 [#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
@@ -120,6 +147,10 @@ before a release stores either.
 
 #### Compatibility and migration
 
+- **A rule of alike parts** (#2249) may have another identity than an unreleased build of
+  0.6 stored it under. Nothing is rewritten: the stored rule goes on answering, and the
+  same document evaluated again stores a second rule beside it, with the same answers:
+  retract the first. A rule of 0.5.0 moves with every other, by `Branch::upgrade_rules`.
 - Nothing stored is rewritten. A rule stored with a plain variable there, a
   peer's too, runs and answers as before. It is refused only when its text is
   submitted again. The marked text is another rule, so uninstall the first.
