@@ -881,10 +881,18 @@ impl Cell {
                 // the two stand equal, as it does in a read (#2149): a
                 // derived candidate that only ties with a row the cell
                 // holds is none the read returns, so it is none the write
-                // is settled against.
+                // is settled against. A read through the write's number
+                // type elects among the values the type sees, so a held
+                // row the type does not see leaves a candidate it does see
+                // standing.
+                let lens = change.lens();
+                let sees =
+                    |value: &Value| lens.is_none_or(|lens| value.clone().viewed_as(lens).is_some());
                 let outranked = |candidate: &Candidate| {
                     self.live.iter().any(|held| {
-                        held.value.stratum() == stratum && held.standing == candidate.standing
+                        held.value.stratum() == stratum
+                            && held.standing == candidate.standing
+                            && (sees(&held.value) || !sees(&candidate.value))
                     })
                 };
                 let pool: Vec<&Candidate> = self
