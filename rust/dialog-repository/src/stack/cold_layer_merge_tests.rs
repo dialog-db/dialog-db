@@ -179,11 +179,12 @@ impl Served {
     }
 
     /// Let `peer` reach the repository, and answer its `main` branch, which
-    /// tracks the remote's and holds nothing.
+    /// tracks the remote's and holds nothing. The replica's name and key are
+    /// `seed`'s: its key stands in every revision it writes.
     async fn joined<S: PeerSpace>(
         &self,
-        session: &Peer<S, Session>,
-        peer: &Peer<S>,
+        seed: &Seed,
+        (session, peer): (&Peer<S, Session>, &Peer<S>),
     ) -> Result<Branch> {
         peer.access()
             .save(
@@ -197,8 +198,9 @@ impl Served {
             .perform(session)
             .await?;
         let replica = peer
-            .space(unique_name("replica"))
-            .open()
+            .space(seed.name("replica"))
+            .create()
+            .with_credential(seed.signer("replica").await?)
             .perform(session)
             .await?;
         let did = self.repository.did();
@@ -231,7 +233,7 @@ async fn sync_over<S: PeerSpace>(
     upstream.refresh(operator).await?;
     write(&upstream, many(0..size), operator).await?;
 
-    let branch = served.joined(&session, &peer).await?;
+    let branch = served.joined(&seed, (&session, &peer)).await?;
     let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
@@ -309,6 +311,11 @@ async fn it_merges_a_layer_by_the_blocks_that_differ_on_the_filesystem() -> Resu
 /// The round trips of a cold replica's first four syncs over `count` layers
 /// of 60 notes, where both sides wrote over another held note of each layer
 /// before every one.
+///
+/// Every key and name is seeded, so the trees are the same in every run: how
+/// often a sync waits goes by which leaves their keys fall in. With this
+/// reader what it wrote and the upstream's context lie in leaves apart, in
+/// the last sync over ten layers.
 async fn trips_over(count: usize) -> Result<Vec<usize>> {
     let seed = Seed::new(1655);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -341,8 +348,9 @@ async fn trips_over(count: usize) -> Result<Vec<usize>> {
     };
     write(&upstream, each(0..60, ""), operator).await?;
 
-    let (session, peer) = test_session_with_peer().await;
-    let branch = served.joined(&session, &peer).await?;
+    let reader = Seed::new(10_183);
+    let (session, peer) = reader.session_with_peer().await;
+    let branch = served.joined(&reader, (&session, &peer)).await?;
     let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
@@ -375,7 +383,8 @@ async fn trips_over(count: usize) -> Result<Vec<usize>> {
 /// Layers that each lack a block their merge reads are waited for together: a
 /// sync takes 3 round trips at first and 2 later, 4 where its blocks part so,
 /// with one layer as with ten. Merged one after another, ten layers took 12 at
-/// the first.
+/// the first. With what the reader wrote asked for only once the upstream's
+/// context is known, the last sync over ten takes 5.
 #[dialog_common::test]
 async fn it_waits_for_the_merges_of_all_layers_at_once() -> Result<()> {
     let mut took = Vec::new();
@@ -403,7 +412,8 @@ async fn merge_cold(
     rooted: bool,
 ) -> Result<(Blake3Hash, (u64, usize))> {
     let (session, peer) = test_session_with_peer().await;
-    let replica = served.joined(&session, &peer).await?;
+    let seed = Seed::new(1655);
+    let replica = served.joined(&seed, (&session, &peer)).await?;
     let env = Counting::new(session);
     let subject = replica.subject();
     let [ours, theirs] = [ours, theirs].map(|root| Index::at(subject.clone(), root.clone()));
@@ -557,7 +567,7 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
         write(&upstream, many(0..60), operator).await?;
 
         let (session, peer) = test_session_with_peer().await;
-        let branch = served.joined(&session, &peer).await?;
+        let branch = served.joined(&seed, (&session, &peer)).await?;
         branch
             .pull(Download::MinimalRanges)
             .perform(&session)

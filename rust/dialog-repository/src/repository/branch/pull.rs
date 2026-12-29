@@ -11,10 +11,10 @@ use dialog_capability::Did;
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
-use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, ContextCache, Held, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::{CorpusExt as _, CorpusNode};
+use dialog_corpus::{ArchiveDelta, NUMBER_BAND};
 use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, State};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
@@ -25,7 +25,7 @@ use dialog_search_tree::{
     Wanted, nodes,
 };
 use futures_util::future::{Either, join, join_all, ready, try_join, try_join_all};
-use futures_util::{TryStreamExt as _, poll, stream};
+use futures_util::{StreamExt as _, TryStreamExt as _, poll, stream};
 use tracing::warn;
 
 use super::context::{
@@ -41,6 +41,7 @@ use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::remote::Examined;
+use crate::stack::durable::Local;
 use crate::{
     Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
     TreeReference, Upstream, UpstreamBranch,
@@ -52,6 +53,12 @@ use crate::{RemoteSite, ResolveEnv};
 /// tiny deltas fragment into per-key spans, and the stitch's seam work
 /// then exceeds simply walking the few entries.
 pub(crate) const SMALL_DIVERGENCE: u64 = 8;
+
+/// How many changes of our own, of the history and of the data each, a pull
+/// looks at to ask for the nodes they land in while it waits for the
+/// upstream's context ([`landing`]). Some dozen commits of small writes; the
+/// merge asks for what more lands in once it runs.
+const LANDING: usize = 1_024;
 
 /// How many times a pull that lost its publish is made again. See
 /// [`Pull::retry`].
@@ -1029,12 +1036,31 @@ async fn reconcile<'a, Env: ResolveEnv>(
             }
         }
 
-        let upstream_known = upstream_context().await?;
-        let Known {
-            context: local_context,
-            sound,
-            told,
-        } = local_context().await?;
+        // What we wrote since the base lands in nodes of their tree that the
+        // merges below read, whichever way they run, and which those are goes
+        // by what we hold. So they are asked for while their context is waited
+        // for, and not after it.
+        let (
+            upstream_known,
+            Known {
+                context: local_context,
+                sound,
+                told,
+            },
+        ) = {
+            let mut known = Box::pin(async {
+                let theirs = upstream_context().await?;
+                Ok::<_, DialogCorpusError>((theirs, local_context().await?))
+            });
+            match poll!(known.as_mut()) {
+                Poll::Ready(known) => known,
+                Poll::Pending if doubts.is_none() && base.is_some() => {
+                    let landing = landing(&base_tree, &local_index, &upstream_tree, store);
+                    join(known, Box::pin(landing)).await.0
+                }
+                Poll::Pending => known.await,
+            }
+        }?;
 
         // A side whose region does not hold its context gives the merges a
         // tree with the region it should have, so that the head they mint
@@ -1891,6 +1917,41 @@ async fn both_observe(
         theirs, &our, contexts, records, subject, &store,
     ));
     join(asked, beside).await.0
+}
+
+/// Open the nodes of `theirs` that what `ours` changed since `base` lands in.
+///
+/// A merge of the two reads them whichever way it runs: replaying ours onto
+/// their tree descends to them, and screening theirs onto ours compares those
+/// that differ from the base's. The base's own are held: what we changed is
+/// taken from the blocks this replica holds and nothing is fetched for it, so
+/// where the base's are not, as for a body adopted by reference from another
+/// upstream, this opens nothing. No more than [`LANDING`] changes are looked
+/// at, for a body that is held. It only goes ahead: what fails here is read
+/// again by the merge, which reports it, and trees that are not laid out
+/// alike are left to the merge, which aligns them first.
+async fn landing(base: &Index, ours: &Index, theirs: &Index, store: &dyn TreeEnv) {
+    let held = Local(store);
+    let held: &dyn TreeEnv = &held;
+    let laid_out = |tree: Index, store| async move {
+        let manifest = tree.manifest(&store).await;
+        manifest.is_ok_and(|manifest| manifest.value_encoding == NUMBER_BAND)
+    };
+    if !laid_out(base.clone(), held).await
+        || !laid_out(ours.clone(), held).await
+        || !laid_out(theirs.clone(), store).await
+    {
+        return;
+    }
+    let (history, data) = (merge::history_scope(), merge::data_scope());
+    let changed =
+        |scope| base.differentiate_within_with(ours, scope, &held, &held, Prefetch::Eager);
+    let tree = theirs.edit();
+    let _ = join(
+        tree.open_ahead(changed(&history), &store),
+        tree.open_ahead(changed(&data), &store),
+    )
+    .await;
 }
 
 /// The coverage record `change` adds, with its key, when it names claims.

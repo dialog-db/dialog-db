@@ -975,6 +975,30 @@ where
         tree.apply(ahead?, &mut late, second, storage).await
     }
 
+    /// Open the nodes that the first window of `changes` lands in, and apply
+    /// nothing: for a caller that knows what it will integrate before it knows
+    /// how, and has something else to wait for until then. They are the nodes
+    /// [`integrate`](Self::integrate) opens for the same changes, so an
+    /// environment that keeps nodes has them when it does. A node that does
+    /// not read is left for the integration to report; an error is one of
+    /// `changes`.
+    pub async fn open_ahead<Env, Changes>(
+        &self,
+        changes: Changes,
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Differential<Key, Value>,
+    {
+        futures_util::pin_mut!(changes);
+        let (mut window, mut late) = (Window::default(), VecDeque::new());
+        self.open_window(&mut window, &mut late, changes, storage)
+            .await
+    }
+
     /// Apply the changes of `window`, whose nodes are open, and then those
     /// of `changes`, a window at a time. `late` is empty, and kept from one
     /// opening to the next for the room it holds, as the window is.
@@ -14859,6 +14883,39 @@ mod replay_tests {
         let read = storage.read_log();
         assert_eq!(read.iter().cloned().collect::<HashSet<_>>(), serial);
         assert_eq!(read.len(), serial.len(), "no node is read twice");
+        Ok(())
+    }
+
+    /// Opened ahead, the nodes that changes land in are read, each once, and
+    /// integrating the same changes reads none: neither more nor other nodes
+    /// than the integration alone.
+    #[dialog_common::test]
+    async fn it_opens_ahead_what_an_integration_reads() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, _) = two_runs(&storage).await?;
+        let changes = || stream::iter([1, 2].map(|cluster| Ok(add(unheld(cluster)))));
+        storage.reset();
+        let alone = tree
+            .edit()
+            .integrate(changes(), &Holding::new(&storage))
+            .await?
+            .persist(&mut Delta::zero())?;
+        let read: HashSet<_> = storage.read_log().into_iter().collect();
+        storage.reset();
+
+        let holding = Holding::new(&storage);
+        tree.edit().open_ahead(changes(), &holding).await?;
+        let ahead = storage.read_log();
+        assert_eq!(ahead.iter().cloned().collect::<HashSet<_>>(), read);
+        assert_eq!(ahead.len(), read.len(), "no node is read twice");
+        storage.reset();
+        let merged = tree
+            .edit()
+            .integrate(changes(), &holding)
+            .await?
+            .persist(&mut Delta::zero())?;
+        assert_eq!(merged.root(), alone.root());
+        assert_eq!(storage.read_log(), []);
         Ok(())
     }
 
