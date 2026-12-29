@@ -56,7 +56,8 @@
 //! for them: the lookups run only for a rule body a commit retracts.
 
 use crate::CommitError;
-use crate::repository::branch::session::{Erased, select_from_source};
+use crate::placement::memory_layer;
+use crate::repository::branch::session::{Composite, Erased, select_from_source};
 use crate::repository::branch::upgrade::{Decoded, Read, moved_to};
 use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
@@ -69,13 +70,16 @@ use dialog_query::rule::statement::{
 };
 use futures_util::TryStreamExt as _;
 use futures_util::future::try_join_all;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::iter::once;
 use std::sync::LazyLock;
 
 /// The relation a rule's body is stored under, built once: every commit
 /// looks for it.
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
+
+/// The relation an effect is found by.
+static FOUND_BY: LazyLock<Relation> = LazyLock::new(on_attr);
 
 /// The relations that say of an entity that it is a deduction or an effect:
 /// what each is found by, and what each concludes, which is all a release
@@ -239,6 +243,119 @@ fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Vec<u8>>, Vec<Vec<
         }
     }
     (retracted, asserted)
+}
+
+/// The rules `writes` leaves without a body: a body of the rule that belongs
+/// under its entity leaves, and none comes back. Each is a body written under
+/// an entity, and whether it is asserted, in the order written.
+pub(crate) fn withdrawn_rules<'w>(
+    writes: impl Iterator<Item = (&'w Entity, &'w Value, bool)>,
+) -> BTreeSet<Entity> {
+    let mut last: BTreeMap<(&Entity, &[u8]), bool> = BTreeMap::new();
+    for (of, is, asserted) in writes {
+        if let Value::Bytes(body) = is {
+            last.insert((of, body), asserted);
+        }
+    }
+    let belongs = |of: &Entity, body: &[u8]| matches!(Decoded::read(body), Read::Rule(rule) if rule.identity() == *of);
+    let (mut gone, mut stays) = (BTreeSet::new(), BTreeSet::new());
+    for ((of, body), asserted) in last {
+        let seen = if asserted { &mut stays } else { &mut gone };
+        if belongs(of, body) {
+            seen.insert(of.clone());
+        }
+    }
+    gone.retain(|rule| !stays.contains(rule));
+    gone
+}
+
+/// Whether `changes` takes a fact an effect is found by.
+pub(crate) fn unfiles(changes: &Changes) -> bool {
+    let mut writes = changes.iter();
+    writes.any(|(_, the, change)| {
+        matches!(change, Change::Retract(_) | Change::RetractThrough(..)) && *the == *FOUND_BY
+    })
+}
+
+/// The effects `writes` takes a fact they are found by from and gives none
+/// back, each with those it takes. Each is a `dialog.rule/on` fact, and whether
+/// it is asserted, in the order written. One that holds another stays in force,
+/// and one that is left with none is uninstalled ([`uninstalled_rules`]).
+pub(crate) fn unfiled_effects<'w>(
+    writes: impl Iterator<Item = (&'w Entity, &'w Value, bool)>,
+) -> BTreeMap<Entity, Vec<Value>> {
+    let mut last: BTreeMap<&Entity, Vec<(&Value, bool)>> = BTreeMap::new();
+    for (of, is, asserted) in writes {
+        let facts = last.entry(of).or_default();
+        facts.retain(|(held, _)| *held != is);
+        facts.push((is, asserted));
+    }
+    last.retain(|_, facts| facts.iter().all(|(_, asserted)| !asserted));
+    let taken = last.into_iter().map(|(of, facts)| {
+        let facts = facts.into_iter().map(|(is, _)| is.clone());
+        (of.clone(), facts.collect())
+    });
+    taken.collect()
+}
+
+/// The effects `changes` uninstalls from the line `sources` read: it takes the
+/// last fact each is found by there, whether or not the body goes too.
+async fn uninstalled_effects(
+    sources: &[&Source],
+    changes: &Changes,
+    env: &Erased<'_>,
+) -> Result<BTreeSet<Entity>, CommitError> {
+    let on: &Relation = &FOUND_BY;
+    let written = changes.iter().filter(|(_, the, _)| *the == on);
+    let unfiled = unfiled_effects(written.map(|(of, _, change)| {
+        let asserted = matches!(change, Change::Assert(..) | Change::AssertThrough(..));
+        (of, change.value(), asserted)
+    }));
+    let unfiled = unfiled.into_iter().map(async |(effect, taken)| {
+        let held = sources.iter().map(|source| {
+            let on = Selector::new().the(on.clone()).of(effect.clone());
+            stored(source, env, on)
+        });
+        let held = try_join_all(held).await?;
+        let mut held = held.iter().flatten();
+        Ok::<_, CommitError>(held.all(|(_, _, is)| taken.contains(is)).then_some(effect))
+    });
+    Ok(try_join_all(unfiled).await?.into_iter().flatten().collect())
+}
+
+/// The rules a commit withdraws, by the layer that held them: from the primary,
+/// read at `primary`, by `changes`, and from the layers of `composite` by
+/// `shares`. A rule goes with its body, and an effect with the last fact it is
+/// found by.
+pub(crate) async fn withdrawals(
+    changes: &Changes,
+    primary: &Source,
+    shares: impl Iterator<Item = &(Entity, Changes)>,
+    composite: &Composite,
+    env: &Erased<'_>,
+) -> Result<Vec<(Entity, BTreeSet<Entity>)>, CommitError> {
+    let body: &Relation = &SOURCE;
+    let bodies = |changes: &Changes| {
+        let written = changes.iter().filter(|(_, the, _)| *the == body);
+        withdrawn_rules(written.map(|(of, _, change)| {
+            let asserted = matches!(change, Change::Assert(..) | Change::AssertThrough(..));
+            (of, change.value(), asserted)
+        }))
+    };
+    let mut withdrawn = Vec::new();
+    let mut gone = bodies(changes);
+    gone.extend(uninstalled_effects(&[primary], changes, env).await?);
+    withdrawn.push((memory_layer(), gone));
+    for (layer, share) in shares.filter(|(_, share)| share.has_recorded()) {
+        let lines = composite.sources.iter().zip(&composite.names);
+        let lines = lines.filter(|(_, name)| name.as_ref() == Some(layer));
+        let lines: Vec<&Source> = lines.map(|(line, _)| line).collect();
+        let mut gone = bodies(share);
+        gone.extend(uninstalled_effects(&lines, share, env).await?);
+        withdrawn.push((layer.clone(), gone));
+    }
+    withdrawn.retain(|(_, rules)| !rules.is_empty());
+    Ok(withdrawn)
 }
 
 /// Every fact `selector` reads from `source`.

@@ -1281,7 +1281,7 @@ impl TransactionCommit<&Branch> {
         // The layers a write named for them lands in once the commit
         // publishes: the stack's, its own `session:` among them, and on
         // a branch alone, the branch's session overlay as `session:`.
-        let stack = self.stack;
+        let mut stack = self.stack;
         let memories = match &stack {
             Some(stack) => stack.memories.clone(),
             None => vec![(session_layer(), overlay.clone())],
@@ -1317,6 +1317,16 @@ impl TransactionCommit<&Branch> {
                     return Err(Box::pin(refused.judge(error, erased(env))).await);
                 }
             };
+
+        // A rule's read found that the tree of a layer does not read through,
+        // and the rule waits: the stack stands without it from here, and
+        // reports it.
+        if let Some(stack) = stack.as_mut()
+            && stack.found()
+        {
+            stack.reread(base.as_ref(), env).await?;
+            stack.scheduled.set();
+        }
 
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
@@ -1493,6 +1503,7 @@ impl TransactionCommit<TransactionBatch> {
             };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
+        batch.owing.withdraw(owing.withdrawn);
         batch.owing.woke |= owing.woke;
         batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
@@ -2291,12 +2302,13 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, mut aside, asserted, owing) = induce(
+    let (induced, rounds, ran, mut aside, asserted, mut owing) = induce(
         &view,
         Reads {
             composite: &composite,
             durables: stack.map_or(&[], |stack| &stack.durables),
             stacked: stack.is_some(),
+            state: stack.map(|stack| &*stack.state),
             asleep,
             declarations: written.declarations(),
             restates: written.restates(),
@@ -2351,6 +2363,16 @@ where
             env,
         ))
         .await?;
+    }
+    // Boxed, and only where a rule may go: most commits withdraw none.
+    let written_in = || shares.iter().chain(ticks.iter().flatten());
+    let withdraws = !retracted.is_empty()
+        || withdraw::unfiles(&changes)
+        || written_in().any(|(_, share)| share.has_recorded());
+    if withdraws {
+        let primary = view.to_source();
+        let withdrawn = withdraw::withdrawals(&changes, &primary, written_in(), &composite, env);
+        owing.withdraw(Box::pin(withdrawn).await?);
     }
     let machinery = machinery(&changes);
     // The layers the link declares in the primary, looked for only in a
