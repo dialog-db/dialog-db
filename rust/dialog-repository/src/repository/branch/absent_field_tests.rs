@@ -192,8 +192,9 @@ async fn it_reads_beside_a_field_always_absent_on_a_filesystem_branch() -> Resul
 type Misfit = (Json, fn(&TypeError) -> bool);
 
 /// Rules of two writes of which the second can never be made: a number its
-/// relation does not hold, and an entry whose value, a number, is its key (#2320).
-fn misfits() -> [Misfit; 2] {
+/// relation does not hold, an entry whose value, a number, is its key, and one
+/// whose key is `true` (#2320).
+fn misfits() -> [Misfit; 3] {
     let var = |name: &str| json!({ "?": { "name": name } });
     let text = json!({
         "attribute": { "the": "out/text", "as": "text:" }, "of": var("this"), "is": var("text")
@@ -211,12 +212,25 @@ fn misfits() -> [Misfit; 2] {
         "key": var("text"),
         "is": var("same")
     });
+    let flagged = json!({
+        "attribute": {
+            "the": { "domain": "out.v", "keyed": "dictionary" }, "cardinality": "many"
+        },
+        "of": var("this"),
+        "key": var("text"),
+        "is": var("title")
+    });
     // Read with no type: only the first write says it is text.
     let titled = json!({
         "assert": { "with": { "text": { "the": "doc/title" } } },
         "where": { "this": var("this"), "text": var("text") }
     });
     let tie = json!({ "assert": "==", "where": { "this": var("same"), "is": var("text") } });
+    let read = json!({
+        "assert": { "with": { "text": { "the": "doc/title" } } },
+        "where": { "this": var("this"), "text": var("title") }
+    });
+    let constant = json!({ "assert": "==", "where": { "this": var("text"), "is": true } });
     [
         (
             json!({ "deduce": [text, number], "when": [titled] }),
@@ -225,6 +239,10 @@ fn misfits() -> [Misfit; 2] {
         (
             json!({ "deduce": [text, entry], "when": [titled, tie] }),
             |error| matches!(error, TypeError::HeadField { field, .. } if field == "same/key"),
+        ),
+        (
+            json!({ "deduce": [text, flagged], "when": [read, constant] }),
+            |error| matches!(error, TypeError::HeadField { field, .. } if field == "title/key"),
         ),
     ]
 }

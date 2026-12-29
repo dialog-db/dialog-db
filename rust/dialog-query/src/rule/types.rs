@@ -1695,13 +1695,33 @@ impl TypeEnv {
         })
     }
 
-    /// Whether the equalities of `premises` tie any two of `names`, which are
-    /// different variables: a value holds both, and so is of both their types.
+    /// Whether the equalities of `premises` tie any of `names`, which are
+    /// different variables, to another of them or to what is no variable, a
+    /// constant or a record, directly or through others: one value is both,
+    /// and so of both their types.
     pub(crate) fn ties_any(premises: &[Premise], names: &[&str]) -> bool {
+        let built: Vec<&str> = premises
+            .iter()
+            .filter_map(|premise| match premise {
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) => {
+                    match (Self::variable(&tie.this), Self::variable(&tie.is)) {
+                        (Some(name), None) | (None, Some(name)) => Some(name),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect();
         names.iter().enumerate().any(|(at, name)| {
             let tied = Self::tied_names(premises, name);
-            names[at + 1..].iter().any(|other| tied.contains(other))
+            let mut others = names[at + 1..].iter().chain(&built);
+            others.any(|other| tied.contains(other))
         })
+    }
+
+    /// The variable `side`, of an equality, is, if it is one.
+    fn variable(side: &Pattern) -> Option<&str> {
+        side.as_term().and_then(Term::name)
     }
 
     /// `name`, and the variables the equalities of `premises` tie it to.

@@ -129,9 +129,10 @@ impl DeductiveRule {
     /// asked too: a head requires fewer variables than the rule does, and
     /// what is required decides there what is present. So is one that writes a
     /// number into fields of several types, which the rule reads as none does.
-    /// And one with a write whose operands an equality ties, a key and its
-    /// value say: they are one value, which has to be of the type of each, and
-    /// a type that another write gives it hides that this one's are two.
+    /// And one with a write whose operand an equality ties to another, a key to
+    /// its value say, or to a constant: they are one value, which has to be of
+    /// the type of each, and a type that another write gives it hides that
+    /// here it is of two.
     pub(super) fn splits_by_renaming(&self) -> bool {
         self.is_attribute_headed()
             || self.reduce().is_empty()
@@ -146,7 +147,8 @@ impl DeductiveRule {
                 && !self.ties_operands()
     }
 
-    /// Whether an equality of the body ties two operands of one write.
+    /// Whether an equality of the body ties an operand of a write to another
+    /// one of it or to a constant.
     fn ties_operands(&self) -> bool {
         let premises = self.analysis().premises();
         let equality = |premise: &&Premise| {
@@ -684,9 +686,10 @@ mod tests {
     }
 
     /// A rule that is taken has a head for each write, whichever operands an
-    /// `==` ties and whatever types the writes say, in either order. A type that
-    /// one write gives a value hid that another's key and value are of two
-    /// (#2320): the rule is refused with what that write alone is refused with.
+    /// `==` ties to each other or to a constant, through another variable too,
+    /// and whatever types the writes say, in either order. A type that one write
+    /// gives a value hid that another's key and value are of two (#2320): the
+    /// rule is refused with what that write alone is refused with.
     #[dialog_common::test]
     fn it_refuses_a_rule_with_a_write_that_is_refused_alone() -> anyhow::Result<()> {
         use serde_json::{Value as Json, from_value, json};
@@ -712,11 +715,28 @@ mod tests {
         let kinds = [None, Some("text:"), Some("natural:"), Some("entity:")];
         let entries = json!({ "domain": "out.d", "keyed": "dictionary" });
         let (mut taken, mut refused) = (0, 0);
-        for tied in [false, true] {
-            let mut when = vec![read("doc/a", "a"), read("doc/b", "b")];
-            if tied {
-                when.push(json!({ "assert": "==", "where": { "this": var("a"), "is": var("b") } }));
+        let tie =
+            |this: Json, is: Json| json!({ "assert": "==", "where": { "this": this, "is": is } });
+        for ties in [
+            vec![],
+            vec![tie(var("a"), var("b"))],
+            vec![tie(var("a"), json!(true))],
+            vec![tie(json!(1), var("b"))],
+            vec![tie(var("a"), json!("x"))],
+            vec![tie(var("c"), var("a")), tie(var("c"), json!(true))],
+        ] {
+            // What a constant is equal to is read nowhere else.
+            let mut when = vec![read("doc/s", "t")];
+            for (the, name) in [("doc/a", "a"), ("doc/b", "b")] {
+                let built = |tie: &Json| {
+                    let sides = [&tie["where"]["this"], &tie["where"]["is"]];
+                    sides.contains(&&var(name)) && sides.iter().any(|side| !side.is_object())
+                };
+                if !ties.iter().any(built) {
+                    when.push(read(the, name));
+                }
             }
+            when.extend(ties);
             let compile = |deduce: &[&Json]| {
                 from_value::<DeduceDescriptor>(json!({ "deduce": deduce, "when": when }))
                     .map(|rule| rule.compile())
