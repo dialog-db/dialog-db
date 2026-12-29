@@ -258,7 +258,8 @@ pub(crate) fn resolve_written_whole(
         let unbound = super::optional::unbound(&premises, &keys);
         let mut refused: Vec<Refusal> = unbound.into_iter().map(premise).collect();
         if let Some(error) = super::optional::writes_nothing(present) {
-            refused.push((present.assert[0].written(&[]), error));
+            let first = present.assert.iter().chain(&present.retract).next();
+            refused.push((first.map_or(Vec::new(), |fact| fact.written(&[])), error));
         }
         Refusals::gathered(refused)?;
     }
@@ -615,7 +616,11 @@ fn concluded(
         (role, _) => role,
     };
     let (mut fact, used, claim) = resolved(member, relations, role)?;
-    if matches!(role, Role::Write | Role::Retract) {
+    // What a rule concludes is stored by no commit, which would compare it
+    // through the claim's type, so a variable there keeps the type its
+    // premises give it. A number written out has none but the claim's.
+    let number = role == Role::Conclude && matches!(fact.is, Syntax::Constant(_));
+    if matches!(role, Role::Write | Role::Retract) || number {
         fact.is = through(fact.is, &claim.value);
     }
     if role == Role::Conclude && !claim.concept {
@@ -835,8 +840,8 @@ fn told(core: &Core, when: &[Premise]) -> Result<Syntax, Refusal> {
         return Err((
             Vec::new(),
             Error::Refused(format!(
-                "nothing fires this effect: it writes {} and reads no fact that must hold, so \
-                 write the command or the fact it answers, `(_ :todo/toggle! {{:todo ?todo}})`",
+                "this rule writes {} and has no condition that must be met: give it one, a \
+                 command, `(_ :todo/toggle! {{:todo ?todo}})`, or a fact it reads",
                 written.unwrap_or_default()
             )),
         ));
@@ -4038,11 +4043,13 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
 }
 
 /// `written`, the value an effect or an assert stores in a field of
-/// `kind`, or a retraction takes out of one, said to be of the field's type where that is a number type,
-/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
-/// number with the one its cell holds through the type it is written
-/// through, so that an integer 4 leaves a 4.3 as it is (#1510) and
-/// retracting it takes the 4.3 out, and a stored rule keeps no claim to learn the type from.
+/// `kind`, a retraction takes out of one, or a number a rule concludes there,
+/// said to be of the field's type where that is a number type, sized or not,
+/// `(integer ?k)` or `(integer 4)`. The commit compares a number with the one
+/// its cell holds through the type it is written through, so that an integer 4
+/// leaves a 4.3 as it is (#1510) and retracting it takes the 4.3 out, and a
+/// stored rule keeps no claim to learn the type from: `4` and `4.0` would
+/// conclude a natural and a float.
 fn through(written: Syntax, kind: &Type) -> Syntax {
     let kind = match kind {
         Type::Keyed { value, .. } => value,

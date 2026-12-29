@@ -539,6 +539,18 @@ names. 0.5.0 gives the first six one entity. Each was committed there and its
 `dialog.rule/` facts read back from the branch. `../layer_head_migration.rs`
 lands each as a peer's facts.
 
+# Fixtures of two rules under one entity, one of them retracted
+
+`v0.5.0-one-of-two-retracted.json` is what 0.5.0 (`875cc7f15`) stores of two
+rules that differ only in the layer they read, once as deductions and once as
+effects: `x/v` from `x/s`, in any layer and in `session:tab`. 0.5.0 gives both
+one entity and one set of index facts. They were committed there on a branch
+(`installed`), then the rule reading in any layer was retracted with
+`Transaction::retract` (`facts`): the other's body is left with no index. Both
+states are the facts of the entity read back from the branch, by a program added
+to a checkout of `v0.5.0`. `../../../../stack/layer_names_tests.rs` lands the
+second as a peer's facts.
+
 # Fixtures of rules typed by the order of their premises
 
 `notation-f678185cd.json` is what `feat/notation-integration` at

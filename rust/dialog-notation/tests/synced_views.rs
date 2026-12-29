@@ -964,6 +964,92 @@ async fn it_draws_the_last_of_two_views_of_one_relation() -> Result<()> {
     Ok(())
 }
 
+/// Two views of one relation that read different facts: the page draws the
+/// one stored last for every subject, and a read as data answers each subject
+/// by the view whose fact is newer, and a subject the last view leaves out.
+/// The two differ, and the page is told so and how to have one answer (#2149).
+#[dialog_common::test]
+async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    const TITLE: &str = "(concept :list/title :the app.list/title :as text)";
+    const EVERY: &str = "(select (?l :list/view {:html ?html}))";
+    let mut one = Program::open(&branch, &env).await?;
+    one.write(TITLE).await?;
+    let first = one
+        .write("(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))")
+        .await?;
+    let mut two = Program::open(&branch, &env).await?;
+    two.write(TITLE).await?;
+    let second = two
+        .write("(view/html (?l :list/view [:h2 ?t]) (?l :list/title ?t))")
+        .await?;
+    one.write(r#"(assert (l:1 :list/title "One")) (assert (l:2 :list/name "Two"))"#)
+        .await?;
+    one.write(
+        r#"(assert (l:1 :list/name "Uno")) (assert (l:2 :list/title "Due"))
+           (assert (l:3 :list/name "Tre"))"#,
+    )
+    .await?;
+    let (first, second) = (
+        stored(&first, "app.list/view")?.to_string(),
+        stored(&second, "app.list/view")?.to_string(),
+    );
+
+    let reader = Program::open(&branch, &env).await?;
+    let (page, drawn, said) = reader.ask(EVERY).await?;
+    assert!(drawn);
+    assert_eq!(
+        page,
+        [
+            r#"(l:1 :list/view {:html [:h2 "One"]})"#,
+            r#"(l:2 :list/view {:html [:h2 "Due"]})"#,
+        ]
+    );
+    // A program with no page reads the relation as the engine elects it.
+    let mut plain = Program {
+        branch: &branch,
+        analyzer: Analyzer::new()?,
+        env: &env,
+    };
+    plain
+        .write("(concept :list/view :the app.list/view :as any)")
+        .await?;
+    let (read, drawn, _) = plain.ask("(select (?l :list/view ?view))").await?;
+    assert!(!drawn);
+    assert_eq!(
+        read,
+        [
+            r#"(l:1 :list/view {:html [:h1 "Uno"]})"#,
+            r#"(l:2 :list/view {:html [:h2 "Due"]})"#,
+            r#"(l:3 :list/view {:html [:h1 "Tre"]})"#,
+        ]
+    );
+    let [why] = said.as_slice() else {
+        bail!("one warning: {said:?}");
+    };
+    assert!(why.contains(&second), "{why}");
+    assert!(why.contains("for every subject"), "{why}");
+    assert!(why.contains("A read of app.list/view as data"), "{why}");
+    assert!(why.contains("not by which was stored last"), "{why}");
+    assert!(why.contains(&format!("`(uninstall {first})`")), "{why}");
+
+    // With one view the two agree, and nothing is said.
+    let mut reader = reader;
+    reader.write(&format!("(uninstall {first})")).await?;
+    let (page, drawn, said) = reader.ask(EVERY).await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    let (read, _, _) = plain.ask("(select (?l :list/view ?view))").await?;
+    let both = [
+        r#"(l:1 :list/view {:html [:h2 "One"]})"#,
+        r#"(l:2 :list/view {:html [:h2 "Due"]})"#,
+    ];
+    assert_eq!(page, both);
+    assert_eq!(read, both);
+    Ok(())
+}
+
 /// Two programs' views of one item, placed by a list's: the list is drawn
 /// with the item's view stored last, and the select of the list says so.
 #[dialog_common::test]

@@ -112,12 +112,12 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         (
             r#"(retract (?n :n/a "x") (?n :n/b _))"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "write an effect",
+            "write a rule",
         ),
         (
             r#"(retract (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "write an effect",
+            "write a rule",
         ),
         // The premises of an `assert` follow its head: `:when` is the map's.
         (
