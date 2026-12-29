@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A save that meets a missing block takes away no rows
 
-[dialog-db/dialog-db#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN)
+[dialog-db/dialog-db#2372](https://github.com/dialog-db/dialog-db/pull/2372)
 
 A replica may hold a part of a durable layer. With the remote away, a write
 into it can need a block that is not here, and is refused with
