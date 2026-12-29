@@ -14,7 +14,7 @@ use dialog_common::{Blake3Hash, Buffer, Held, Holds};
 use dialog_effects::archive::{ArchiveError, Load};
 use dialog_search_tree::helpers::{Blocks, Holding, test_subject};
 use dialog_search_tree::{Delta, Manifest, NodeBody, PersistentNode, PersistentTree};
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use futures_util::{StreamExt as _, TryStreamExt as _, future::join};
 use parking_lot::Mutex;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -441,6 +441,49 @@ async fn it_reads_a_whole_range_in_a_trip_for_each_level() -> Result<()> {
         }
     }
     assert!(saved > 500, "{saved}");
+    Ok(())
+}
+
+/// A reader that takes the whole of a range whose first leaf is held gets the
+/// rows of that leaf before anything else has come, with the rest asked for
+/// already: what it looks up for those rows goes out in the same trip.
+#[dialog_common::test]
+async fn it_waits_for_nothing_of_a_whole_range_to_answer_from_a_first_leaf_held() -> Result<()> {
+    for (entries, seed) in [(12, 1), (100, 3), (400, 7), (1_500, 1)] {
+        let blocks = Blocks::new();
+        let (tree, leaves) = tree_of(entries, seed, &blocks).await?;
+        // What the reader looks up for each row lies in a tree of its own.
+        let (other, looked_up) = tree_of(12, 9, &blocks).await?;
+        let found = looked_up[0].keys[0];
+        let levels = leaves[0].path.len();
+        let expected: Vec<Key> = leaves.iter().flat_map(|leaf| leaf.keys.clone()).collect();
+        let range = expected[0]..=expected[expected.len() - 1];
+
+        let far = Far::new(&blocks);
+        let held = Holding::new(&far);
+        let first = tree.stream_range(expected[0]..=expected[0], &held);
+        far.drive(first.try_collect::<Vec<_>>()).0?;
+        let root = other.stream_range(found..=found, &held);
+        far.drive(root.try_collect::<Vec<_>>()).0?;
+        far.asked.lock().clear();
+
+        let whole = tree.clone().whole();
+        let mut rows = Box::pin(whole.stream_range(range, &held));
+        let round = far.round.load(Ordering::SeqCst);
+        let (row, _) = far.drive(rows.next());
+        assert_eq!(row.transpose()?.map(|row| row.key), Some(expected[0]));
+        assert_eq!(far.round.load(Ordering::SeqCst), round, "it waited");
+        assert_ne!(far.asked.lock().len(), 0, "nothing is asked for yet");
+
+        // What the reader looks up for the row goes out beside the rest.
+        let last = looked_up[looked_up.len() - 1].keys[0];
+        let lookup = other.stream_range(last..=last, &held);
+        let both = join(rows.try_collect::<Vec<_>>(), lookup.try_collect::<Vec<_>>());
+        let ((rest, found), cost) = far.drive(both);
+        assert_eq!(rest?.len() + 1, expected.len());
+        assert_eq!(found?.len(), 1);
+        assert_eq!(cost.trips, levels, "{entries} entries");
+    }
     Ok(())
 }
 
