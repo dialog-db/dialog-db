@@ -484,15 +484,29 @@ async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Resul
         [3, 1, 4],
         "a of two things and b, c, and all of them"
     );
-    for (one, other, rows) in [
+    // A rule concludes what both reads found, since a select answers with the
+    // rows of its first read alone.
+    let every = "(?q :k/s* {?j ?w} :in ?l)";
+    let stored = "(?q :k/s* {?j ?w} :in memory:)";
+    let held = "(?p :k/s* {?k ?v} :in :session)";
+    notebook.submit("(concept :r/two :the app.r/two :as any)").await?;
+    for (nth, (one, other, rows)) in [
         (kept, session, 3),
+        (held, stored, 3),
         (session, kept, 3),
         (kept, every, 12),
-        (every, session, 4),
-    ] {
-        let both = format!("(select {one} {other})");
-        let (found, _) = notebook.submit(&both).await?;
-        assert_eq!(found.len(), rows, "{both}: {found:?}");
+        (every, kept, 12),
+        (held, every, 4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let deduce = format!("(?p :r/two* [{nth} ?k ?v ?q ?j ?w])");
+        notebook
+            .submit(&format!("(rule (deduce {deduce}) {one} {other})"))
+            .await?;
+        let (found, _) = notebook.submit(&format!("(select {deduce})")).await?;
+        assert_eq!(found.len(), rows, "{one} {other}: {found:?}");
     }
     Ok(())
 }
