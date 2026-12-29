@@ -92,6 +92,42 @@ The page is the shops, spread the same way:
 
 It is a fact about one entity, `app:grocery`, which Bob made up to have something for the page to be about.
 
+## What may be missing
+
+Bob does not always say how many he needs, so an item's `quantity` [may be missing](./definitions.md#what-may-be-missing). A condition reads it with `(option ?n)`, and the markup says with the same mark what to do without it:
+
+```clj
+; An item with how many to get, where Bob said.
+(view/html (?item :grocery/line [:li ?name (option [:b ?n])])
+  (?item :grocery/name ?name)
+  (?item :grocery/quantity (option ?n)))
+```
+
+```clj
+(select (?item :grocery/line {:html ?line}))
+```
+
+```clj
+(item:1 :grocery/line {:html [:li "Oat milk" [:b 2]]})
+(item:2 :grocery/line {:html [:li "Eggs"]})
+```
+
+The mark goes around what should be gone when the value is:
+
+| In the markup | An item with no quantity |
+|---|---|
+| `[:li ?name (option [:b ?n])]` | `<li>Eggs</li>` |
+| `... (distinct (option [:li ?name [:b ?n]]))` | the item has no row |
+| `[:li ?name [:b (option ?n)]]` | `<li>Eggs<b></b></li>` |
+| `[:li {:title (option ?n)} ?name]` | the attribute is left out |
+| `[:li {:title (option ["Get " ?n])} ?name]` | the same, with the text around it |
+| `(:grocery/note! {:item ?item :n (option ?n)})` | the command is sent without `:n` |
+| `{:onclick (option (:grocery/note! {:item ?item :n ?n}))}` | there is no handler |
+
+What is marked is left out as a whole when any plain variable in it has no value. A mark further in speaks for its own part only: `(option [:b ?n (option ?unit)])` needs `?n`, and shows the unit where there is one.
+
+A plain `?n` is refused here as it is in a condition, with a message that says what to write. When Bob adds the quantity, the page gets one edit, and the item's row stays the element it was.
+
 ## Drawing it
 
 Three views are defined, and still nothing is on a screen. The part of an app that draws is the **view layer**. It is given one question, a select of a view, and a place to draw:
@@ -200,6 +236,7 @@ So far there is one phone and one person. The next chapter brings in Alice.
 | `(view/html (?e :name MARKUP) condition…)` | A rule whose fact holds markup, checked as HTML, under `:html` |
 | `[:tag {attributes} inside…]` | An element. The record of attributes may be left out |
 | `... (distinct ?x)` in markup | Every `?x` the conditions give, one after another |
+| `(option FORM)` in markup | Left out where a plain variable in it has no value |
 | `(?e :name {:html ?x})` as a condition | The markup of another view |
 | `:onclick (:command! {…})` | When the event happens, invoke the command, built from this row |
 | `:onsubmit {:assert (:command! {…}) :prevent-default true}` | The same, and keep the browser from doing what it would |

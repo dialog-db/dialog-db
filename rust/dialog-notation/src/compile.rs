@@ -2089,8 +2089,14 @@ pub(crate) fn rule_of(
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
-            if let Term::Fold { apply, by, .. } = &field.term {
+            if let Term::Fold {
+                apply, by, fits, ..
+            } = &field.term
+            {
                 let mut fold = json!({ "apply": apply });
+                if let Some(fits) = fits {
+                    fold["fits"] = spelled(&fitting(fits)?)?;
+                }
                 if let Some(by) = by {
                     fold["by"] = scope.term(by, None)?;
                 }
@@ -2303,6 +2309,23 @@ fn concluded(
     name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
 ) -> Result<Pattern, Error> {
     shape_as(form, Meant::Built, name)
+}
+
+/// What the value a pick chooses has to be, `fits` as the analyzer says it
+/// from a claim: a pattern of blanks, each of the type its place takes.
+fn fitting(fits: &Syntax) -> Result<Pattern, Error> {
+    let mut count = 0;
+    let pattern = shape(fits, false, &mut |_| {
+        // A member that may be missing is read by a variable, so each place
+        // has one here, and none is kept.
+        count += 1;
+        Variable::var(format!("place{count}"))
+    })?;
+    Ok(pattern.map_terms(&|term| match (term.name(), term.kind()) {
+        (Some(_), Some(kind)) => Variable::<Any>::blank().with_kind(kind),
+        (Some(_), None) => Variable::blank(),
+        (None, _) => term.clone(),
+    }))
 }
 
 /// Whether a part of `node`, a form after a backtick, stands for a value
@@ -3106,10 +3129,11 @@ fn attribute(field: &Field, role: Role) -> Result<Json, Error> {
     if let (Role::Field, Some(pick)) = (role, pick) {
         attribute.insert("pick".into(), json!(pick));
     }
-    // A command's claims are the channel's by the concept they
-    // are of, which is transient, not by `in:`.
+    // A command that is written is the channel's by the concept it is of,
+    // which is transient, not by `in:`. A read of the channel says so:
+    // one that names no layer reads them all.
     match &field.layer {
-        Some(_) if field.on_channel() => {}
+        Some(_) if role == Role::Attribute && field.on_channel() => {}
         Some(Term::Entity(layer)) => {
             attribute.insert("in".into(), json!(layer));
         }

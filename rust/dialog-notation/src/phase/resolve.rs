@@ -75,6 +75,7 @@
 //!
 //! A refusal says the part of the form as written it is about.
 
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 
 use dialog_corpus::Value;
@@ -87,6 +88,7 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::compile::key_name;
 use super::core::{Core, Kind, Member};
+use super::place::Places;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
 use super::{
     Refusal, Refusals, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
@@ -242,6 +244,13 @@ pub(crate) fn resolve_written_whole(
     let unfit = super::optional::unfit(core, relations);
     let mut said: Vec<Refusal> = unsaid.into_iter().map(premise).collect();
     said.extend(unfit.into_iter().map(written));
+    let unmarked = super::optional::unmarked_written(core, relations);
+    said.extend(unmarked.into_iter().map(|(asserts, at, error)| {
+        let facts = if asserts { &core.assert } else { &core.retract };
+        let whole = super::subjectless(&facts[at].form);
+        let value: &[Segment] = if whole { &[] } else { &[Segment::Item(1)] };
+        (facts[at].written(value), error)
+    }));
     let present = &super::optional::present(core);
     let resolved = Refusals::beside(said, resolve_whole(present, relations, judged))?;
     if judged == Judged::Whole {
@@ -578,6 +587,16 @@ fn concluded(
         }
         return Ok((fact, None));
     }
+    if let Some(pick) = crate::primitive::said_to_fit(&member.form) {
+        return Err((
+            member.written(&[]),
+            Error::Refused(format!(
+                "{pick} says `:as` what its value is, and the concept of the relation says that: \
+                 leave it out. To pick among the values of one type, read them by a concept of \
+                 that type"
+            )),
+        ));
+    }
     if !is_fact(&member.form) {
         let error = match formula_parts(&member.form) {
             // A pick by the name it had.
@@ -599,11 +618,83 @@ fn concluded(
     if matches!(role, Role::Write | Role::Retract) {
         fact.is = through(fact.is, &claim.value);
     }
+    if role == Role::Conclude && !claim.concept {
+        fact.is = picking(fact.is, &claim.value);
+    }
     placed(&fact, member)?;
     if set == "assert" {
         conclusion_layer(&mut fact, member, core.kind)?;
     }
     Ok((fact, Some(used)))
+}
+
+/// `is`, what a rule concludes of a relation whose value is `kind`, with what
+/// a pick in it has to be said beside it, `(max ?p :by ?r :as (text _))`. The
+/// pick chooses among all its rule finds, and the type is asked of the one it
+/// chose: what a variable is elsewhere held to where it is read ([`guarded`],
+/// [`narrowed`]) would leave the pick the best of those that fit.
+fn picking(is: Syntax, kind: &Type) -> Syntax {
+    if crate::primitive::picked(&is).is_none() {
+        return is;
+    }
+    let kind = match kind {
+        Type::Keyed { value, .. } => value,
+        kind => kind,
+    };
+    let Syntax::Application(operator, mut operand) = is else {
+        return is;
+    };
+    if *kind != Type::Any {
+        operand
+            .items
+            .extend([super::keyword(crate::primitive::FITS), fitting(kind)]);
+    }
+    Syntax::Application(operator, operand)
+}
+
+/// A value of `kind`, any of them, as a pattern: `(text _)`, `([:low :mid] _)`,
+/// or a record of its members.
+fn fitting(kind: &Type) -> Syntax {
+    match kind {
+        Type::Any | Type::Keyed { .. } => Syntax::Blank,
+        Type::Keyword => super::apply("entity", vec![Syntax::Blank]),
+        Type::Word(word) => super::apply(word, vec![Syntax::Blank]),
+        Type::Enum(cases) => Syntax::Application(
+            Box::new(Syntax::Tuple(
+                cases.iter().map(|case| super::keyword(case)).collect(),
+            )),
+            crate::syntax::Parameters {
+                items: vec![Syntax::Blank],
+                terms: Default::default(),
+            },
+        ),
+        Type::Record(members) => Syntax::Map(
+            members
+                .iter()
+                .map(|(name, field)| {
+                    let held = fitting(&field.kind);
+                    let held = match field.optional {
+                        // Read by a variable, which the stored rule drops.
+                        true => super::apply("option", vec![named(held)]),
+                        false => held,
+                    };
+                    (super::keyword(name), held)
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// `pattern`, a blank or a blank of a type, with a variable for the blank.
+fn named(pattern: Syntax) -> Syntax {
+    match pattern {
+        Syntax::Blank => Syntax::Variable("place".into()),
+        Syntax::Application(operator, mut operand) => {
+            operand.items = operand.items.into_iter().map(named).collect();
+            Syntax::Application(operator, operand)
+        }
+        other => other,
+    }
 }
 
 /// The trigger `core` is written with, `:on :todo/toggle!`, as the
@@ -4215,12 +4306,24 @@ fn unelected(member: &Member) -> Option<Member> {
 /// says of a variable was found when its document was read, so it is not
 /// asked: a definition after it may have changed it.
 pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relations) -> Type {
-    let super::claim::Defined { head, when, value } = definition;
+    defined_as(
+        definition,
+        &super::view::types_read(&definition.when, relations),
+    )
+}
+
+/// [`defined_type`] of `definition`, whose premises bind `types`.
+pub(crate) fn defined_as(
+    definition: &super::claim::Defined,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Type {
+    let super::claim::Defined {
+        head, when, value, ..
+    } = definition;
     let Some((_, _, concluded)) = fact_parts(head) else {
         return value.clone();
     };
-    let types = super::view::types_read(when, relations);
-    concluded_type(&concluded, value, &|name| bound_to(name, when, &types))
+    concluded_type(&concluded, value, &|name| bound_to(name, when, types))
 }
 
 /// The type of `concluded`, a head's value or a member of it, where the
@@ -4701,7 +4804,7 @@ pub(crate) fn read_as_disjoint_types(
     // The listings written on each value, which no case may be in all of,
     // and the first read of it in the order the reads are written in, not
     // the premises.
-    let mut listed: std::collections::BTreeMap<String, Vec<(String, String, Type, usize)>> =
+    let mut listed: std::collections::BTreeMap<String, Vec<(Syntax, String, Type, usize)>> =
         Default::default();
     for (at, premise) in premises.iter().enumerate() {
         let members = super::read::split(premise, &Vec::new())
@@ -4711,11 +4814,12 @@ pub(crate) fn read_as_disjoint_types(
                 continue;
             };
             for (name, kind) in listings(&value) {
-                let read = (member.form.to_string(), format!("?{name}"), kind, at);
+                let read = (member.form.clone(), format!("?{name}"), kind, at);
                 listed.entry(find(&root, &name)).or_default().push(read);
             }
         }
     }
+    let places = LazyCell::new(|| Places::of(premises));
     // Each value is refused once.
     let mut refused = Vec::new();
     let mut done: std::collections::BTreeSet<String> = Default::default();
@@ -4724,7 +4828,7 @@ pub(crate) fn read_as_disjoint_types(
         if !matches!(super::claim::common(&kinds), Some(Type::Enum(cases)) if cases.is_empty()) {
             continue;
         }
-        reads.sort_by(|one, other| (&one.0, &one.1).cmp(&(&other.0, &other.1)));
+        reads.sort_by_cached_key(|(read, name, _, _)| (places.of_premise(read), name.clone()));
         let mut said: Vec<String> = kinds
             .iter()
             .filter_map(|kind| super::claim::common(std::slice::from_ref(kind)))
@@ -4733,7 +4837,10 @@ pub(crate) fn read_as_disjoint_types(
         said.sort();
         said.dedup();
         if let Some((read, name, _, at)) = reads.into_iter().next() {
-            refused.push((premises[at].clone(), Error::Disjoint(read, name, said)));
+            refused.push((
+                premises[at].clone(),
+                Error::Disjoint(read.to_string(), name, said),
+            ));
             done.insert(value);
         }
     }
@@ -4761,10 +4868,11 @@ pub(crate) fn read_as_disjoint_types(
     // option is written, `(option ?y)`, `(option (float ?y))` or
     // `(option (option ?y))`; a record's member that may be missing
     // is read as its type and joins as any read does.
-    // The reads are asked in one order however the premises are written, so
-    // the refusal says the same: what a formula makes or a constant is
-    // first, and each premise by its text. The later of two is named first,
-    // so a read of a type is named before the constant beside it.
+    // The reads are asked in one order however the premises are written and
+    // their variables named, so the refusal says the same: what a formula
+    // makes or a constant is first, and each premise by its place. The later
+    // of two is named first, so a read of a type is named before the constant
+    // beside it.
     type Asked = (usize, Vec<(String, String, bool)>);
     let mut asked: Vec<Asked> = made
         .into_iter()
@@ -4773,9 +4881,33 @@ pub(crate) fn read_as_disjoint_types(
     for (at, premise) in premises.iter().enumerate() {
         asked.push((at, typed_reads(&members_of(premise), relations)));
     }
+    // The number type a formula makes each value of, or the greatest or the
+    // least of a relation is.
+    let mut numbers_said: Vec<(usize, String, String)> = premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| {
+            let (name, word) = super::view::number_made(premise)
+                .map(|(name, word)| (name.to_string(), word))
+                .or_else(|| number_kept(premise, relations))?;
+            Some((at, name, word))
+        })
+        .collect();
+    // Reads of one type contradict nothing, so a body with no others is not
+    // put in order.
+    let mut words: std::collections::BTreeMap<String, &str> = Default::default();
+    let differ = asked
+        .iter()
+        .flat_map(|(_, reads)| reads)
+        .map(|(name, word, _)| (name, word))
+        .chain(numbers_said.iter().map(|(_, name, word)| (name, word)))
+        .any(|(name, word)| *words.entry(find(&root, name)).or_insert(word) != word.as_str());
+    if !differ {
+        return refused;
+    }
     asked.sort_by_cached_key(|(at, _)| {
         let premise = &premises[*at];
-        (formula_parts(premise).is_none(), premise.to_string())
+        (formula_parts(premise).is_none(), places.of_premise(premise))
     });
     // A value that may be missing in every read, and of no type they all
     // hold, matches where it is missing in every one and nowhere else,
@@ -4791,21 +4923,16 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     let missing = |value: &String| !required.contains(value) && common.get(value) == Some(&None);
-    // The number type a formula makes each value of, or the greatest or the
-    // least of a relation is, the first by its text.
+    // The first of several, however they are written and named.
+    numbers_said.sort_by_cached_key(|(at, name, word)| {
+        (
+            places.of_premise(&premises[*at]),
+            word.clone(),
+            name.clone(),
+        )
+    });
     let mut numbers: std::collections::BTreeMap<String, Read> = Default::default();
-    let mut formulas: Vec<(String, usize, String, String)> = premises
-        .iter()
-        .enumerate()
-        .filter_map(|(at, premise)| {
-            let (name, word) = super::view::number_made(premise)
-                .map(|(name, word)| (name.to_string(), word))
-                .or_else(|| number_kept(premise, relations))?;
-            Some((premise.to_string(), at, name, word))
-        })
-        .collect();
-    formulas.sort();
-    for (_, at, name, word) in formulas {
+    for (at, name, word) in numbers_said {
         if let Some(read) = primitives(&word) {
             let value = find(&root, &name);
             let made = (name, word, read, at, false);
@@ -5035,6 +5162,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
     let reads = typed_reads(&written, relations);
+    let places = LazyCell::new(|| Places::of(premises));
     let mut refused = Vec::new();
     for (premise, variable, constant, value) in pinned {
         // The variables tied to `variable`.
@@ -5051,11 +5179,16 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
                 }
             }
         }
-        let misread = reads.iter().find(|(name, word, _)| {
-            class.contains(&name.as_str())
-                && super::claim::number(word)
-                && super::claim::as_number(word, &value).is_none()
-        });
+        // Of several such reads, one of the variable itself is said before
+        // one of a variable tied to it, and then by the type.
+        let misread = reads
+            .iter()
+            .filter(|(name, word, _)| {
+                class.contains(&name.as_str())
+                    && super::claim::number(word)
+                    && super::claim::as_number(word, &value).is_none()
+            })
+            .min_by_key(|(name, word, _)| (name != variable, word, places.of_variable(name)));
         if let Some((name, word, _)) = misread {
             let tied = match name == variable {
                 true => String::new(),
@@ -5276,6 +5409,19 @@ fn meet_values(a: u8, b: u8) -> Option<u8> {
     (both != 0).then_some(both)
 }
 
+/// `premise` with a `_` where its author wrote one: what a select asks for
+/// first has its blanks named, so that a row can say what they are.
+fn blanks(premise: &Syntax) -> Syntax {
+    let mut names = Vec::new();
+    premise.variables(&mut names);
+    let named = names
+        .into_iter()
+        .filter(|name| crate::syntax::unwritten(name))
+        .map(|name| (name, Syntax::Blank))
+        .collect();
+    crate::pattern::replaced(premise, &named)
+}
+
 /// What two reads of one value say of it, each by its premise, for
 /// [`disjoint_refused`] and [`optional_across_refused`].
 fn two_reads(
@@ -5286,6 +5432,7 @@ fn two_reads(
     was: &str,
     other: Option<&Syntax>,
 ) -> String {
+    let (premise, other) = (blanks(premise), other.map(blanks));
     match (this == first, other) {
         (true, Some(other)) => {
             format!("{premise} reads ?{this} as {word}, and {other} reads it as {was}")
@@ -5345,7 +5492,8 @@ fn disjoint_refused(
 /// a variable or a concept's member that facts of claims of the number
 /// types `read` read ([`tied_across_number_types`]).
 fn tie_refused(premise: &Syntax, this: &str, constant: &Syntax, read: &[Type]) -> Error {
-    let types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
+    let mut types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
+    types.sort();
     Error::Unsupported(format!(
         "{premise} ties a number written out to {this}, which facts of concepts of two number \
          types read ({}): each read would match {constant} as its own concept holds it, while \
@@ -5441,12 +5589,12 @@ fn claimed(
     }
     let mut known = Vec::new();
     for member in written {
-        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+        let Some((Some(_), relation, value)) = fact_parts(&member.form) else {
             continue;
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fits(name, &value))
         else {
             continue;
         };

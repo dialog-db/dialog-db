@@ -600,3 +600,53 @@ async fn it_sets_aside_what_a_stored_rule_would_never_end() -> Result<()> {
     );
     Ok(())
 }
+
+/// A deduction may have a command among its conditions: its fact holds for
+/// the command's turn, where another rule reads it and writes, and is found
+/// by no question afterwards. Dialog warns of it in the words the chapter
+/// prints.
+#[dialog_common::test]
+async fn it_deduces_from_a_command_for_one_turn() -> Result<()> {
+    let mut notebook = list().await?;
+    let (_, said) = notebook
+        .submit(
+            r#"
+(concept :grocery/tapped :the demo.grocery/tapped :as boolean)
+
+(rule (deduce (?item :grocery/tapped true))
+  (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/name _))
+"#,
+        )
+        .await?;
+    let said: Vec<&str> = said.iter().map(|said| said.message.as_str()).collect();
+    assert!(
+        matches!(said.as_slice(), [one] if one.contains(
+            "(?item :grocery/tapped true) holds only while the command \
+             (_ :grocery/toggle! {:item ?item}) is there, which is for one turn, and \
+             nothing is stored."
+        )),
+        "{said:?}"
+    );
+    run(
+        &mut notebook,
+        r#"
+(concept :grocery/seen :the demo.grocery/seen :as boolean)
+
+(rule (?item :grocery/tapped true)
+  (assert (?item :grocery/seen true)))
+"#,
+    )
+    .await?;
+    run(&mut notebook, TAP).await?;
+    run(&mut notebook, "(:grocery/toggle! {:item item:99})").await?;
+    assert_eq!(
+        run(&mut notebook, "(select (?item :grocery/seen ?seen))").await?,
+        ["(item:3 :grocery/seen true)"]
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (?item :grocery/tapped ?tapped))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
