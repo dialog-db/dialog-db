@@ -659,6 +659,47 @@ fn it_takes_every_item_of_a_run_apart_by_one_pattern() {
     );
 }
 
+/// A type on a leaf of a run's pattern is asked of what stands in each item,
+/// also of a variable, which holds the tuple of what it took. It stays through
+/// a renaming that types the variable as that tuple, and through what is
+/// stored; `any`, which a tuple has too, asks nothing.
+#[dialog_common::test]
+fn it_asks_the_type_a_run_writes_of_each_item() {
+    let texts: Value = Composite::tuple([text("a"), text("b")])
+        .expect("a list")
+        .into();
+    let mixed: Value = Composite::tuple([text("a"), Value::from(4_u128)])
+        .expect("a list")
+        .into();
+    let each =
+        |leaf: Term<Any>| Pattern::List(ListPattern::tuple([]).with_each(Pattern::Term(leaf)));
+    let string = || Kind::from(crate::corpus::Type::String);
+    for pattern in [
+        each(Term::typed_var("x", string())),
+        each(Term::blank().with_kind(string())),
+    ] {
+        let stored = serde_json::to_value(&pattern).expect("is written");
+        let read: Pattern = serde_json::from_value(stored).expect("is read");
+        assert_eq!(read, pattern);
+        let tuple = Kind::from(crate::corpus::Type::Composite);
+        let typed = pattern.map_terms(&|term| term.clone().with_kind(tuple.clone()));
+        assert_eq!(typed, pattern);
+        assert!(unify(&pattern, &texts).is_some());
+        assert!(unify(&pattern, &mixed).is_none());
+        assert!(
+            pattern
+                .of_any_members()
+                .unify(&mixed, &mut Match::new())
+                .is_ok_and(|fits| !fits)
+        );
+        assert!(pattern.held().iter().all(|(_, kind)| kind.is_none()));
+    }
+    let row = unify(&each(Term::typed_var("x", string())), &texts).expect("matches");
+    assert_eq!(row.value_of("x"), Some(&texts));
+    let any = Kind::from(crate::type_system::Primitive::ALL);
+    assert_eq!(each(Term::typed_var("x", any)), each(Term::var("x")));
+}
+
 /// Built, a run that is a pattern is the pattern once for each place of
 /// the lists its variables hold, and what it took apart it builds back.
 /// Lists of different lengths, a variable that holds no list, and a

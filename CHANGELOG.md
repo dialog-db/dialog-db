@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a type inside `[... PATTERN]` is asked of every item
+
+For [#2199](https://github.com/dialog-db/dialog-db/issues/2199).
+
+`(?t :k/m [... {:a (text _)}])` finds the lists whose items each hold a text
+under `:a`. The type was dropped there, so it also found `[{:a 4}]`, and an
+`unless` with it left that list out.
+
+What this changes for you:
+
+- A type on `_` or on a variable in what each item matches holds for each item,
+  in a select, in a condition of a rule and under `unless`. The variable still
+  holds the list of what was taken: `[... {:a (text ?x)}]` gives `["b"]` for
+  `[{:a "b"}]`.
+- `[... (text _)]` and `[... (text ?x)]` find the lists of texts. They found
+  nothing.
+- `(?v = [... {:a (text _)}])` is taken. It was refused.
+- A relation of one value finds the newest value that fits the types, so a newer
+  one that doesn't fit hides nothing.
+
+Why: a rule concluded for data its author had ruled out, without a word.
+
+#### Compatibility and migration
+
+- A stored rule keeps its entity and says the types already. It is evaluated with
+  them from now on, so it may conclude less than it did.
+- An older release reads the same rules and still drops the types. It sets aside
+  a rule with `[... (text ?x)]` or `[... (text _)]`, a type alone after the dots.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and

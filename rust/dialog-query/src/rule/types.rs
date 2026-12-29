@@ -1848,8 +1848,8 @@ impl TypeEnv {
                         }
                     }
                     for (_, shape) in query.terms.shapes() {
-                        for term in shape.terms() {
-                            add(term.name(), term.kind(), &mut read);
+                        for (term, kind) in shape.held() {
+                            add(term.name(), kind, &mut read);
                         }
                     }
                 }
@@ -1867,8 +1867,8 @@ impl TypeEnv {
                 Premise::Assert(Proposition::Constraint(Constraint::Equality(taken))) => {
                     for side in [&taken.this, &taken.is] {
                         if side.is_composite() {
-                            for term in side.terms() {
-                                add(term.name(), term.kind(), &mut read);
+                            for (term, kind) in side.held() {
+                                add(term.name(), kind, &mut read);
                             }
                         }
                     }
@@ -2112,10 +2112,11 @@ impl TypeEnv {
                 match list.each() {
                     // Each variable of a pattern every item of the run
                     // matches holds a tuple, of what it took of each: it
-                    // is checked as a run's variable is.
+                    // is checked as a run's variable is. A type on it there
+                    // is that of one item.
                     Some(each) => {
-                        for term in each.terms() {
-                            Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                        for name in each.variables() {
+                            Self::infer_remainder(ctx, Some(&Term::var(name)), records, leaf)?;
                         }
                     }
                     None => Self::infer_remainder(ctx, list.run(), records, leaf)?,

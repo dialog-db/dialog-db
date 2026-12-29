@@ -58,7 +58,7 @@ use crate::proposition::{Proposition, shaped};
 use crate::selection::{Match, Selection};
 use crate::term::{Term, buffer};
 use crate::try_stream;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use dialog_corpus::{CompositeDraft, CompositePart};
 
@@ -91,6 +91,9 @@ pub(crate) struct LeafDepth<'a> {
     pub(crate) builds: usize,
     /// How much shallower the leaf is where it is taken out of the value.
     pub(crate) takes: usize,
+    /// Whether it stands in what each item of a run matches, so that the
+    /// variable holds what it took of every one, and its type is that of one.
+    of_item: bool,
 }
 
 /// A map pattern: a pattern for the value under each key it names, and
@@ -130,7 +133,9 @@ struct Run {
     taken: Term<Any>,
     /// The pattern each of those items matches, where the run is one:
     /// `taken` is then a blank, and each variable of this pattern holds
-    /// a tuple, of what it took of each item in turn.
+    /// a tuple, of what it took of each item in turn. A type a leaf of it
+    /// has is what stands there in one item ([`item_term`]), and never the
+    /// type of the tuple.
     each: Option<Pattern>,
     /// Whether `each` is of a shape ([`Pattern::of_any_members`]): its blanks
     /// say the type of what stands in an item, and none holds a tuple.
@@ -272,13 +277,15 @@ impl ListPattern {
     /// its variables hold, which have to be of one length, so an `each`
     /// that names no variable, or holds a blank, cannot be built.
     ///
-    /// A variable of `each` is typed as the tuple it holds, and what it
-    /// takes of one item is matched untyped. An `each` that is one
-    /// variable is a run bound to it ([`Self::with_run`]).
+    /// A type on a variable or a blank of `each` is asked of each item, and
+    /// one that no part of an item but a tuple has is dropped. An `each` that
+    /// is one variable of no type is a run bound to it ([`Self::with_run`]).
     pub fn with_each(mut self, each: Pattern) -> Self {
         let each = match each {
-            Pattern::Term(run @ Term::Variable { .. }) => return self.with_run(run),
-            each => each,
+            Pattern::Term(run @ Term::Variable { .. }) if item_kind(&run).is_none() => {
+                return self.with_run(run);
+            }
+            each => each.map_terms(&item_term),
         };
         let after = self.run.take().map(|run| run.after).unwrap_or_default();
         self.run = Some(Box::new(Run {
@@ -439,10 +446,8 @@ impl Pattern {
     }
 
     /// This pattern as it says which values it could match, whatever a rule
-    /// holds of its variables. A variable each item of a run is matched by
-    /// holds the tuple of what it took, so its type is none of an item, and an
-    /// item is matched without it ([`Self::every`]). A set is any set: which
-    /// of its members a part holds is settled among the parts.
+    /// holds of its variables. A set is any set: which of its members a part
+    /// holds is settled among the parts.
     pub(crate) fn of_any_members(&self) -> Pattern {
         match self {
             Pattern::Term(term) => Pattern::Term(term.clone()),
@@ -460,10 +465,7 @@ impl Pattern {
                 run: list.run.as_deref().map(|run| {
                     Box::new(Run {
                         taken: run.taken.clone(),
-                        each: run
-                            .each
-                            .as_ref()
-                            .map(|each| each.untyped().of_any_members()),
+                        each: run.each.as_ref().map(Pattern::of_any_members),
                         of_shape: true,
                         after: run.after.iter().map(Pattern::of_any_members).collect(),
                     })
@@ -528,6 +530,20 @@ impl Pattern {
         terms
     }
 
+    /// Every leaf of this pattern beside the type it says of what the leaf
+    /// holds: none for one each item of a run is matched by, whose type is
+    /// that of what stands in one item.
+    pub(crate) fn held(&self) -> Vec<(&Term<Any>, Option<Kind>)> {
+        let typed = |leaf: LeafDepth<'_>| match leaf.of_item {
+            true => None,
+            false => leaf.term.kind(),
+        };
+        self.depths()
+            .into_iter()
+            .map(|leaf| (leaf.term, typed(leaf)))
+            .collect()
+    }
+
     /// Every leaf of this pattern with how deep in it the leaf stands.
     pub(crate) fn depths(&self) -> Vec<LeafDepth<'_>> {
         let mut leaves = Vec::new();
@@ -547,6 +563,7 @@ impl Pattern {
                     term,
                     builds: depth,
                     takes: depth,
+                    of_item: false,
                 });
                 return;
             }
@@ -578,6 +595,7 @@ impl Pattern {
             if every {
                 for leaf in &mut leaves[first..] {
                     leaf.takes -= 1;
+                    leaf.of_item = true;
                 }
             }
         }
@@ -585,6 +603,7 @@ impl Pattern {
             term,
             builds: depth + 1,
             takes: depth,
+            of_item: false,
         }));
     }
 
@@ -758,34 +777,45 @@ impl Pattern {
     }
 
     /// This pattern with every leaf, rest and run replaced by what `f`
-    /// gives for it.
+    /// gives for it. A leaf each item of a run is matched by keeps its type,
+    /// that of what stands in an item: `f` is given it with none, and a type
+    /// `f` gives is that of what the variable holds.
     pub fn map_terms(&self, f: &impl Fn(&Term<Any>) -> Term<Any>) -> Pattern {
+        self.mapped(f)
+    }
+
+    /// [`Self::map_terms`]. `f` is of no one type, since what is inside a run
+    /// is given another made of it.
+    fn mapped(&self, f: &dyn Fn(&Term<Any>) -> Term<Any>) -> Pattern {
         match self {
             Pattern::Term(term) => Pattern::Term(f(term)),
             Pattern::Map(map) => Pattern::Map(MapPattern {
                 entries: map
                     .entries
                     .iter()
-                    .map(|(key, pattern)| (key.clone(), pattern.map_terms(f)))
+                    .map(|(key, pattern)| (key.clone(), pattern.mapped(f)))
                     .collect(),
                 rest: map.rest.as_deref().map(|rest| Box::new(f(rest))),
             }),
             Pattern::List(list) => Pattern::List(ListPattern {
                 tuple: list.tuple,
-                items: list.items.iter().map(|item| item.map_terms(f)).collect(),
+                items: list.items.iter().map(|item| item.mapped(f)).collect(),
                 run: list.run.as_deref().map(|run| {
                     Box::new(Run {
                         taken: match run.each {
                             Some(_) => run.taken.clone(),
                             None => f(&run.taken),
                         },
-                        each: run.each.as_ref().map(|each| each.map_terms(f)),
+                        each: run.each.as_ref().map(|each| match run.of_shape {
+                            true => each.mapped(f),
+                            false => each.mapped(&|term| of_item(term, f)),
+                        }),
                         of_shape: run.of_shape,
-                        after: run.after.iter().map(|item| item.map_terms(f)).collect(),
+                        after: run.after.iter().map(|item| item.mapped(f)).collect(),
                     })
                 }),
             }),
-            Pattern::Set(set) => Pattern::Set(set.map_terms(f)),
+            Pattern::Set(set) => Pattern::Set(set.map_terms(&|term| f(term))),
         }
     }
 
@@ -1122,19 +1152,6 @@ impl Pattern {
         }
     }
 
-    /// This pattern with no leaf typed: what one item of a run is
-    /// matched and built by, where the types its variables carry are
-    /// those of the tuples they hold.
-    fn untyped(&self) -> Pattern {
-        self.map_terms(&|term| match term {
-            Term::Variable {
-                name: Some(name), ..
-            } => Term::var(name.to_string()),
-            Term::Variable { name: None, .. } => Term::blank(),
-            constant => constant.clone(),
-        })
-    }
-
     /// The items this pattern, each item of a run, is under `row`: the
     /// pattern built once for every place of the tuples its variables
     /// hold. No value where it names no variable, one of them holds no
@@ -1155,7 +1172,6 @@ impl Pattern {
             Some(Value::Composite(list)) => list.len(),
             _ => return Err(Unmade::NoValue),
         };
-        let each = self.untyped();
         let mut items = Vec::with_capacity(count);
         for _ in 0..count {
             let mut one = Match::new();
@@ -1164,7 +1180,7 @@ impl Pattern {
                 one.bind(&Term::var(name.to_string()), value)
                     .map_err(|_| Unmade::NoValue)?;
             }
-            items.push(each.draft(&one, room)?);
+            items.push(self.draft(&one, room)?);
         }
         // A list longer than the first is of another length.
         if held.iter_mut().any(|values| values.next().is_some()) {
@@ -1184,11 +1200,10 @@ impl Pattern {
         row: &mut Match,
     ) -> Result<bool, EvaluationError> {
         let names = self.variables();
-        let each = self.untyped();
         let mut taken: Vec<Vec<Value>> = names.iter().map(|_| Vec::new()).collect();
         for item in items {
             let mut one = Match::new();
-            if !each.take_apart(&item, &mut one)? {
+            if !self.take_apart(&item, &mut one)? {
                 return Ok(false);
             }
             for (name, values) in names.iter().zip(taken.iter_mut()) {
@@ -1473,6 +1488,45 @@ fn absent(term: &Term<Any>, row: &mut Match) -> Result<bool, EvaluationError> {
         Err(_) => row.bind_absent(term)?,
     }
     Ok(true)
+}
+
+/// The type `term`, a leaf of what each item of a run matches, asks of what
+/// stands in an item. A type that a composite has is none: a stored pattern
+/// may say of a variable there the type of the tuple it holds, as `any` does.
+fn item_kind(term: &Term<Any>) -> Option<Kind> {
+    let kind = term.kind().filter(|_| term.is_variable())?.required();
+    let composite = Primitive::singleton(crate::corpus::Type::Composite);
+    let holds = kind.primitive_part().intersect(composite).is_some();
+    (!holds).then_some(kind)
+}
+
+/// `term` with no type.
+fn untyped(term: &Term<Any>) -> Term<Any> {
+    match term {
+        Term::Variable {
+            name: Some(name), ..
+        } => Term::var(name.to_string()),
+        Term::Variable { name: None, .. } => Term::blank(),
+        constant => constant.clone(),
+    }
+}
+
+/// `term` with the type [`item_kind`] says, or none.
+fn item_term(term: &Term<Any>) -> Term<Any> {
+    match item_kind(term) {
+        Some(kind) => untyped(term).with_kind(kind),
+        None => untyped(term),
+    }
+}
+
+/// What `f` gives for `term`, a leaf of what each item of a run matches, which
+/// keeps its type.
+fn of_item(term: &Term<Any>, f: &dyn Fn(&Term<Any>) -> Term<Any>) -> Term<Any> {
+    let given = untyped(&f(&untyped(term)));
+    match term.kind() {
+        Some(kind) if term.is_variable() => given.with_kind(kind),
+        _ => given,
+    }
 }
 
 /// The type of `term` where it is refined and reads some numbers as
@@ -1953,7 +2007,7 @@ impl Pattern {
                 return Err(format!("`{EACH}` and `{REST}` stand together"));
             }
             Some(each) => match Pattern::within(each)? {
-                Pattern::Term(Term::Variable { .. }) => {
+                Pattern::Term(run @ Term::Variable { .. }) if item_kind(&run).is_none() => {
                     return Err(format!(
                         "under `{EACH}` stands a pattern, and a variable takes a run under `{REST}`"
                     ));
