@@ -231,6 +231,12 @@ pub struct Answer {
     /// where candidates stand equal ([`newer_source`]). `None` of a row that
     /// is stored.
     pub installed: Option<RuleSource>,
+    /// What the newest single derivation of the row stands as, the one
+    /// `installed` is the source of, where that is not what the row stands
+    /// as: derivations raised together may stand above each of them, and
+    /// the source of the row is asked of them one by one, so that it is the
+    /// same in whatever order they are found.
+    newest: Option<Box<Standing>>,
     /// Which reads of its concept find the row, where not all of those that
     /// find what is in the primary layer do.
     pub found: Option<Arc<Found>>,
@@ -285,6 +291,7 @@ impl Answer {
             row,
             standing,
             installed: None,
+            newest: None,
             found: None,
             given: false,
             fields: Vec::new(),
@@ -350,21 +357,54 @@ impl Answer {
     /// find this one: the row stands as the newer, itself and in each field,
     /// and displaces what is displaced by either.
     fn take(&mut self, derived: Answer) {
-        self.take_source(derived.standing.as_ref(), derived.installed);
+        let sourced = self.newer_of(derived.sourced().cloned(), derived.installed);
         self.raise_fields(&derived.fields);
         raise(&mut self.standing, derived.standing.as_ref());
         self.displaced.extend(derived.displaced);
         self.given |= derived.given;
+        self.source_at(sourced);
+    }
+
+    /// What the derivation `installed` is the source of stands as: the
+    /// newest single one of the row.
+    fn sourced(&self) -> Option<&Standing> {
+        self.newest.as_deref().or(self.standing.as_ref())
+    }
+
+    /// Note that the derivation `installed` is the source of stands as
+    /// `sourced`, once the row stands as it will.
+    fn source_at(&mut self, sourced: Option<Standing>) {
+        self.newest = match sourced {
+            Some(sourced) if Some(&sourced) != self.standing.as_ref() => Some(Box::new(sourced)),
+            _ => None,
+        };
     }
 
     /// Count as given by `installed`, the source of another derivation of
     /// the row that stands as `standing`, where that one is newer than the
-    /// row stands, or stands equal and ranks first ([`newer_source`]).
-    fn take_source(&mut self, standing: Option<&Standing>, installed: Option<RuleSource>) {
-        let held = (self.standing.as_ref(), self.installed.as_ref());
-        if newer_source((standing, installed.as_ref()), held) {
-            self.installed = installed;
+    /// newest counted so far, or stands equal and ranks first
+    /// ([`newer_source`]). Answers what the one counted stands as, for
+    /// [`source_at`](Self::source_at).
+    fn newer_of(
+        &mut self,
+        standing: Option<Standing>,
+        installed: Option<RuleSource>,
+    ) -> Option<Standing> {
+        let held = self.sourced().cloned();
+        let one = (standing.as_ref(), installed.as_ref());
+        match newer_source(one, (held.as_ref(), self.installed.as_ref())) {
+            true => {
+                self.installed = installed;
+                standing
+            }
+            false => held,
         }
+    }
+
+    /// [`newer_of`](Self::newer_of) for a row that stands as it did.
+    fn take_source(&mut self, standing: Option<&Standing>, installed: Option<RuleSource>) {
+        let sourced = self.newer_of(standing.cloned(), installed);
+        self.source_at(sourced);
     }
 }
 
@@ -551,11 +591,19 @@ fn stands_by<'t>(held: impl IntoIterator<Item = &'t Answer>) -> Option<Answer> {
         rest.push(other);
     }
     let mut answer = chosen.clone();
+    let mut sourced = answer.sourced().cloned();
+    answer.newest = None;
     for other in rest {
+        // The source of the newest of them all, as one read's derivations
+        // are counted ([`Answer::take`]).
+        answer.newest = sourced.take().map(Box::new);
+        sourced = answer.newer_of(other.sourced().cloned(), other.installed.clone());
+        answer.newest = None;
         raise(&mut answer.standing, other.standing.as_ref());
         answer.displaced.extend(other.displaced.iter().cloned());
         answer.raise_fields(&other.fields);
     }
+    answer.source_at(sourced);
     Some(answer)
 }
 
@@ -845,8 +893,9 @@ impl InMemoryAnswerTable {
             }
             let known = held.at(at);
             if !known.gains(&answer) {
+                let sourced = answer.sourced().cloned();
                 known.displaced.extend(answer.displaced);
-                known.take_source(answer.standing.as_ref(), answer.installed);
+                known.take_source(sourced.as_ref(), answer.installed);
                 return false;
             }
             let mut raised = known.clone();
@@ -1123,9 +1172,14 @@ impl AnswerTable for InMemoryAnswerTable {
                                 Some(known) => {
                                     let given = known.given || answer.given;
                                     let displaced = mem::take(&mut known.displaced);
+                                    // And another derivation may have
+                                    // become its source.
+                                    let sourced = known.sourced().cloned();
+                                    let source = known.installed.take();
                                     *known = answer.clone();
                                     known.given = given;
                                     known.displaced.extend(displaced);
+                                    known.take_source(sourced.as_ref(), source);
                                 }
                                 None => held.others.push(answer.clone()),
                             }
@@ -2851,6 +2905,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         row,
         standing: standing_of(&member.descriptor, matched),
         installed: split.source.clone(),
+        newest: None,
         found: split.found(matched)?,
         given: false,
         displaced: displaced_by(member, split, matched),
@@ -4915,6 +4970,69 @@ mod tests {
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use futures_util::TryStreamExt;
     use std::sync::atomic::Ordering;
+
+    /// A row three rules give counts as from the newest single derivation,
+    /// in whatever order they are found, though raised together the first
+    /// two already stand as the third does: by one read's derivations
+    /// (`take`), by one that says no more than is known (`take_source`), and
+    /// by several reads' rows (`stands_by`). Joining them off a cycle
+    /// (`join_derivations`) comes to the same source.
+    #[dialog_common::test]
+    fn it_counts_a_row_as_from_its_newest_derivation_in_every_order() -> anyhow::Result<()> {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let rule = |nth: u64| -> anyhow::Result<_> {
+            let entity = format!("rule:{nth}").parse()?;
+            Ok(Some(RuleSource::new(Installed::Registered(nth), entity)))
+        };
+        let row = || {
+            [("this", Value::String("x".into()))]
+                .into_iter()
+                .collect::<Row>()
+        };
+        let derived = |standing: Standing, source: Option<RuleSource>| {
+            let mut answer = Answer::new(row(), Some(standing));
+            answer.installed = source;
+            answer
+        };
+        // Drawn from the third commit and as new as the fifth, by the rule
+        // that ranks first; of the fourth; and drawn from the fourth and as
+        // new as the fifth, by the rule that ranks last: the newest.
+        let derivations = [
+            derived(at(3).beside(&at(5)), rule(3)?),
+            derived(at(4), rule(2)?),
+            derived(at(4).beside(&at(5)), rule(1)?),
+        ];
+        let newest = rule(1)?;
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let mut stood = Vec::new();
+        for order in orders {
+            let [first, rest @ ..] = order.map(|at| derivations[at].clone());
+            let mut taken = first.clone();
+            let mut noted = first;
+            for derivation in rest {
+                taken.take(derivation.clone());
+                let sourced = derivation.sourced().cloned();
+                noted.take_source(sourced.as_ref(), derivation.installed.clone());
+            }
+            assert_eq!(taken.installed, newest, "taken in {order:?}");
+            assert_eq!(noted.installed, newest, "noted in {order:?}");
+            let apart = order.map(|at| derivations[at].clone());
+            let together = stands_by(apart.iter()).expect("three rows");
+            assert_eq!(together.installed, newest, "together in {order:?}");
+            assert_eq!(together.standing, taken.standing, "{order:?}");
+            stood.push(taken.standing);
+        }
+        assert!(stood.windows(2).all(|pair| pair[0] == pair[1]), "{stood:?}");
+        Ok(())
+    }
 
     /// The `ancestor` concept: `this` plus one entity-valued
     /// `ancestor` field.

@@ -25,8 +25,8 @@ whose newest fact is the latest. That is unchanged. Where two candidates
 stand equal, a hash of their values used to choose. Now where they come
 from is asked first: a value that is stored wins over one a rule concludes,
 of two rules' values the rule installed later wins, and of two rules one
-commit installed the one whose entity sorts later. The hash decides only
-between two candidates of one source.
+commit installed the one whose entity sorts later. In such a read the hash
+decides only between two candidates of one source.
 
 ```clj
 (view/html (?l :list/view [:p ?n])   (?l :list/name ?n))   ; stored first
@@ -53,6 +53,11 @@ What this changes for you:
   the same one once each holds what the other wrote.
 - A newer fact still wins over an older one, whichever rule or write it
   comes from.
+- A pick, `(last ?v)`, `(max ?v)` or `(min ?v)`, at a use or in a rule's
+  body, is unchanged: among values that stand equal it still takes one by
+  the hash, whatever gave them
+  ([#2426](https://github.com/dialog-db/dialog-db/issues/2426)). So
+  `(last ?v)` and a read of one value can differ where two rules tie.
 - `fixpoint::Answer` is `#[non_exhaustive]` and has a field `installed`,
   the `RuleSource` of the rule that gave the row. `ConceptRules::sources`
   gives each installed rule's. Build an `Answer` with `Answer::new`.

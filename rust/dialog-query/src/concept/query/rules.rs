@@ -129,7 +129,7 @@ pub struct ConceptRules {
     /// each query that reads it, and copied only where one installs into
     /// its own.
     installed: Arc<Vec<DeductiveRule>>,
-    /// When each installed rule was installed, beside it: the newest
+    /// When each installed rule was installed, beside it: the earliest
     /// install of the rule wherever it was found.
     installs: Arc<Vec<Installed>>,
     /// Each installed rule as a [`RuleSource`], made on first ask and shared by

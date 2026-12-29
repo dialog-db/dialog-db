@@ -976,9 +976,12 @@ storing and syncing. That includes views" (#2041). Built
   would lose to another. So the source is asked first for every pair that
   stands equal, also for two sources of one value, and the hash only between
   candidates of one source (`it_elects_alike_in_every_order`). A value
-  several derivations give counts as from the newest of them, and of those
-  that stand equal from the source that ranks first, which is what electing
-  among them apart keeps.
+  several derivations give counts as from the newest single one of them, and
+  of those that stand equal from the source that ranks first, off a cycle of
+  rules and on one (`it_joins_and_elects_alike_in_every_order`,
+  `it_counts_a_row_as_from_its_newest_derivation_in_every_order`). It stands
+  as they do together, which may be above each of them, as before. A pick
+  (`last`, `max`, `min`) asks no source and keeps the hash (#2426).
   What is left is where the views read different facts: a plain read may find
   one subject's value from one view and another's from the other, and an edit
   may turn either over. A drawn view is one view for every subject. Electing

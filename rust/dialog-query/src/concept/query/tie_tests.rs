@@ -268,3 +268,48 @@ fn it_elects_alike_in_every_order() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// One value three rules give, from facts of three ages, and another a
+/// fourth rule gives: the three are joined before the election, in whatever
+/// order they are met, into one that stands as they do together and counts
+/// as from the newest of them, so the same candidate is kept every time.
+#[dialog_common::test]
+fn it_joins_and_elects_alike_in_every_order() -> anyhow::Result<()> {
+    let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+    let rule = |nth: u64| -> anyhow::Result<_> {
+        let entity = format!("rule:{nth}").parse()?;
+        Ok(Some(RuleSource::new(Installed::Registered(nth), entity)))
+    };
+    // "x" drawn from the third commit and as new as the fifth by the last
+    // rule, of the fourth, and drawn from the fourth and as new as the fifth
+    // by the first rule, which is the newest of the three. "y" stands as
+    // that one does, by a rule between the first and the last.
+    let newest = at(4).beside(&at(5));
+    let candidates = [
+        ("x", at(3).beside(&at(5)), rule(4)?),
+        ("x", at(4), rule(3)?),
+        ("x", newest.clone(), rule(1)?),
+        ("y", newest, rule(2)?),
+    ];
+    for order in orders(&candidates) {
+        let entries = order.iter().map(|(value, standing, source)| Entry {
+            standing: Some(standing.clone()),
+            installed: source.clone(),
+            joined: false,
+            value: text(value),
+            identity: Vec::new(),
+            carrier: (),
+        });
+        let kept = Election::plain(Cardinality::One).resolve(entries.collect())?;
+        let [kept] = kept.as_slice() else {
+            anyhow::bail!("one is kept");
+        };
+        let met: Vec<_> = order
+            .iter()
+            .map(|(value, _, source)| (value, source))
+            .collect();
+        assert_eq!(kept.value, text("y"), "{met:?}");
+        assert_eq!(kept.installed, rule(2)?, "{met:?}");
+    }
+    Ok(())
+}

@@ -3505,7 +3505,7 @@ type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 /// and whatever the caller keeps of it.
 struct Entry<T> {
     standing: Option<Standing>,
-    /// Since when the rule that gave it is in force, where one rule did.
+    /// The rule that gave it, where one did.
     installed: Option<RuleSource>,
     /// Whether it stands as several derivations of its value do together,
     /// and not as the carrier alone.
@@ -3528,10 +3528,10 @@ trait Derivation {
     fn stand(&mut self, standing: Standing);
     /// What tells the fact it derives from every other the read finds.
     fn fact(&self) -> Result<Vec<u8>, EvaluationError>;
-    /// Since when the rule that gave it is in force. `None` of what is
+    /// The rule that gave it. `None` of what is
     /// stored.
     fn installed(&self) -> Option<&RuleSource>;
-    /// Count as given since `installed`.
+    /// Count as given by `installed`.
     fn install(&mut self, installed: Option<RuleSource>);
 }
 
@@ -3822,14 +3822,15 @@ impl Election {
     }
 }
 
-/// A pick (`last`, `max`, `min`) chooses among every candidate of an
-/// entity by the standing and then the hash of the value, whatever gave
-/// each: where two stand equal it does not ask their sources, as
-/// [`Election::resolve`] does for a relation of one value (#2426).
 /// The candidate each entity's pick chooses among all of its
 /// candidates, in the order the entities were first seen. Where they hold
 /// their numbers as stored, `declared` is the type that reads them to be
 /// ranked.
+///
+/// A pick (`last`, `max`, `min`) goes by the standing and then the hash of
+/// the value, whatever gave each: where two stand equal it does not ask
+/// their sources, as [`Election::resolve`] does for a relation of one value
+/// (#2426).
 fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
     // Where each entity's candidate lies among `candidates`, in the order
     // the entities were first seen. An entity is hashed once a candidate,
