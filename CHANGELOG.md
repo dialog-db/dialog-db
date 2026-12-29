@@ -16,7 +16,9 @@ says how to cut a release.
 
 ### Breaking: of two answers that stand equal, the stored one wins, then the later rule's
 
-Part of [#2149](https://github.com/dialog-db/dialog-db/issues/2149).
+[#2424](https://github.com/dialog-db/dialog-db/pull/2424), part of
+[#2149](https://github.com/dialog-db/dialog-db/issues/2149). The order is
+argued in `design/views/differential-subscriptions.md` §3.12.
 
 A relation that holds one value elects it among its candidates: the one
 whose newest fact is the latest. That is unchanged. Where two candidates
