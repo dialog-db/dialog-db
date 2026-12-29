@@ -718,35 +718,35 @@ async fn it_keeps_a_list_of_rows_inside_a_list() -> Result<()> {
     for (value, expected) in [
         (
             "[?t [... (distinct ?name)]]",
-            r#"["Groceries" ["Milk" "Eggs"]]"#,
+            r#"["Groceries" ["Eggs" "Milk"]]"#,
         ),
         (
             "[?t ... (distinct ?name)]",
-            r#"["Groceries" "Milk" "Eggs"]"#,
+            r#"["Groceries" "Eggs" "Milk"]"#,
         ),
         (
             "[[... (distinct ?name)] ?t]",
-            r#"[["Milk" "Eggs"] "Groceries"]"#,
+            r#"[["Eggs" "Milk"] "Groceries"]"#,
         ),
         (
             "[?t [[... (distinct ?name)]]]",
-            r#"["Groceries" [["Milk" "Eggs"]]]"#,
+            r#"["Groceries" [["Eggs" "Milk"]]]"#,
         ),
         (
             "[[... (distinct ?name)] [... (distinct {:n ?name})] ?t]",
-            r#"[["Milk" "Eggs"] [{:n "Milk"} {:n "Eggs"}] "Groceries"]"#,
+            r#"[["Eggs" "Milk"] [{:n "Eggs"} {:n "Milk"}] "Groceries"]"#,
         ),
         (
             "{:in [?t [... (distinct ?name)]]}",
-            r#"{:in ["Groceries" ["Milk" "Eggs"]]}"#,
+            r#"{:in ["Groceries" ["Eggs" "Milk"]]}"#,
         ),
         (
             "{:html [:ul [:p ?t] ... (distinct [:li ?name])]}",
-            r#"{:html [:ul [:p "Groceries"] [:li "Milk"] [:li "Eggs"]]}"#,
+            r#"{:html [:ul [:p "Groceries"] [:li "Eggs"] [:li "Milk"]]}"#,
         ),
         (
             "{:as [:ul [... (distinct [:li ?name])]]}",
-            r#"{:as [:ul [[:li "Milk"] [:li "Eggs"]]]}"#,
+            r#"{:as [:ul [[:li "Eggs"] [:li "Milk"]]]}"#,
         ),
     ] {
         let notebook = Notebook::open().await?;
