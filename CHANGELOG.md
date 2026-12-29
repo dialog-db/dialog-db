@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A block may arrive gzipped
 
-PRLINK, for [#2396](https://github.com/dialog-db/dialog-db/issues/2396).
+[#2463](https://github.com/dialog-db/dialog-db/pull/2463), for [#2396](https://github.com/dialog-db/dialog-db/issues/2396).
 
 A native client can now read a block that a remote sends with
 `Content-Encoding: gzip`, as browsers already do by themselves. It says so
