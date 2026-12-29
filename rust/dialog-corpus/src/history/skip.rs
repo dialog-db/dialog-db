@@ -124,7 +124,8 @@ pub async fn extend_skips<H: History>(
         Ok(Some(record)) => Ok(carry_skips(parent, &record.parents, &record.skips)),
         Ok(None) => Ok(Vec::new()),
         Err(DialogCorpusError::InvalidSignature(reason))
-        | Err(DialogCorpusError::InvalidValue(reason)) => {
+        | Err(DialogCorpusError::InvalidValue(reason))
+        | Err(DialogCorpusError::OtherRelease(reason)) => {
             tracing::warn!(%parent, %reason, "going on without the skip links of a record this replica cannot read");
             Ok(Vec::new())
         }
