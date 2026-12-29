@@ -17,6 +17,7 @@ use dialog_effects::storage::{Directory, Location};
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
+use dialog_notation::view::Namespace;
 use dialog_notation::view::followed::{Followed, Shown};
 use dialog_notation::view::mount::{Mount, MountError};
 use dialog_notation::view::policy::{Policies, Policy};
@@ -857,11 +858,15 @@ async fn it_reads_whole_a_view_whose_form_is_another_rule() -> Result<()> {
 struct Careless;
 
 impl Policy for Careless {
-    fn element(&self, _: &str, _: &Syntax) -> Result<(), Error> {
+    fn element(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
         Ok(())
     }
 
-    fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+    fn attribute(&self, _: &str, _: Namespace, _: &str, _: &Attribute) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn namespace(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -871,14 +876,14 @@ impl Policy for Careless {
 struct NoTitles;
 
 impl Policy for NoTitles {
-    fn element(&self, name: &str, _: &Syntax) -> Result<(), Error> {
+    fn element(&self, name: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
         match name {
             "h1" => Err(Error::Refused("no `h1` here".into())),
             _ => Ok(()),
         }
     }
 
-    fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+    fn attribute(&self, _: &str, _: Namespace, _: &str, _: &Attribute) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -907,6 +912,86 @@ async fn it_holds_a_stored_view_to_the_policy_of_the_page() -> Result<()> {
         matches!(said.as_slice(), [why] if why.contains("script")),
         "{said:?}"
     );
+    Ok(())
+}
+
+/// A peer's view that draws something this page does not, a script or an
+/// animation in a drawing, or a paint from elsewhere, is not drawn and says
+/// why, and the view beside it, with a drawing of its own, is.
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_drawing_the_page_does_not_draw() -> Result<()> {
+    for (drawing, part) in [
+        ("[:svg [:script ?n]]", "script"),
+        ("[:svg [:foreignObject [:p ?n]]]", "foreignObject"),
+        ("[:svg [:animate {:attributeName \"d\"}]]", "animate"),
+        ("[:svg [:use {:href ?n}]]", "use"),
+        ("[:svg [:path {:data-on-click \"go()\"}]]", "data-on-click"),
+        ("[:svg [:path {:fill \"url(//example.org/x)\"}]]", "fill"),
+        ("[:svg [:path {:clip-path \"url(#a) red\"}]]", "clip-path"),
+        ("[:svg [:mask [:path {:mask \"url(#a)\"}]]]", "`:mask`"),
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let mut author = Program {
+            analyzer: Analyzer::new()?.with_policies(Policies::new().with("ui", Careless)),
+            ..Program::open(&branch, &env).await?
+        };
+        author.write(CLAIMS).await?;
+        author.write(FACTS).await?;
+        author
+            .write(&format!(
+                "(view/html (?l :list/view {drawing}) (?l :list/name ?n))
+                 (view/html (?i :item/view [:li [:svg [:path {{:d \"M0 0\"}}]] ?t]) (?i :item/title ?t))"
+            ))
+            .await?;
+        let reader = Program::open(&branch, &env).await?;
+        let (rows, drawn, said) = reader.ask(SHOWN).await?;
+        assert!(!drawn, "{drawing}");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(
+            matches!(said.as_slice(), [why] if why.contains(part)),
+            "{drawing}: {said:?}"
+        );
+        let (rows, drawn, said) = reader.ask("(select (?i :item/view ?v))").await?;
+        assert!(drawn && said.is_empty(), "{said:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+    }
+    Ok(())
+}
+
+/// A shape a page draws by itself is held again to where another view shows
+/// it: a peer's row with a mask, inside a mask, leaves that view not drawn and
+/// says why, and the row is drawn where it stands alone.
+#[dialog_common::test]
+async fn it_holds_a_peers_row_to_the_drawing_that_shows_it() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut author = Program {
+        analyzer: Analyzer::new()?.with_policies(Policies::new().with("ui", Careless)),
+        ..Program::open(&branch, &env).await?
+    };
+    author.write(CLAIMS).await?;
+    author.write(FACTS).await?;
+    author
+        .write(
+            r##"(view/html (?i :item/view [:rect {:xmlns "http://www.w3.org/2000/svg" :mask "url(#a)"} [:title ?t]])
+                 (?i :item/title ?t))
+               (view/html (?l :list/view [:svg [:title ?n] [:mask {:id "a"} ... (distinct ?row)]])
+                 (?l :list/name ?n) (?i :item/list ?l) (?i :item/view {:html ?row}))"##,
+        )
+        .await?;
+    let reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(!drawn, "{rows:?}");
+    assert!(
+        matches!(said.as_slice(), [why] if why.contains("not clipped or masked itself")),
+        "{said:?}"
+    );
+    let (rows, drawn, said) = reader.ask("(select (?i :item/view ?v))").await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
 
