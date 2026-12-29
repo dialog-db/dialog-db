@@ -884,6 +884,12 @@ impl Pattern {
         }
     }
 
+    /// Whether a leaf of this map or list reads several numbers as one, so
+    /// that it matches values other than the one it builds.
+    pub(crate) fn reads_parts(&self) -> bool {
+        self.is_composite() && self.terms().into_iter().any(|t| reading_apart(t).is_some())
+    }
+
     /// The set of what `parts` are ([`SetPattern::of`]): what a rule
     /// concludes or writes. No part is checked against another.
     pub fn set_of(parts: impl IntoIterator<Item = SetPart>) -> Self {
@@ -1147,9 +1153,11 @@ impl Pattern {
         let composite = match self {
             Pattern::Term(Term::Constant(constant)) => return Ok(value.same_number(constant)),
             Pattern::Term(term) => {
+                // What the variable holds is the number its type reads, so
+                // every premise beside this one sees that number.
                 let read = reading_apart(term).and_then(|kind| kind.view(value.clone()));
                 let read = read.as_ref().unwrap_or(value);
-                return Ok(unify_leaf(term, value, row)
+                return Ok(unify_leaf(term, read, row)
                     && term
                         .name()
                         .and_then(|name| row.value_of(name))
@@ -1304,7 +1312,7 @@ impl Pattern {
 fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
     match term {
         Term::Variable {
-            descriptor: Any(Some(kind @ Kind::Refined(..))),
+            descriptor: Any(Some(kind)),
             ..
         } if reads_several(kind) => Some(kind),
         _ => None,

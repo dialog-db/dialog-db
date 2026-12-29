@@ -411,7 +411,22 @@ impl Equality {
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.
             (Some(this_val), Some(is_val)) => {
-                return Ok(Self::holds(&this_val, &is_val).then_some(base));
+                if Self::holds(&this_val, &is_val) {
+                    return Ok(Some(base));
+                }
+                // A record whose member is read through a type is met by
+                // the number read, so it is taken apart and not compared
+                // with the one record the pattern builds.
+                let (shape, value) = match (this, is) {
+                    (Pattern::Term(_), shape) => (shape, this_val),
+                    (shape, Pattern::Term(_)) => (shape, is_val),
+                    _ => return Ok(None),
+                };
+                if !shape.reads_parts() {
+                    return Ok(None);
+                }
+                let mut extension = base;
+                return Ok(shape.unify(&value, &mut extension)?.then_some(extension));
             }
             (Some(value), None) => (value, is),
             (None, Some(value)) => (value, this),
