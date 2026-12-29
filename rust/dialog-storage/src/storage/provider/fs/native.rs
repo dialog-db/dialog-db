@@ -634,9 +634,9 @@ fn place_now(tmp: &Path, path: &Path) -> io::Result<()> {
 /// future that is dropped has done nothing, and the answer after it.
 pub(super) async fn swap<T, E, F>(handle: &FileSystemHandle, decide: F) -> Result<T, E>
 where
-    T: Send + 'static,
-    E: From<FileSystemError> + Send + 'static,
-    F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E> + Send + 'static,
+    T: ConditionalSend + 'static,
+    E: From<FileSystemError> + ConditionalSend + 'static,
+    F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E> + ConditionalSend + 'static,
 {
     let path: PathBuf = handle.try_into()?;
     let turn = turn(&lock_path(&path)).lock_owned().await;
