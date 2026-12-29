@@ -1372,7 +1372,7 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
 
 /// What `text`, which only reads, costs a replica that holds no block of a
 /// space where `held` was evaluated, how many of the blocks it asks for hold
-/// the body of a rule, and whether any block of the space does.
+/// the body of a rule.
 async fn read_only(held: &str, text: &str, layers: usize, ahead: bool) -> Result<(Cost, usize)> {
     /// In the body of each rule a space is seeded with, and in no index of it.
     const BODY: &[u8] = b"\"when\"";
@@ -1439,7 +1439,6 @@ async fn it_asks_which_rules_give_a_relation_beside_the_names() -> Result<()> {
     let held = "(concept :k400/left :the app.k400/left :as natural)
         (rule (deduce (?t :k400/left (count ?x))) (?t :k7/v* ?x))";
     let alone = |at: &str| format!("(_ claim-many {{:the :app.{at} :of ?t :is ?n :deduced true}})");
-    let mut counted = Vec::new();
     for (layers, ahead) in OVER {
         let read = async |text: String| read_only(held, &text, layers, ahead).await;
         for beside in ["", " (?t :k7/v ?x)", " (?t :k8/v ?x)"] {
@@ -1459,8 +1458,8 @@ async fn it_asks_which_rules_give_a_relation_beside_the_names() -> Result<()> {
             assert_eq!(its_body, body, "{layers} {ahead}{beside}");
         }
         let (cost, bodies) = read(format!("(select {})", alone("k399/v"))).await?;
-        counted.push((layers, ahead, cost.trips, cost.requests, bodies));
+        println!("{layers} layers, ahead {ahead}, with no rule: {cost:?}");
+        assert_eq!(bodies, 0, "{layers} {ahead}: no rule concludes it");
     }
-    assert_eq!(counted, []);
     Ok(())
 }

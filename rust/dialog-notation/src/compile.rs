@@ -700,6 +700,28 @@ fn redomained(
 }
 
 impl Query {
+    /// The relations its premises read by themselves and not as a concept's
+    /// ([`scans`](Self::scans) has those), where a rule may give what they
+    /// read: `claim-many`, and a name only rules give a value. Which rules do
+    /// is read before anything else of them.
+    #[cfg(feature = "repository")]
+    pub(crate) fn derived(&self) -> impl Iterator<Item = &dialog_corpus::Relation> + '_ {
+        self.premises.iter().filter_map(|premise| {
+            let read = match premise {
+                DialogPremise::Assert(Proposition::Attribute(read)) => &**read,
+                DialogPremise::Assert(Proposition::OptionalAttribute(read)) => read.query(),
+                _ => return None,
+            };
+            let stored = dialog_query::Term::Constant(Value::Boolean(false));
+            match read.the() {
+                dialog_query::Term::Constant(Value::Symbol(the)) if *read.deduced() != stored => {
+                    Some(the)
+                }
+                _ => None,
+            }
+        })
+    }
+
     /// The facts its premises ask the store for, whatever the others
     /// answer: each relation read, of the entity and with the value the form
     /// gives where it gives one.

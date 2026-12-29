@@ -364,7 +364,17 @@ async fn ahead<S: Read<E>, E: Reader>(
     let claims = join_all(claims.map(|query| async move {
         let _ = store.read(query, &[], env).await;
     }));
-    join(warm([on], subjects(trees), store, env), claims).await;
+    join(
+        warm(
+            BTreeSet::from([on]),
+            BTreeSet::new(),
+            subjects(trees),
+            store,
+            env,
+        ),
+        claims,
+    )
+    .await;
 }
 
 /// The layer claims are stored in and looked up in.
@@ -387,25 +397,30 @@ fn values_on(of: Entity) -> Option<AttributeQueryAll> {
     ))
 }
 
-/// Read the entries of the rules' indexes for each of `on`, and one fact of
-/// each of `written`, all together: what a commit and an answer read first.
+/// Read the entries of the rules' indexes for each of `on`, which rules
+/// conclude each of `derived`, and one fact of each of `written`, all
+/// together: what a commit and an answer read first.
 /// What it answers is dropped, as is a failure.
 async fn warm<S: Read<E>, E: Reader>(
-    on: impl IntoIterator<Item = Entity>,
+    on: BTreeSet<Entity>,
+    derived: BTreeSet<Entity>,
     written: BTreeSet<Entity>,
     store: &S,
     env: &E,
 ) {
-    let rules = on.into_iter().flat_map(|on| {
-        [on_attr(), derives_attr()].map(|index| {
-            AttributeQueryAll::new(
-                Term::from(dialog_query::Relation::from(index)),
-                Term::var("of"),
-                Term::Constant(Value::Entity(on.clone())),
-                Term::var("cause"),
-            )
-        })
-    });
+    let entry = |index: dialog_corpus::Relation, on: Entity| {
+        AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(index)),
+            Term::var("of"),
+            Term::Constant(Value::Entity(on)),
+            Term::var("cause"),
+        )
+    };
+    let watching = on.iter().map(|on| entry(on_attr(), on.clone()));
+    let concluding = on
+        .union(&derived)
+        .map(|on| entry(derives_attr(), on.clone()));
+    let rules = watching.chain(concluding);
     let entities = written.into_iter().take(AHEAD).filter_map(|of| {
         Some(AttributeQueryAll::new(
             Term::from(META_NAME.parse::<dialog_query::Relation>().ok()?),
@@ -562,8 +577,16 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         }));
     }
+    // What a premise reads by its relation alone waits for the rules that
+    // conclude it too, and has no other use of their indexes.
+    let derived = checked.steps().iter().filter_map(|step| match step {
+        Step::Query(query) if claims.is_empty() => Some(query.derived()),
+        _ => None,
+    });
+    let derived = derived.flatten().take(AHEAD).filter_map(on_entity);
+    let derived: BTreeSet<Entity> = derived.collect();
     let asked = join_all(asked.into_iter().map(|query| store.begin(query, env)));
-    let ahead = join(warm(on, written, store, env), asked);
+    let ahead = join(warm(on, derived, written, store, env), asked);
     // What a commit reads first whatever it writes, asked beside the rest: a
     // document that says nothing new does not wait for it.
     let writes = checked.steps().iter().any(writes);
