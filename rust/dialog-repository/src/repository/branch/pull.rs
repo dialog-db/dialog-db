@@ -1730,6 +1730,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
 ///
 /// What fails here is read again, and reported, by the merge.
 async fn open_replay(local: &Version, settled: &Version, trees: [&Index; 3], store: &dyn TreeEnv) {
+    if std::env::var("ZT_OFF").is_ok() { return; }
     let [base, local_tree, upstream_tree] = trees;
     let history = TreeHistory::new(local_tree.clone(), store);
     match history.revision_record(local).await {

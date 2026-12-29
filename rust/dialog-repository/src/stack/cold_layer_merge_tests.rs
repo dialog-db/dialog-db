@@ -747,3 +747,100 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
     );
     Ok(())
 }
+
+/// What a pull takes whose upstream holds our one commit already (`taken`),
+/// another replica having taken it from elsewhere and written on.
+async fn zt_pull(size: usize, ours: usize, theirs: usize, commits: usize, key: u64, taken: bool) -> Result<(Vec<usize>, u64, String)> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..size), operator).await?;
+    let keys = Seed::new(key);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let origin = connect("again", served.address.clone(), served.repository.did(), &session).await?;
+    let side = origin.branch("side").open().perform(&session).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch.transaction().integrate(saying((0..ours).map(|at| (at * 97) % size), "ours")).commit().publish().perform(&env).await?;
+    branch.refresh(&env).await?;
+    if taken {
+        branch.push().to(&side).perform(&env).await?.context("push")?;
+        let there = served.branch("side").await?;
+        there.pull(Download::Everything).perform(operator).await?;
+        there.refresh(operator).await?;
+        upstream.pull(Download::Everything).from(&there).perform(operator).await?;
+        upstream.refresh(operator).await?;
+    }
+    for at in 0..commits { commit(&upstream, saying((0..theirs).map(|it| (it * 97 + at) % size), "theirs"), operator).await?; }
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    branch.refresh(&env).await?;
+    let head = branch.revision().context("a head")?;
+    Ok((rounds, env.fetched_blocks().0, format!("{} {}", head.tree, head.version() == upstream.revision().context("a head")?.version())))
+}
+
+fn zt_copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let there = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() { zt_copy(&entry.path(), &there) } else { std::fs::copy(entry.path(), there).unwrap(); }
+    }
+}
+
+/// The upstream put back to before the sync base (a backup restored), and
+/// written on from there.
+async fn zt_back(size: usize, ours: usize, theirs: usize, commits: usize, key: u64) -> Result<(Vec<usize>, u64, String)> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let dir = std::fs::read_dir(std::env::temp_dir())?.filter_map(Result::ok).filter(|it| it.file_name().to_string_lossy().starts_with("cold-layer"))
+        .max_by_key(|it| it.metadata().unwrap().created().unwrap()).context("the served directory")?.path();
+    let kept = std::env::temp_dir().join("zt-kept");
+    let _ = std::fs::remove_dir_all(&kept);
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..size / 2), operator).await?;
+    let old = upstream.revision().context("old")?;
+    zt_copy(&dir, &kept);
+    commit(&upstream, plain(size / 2..size), operator).await?;
+    let keys = Seed::new(key);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch.transaction().integrate(saying((0..ours).map(|at| (at * 97) % size), "ours")).commit().publish().perform(&env).await?;
+    branch.refresh(&env).await?;
+    zt_copy(&kept, &dir);
+    let late = served.repository.branch("late").open().perform(operator).await?;
+    let main = served.remote.branch("main").open().perform(operator).await?;
+    late.set_upstream(main).perform(operator).await?;
+    late.pull(Download::Everything).perform(operator).await?;
+    late.refresh(operator).await?;
+    anyhow::ensure!(late.revision().context("late")?.version() == old.version(), "the upstream went back");
+    for at in 0..commits { commit(&late, saying((0..theirs).map(|it| (it * 97 + at) % size), "theirs"), operator).await?; }
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    let said = match pulled { Ok(it) => it.is_some().to_string(), Err(e) => format!("ERR {e}") };
+    branch.refresh(&env).await?;
+    Ok((rounds, env.fetched_blocks().0, format!("{} {said}", branch.revision().context("a head")?.tree)))
+}
+
+#[dialog_common::test]
+async fn zt_taken() -> Result<()> {
+    for size in [600, 6_000] { for ours in [1, 20, 300] { for theirs in [1, 20, 300] { for commits in [0, 1, 5, 40] { for key in [7, 8] {
+        let (rounds, blocks, head) = zt_back(size, ours, theirs, commits, key).await?;
+        println!("ZT back {size} {ours} {theirs} {commits} {key} | {} {blocks} {rounds:?} | {head}", rounds.len());
+    } } } } }
+    for taken in [true, false] { for size in [600, 6_000] { for ours in [1, 20, 300] { for theirs in [1, 20, 300] { for commits in [1, 5, 40] { for key in [7, 8] {
+        let (rounds, blocks, head) = zt_pull(size, ours, theirs, commits, key, taken).await?;
+        println!("ZT {taken} {size} {ours} {theirs} {commits} {key} | {} {blocks} {rounds:?} | {head}", rounds.len());
+    } } } } } }
+    Ok(())
+}
