@@ -587,3 +587,142 @@ async fn it_concludes_a_number_read_apart_alike_for_one_field_and_for_two() -> R
     );
     Ok(())
 }
+
+/// Two reads of one variable that read a number alike meet by the number each
+/// gives, whatever type the rule concludes it as: a stored `4` and `4.5` are
+/// two numbers, though a `natural:` reads both as `4` (#2443). A reader of the
+/// number alone, one of the text beside it too and one that asks for the
+/// number get the same rows.
+#[dialog_common::test]
+async fn it_meets_two_reads_alike_before_the_head_reads_the_number() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    let (four, half) = (Value::UnsignedInt(4), Value::Float(4.5));
+    for (at, one, other) in [
+        (0, &four, &half),
+        (1, &half, &four),
+        (2, &four, &four),
+        (3, &half, &half),
+    ] {
+        for (the, is) in [
+            ("k/c", one.clone()),
+            ("k/d", other.clone()),
+            ("k/t", Value::String("a text".into())),
+        ] {
+            transaction = transaction.assert(AttributeStatement {
+                the: Relation::from(the.parse::<CorpusRelation>()?),
+                of: format!("id:{at}").parse()?,
+                is,
+                cardinality: Some(Cardinality::Many),
+            });
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+
+    let text = json!({
+        "assert": {"the": {"symbol:": "k/t"}, "cardinality": "one"},
+        "where": {"of": variable("this", "entity"), "is": {"?": {"name": "t", "type": {"text": {}}}}}
+    });
+    let mut wrong = Vec::new();
+    let mut tried = 0;
+    for read in ["any", "decimal:1", "decimal:", "float:"] {
+        for concluded in TYPES {
+            let whole = !["float:", "decimal:", "decimal:1", "any"].contains(&concluded);
+            for (spelled, premises) in [
+                (
+                    "two reads",
+                    [direct("k/c", "o", read), direct("k/d", "o", read)],
+                ),
+                (
+                    "two fields",
+                    [field("k/c", "o", read), field("k/d", "o", read)],
+                ),
+                (
+                    "one of each",
+                    [direct("k/c", "o", read), field("k/d", "o", read)],
+                ),
+                (
+                    "each of one",
+                    [field("k/c", "o", read), direct("k/d", "o", read)],
+                ),
+            ] {
+                let mut number = json!({"the": "k/out", "cardinality": "many"});
+                if concluded != "any" {
+                    number["as"] = json!(concluded);
+                }
+                let note = json!({"the": "k/note", "as": "text:", "cardinality": "many"});
+                let mut when = Vec::from(premises);
+                when.push(text.clone());
+                let rule = serde_json::from_value::<DeductiveRule>(json!({
+                    "deduce": {"with": {"o": number, "t": note}}, "when": when
+                }));
+                // A type that does not hold what is read is no head of it.
+                let Ok(rule) = rule else { continue };
+                tried += 1;
+                let mut rules = RuleRegistry::new();
+                rules.register(rule)?;
+                let source = TestEnv::new(&branch, &operator, rules);
+                for (with, asked) in [
+                    (json!({"o": number}), None),
+                    (json!({"o": number}), Some(four.clone())),
+                    (json!({"o": number, "t": note}), None),
+                    (json!({"o": number, "t": note}), Some(four.clone())),
+                ] {
+                    let mut terms = Parameters::new();
+                    for name in ["this", "o", "t"] {
+                        if name == "this" || with.get(name).is_some() {
+                            terms.insert(name.into(), Term::var(name));
+                        }
+                    }
+                    if let Some(number) = &asked {
+                        terms.insert("o".into(), Term::Constant(number.clone()));
+                    }
+                    let query = ConceptQuery {
+                        terms,
+                        predicate: serde_json::from_value(json!({"with": with}))?,
+                    };
+                    let rows: Vec<Match> = query
+                        .evaluate(Match::new().seed(), &source)
+                        .try_collect()
+                        .await?;
+                    let mut found = Vec::new();
+                    for row in &rows {
+                        let this = row.value_of("this").context("no subject")?;
+                        let is = match &asked {
+                            Some(number) => number,
+                            None => row.value_of("o").context("no number")?,
+                        };
+                        found.push(format!("{this:?} {}", is.same_number(&four)));
+                    }
+                    found.sort();
+                    let mut expected = vec![(2, true), (3, whole)];
+                    if asked.is_some() {
+                        expected.retain(|(_, fours)| *fours);
+                    }
+                    let expected: Vec<String> = expected
+                        .into_iter()
+                        .map(|(at, fours)| {
+                            let of = format!("id:{at}").parse().expect("an entity");
+                            format!("{:?} {fours}", Value::Entity(of))
+                        })
+                        .collect();
+                    if found != expected {
+                        wrong.push(format!(
+                            "{spelled} {read} as {concluded}, {with} for {asked:?}: {found:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(tried > 60, "{tried} rules");
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}

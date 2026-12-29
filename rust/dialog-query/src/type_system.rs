@@ -1424,7 +1424,16 @@ impl Type {
         }
     }
 
-    /// The type of what is stored that this one reads: the types of value and
+    /// Whether this type reads two numbers that differ as one: a type of
+    /// whole numbers, a sized one, and a decimal of so many places.
+    pub(crate) fn rounds(&self) -> bool {
+        let whole = Primitive::from(ValueType::UnsignedInt).union(ValueType::SignedInt.into());
+        let numbers = self.primitive_part().intersect(Primitive::NUMBERS);
+        let views = self.refinement().map(|refinement| &refinement.views);
+        numbers.is_some_and(|numbers| whole.includes(numbers))
+            || views.is_some_and(|views| !views.is_empty())
+    }
+
     /// the number types it reads them through. Whatever else it asks of a
     /// value is left out, and so is absence.
     pub(crate) fn stored(&self) -> Self {

@@ -1731,7 +1731,7 @@ impl TypeEnv {
     ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
         for (field, declared) in head {
-            if declared.sized_view().is_none() {
+            if !declared.rounds() {
                 continue;
             }
             // One written into two fields is read through both types.
@@ -1755,7 +1755,7 @@ impl TypeEnv {
                 return false;
             }
             let mut mentions = 0;
-            let mut read = false;
+            let mut reads = 0;
             for premise in premises {
                 if Self::ties(from_ref(premise)).next().is_some() {
                     continue;
@@ -1764,12 +1764,15 @@ impl TypeEnv {
                 let leaves = parameters.leaves().filter_map(|term| term.name());
                 let here = leaves.filter(|name| names.contains(name)).count();
                 mentions += here;
-                read |= here > 0
-                    && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
+                let read = matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
+                reads += if read { here } else { 0 };
+            }
+            if kind.sized_view().is_none() {
+                return reads > 1;
             }
             let sized = ways().any(|way| way.sized_view().is_some());
             let fraction = names.iter().any(|name| fractional.contains(*name));
-            mentions != 1 || !read || sized || fraction
+            mentions != 1 || reads == 0 || sized || fraction
         });
         concluded
     }
