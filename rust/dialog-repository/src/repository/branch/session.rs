@@ -3381,10 +3381,49 @@ impl<'a> QueryEnv<'a> {
     /// relation itself included: a read leaving out a rule that concludes
     /// something it asks for says so, whatever else the rule concludes.
     fn found_rule(&self, rule_entity: Entity, bodies: Vec<Vec<u8>>, held: bool) -> Option<Found> {
-        match own_body(bodies, |body| self.stored_judged(&rule_entity, body, held))? {
+        match self.own(&rule_entity, bodies, held)? {
             Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
             Ok(Hydrated::Inductive(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
+        }
+    }
+
+    /// What is said of `error`, why a body under `entity` is no rule here:
+    /// of one of an earlier release, what the upgrade does with each of the
+    /// bodies `older` there, by its format. Telling that rewrites the body,
+    /// so it is asked only where it is said, and remembered.
+    fn said_of(&self, entity: &Entity, error: &RuleError, older: &[(u64, Vec<u8>)]) -> Vec<String> {
+        let Some(format) = error.older() else {
+            return vec![error.to_string()];
+        };
+        let cache = self.kept_rules();
+        let mut said = Vec::new();
+        for (_, body) in older.iter().filter(|(of, _)| *of == format) {
+            let told = || left_behind(entity, body).map(|left| left.to_string().into());
+            let left = match &cache {
+                Some(cache) => cache.left(entity, body, told),
+                None => told(),
+            };
+            let advised = error.advised(left.as_deref());
+            if !said.contains(&advised) {
+                said.push(advised);
+            }
+        }
+        said
+    }
+
+    /// What `entity`, holding `bodies`, is ([`own_body`]), each judged as
+    /// [`stored_judged`](Self::stored_judged) does, through the rule cache
+    /// this read keeps rules in ([`RuleCache::own`](crate::RuleCache::own)).
+    fn own(
+        &self,
+        entity: &Entity,
+        bodies: Vec<Vec<u8>>,
+        held: bool,
+    ) -> Option<Result<Hydrated, RuleError>> {
+        match self.kept_rules() {
+            Some(cache) => cache.own(entity, bodies, held),
+            None => own_body(bodies, |body| self.stored_judged(entity, body, held)),
         }
     }
 
@@ -3656,23 +3695,6 @@ struct HeldRule {
     /// Each body there of an earlier release that is no rule here, with its
     /// format.
     older: Vec<(u64, Vec<u8>)>,
-}
-
-/// What is said of `error`, why a body under `entity` is no rule here: of one
-/// of an earlier release, what the upgrade does with each of the bodies `older`
-/// there, by its format, which rewrites them. Asked only where it is said.
-fn said_of(entity: &Entity, error: &RuleError, older: &[(u64, Vec<u8>)]) -> Vec<String> {
-    let Some(format) = error.older() else {
-        return vec![error.to_string()];
-    };
-    let mut said = Vec::new();
-    for (_, body) in older.iter().filter(|(of, _)| *of == format) {
-        let advised = error.advised(left_behind(entity, body).as_ref());
-        if !said.contains(&advised) {
-            said.push(advised);
-        }
-    }
-    said
 }
 
 /// A stored body a rule index names, read: the rule, or the rule's
@@ -5330,7 +5352,7 @@ impl<'a> QueryEnv<'a> {
                     continue;
                 };
                 let reasons = match error.older() {
-                    Some(_) => said_of(&entity, &error, &older),
+                    Some(_) => self.said_of(&entity, &error, &older),
                     None => vec![reason],
                 };
                 for reason in reasons {
@@ -5656,7 +5678,7 @@ impl<'a> QueryEnv<'a> {
                 let said: Vec<String> = errors
                     .into_iter()
                     .flat_map(|error| match asked {
-                        true => said_of(&entity, &error, &older),
+                        true => self.said_of(&entity, &error, &older),
                         false => vec![error.to_string()],
                     })
                     .collect();
@@ -5997,7 +6019,7 @@ impl<'a> QueryEnv<'a> {
         bodies.retain(|(rule, body, _)| {
             found.contains(rule)
                 || match body {
-                    Value::Bytes(bytes) => judge(rule, bytes).err(),
+                    Value::Bytes(bytes) => self.judged(rule, bytes).err(),
                     body => judge_definition(rule, body).err(),
                 }
                 .is_some_and(|error| !error.of_own_body())
@@ -7396,7 +7418,7 @@ impl<'a> QueryEnv<'a> {
                 there.push(other);
             }
             let several = there.len() > 1;
-            let judged = own_body(there, |body| self.stored_judged(&rule, body, held));
+            let judged = self.own(&rule, there, held);
             found.extend(judged.map(|judged| Body {
                 rule,
                 judged,
