@@ -66,6 +66,7 @@ pub use error::FileSystemError;
 
 pub use backend::FileWriter;
 
+use dialog_common::ConditionalSend;
 use url::Url;
 
 /// A streamed byte source over a file, yielding owned chunks. Boxed so both
@@ -176,8 +177,7 @@ impl TryFrom<&str> for FileSystemHandle {
 /// The active I/O backend for the current target. `native` is backed by
 /// [`tokio::fs`]; `web` by the File System Access API; `wasi` refuses, as a
 /// WASI component has no file system. Each exposes the same
-/// free functions taking a [`FileSystemHandle`], plus a `LockGuard` type and
-/// `lock` function for CAS critical sections.
+/// free functions taking a [`FileSystemHandle`].
 #[cfg(not(target_arch = "wasm32"))]
 use native as backend;
 #[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
@@ -185,7 +185,16 @@ use wasi as backend;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use web as backend;
 
-pub(crate) use backend::{LockGuard, lock};
+/// What a [`swap`](FileSystemHandle::swap) does to a file, decided from
+/// what the file holds.
+pub(crate) enum Swap {
+    /// Leave it as it is.
+    Keep,
+    /// Write these bytes in its place, atomically.
+    Put(Vec<u8>),
+    /// Remove it.
+    Remove,
+}
 
 /// The bytes of a path segment that URL resolution would otherwise read:
 /// `?` begins a query and `#` a fragment (both cut the path short), `\`
@@ -363,6 +372,27 @@ impl FileSystemHandle {
     /// give it up. On the web it takes the location's lock.
     pub async fn create_atomic(&self, contents: &[u8]) -> Result<bool, FileSystemError> {
         backend::create_atomic(self, contents).await
+    }
+
+    /// Read the file at this location, or that there is none, and do what
+    /// `decide` says of it, as one step: no other [`swap`](Self::swap) of
+    /// the location, in this process or another, comes in between.
+    ///
+    /// A swap once begun runs to its end, whatever becomes of the future.
+    /// One that is dropped (a timeout, a `select`) either has not begun and
+    /// never does, or finishes before the next swap reads. Its write cannot
+    /// come after the lock it was made under is given up, over a write that
+    /// was answered with success since.
+    ///
+    /// Swaps of one process wait for each other. On native a file another
+    /// process swaps is refused with [`FileSystemError::Held`].
+    pub(crate) async fn swap<T, E, F>(&self, decide: F) -> Result<T, E>
+    where
+        T: ConditionalSend + 'static,
+        E: From<FileSystemError> + ConditionalSend + 'static,
+        F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E> + ConditionalSend + 'static,
+    {
+        backend::swap(self, decide).await
     }
 
     /// Open a streaming reader over the whole file.
