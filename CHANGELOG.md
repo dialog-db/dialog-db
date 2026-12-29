@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A merge writes through the buffers, as a commit does
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2394](https://github.com/dialog-db/dialog-db/issues/2394).
+[#2395](https://github.com/dialog-db/dialog-db/pull/2395), for [#2394](https://github.com/dialog-db/dialog-db/issues/2394).
 
 A commit leaves its writes in the root of the tree until 256 of them or 64 KiB
 are there. A merge wrote each change into its leaf, so a sync where each side
