@@ -432,8 +432,9 @@ mod from_branch {
         };
         let deriving = Selector::new().the(derives_attr()).is(Value::Entity(on));
         let mut rules = facts(branch, deriving, env).await?;
-        // The one stored last first, by the order every read of one value
-        // elects by, so that replicas holding the same facts agree.
+        // The one stored last first: since when each has stood, so that
+        // replicas holding the same facts agree and a copy of an app that
+        // stores its view again at every start takes no later view's place.
         rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
         let mut seen = BTreeSet::new();
         rules.retain(|rule| !gone.contains(&rule.of) && seen.insert(rule.of.clone()));
@@ -499,7 +500,9 @@ mod from_branch {
         let mut rows = std::pin::pin!(rows);
         let mut found = Vec::new();
         while let Some(row) = rows.try_next().await.map_err(|error| refused(&error))? {
-            let standing = row.standing();
+            // Since when the fact holds, as the engine dates a rule: one
+            // stored again while it stands is no newer for it.
+            let standing = row.first_standing();
             let fact = row.to_owned().map_err(|error| refused(&error))?;
             found.push(Read {
                 of: fact.of,

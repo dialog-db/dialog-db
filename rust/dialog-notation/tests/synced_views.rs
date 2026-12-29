@@ -1000,6 +1000,74 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     Ok(())
 }
 
+/// A view stored again while it stands is no later for it: an older copy of
+/// an app that stores its view at every start takes no newer view's place.
+#[dialog_common::test]
+async fn it_keeps_a_view_in_its_place_when_it_is_stored_again() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    const OLDER: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
+    let mut one = Program::open(&branch, &env).await?;
+    one.write(OLDER).await?;
+    one.write(FACTS).await?;
+    let mut two = Program::open(&branch, &env).await?;
+    two.write(HEADED).await?;
+    let later = [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#];
+    assert_eq!(
+        Program::open(&branch, &env).await?.ask(SHOWN).await?.0,
+        later
+    );
+
+    let mut again = Program::open(&branch, &env).await?;
+    again.write(OLDER).await?;
+    assert_eq!(
+        Program::open(&branch, &env).await?.ask(SHOWN).await?.0,
+        later
+    );
+    Ok(())
+}
+
+/// Two devices that stored the same two views in opposite orders while apart
+/// draw the same one once each holds what the other wrote, whichever pulled
+/// first: a view is dated by the claims of it a replica holds, and they hold
+/// the same.
+#[dialog_common::test]
+async fn it_draws_the_same_view_on_devices_that_stored_them_in_other_orders() -> Result<()> {
+    const PLAIN: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
+    let origin = Origin::new().await?;
+    let mut here = Program::open(&origin.branch, &origin.writer).await?;
+    here.write(FACTS).await?;
+    let (env, branch) = origin.replica().await?;
+    let mut there = Program::open(&branch, &env).await?;
+
+    here.write(PLAIN).await?;
+    here.write(HEADED).await?;
+    there.write(HEADED).await?;
+    there.write(PLAIN).await?;
+
+    // The replica takes the origin's and sends both back.
+    sync(&origin, &branch, &env).await?;
+    (branch.push().perform(&env).await?).context("the replica pushes")?;
+    let pulled = origin.branch.pull(Download::MinimalRanges);
+    (pulled.perform(&origin.writer).await?).context("the origin pulls")?;
+
+    let (at_origin, drawn, _) = Program::open(&origin.branch, &origin.writer)
+        .await?
+        .ask(SHOWN)
+        .await?;
+    assert!(drawn);
+    let (at_replica, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert!(drawn);
+    assert_eq!(at_origin, at_replica);
+
+    // A third device, which wrote neither, draws that one too.
+    let (cold, fresh) = origin.replica().await?;
+    let (at_third, _, _) = Program::open(&fresh, &cold).await?.ask(SHOWN).await?;
+    assert_eq!(at_third, at_origin);
+    Ok(())
+}
+
 /// Two programs' views of one item, placed by a list's: the list is drawn
 /// with the item's view stored last, and the select of the list says so.
 #[dialog_common::test]
@@ -1690,7 +1758,7 @@ async fn it_follows_a_view_through_every_sync() -> Result<()> {
 
 /// The view a page's own program defines gives way to one that another
 /// device stores later, with a warning that says which stand. The program
-/// started again draws the same as the page did.
+/// started again stores its own once more and draws the later one still.
 #[dialog_common::test]
 async fn it_follows_the_newest_view_over_its_own_programs() -> Result<()> {
     let origin = Origin::new().await?;
@@ -1720,15 +1788,18 @@ async fn it_follows_the_newest_view_over_its_own_programs() -> Result<()> {
     assert_eq!(page.html(), "<h2>Groceries</h2>");
     assert_eq!(page.said().len(), 1, "{:?}", page.said());
 
-    // The app starts again and applies the view it has always had, which
-    // stores it anew: it is the last now, on the open page and on one opened
-    // after.
+    // The app starts again and applies the view it has always had. That one
+    // has stood since before the other, and storing it again makes it no
+    // later: the open page keeps the other device's view, and so does one
+    // opened after.
     let mut again = Program::open(&branch, &env).await?;
     again.write(VIEWS).await?;
-    assert_eq!(page.poll(&env).await?, Did::Drawn);
+    assert_eq!(page.poll(&env).await?, Did::Nothing);
     let mut reloaded = Page::open(&again, SHOWN).await?;
     assert_eq!(reloaded.poll(&env).await?, Did::Drawn);
-    assert_eq!((page.html(), reloaded.html()), (first.clone(), first));
+    assert_ne!(first, "<h2>Groceries</h2>");
+    assert_eq!(page.html(), "<h2>Groceries</h2>");
+    assert_eq!(reloaded.html(), "<h2>Groceries</h2>");
     assert_eq!(page.html(), afresh(&branch, &env).await?.0);
     Ok(())
 }
