@@ -1987,6 +1987,32 @@ another part stood beside it.
   stored, with a call of one struct in it, is another rule when it is written
   again: retract the old one.
 
+### A page draws what a read answers, whatever a peer stores beside a view
+
+[#2356](https://github.com/dialog-db/dialog-db/pull/2356), for [#2260](https://github.com/dialog-db/dialog-db/issues/2260)
+and [#2261](https://github.com/dialog-db/dialog-db/issues/2261).
+
+A page draws a view that another program stored from the form kept beside its rule.
+A peer can write there too, and what it wrote about one view could keep another from
+being drawn.
+
+What this changes for you:
+
+- A second form beside a view, whatever it says, takes no view off the page.
+- A view whose rule was set aside, since what is stored of it is not that rule, is
+  not drawn, and a warning says so. A read answered nothing by it before, and the
+  page drew it.
+- Of views that read each other, an item's that places the list and the list's that
+  places the item, the one stored last is not drawn, and the view it was stored
+  after is. A warning says which and why.
+
+Why: a page shows what a read answers, and no peer decides which of your views it can
+draw.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and nothing is stored otherwise.
+
 ### A check ends where a rule about syntax writes a view of a host's own
 
 [#2014](https://github.com/dialog-db/dialog-db/pull/2014).
