@@ -59,3 +59,7 @@ among the dev-dependencies, and `Pick::Last` read as `Cardinality::One` after
 the search tree; `ZZ_OUT=<n>` takes guard n out. `reach.py` notes which tests
 reach which, `reached.py` runs those with the guard out, `differ.py` compares
 what the programs above answer. `guards.txt` is the first pass.
+
+`joined/` holds the programs over `wip/2156-joined` (4caa5ab8a): `zz_third.rs` goes to
+`branch/malformed_tests/` and needs `mod zz_third;` in `malformed_tests.rs` and
+`Replica::reopen` visible to it; `look_up.rs` goes into the tests of `hitchhiker.rs`.
