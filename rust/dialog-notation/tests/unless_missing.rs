@@ -242,7 +242,10 @@ async fn it_leaves_each_subject_by_the_tie_or_by_its_denial() -> Result<()> {
                             "(concept :w/{name} :the xyz.w/{name} :as any) \
                              (deduce {{:when #{{{body}}} :assert #{{(?p :w/{name} ?t)}}}})"
                         ),
-                        format!("(rule (deduce (?p :c/{name} {{:v ?t}})) {body})"),
+                        format!(
+                            "(concept :c/{name} :the xyz.c/{name} :as {{:v any}}) \
+                             (rule (deduce (?p :c/{name} {{:v ?t}})) {body})"
+                        ),
                         format!(
                             "(concept :i/{name} :the xyz.i/{name} :as any) \
                              (induce {{:when #{{{body}}} :assert #{{(?p :i/{name} ?t)}}}})"
