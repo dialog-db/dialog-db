@@ -30,7 +30,7 @@ use dialog_query::DeductiveRule;
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
 use dialog_query::stream::TryStreamExt as _;
 use dialog_remote_fs::{FsAddress, simulation};
-use dialog_repository::helpers::{arrive, fail_recursion};
+use dialog_repository::helpers::{Counting, Order, arrive, fail_recursion};
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
 };
@@ -1220,7 +1220,8 @@ async fn it_replaces_a_view_that_reads_a_member_as_always_there() -> Result<()> 
 }
 
 /// A form is drawn of a rule that stands: where a peer takes the rule's body
-/// away and leaves the rest, a page shows what a select answers, nothing.
+/// away and leaves the rest, a page shows what a select answers, nothing. So
+/// does one that is open by then, at its next poll (#2355).
 #[dialog_common::test]
 async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
@@ -1233,6 +1234,8 @@ async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
     author.write(FACTS).await?;
     let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
     assert_eq!((rows.len(), drawn), (1, true));
+    let mut open = Page::open(&Program::open(&branch, &env).await?, SHOWN).await?;
+    assert_eq!(open.poll(&env).await?, Did::Drawn);
 
     let rule = view.steps().iter().find_map(|step| match step {
         Step::Shaped(shaped) => shaped.rule(),
@@ -1244,6 +1247,8 @@ async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
     arrive(&branch, &env, changes).await?;
     let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
     assert_eq!((rows.len(), drawn), (0, false));
+    assert_eq!(open.poll(&env).await?, Did::Told);
+    assert_eq!((open.html(), &open.rows), (String::new(), &vec![]));
     Ok(())
 }
 
@@ -1400,8 +1405,9 @@ async fn it_draws_a_list_whose_only_form_says_it_reads_more() -> Result<()> {
 }
 
 /// A view whose rule the replica set aside, its body replaced, shows what a
-/// read of it answers, nothing, and the page is told why. A body a peer writes
-/// beside the rule's own takes nothing away.
+/// read of it answers, nothing, and the page is told why, one that is open by
+/// then too (#2355). A body a peer writes beside the rule's own takes nothing
+/// away.
 #[dialog_common::test]
 async fn it_draws_no_view_whose_rule_is_set_aside() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
@@ -1426,16 +1432,19 @@ async fn it_draws_no_view_whose_rule_is_set_aside() -> Result<()> {
     let whole = "(select (i:1 :a/part ?v) (i:1 :item/title _))";
     let before = naming(&branch, &env).await?.ask(page).await?;
     assert!(before.1 && before.0.len() == 1, "{before:?}");
+    let mut open = Page::open(&naming(&branch, &env).await?, page).await?;
+    assert_eq!(open.poll(&env).await?, Did::Drawn);
 
     let mut changes = Changes::new();
     of(Value::Bytes(vec![1, 2, 3])).assert(&mut changes);
     arrive(&branch, &env, changes).await?;
+    assert_eq!(open.poll(&env).await?, Did::Nothing);
     let reader = naming(&branch, &env).await?;
     assert_eq!(reader.ask(page).await?, before);
     assert_eq!(reader.ask(whole).await?.0.len(), 1);
 
     let mut changes = Changes::new();
-    of(body).retract(&mut changes);
+    of(body.clone()).retract(&mut changes);
     arrive(&branch, &env, changes).await?;
     let reader = naming(&branch, &env).await?;
     assert_eq!(reader.ask(whole).await?.0, Vec::<String>::new());
@@ -1449,6 +1458,17 @@ async fn it_draws_no_view_whose_rule_is_set_aside() -> Result<()> {
             && said.contains("its rule was set aside"),
         "{said}"
     );
+
+    // The page that was open tells the same, and draws the view again once the
+    // rule's body is back.
+    assert_eq!(open.poll(&env).await?, Did::Told);
+    assert_eq!((open.html(), &open.rows), (String::new(), &vec![]));
+    assert_eq!(open.said(), [said.as_str()]);
+    let mut changes = Changes::new();
+    of(body).assert(&mut changes);
+    arrive(&branch, &env, changes).await?;
+    assert_eq!(open.poll(&env).await?, Did::Drawn);
+    assert!(open.said().is_empty(), "{:?}", open.said());
     Ok(())
 }
 
@@ -1509,10 +1529,196 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
             let (rows, is_drawn, said) = reader.ask(drawn).await?;
             assert_eq!((&rows, is_drawn), (&before.0, true), "{drawn}: {said:?}");
             assert!(
-                said.iter().any(|said| said.contains("it reads itself")),
+                said.iter()
+                    .any(|said| said.contains("its rule was set aside") && said.contains("cycle")),
                 "{said:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A rule with no form closes a circle with a list's view. Where that rule is
+/// the later of the two the engine sets it aside, and the list is drawn as
+/// before. Where the view is, the engine sets aside the rule that collects its
+/// list: a read answers an empty one, and so does a page, which is told why.
+/// The same where the list places no view, so that its form says it reads none
+/// (#2442).
+#[dialog_common::test]
+async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Result<()> {
+    let again = "(rule (deduce (?i :item/title \"again\")) (?i :item/list ?l) (?l :z/whole _))";
+    let titles = "(view/html (?l :z/whole [:ul ... (distinct [:li ?t])])
+                    (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))";
+    for listed in [views(":a/part", ":z/whole"), titles.to_string()] {
+        for view_last in [true, false] {
+            let (env, peer) = test_session_with_peer().await;
+            let repo = test_repo(&env, &peer).await;
+            let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
+            let checked = naming(&elsewhere, &env).await?.check(&listed).await?;
+            let mut views = Changes::new();
+            for step in checked.steps() {
+                let Step::Shaped(shaped) = step else { continue };
+                for rule in &shaped.stored {
+                    rule.assert(&mut views);
+                }
+                let rule = shaped.rule().context("a rule")?.this();
+                let form = shaped.source.as_ref().context("a form")?;
+                beside(&rule, form)?.assert(&mut views);
+            }
+            let checked = naming(&elsewhere, &env).await?.check(again).await?;
+            let mut plain = Changes::new();
+            for step in checked.steps() {
+                if let Step::Deduce(rule) = step {
+                    (**rule).clone().assert(&mut plain);
+                }
+            }
+
+            let branch = repo.branch("main").open().perform(&env).await?;
+            naming(&branch, &env).await?.write(FACTS).await?;
+            let stored = if view_last {
+                [plain, views]
+            } else {
+                [views, plain]
+            };
+            for changes in stored {
+                arrive(&branch, &env, changes).await?;
+            }
+            let reader = naming(&branch, &env).await?;
+            let read = reader
+                .ask("(select (l:1 :z/whole ?v) (l:1 :list/name _))")
+                .await?
+                .0;
+            let (rows, drawn, said) = reader.ask("(select (l:1 :z/whole {:html ?html}))").await?;
+            let ([read], [row]) = (read.as_slice(), rows.as_slice()) else {
+                bail!("{listed}: {read:?} and {rows:?}, {said:?}");
+            };
+            let full = |row: &str| row.contains("Milk") && row.contains("Eggs");
+            assert_eq!(
+                (full(read), full(row)),
+                (!view_last, !view_last),
+                "{read} {row}"
+            );
+            assert_eq!(drawn, !view_last, "{listed}: {said:?}");
+            assert_eq!(
+                said.iter()
+                    .any(|said| said.contains("the rule that collects a list for it was set aside")),
+                view_last,
+                "{said:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A page opened on a replica that holds nothing waits for few trips before its
+/// first draw: the engine is asked which rules answer beside the walk from view
+/// to view, and what it reads for that the rows are answered by too.
+#[dialog_common::test]
+async fn it_draws_a_page_in_few_trips() -> Result<()> {
+    let several = "
+        (concept :part/a :the app.part/a :as {:html any})
+        (concept :part/b :the app.part/b :as {:html any})
+        (concept :part/c :the app.part/c :as {:html any})
+        (concept :part/d :the app.part/d :as {:html any})
+        (view/html (?l :part/a [:h1 ?n]) (?l :list/name ?n))
+        (view/html (?l :part/b [:h2 ?n]) (?l :list/name ?n))
+        (view/html (?l :part/c [:h3 ?n]) (?l :list/name ?n))
+        (view/html (?l :part/d [:div ?a ?b]) (?l :part/a {:html ?a}) (?l :part/b {:html ?b}))
+        (view/html (?l :list/view [:section ?c ?d]) (?l :part/c {:html ?c}) (?l :part/d {:html ?d}))";
+    for (views, trips) in [(HEADED, 4), (several, 5), (VIEWS, 4)] {
+        let origin = Origin::new().await?;
+        let mut author = Program::open(&origin.branch, &origin.writer).await?;
+        let knows = author.analyzer.clone();
+        author.write(FACTS).await?;
+        // Rules and facts enough that what a page reads is in blocks apart.
+        let rules: String = (0..150)
+            .map(|at| {
+                format!(
+                    "(concept :x{at}/a :the app.x{at}/a :as text)
+                     (concept :x{at}/b :the app.x{at}/b :as text)
+                     (rule (deduce (?i :x{at}/b ?t)) (?i :x{at}/a ?t))"
+                )
+            })
+            .collect();
+        author.write(&rules).await?;
+        let mut changes = Changes::new();
+        for at in 0..6000 {
+            Meta {
+                the: format!("app.x{}/a", at % 150).parse()?,
+                of: format!("x:{at}").parse()?,
+                is: Value::String(format!("a text that takes some room {at}")),
+            }
+            .assert(&mut changes);
+        }
+        arrive(&origin.branch, &origin.writer, changes).await?;
+        author.write(views).await?;
+
+        let (reader, branch) = origin.replica().await?;
+        let env = Counting::new(reader);
+        let program = Program {
+            branch: &branch,
+            analyzer: knows,
+            env: &env,
+        };
+        let (page, opened) = env
+            .rounds(Order::Together, Page::open(&program, SHOWN))
+            .await;
+        let mut page = page?;
+        let (did, drawn) = env.rounds(Order::Together, page.poll(&env)).await;
+        assert_eq!(did?, Did::Drawn, "{views}");
+        let took = opened.len() + drawn.len();
+        assert!(took <= trips, "{opened:?} then {drawn:?}: {views}");
+    }
+    Ok(())
+}
+
+/// Rules a peer stores that fold a view into the very view leave an open page
+/// as it is: it goes on with its view, and a fact that changes is one
+/// edit.
+#[dialog_common::test]
+async fn it_goes_on_beside_a_rule_that_folds_its_view() -> Result<()> {
+    let folds = [
+        "(rule (deduce (?l :list/many (count ?v))) (?l :list/view ?v))",
+        "(rule (deduce (?l :list/many (max ?v))) (?l :list/view {:html ?v}))",
+    ];
+    for fold in folds {
+        let origin = Origin::new().await?;
+        let mut author = Program::open(&origin.branch, &origin.writer).await?;
+        author.write(FACTS).await?;
+        author.write(VIEWS).await?;
+        let (env, branch) = origin.replica().await?;
+        let mut page = Page::open(&Program::open(&branch, &env).await?, SHOWN).await?;
+        assert_eq!(page.poll(&env).await?, Did::Drawn);
+        let shown = page.html();
+
+        // Each of a program of its own: none is let to write the circle.
+        let back = "(rule (deduce (?l :list/view {:html ?n})) (?l :list/many ?n))";
+        let mut changes = Changes::new();
+        for rule in [fold, back] {
+            let many = "(concept :list/many :the app.list/many :as any)";
+            let other = Program::open(&branch, &env).await?;
+            let checked = other.check(&format!("{many}\n{rule}")).await?;
+            let mut stored = 0;
+            for step in checked.steps() {
+                if let Step::Deduce(rule) = step {
+                    (**rule).clone().assert(&mut changes);
+                    stored += 1;
+                }
+            }
+            assert!(stored > 0, "{rule}: {:?}", checked.steps());
+        }
+        arrive(&origin.branch, &origin.writer, changes).await?;
+        sync(&origin, &branch, &env).await?;
+        assert_eq!(
+            page.poll(&env).await?,
+            Did::Nothing,
+            "{fold}: {:?}",
+            page.said()
+        );
+        assert_eq!(page.html(), shown, "{fold}");
+        author.write("(assert (i:1 :item/title \"Rye\"))").await?;
+        sync(&origin, &branch, &env).await?;
+        assert_eq!(page.poll(&env).await?, Did::Edited(1), "{fold}");
     }
     Ok(())
 }

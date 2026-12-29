@@ -2476,27 +2476,31 @@ another part stood beside it.
 
 ### A form that a peer stores beside a view takes no view off a page
 
-[#2356](https://github.com/dialog-db/dialog-db/pull/2356), for [#2260](https://github.com/dialog-db/dialog-db/issues/2260)
-and [#2261](https://github.com/dialog-db/dialog-db/issues/2261).
+[#2356](https://github.com/dialog-db/dialog-db/pull/2356), for [#2260](https://github.com/dialog-db/dialog-db/issues/2260),
+[#2261](https://github.com/dialog-db/dialog-db/issues/2261),
+[#2355](https://github.com/dialog-db/dialog-db/issues/2355)
+and [#2442](https://github.com/dialog-db/dialog-db/issues/2442).
 
 A page draws a view that another program stored from the form kept beside its rule.
 A peer can write there too, and what it wrote about one view could keep another from
-being drawn.
+being drawn. The page now asks the engine which rules a read is answered by, and draws
+only those.
 
 What this changes for you:
 
 - A form beside a view, whatever it says, takes no view off the page: the page takes
   what a view reads from its rule and not from what the form says.
-- A view whose rule was set aside, since what is stored of it is not that rule, is
-  not drawn, and a warning says so. A read answered nothing by it before, and the
-  page drew it.
+- A view whose rule a read sets aside, since what is stored of it is not that rule or
+  since the rule closes a circle, is not drawn, and a warning says why. A read answered
+  nothing by it before, and the page drew it.
 - Of views that read each other, an item's that places the list and the list's that
-  places the item, the one stored last is not drawn, and the view it was stored
-  after is. A warning says which and why. A rule written again while it stands is no
-  later for it, as for a read.
+  places the item, the page leaves out the one a read sets aside, and draws the view
+  that was there before it.
+- Where a rule with no form closes a circle with a list's view and a read answers that
+  list empty, the page shows it empty too, not drawn, and says why.
+- A page that is open (`Live::follow`) sees at its next poll that a view's rule was set
+  aside, or stands again.
 - A warning names eight of the rules it is about and counts the rest.
-- Not covered: where a rule with no form closes the circle, a read may set one of
-  your views aside that the page still draws.
 
 Why: a page should show what a read answers, and no peer decides which of your views it
 can draw.
