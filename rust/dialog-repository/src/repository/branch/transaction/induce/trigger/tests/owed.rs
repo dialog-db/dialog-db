@@ -166,8 +166,10 @@ macro_rules! alone {
 }
 
 mod behind;
+mod damaged;
 mod once;
 mod saved;
+mod waits;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")

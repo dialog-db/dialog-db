@@ -9,12 +9,13 @@ use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash;
 use dialog_common::helpers::entropy;
-use dialog_corpus::history::{Context, ContextCache};
+use dialog_corpus::history::{Context, ContextCache, Edition, Origin, Watermark};
 use dialog_corpus::tree::CorpusExt as _;
-use dialog_corpus::{ArchiveDelta, Index};
+use dialog_corpus::{ArchiveDelta, Index, context_entry};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Value};
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_effects::authority::Attest;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
@@ -35,7 +36,8 @@ use crate::helpers::{Counting, Interposing, Order, Under, connect};
 use crate::stack::durable::context_of;
 use crate::{
     Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PushError,
-    Repository, RepositoryExt as _, SiteAddress, Stack, SyncError, erased, integrate,
+    Repository, RepositoryExt as _, SiteAddress, Stack, SyncError, TreeReference, erased,
+    integrate, persist,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -585,6 +587,99 @@ async fn it_waits_no_longer_for_an_upstream_that_was_put_back() -> Result<()> {
     Ok(())
 }
 
+/// Commit `changes` to `branch` and push a head of it whose context no head
+/// writes, as a peer can: an entry of it says more revisions than its edition
+/// leaves room for.
+async fn commit_malformed<S: PeerSpace>(
+    branch: &Branch,
+    changes: Changes,
+    operator: &Peer<S, Session>,
+) -> Result<()> {
+    branch
+        .transaction()
+        .integrate(changes)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    let store = erased(operator);
+    let mut head = branch.revision().context("a head")?;
+    let tree = Index::at(branch.subject(), Blake3Hash::from(*head.tree.hash()));
+    let watermark = Watermark {
+        edition: Edition::new(3),
+        count: 9,
+    };
+    let (key, entry) = context_entry(&Origin::from([0xEE; 32]), &watermark);
+    let mut edited = tree.edit().insert(key, entry, &store).await?;
+    let mut delta = ArchiveDelta::zero();
+    let edited = edited.persist(delta.nodes())?;
+    persist(&branch.subject(), &mut delta, operator).await?;
+    head.tree = TreeReference::from(*edited.root().as_bytes());
+    head.signature = Attest::new(head.payload()).perform(operator).await?;
+    let reset = branch.reset(head);
+    reset.perform_unchecked(operator).await?;
+    branch.refresh(operator).await?;
+    branch.push().perform(operator).await?.context("push")?;
+    Ok(())
+}
+
+/// The blocks each round trip of a pull brings, of a replica that wrote over
+/// one of 3,000 notes, while the upstream wrote `commits` times. Its head is
+/// malformed: before the replica took it and wrote on (`adopted`), or after.
+async fn trips_from_a_malformed_upstream(commits: usize, adopted: bool) -> Result<Vec<usize>> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    match adopted {
+        true => commit_malformed(&upstream, plain(0..3_000), operator).await?,
+        false => commit(&upstream, plain(0..3_000), operator).await?,
+    }
+    let keys = Seed::new(7);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch
+        .transaction()
+        .integrate(saying([0], "ours"))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    branch.refresh(&env).await?;
+    for at in 1..=commits {
+        let theirs = saying([at], "theirs");
+        match at == commits && !adopted {
+            true => commit_malformed(&upstream, theirs, operator).await?,
+            false => commit(&upstream, theirs, operator).await?,
+        }
+    }
+
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?.context("the pull merges")?;
+    assert_eq!(branch.heads_set_aside(), vec![], "it could be told");
+    Ok(rounds)
+}
+
+/// A head whose context no head writes is mended before it is merged, so what
+/// a pull reads ahead is of the tree before, and it does not wait for that.
+/// Without reading ahead it takes 4 trips and 8, and 3 and 8 where the
+/// replica is there already (#2238, #1864).
+#[dialog_common::test]
+async fn it_waits_no_longer_for_a_head_it_mends() -> Result<()> {
+    for (commits, adopted, most) in [(1, false, 3), (40, false, 4), (1, true, 3), (40, true, 4)] {
+        let took = trips_from_a_malformed_upstream(commits, adopted).await?;
+        let case = format!("{commits} commits, adopted: {adopted}");
+        assert!(took.len() <= most, "{case}: {took:?}");
+    }
+    Ok(())
+}
+
 /// What merging `theirs` into `ours` fetches on a replica that holds
 /// neither, or the root of `ours` alone (`rooted`): the root it leaves, the
 /// blocks and the round trips. `whole` merges as from the empty tree.
@@ -628,7 +723,9 @@ async fn sides_of(served: &Served, branches: [&Branch; 2]) -> Result<Sides> {
         let contexts = ContextCache::default();
         sides.push((
             Blake3Hash::from(*revision.tree.hash()),
-            context_of(&revision, &contexts, &subject, erased(&served.operator)).await?,
+            context_of(&revision, &contexts, &subject, erased(&served.operator))
+                .await?
+                .context,
         ));
     }
     sides.try_into().ok().context("two sides")
