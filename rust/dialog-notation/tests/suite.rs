@@ -20,6 +20,8 @@
 mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
+#[path = "added_on_each_device.rs"]
+mod added_on_each_device;
 #[path = "answer_places.rs"]
 mod answer_places;
 #[path = "answer_shapes.rs"]

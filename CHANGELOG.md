@@ -89,6 +89,32 @@ Why: `(option ?x)` means one thing wherever it stands.
   same marked value, on a command. Its text is stored as another rule now. The
   stored one runs on, and both do the same, so nothing has to be uninstalled.
 
+### A rule that adds to a number it reads gets a warning
+
+[#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
+
+A rule can count by hand: it reads a number, adds 1 and asserts the result. Where
+a stored fact has it run, each device that fact reaches adds for itself. So one
+item may be counted once a device, and where two devices add at once a read finds
+the total of one.
+
+What this changes for you:
+
+- Such a rule gets a warning that says so. Where the rule does nothing but add 1
+  for each thing it finds, the warning shows the rule to write instead, made of its
+  own conditions: `(rule (deduce (shop:corner :shop/size (count ?item))) (?item
+  :grocery/name _))`.
+- Where the rule's own write also meets its conditions again, one warning says
+  both. It still holds the text of `diagnostic::REFIRES`, and no longer proposes a
+  command there.
+- A rule that reads a command gets none, nor does one that keeps its number in
+  `:session`. Nothing is refused, and a rule that a peer stored runs as it did.
+
+Compatibility and migration: nothing stored changes.
+
+Why: no rule of one device can know that another has counted a fact already. A
+rule that deduces the count stores nothing, so it is right on all of them.
+
 ### A value stored where a rule counts gets a warning
 
 [#2369](https://github.com/dialog-db/dialog-db/pull/2369), for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
@@ -8549,6 +8575,47 @@ What this changes for you:
 
 Why: a row that says nothing of the value learned that it is missing, so
 which premise ran first decided whether there was an answer.
+
+### A concept asked for a number finds what its rule reads down to it
+
+[#1997](https://github.com/dialog-db/dialog-db/pull/1997)
+
+A rule that reads a size of 4.3 as the natural 4 concludes the size 4. A read
+of several fields that asked for the size 4 left that item out, though the
+same read gave it the size 4 when it asked for no size.
+
+What this changes for you:
+
+- A concept of several fields that one rule concludes, asked for a number,
+  answers every row that holds the number when none is asked for. A live query
+  does the same.
+- It still reads only the numbers its type reads as the one asked for. A
+  decimal written with its places (`4.36` as a `decimal2`) is the exception
+  where the rule reads the number through another type (`natural`, or a decimal
+  of other places) or computes it: it is looked for among all the rows the rule
+  concludes.
+- A rule that reads a `number:` or a `decimal:` and concludes a sized whole
+  number, `natural:8`, reads the number through that type once its body holds,
+  as it does one read as `any` or a `float:`: a stored 4.3 is concluded as 4,
+  and a 300 is not concluded. They were concluded as 4.3 and 300, so a read of
+  4, also through a second rule, did not find the first. Only a rule built in
+  Rust reads a `number:`. An effect writes what it did. Nothing stored is
+  rewritten: a stored rule answers so from the upgrade on.
+- A rule that writes one number into two fields of different types (`w/n` as a
+  `decimal:`, `w/b` as a `natural64`) gives each field the number as its own
+  type reads it, whichever is written first: a stored 4.3 is 4.3 in `w/n` and 4
+  in `w/b`, and a stored -4 is in `w/n` alone. The first field took the second
+  one's type, so it held 4 and lost the -4. Such a rule is taken where the
+  rule of each write alone is: some were refused for the order they were
+  written in, and some were taken of which one half could not be read. An
+  effect of two writes is as it was.
+- A rule that ties the number it reads to the one it writes, `?m == ?n`, is
+  asked for a number as one that names it once. Asked for 4, it left out the
+  4.3 it concludes as 4; asked for 4.3, where the number is read as a
+  `natural8`, it gave every 4.
+
+Why: the number was put into the rule's body as one written there, which is
+met by the number stored. What is asked for is the number the rule concludes.
 
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 
