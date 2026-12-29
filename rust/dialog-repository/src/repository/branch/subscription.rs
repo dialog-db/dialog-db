@@ -134,6 +134,8 @@ use crate::{
 
 mod kept;
 use kept::Kept;
+mod walked;
+pub(crate) use walked::Walked;
 
 /// How many touched entities a maintained poll re-derives at once.
 /// Measured on the catch-up soak's hundred-entity poll (#646): a
@@ -1572,7 +1574,20 @@ where
             // decided the read, whoever moved it, this stack, another
             // stack or another handle. The layer is then read where the
             // new head points it, and the query re-evaluates.
-            if !(head_moved && self.demand.depends_on_head()) {
+            // A branch that held nothing holds only what arrived, and with no
+            // row kept there is none to maintain. The first query polled then
+            // walks what arrived, which is every fact there is, and so brings
+            // the tree here in a few wide rounds. One polled after it is asked
+            // anew, which reads what it asks for alone, unless it lacks a
+            // block of that.
+            let arrived = head_moved && self.revision.is_none() && self.results.is_empty();
+            let anew = arrived && self.branch.walked().is(current.as_ref()) && {
+                let reading = self
+                    .reading(env, current.as_ref(), &session, &memories)
+                    .await?;
+                self.is_held(env, &reading).await?
+            };
+            if !anew && !(head_moved && self.demand.depends_on_head()) {
                 let mut touched = Touched::Nothing;
                 let mut stand = None;
                 if head_moved {
@@ -2200,6 +2215,9 @@ where
             }
         }
 
+        if pinned.is_none() {
+            self.branch.walked().set(current.as_ref());
+        }
         if subjects.is_empty() {
             Ok(Touched::Nothing)
         } else {
@@ -2546,6 +2564,22 @@ where
         let mut rows = pin!(rows);
         while rows.try_next().await?.is_some() {}
         Ok(query_env.missing_rows().await)
+    }
+
+    /// Whether this replica holds every block the query reads of `reading`.
+    /// Nothing is fetched to tell.
+    fn is_held<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        reading: &'a Reading<'a>,
+    ) -> EvaluationFuture<'a, bool>
+    where
+        Env: crate::OpenStackEnv,
+    {
+        Box::pin(async move {
+            let read = self.look_for_missing(env, reading, &self.query);
+            Ok(read.await.is_ok())
+        })
     }
 
     /// Keep `rows`, a recursion's answer carried over a change, and say what

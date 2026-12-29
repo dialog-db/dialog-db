@@ -1702,7 +1702,13 @@ impl SplitRule {
                         })?;
                     let query = match stored {
                         true => reading_held(query),
-                        false => reading_declared(query),
+                        // A premise planned with the rest of a body is
+                        // given the types the rule infers, its head's among
+                        // them. One read from the table gets them here.
+                        false => {
+                            let types = &rule.analysis().types;
+                            reading_declared(Planner::typed(query, types))
+                        }
                     };
                     own.push(
                         target == entity
