@@ -110,7 +110,12 @@ impl Names {
         let taken = library.taken.clone();
         let library = library.relations.clone();
         for (address, concept) in &space.concepts {
-            let mut record = record(space, address, concept);
+            let mut record = match space.unreadable.get(address) {
+                Some(found) => Err(Kept::Unreadable {
+                    found: found.clone(),
+                }),
+                None => record(space, address, concept),
+            };
             if let (Ok(record), Some(known)) = (&mut record, known.get(address)) {
                 record.short = known.short.clone();
                 record.full = known.full.clone();

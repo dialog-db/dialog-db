@@ -76,6 +76,11 @@ impl<'a> Facet<'a> {
         let missing = || Kept::Missing {
             name: address.to_string(),
         };
+        if let Some(found) = space.unreadable.get(address) {
+            return Err(Kept::Unreadable {
+                found: found.clone(),
+            });
+        }
         let record = names.concepts.get(address).ok_or_else(missing)?;
         let record = record.as_ref().map_err(|_| Kept::Needs {
             origin: Origin::Concept(address.to_string()),
@@ -790,7 +795,7 @@ const INLINE: [&str; 24] = [
 ];
 
 /// `text` as a value of `field`.
-fn constant(text: &str, field: &Field) -> Result<String, Kept> {
+pub(crate) fn constant(text: &str, field: &Field) -> Result<String, Kept> {
     let fits = match field.kind.as_str() {
         "text" | "any" => return Ok(quoted(text)),
         "boolean" => matches!(text, "true" | "false"),

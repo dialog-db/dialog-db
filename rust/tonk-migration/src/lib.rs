@@ -10,6 +10,7 @@
 //! device: nothing here asks for the time, a random number or the order the
 //! facts came in.
 
+mod cell;
 mod concept;
 mod html;
 mod names;
@@ -228,11 +229,27 @@ pub enum Kept {
 /// A view has an outcome for each facet. Its text makes one rule, and what
 /// it was in 0.5, the facts under its concept, is no rule to withdraw.
 ///
+/// A cell is a fence of a notebook that asks. One that writes is kept: 0.5
+/// shows it and never runs it.
+///
 /// A rule that reads no command is not here: Dialog's own migration moves
 /// it as it is stored.
 pub fn convert(space: &Space) -> Vec<Outcome> {
     let names = names::Names::of(space);
     let mut out = concept::outcomes(space, &names);
     out.extend(view::outcomes(space, &names));
+    out.extend(cell::outcomes(space, &names));
+    // What is neither of these is a rule that does not decode.
+    let rules = space.unreadable.iter().filter(|(address, _)| {
+        !space.concepts.contains_key(*address)
+            && !space.views.contains_key(*address)
+            && !space.library.contains(*address)
+    });
+    out.extend(rules.map(|(address, found)| Outcome {
+        of: Origin::Rule(address.clone()),
+        result: Err(Kept::Unreadable {
+            found: found.clone(),
+        }),
+    }));
     out
 }

@@ -47,6 +47,44 @@ fn it_reads_both_forms_of_a_stored_rule() {
     assert_eq!(text(&old), text(&new));
 }
 
+/// What does not decode is said, and the rest of the space is converted.
+#[test]
+fn it_says_what_does_not_decode() {
+    let mut space = space(include_str!("stores/plants.json"));
+    let plant = space.names["plant"].clone();
+    space.unreadable = BTreeMap::from([
+        (plant.clone(), "a type of 9 bytes".into()),
+        ("rule:broken".into(), "no CBOR".into()),
+    ]);
+    let kept: Vec<(Origin, Kept)> = convert(&space)
+        .into_iter()
+        .filter_map(|outcome| Some((outcome.of, outcome.result.err()?)))
+        .collect();
+    let said = |found: &str| Kept::Unreadable {
+        found: found.into(),
+    };
+    assert_eq!(kept.len(), 10);
+    assert_eq!(kept[0], (Origin::Concept(plant), said("a type of 9 bytes")));
+    let facets = kept[1..9].iter();
+    assert!(facets.clone().all(|(of, _)| matches!(of, Origin::View(..))));
+    assert!(
+        facets
+            .clone()
+            .all(|(_, kept)| *kept == said("a type of 9 bytes"))
+    );
+    assert_eq!(
+        kept[9],
+        (Origin::Rule("rule:broken".into()), said("no CBOR"))
+    );
+    assert_eq!(
+        convert(&space)
+            .iter()
+            .filter(|outcome| outcome.result.is_ok())
+            .count(),
+        1
+    );
+}
+
 fn one(kind: &str, command: bool, rule: serde_json::Value) -> Space {
     Space {
         names: BTreeMap::from([("ring".into(), "concept:ring".into())]),
