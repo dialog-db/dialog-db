@@ -3051,6 +3051,9 @@ What this changes for you:
 - A value under that attribute that names no relation or no type is still left
   out, and said there. One whose type this release does not read goes in, and
   the copy sets it aside as it does a peer's (`Checked::set_aside`).
+- A file imported into a space that uses one of its names for another relation
+  leaves the name open there, as a peer's concept does: a document that says it
+  is refused until it writes which concept it means.
 
 Why: a copy answers what the space answered.
 
