@@ -955,7 +955,13 @@ where
                     // in that held ancestor), and stop here.
                     None if self.missing == MissingBlocks::Boundary => {
                         let lower_bound = self.nodes[offset].lower_bound().to_vec();
-                        let ops = pending_ops(&self.nodes[offset]).to_vec();
+                        // Writes from more than one depth are not one list
+                        // sorted by key, which a settled node's must be.
+                        let ops: Vec<NoveltyEntry<Value>> =
+                            winning_ops(pending_ops(&self.nodes[offset]))
+                                .into_iter()
+                                .map(|(key, op)| NoveltyEntry { key, op })
+                                .collect();
                         self.unresolved.push(link.clone());
                         self.nodes[offset] = SparseTreeNode::Settled { lower_bound, ops };
                         return Ok(false);
@@ -6283,6 +6289,72 @@ mod tests {
             );
         }
         Ok(TestTree::at(crate::helpers::test_subject(), root))
+    }
+
+    /// A comparison for what the target adds reads the newest write of a
+    /// source whose leaf is not held, though an older one waits at a deeper
+    /// node beside writes of other keys: what the target holds is reported
+    /// where only the older write says the same (#2328).
+    #[dialog_common::test]
+    async fn it_reports_an_addition_over_an_older_write_of_a_leaf_not_held() -> Result<()> {
+        use super::Prefetch;
+
+        let manifest = Manifest {
+            max_segment: 256,
+            frame_ceiling_factor: 0,
+            ..Manifest::default()
+        };
+        let mut storage = CountingBackend::new();
+        let base = build_with_manifest((0..3_000).map(|at| (at, vec![0])), manifest, &mut storage);
+        let base = base.await?;
+        // Writes of one key at each buffered depth, with others beside them
+        // at the deeper one: how many it takes to flush the root and no more
+        // is the tree's to say, so several are tried.
+        let mut reached = 0;
+        for beside in 1..40u32 {
+            let older: Vec<_> = (0..beside)
+                .map(|at| (true, 1_024 + 256 * (at % 6) + at / 6, vec![1, at as u8]))
+                .collect();
+            let target = buffered(&base, &older, 8, &mut storage).await?;
+            for (_, at, value) in &older {
+                let key = at.to_le_bytes();
+                if target.get(&key, &storage).await?.as_ref() != Some(value) {
+                    continue;
+                }
+                let newer = [(true, *at, vec![2])];
+                let source = buffered(&target, &newer, 1_000_000, &mut storage).await?;
+                // The source holds its indexes and none of its leaves.
+                let held = CountingBackend::new();
+                for block in reachable(source.root(), &storage)? {
+                    let node = crate::PersistentNode::<[u8; 4], Vec<u8>>::try_from(block.clone())?;
+                    if matches!(node.body(), crate::NodeBody::Index(_)) {
+                        held.store(block);
+                    }
+                }
+                let everything = [[0u8; 4]..=[0xFF; 4]];
+                let additions: Vec<_> = source
+                    .compare_within(
+                        &target,
+                        &everything,
+                        &held,
+                        &storage,
+                        Prefetch::Eager,
+                        crate::Wanted::Additions,
+                    )
+                    .try_collect()
+                    .await?;
+                assert!(
+                    additions.iter().any(|change| matches!(
+                        change,
+                        Change::Add(entry) if entry.key == key && &entry.value == value
+                    )),
+                    "{beside} older writes: what the target holds of {at} is reported"
+                );
+                reached += 1;
+            }
+        }
+        assert!(reached > 0, "a key was written twice");
+        Ok(())
     }
 
     /// A fact buffered at the root must sync without descending the tree.

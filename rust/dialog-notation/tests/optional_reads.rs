@@ -297,7 +297,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
         ("{:x (option V)}", Some("{}")),
         ("(count V)", Some("0")),
         ("V", None),
-        ("[V]", None),
+        ("[(option V)]", Some("[]")),
     ] {
         let one = written(&head.replace('V', "?v"), read).await;
         if head != "V" {
@@ -316,7 +316,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
             let tied = written("?w", &format!("{read} (?v = ?w)")).await;
             for refused in [one, tied, submitted(&row).await] {
                 let said = format!("{:#}", refused.expect_err("a bare head"));
-                assert!(said.contains("only an optional premise binds"), "{said}");
+                assert!(said.contains("is concluded as if"), "{said}");
             }
         }
     }
