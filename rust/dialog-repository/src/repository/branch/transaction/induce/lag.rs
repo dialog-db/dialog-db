@@ -53,6 +53,7 @@ use crate::repository::branch::induction::{
 };
 use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::branch::upgrade::moved_to;
+use crate::repository::fetch::alongside;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{
@@ -89,6 +90,9 @@ pub(super) struct Arrivals<'a> {
     /// Where the rules stand that run with the others, before this commit:
     /// `None` where nothing keeps it.
     pub(super) stand: Option<Stand>,
+    /// Whether no rule may run: one comes in or goes, and not all that entered
+    /// the primary before it is held here.
+    pub(super) barred: bool,
 }
 
 impl Arrivals<'_> {
@@ -386,9 +390,35 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let primary = async {
         let stretches = owed.iter().any(|debt| debt.stretches().is_some());
         if still && !stretches {
-            return Ok(Walked::default());
+            return Ok::<_, CommitError>(Walked::default());
         }
-        let mut watched = Watched::of(view, reads, changes, env).await?;
+        // A rule runs over what is stored as it comes in, and what is owed is a
+        // part of that: run over it again later, what it met would be news. So
+        // where one comes in or goes, all is read, a remote asked for it, and no
+        // rule runs where it does not come.
+        let asking = Reads {
+            syncing: true,
+            ..reads
+        };
+        let barred = |walked: Walked| Walked {
+            barred: !walked.owed.is_empty(),
+            ..walked
+        };
+        if !reads.syncing && installs_or_withdraws(changes, &archive, &head.tree, store).await {
+            let all = Watched::all();
+            let walked = Box::pin(entered(&owed, since, asking, &all, &archive, store));
+            return Ok(barred(walked.await?));
+        }
+        // Where the rules have yet to be fetched, so has what tells whether one
+        // moved: it is asked for with them, not after them.
+        let first = owed.iter().find_map(Debt::stretches).map(|(then, _)| then);
+        let moved = async || {
+            if let Some(then) = first.or(since.map(|(then, _)| then)) {
+                rules_moved(&archive, (then, &head.tree), store).await;
+            }
+        };
+        let watched = alongside(Watched::of(view, reads, changes, env), moved);
+        let mut watched = Box::pin(watched).await?;
         // A rule that waits for what no store answered is tried again where
         // the commit touches what it reads.
         let marks = behind.iter().flat_map(|behind| &behind.marks);
@@ -396,10 +426,25 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         watched
             .keys
             .extend(lacks.flat_map(|lack| lack.reads.iter().cloned()));
-        entered(&owed, since, reads, &watched, &archive, store).await
+        let walked = entered(&owed, since, reads, &watched, &archive, store).await?;
+        let Some((then, _)) = walked.owed.first().and_then(Debt::stretches) else {
+            return Ok(walked);
+        };
+        let trees = (then, &head.tree);
+        if !Box::pin(rules_moved(&archive, trees, store)).await {
+            return Ok(walked);
+        }
+        let walked = Box::pin(entered(&owed, since, asking, &watched, &archive, store));
+        Ok(barred(walked.await?))
     };
     // Boxed, so a commit nothing arrived before does not carry it.
     let primary = Box::pin(primary).await?;
+    if primary.barred {
+        return Ok(Arrivals {
+            barred: true,
+            ..Arrivals::default()
+        });
+    }
     let reads = Reads {
         unread: !primary.owed.is_empty(),
         ..reads
@@ -502,6 +547,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             ..Outstanding::default()
         },
         stand: None,
+        barred: false,
     };
     let own = memory_layer();
     for late in moved {
@@ -1450,6 +1496,59 @@ struct Walked {
     repointed: BTreeSet<Entity>,
     /// The stretches that do not read.
     owed: Vec<Debt>,
+    /// Whether a rule comes in or goes beside those, so that none may run.
+    barred: bool,
+}
+
+/// Whether `changes` install or withdraw a rule, where the primary stands at
+/// `head`. One held there and saved again is no install.
+async fn installs_or_withdraws(
+    changes: &Changes,
+    archive: &ArchiveScope,
+    head: &TreeReference,
+    store: &dyn TreeEnv,
+) -> bool {
+    let (on, index, source) = (on_attr(), reads_attr(), source_attr());
+    let files = |the: &Relation| [&on, &index, &source].contains(&the);
+    let own = changes
+        .iter()
+        .map(|(of, the, change)| (true, of, the, change));
+    let layered = changes.iter_in();
+    let layered = layered.map(|(_, of, the, change)| (false, of, the, change));
+    for (primary, of, the, change) in own.chain(layered).filter(|it| files(it.2)) {
+        let Change::Assert(is, _) = change else {
+            return true;
+        };
+        let held = cell(archive, head, the, of, &Local(store)).await;
+        let held = held.is_ok_and(|held| held.iter().any(|(held, _)| held == is));
+        if !primary || !held {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a rule came into the primary or left it between the trees `then` and
+/// `now`. A commit reads those at `now` to run any, so where a remote is asked,
+/// it is for `then` alone.
+async fn rules_moved(
+    archive: &ArchiveScope,
+    (then, now): (&TreeReference, &TreeReference),
+    store: &dyn TreeEnv,
+) -> bool {
+    let ranges = &Watched {
+        keys: BTreeSet::new(),
+        whole: false,
+    }
+    .ranges();
+    let local = &Local(store);
+    let read = match difference(archive, Some(then), now, ranges, &local, local).await {
+        Ok(read) => Ok(read),
+        Err(_) => difference(archive, Some(then), now, ranges, &store, store).await,
+    };
+    let (on, index, source) = (on_attr(), reads_attr(), source_attr());
+    let files = |the: &Relation| [&on, &index, &source].contains(&the);
+    read.is_ok_and(|read| read.rows.iter().any(|row| files(&row.fact().the)))
 }
 
 /// What of `owed` is of the durable layers.
@@ -2050,7 +2149,8 @@ fn met(error: CommitError) -> CommitError {
 /// What a commit at `view` whose rules failed with `error` leaves owed where
 /// what they are, or what one of them reads of the primary, is not here, and
 /// the refusal of a commit that cannot wait: none runs, and everything since
-/// they last did is owed, what the commit writes with it. The error where it is
+/// they last did is owed, what the commit writes with it. So where they are
+/// `barred` ([`Arrivals::barred`]). The error where it is
 /// another fault, or where nothing keeps what is owed.
 ///
 /// A pull that brings nothing leaves both by reference, and the commit has to
@@ -2059,6 +2159,7 @@ fn met(error: CommitError) -> CommitError {
 pub(super) async fn unindexed<Env: RuleEnv>(
     view: &View<'_>,
     error: CommitError,
+    barred: bool,
     env: &Env,
 ) -> Result<(Outstanding, CommitError), CommitError> {
     let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
@@ -2066,7 +2167,9 @@ pub(super) async fn unindexed<Env: RuleEnv>(
     };
     let archive = branch.archive();
     let local = Local(erased(env));
-    let refusal = if matches!(error, CommitError::RulesUnread { .. }) || error.unfetched() {
+    let refusal = if barred {
+        error
+    } else if matches!(error, CommitError::RulesUnread { .. }) || error.unfetched() {
         let locally = async {
             for the in [on_attr(), reads_attr(), source_attr()] {
                 indexed(&archive, &head.tree, &the, None, &local).await?;
@@ -2443,6 +2546,14 @@ async fn filed(
 }
 
 impl Watched {
+    /// Every relation.
+    fn all() -> Self {
+        Self {
+            keys: BTreeSet::new(),
+            whole: true,
+        }
+    }
+
     /// Those of the rules that stand at `view`, and of the ones `changes`
     /// installs. Of a layer pointed at several trees the rules of each run, so
     /// those are read too, and no remote is asked for them.
@@ -2518,11 +2629,7 @@ impl Watched {
         store: &dyn TreeEnv,
     ) -> Result<Difference, CommitError> {
         if let Some(asked) = asked {
-            let all = Self {
-                keys: BTreeSet::new(),
-                whole: true,
-            };
-            let read = all.difference(archive, then, now, asked).await;
+            let read = Self::all().difference(archive, then, now, asked).await;
             if read.is_ok() {
                 return read;
             }

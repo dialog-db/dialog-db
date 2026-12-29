@@ -416,6 +416,7 @@ impl<'a> Pass<'a> {
             // stack then holds the layers where the merged pointers name
             // them: a dispatch reads back the pointers it writes itself.
             if merged.is_empty() {
+                catch_up(stack, env).await?;
                 record(stack, env).await?;
                 return Ok(LayersMerged {
                     head: at,
@@ -482,6 +483,24 @@ pub(crate) async fn push<Env: SyncEnv>(
 pub(crate) async fn record<Env: SyncEnv>(stack: &Stack, env: &Env) -> Result<(), CommitError> {
     if stack.unrecorded() {
         Box::pin(stack.syncing().perform(env)).await?;
+    }
+    Ok(())
+}
+
+/// Run the rules over what a pull before this sync brought, where a commit
+/// since recorded that pull and did not find it here, and no layer moved. What
+/// the sync fetched of it is held now, and no remote is asked for the rest.
+async fn catch_up<Env: SyncEnv>(stack: &Stack, env: &Env) -> Result<(), CommitError> {
+    if stack.unrecorded() {
+        return Ok(());
+    }
+    let primary = stack.primary();
+    let head = primary.revision();
+    let owed = primary.owed();
+    let owed = owed.beside(primary.induction_cell(), head.as_ref(), env);
+    let owed = owed.await?;
+    if owed.is_some_and(|(_, owes)| owes.layers.iter().any(|it| it.stretches().is_some())) {
+        Box::pin(stack.invocation().perform(env)).await?;
     }
     Ok(())
 }

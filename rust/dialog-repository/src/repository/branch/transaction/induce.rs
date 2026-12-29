@@ -450,14 +450,16 @@ where
     }
     let mut folded = Undo::default();
     // Boxed to keep the commit's future small.
-    let ran = run(view, reads, changes, &mut folded, &transients, layers, env);
+    let mut barred = false;
+    let noted = (&mut folded, &mut barred);
+    let ran = run(view, reads, changes, noted, &transients, layers, env);
     let ran = Box::pin(ran).await;
     let Err(error) = ran else {
         return ran;
     };
     changes.undo(take(&mut folded));
     // Boxed, as few commits meet it.
-    let (owing, refusal) = Box::pin(unindexed(view, error, env)).await?;
+    let (owing, refusal) = Box::pin(unindexed(view, error, barred, env)).await?;
     let mut stimulus = Stimulus::default();
     stimulus.land(changes.clone().into_instructions());
     stimulus.land_layered(changes);
@@ -475,12 +477,13 @@ where
 }
 
 /// [`induce`], where the rules read. What the rounds fold into `changes` is
-/// noted in `folded` too, for one that fails to be undone.
+/// noted in `folded` too, for one that fails to be undone, and in `barred` where
+/// it fails as [`Arrivals::barred`] says.
 async fn run<Env>(
     view: &View<'_>,
     reads: Reads<'_>,
     changes: &mut Changes,
-    folded: &mut Undo,
+    (folded, barred): (&mut Undo, &mut bool),
     transients: &Changes,
     layers: Option<Held<'_>>,
     env: &Env,
@@ -539,6 +542,7 @@ where
         mut owing,
         dated,
         stand,
+        barred: _,
     } = {
         // Where the rules have yet to be read at the head, what a dispatch asks
         // for after them is asked for too. Kept from the last commit, they cost
@@ -556,6 +560,14 @@ where
         };
         let arrivals = Box::pin(alongside(arrivals(view, reads, changes, env), next));
         let mut arrivals = arrivals.await?;
+        if arrivals.barred {
+            *barred = true;
+            let reason = "a rule comes in or goes beside what others changed, and not all of \
+                          that is held here";
+            return Err(CommitError::RulesUnread {
+                reason: reason.into(),
+            });
+        }
         upgraded(view, reads, changes, &mut arrivals, env).await?;
         arrivals
     };
