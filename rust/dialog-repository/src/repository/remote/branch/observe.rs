@@ -64,12 +64,13 @@ impl<'a> ObserveRemoteBranch<'a> {
     }
 
     /// Execute the observation.
-    pub async fn perform<Env>(self, env: &Env) -> Result<Observation, ObserveRemoteBranchError>
+    pub async fn perform<Env>(mut self, env: &Env) -> Result<Observation, ObserveRemoteBranchError>
     where
         Env: Provider<Resolve> + Provider<Publish> + ConditionalSync,
     {
+        let observed = self.edition.content.verified();
+        self.edition.content = observed.map_err(DialogCorpusError::from)?;
         let observed = &self.edition.content;
-        observed.verify().map_err(DialogCorpusError::from)?;
 
         // A head recorded through another handle between the read and the
         // write loses the write; it is read again and compared once more,

@@ -1399,7 +1399,8 @@ signed.
 
 What this changes for you:
 
-- A new device gets every commit from such a remote, and its push keeps them.
+- A new device gets every commit from such a remote, and its push keeps them. A watch
+  of the remote, and a pull from a branch of the same store, read such a head too.
 - Nothing else is let through: the signature still has to hold for all that the head
   says, so a changed or forged head is set aside as before.
 
