@@ -2432,12 +2432,17 @@ mod tests {
         // The same path again, for which nothing more is read.
         ranges.push(ranges[0]);
 
-        // The same tree with writes of two of those keys in its stored root.
+        // The same tree with writes of two of the points in its stored root.
         let mut held = HitchhikerTree::open(&tree);
         held = held
             .insert_deferred(800u32.to_be_bytes(), vec![3; 4], &blocks)
             .await?;
         held = held.delete_deferred(1200u32.to_be_bytes(), &blocks).await?;
+        // And of two keys inside wider ranges, which still read all their leaves.
+        held = held
+            .insert_deferred(650u32.to_be_bytes(), vec![3; 4], &blocks)
+            .await?;
+        held = held.delete_deferred(1050u32.to_be_bytes(), &blocks).await?;
         let root = held.persist(&mut delta)?;
         blocks.flush(&mut delta);
         let written = PersistentTree::seal(tree.reading().clone(), root);
@@ -2478,6 +2483,9 @@ mod tests {
                 read.push((log, found));
             }
             assert_eq!(read[0], read[1], "the same nodes, each once");
+            let held = |at: usize| read[0].1[at].len();
+            let gone = usize::from(spared >= 2);
+            assert_eq!([held(3), held(5)], [131, 131 - gone], "a range is whole");
             let nodes = read[0].0.len();
             plain = plain.max(nodes);
             // The root is read already where a write went into it.
