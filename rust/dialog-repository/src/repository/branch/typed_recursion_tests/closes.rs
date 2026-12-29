@@ -24,6 +24,16 @@ fn reading(the: &str, cardinality: &str, value: serde_json::Value) -> serde_json
     })
 }
 
+/// A premise that holds where the one value of `the` is 1, of the entity
+/// `of` names. A rule deciding on the value of the very cell it concludes
+/// rewrites it and is kept (#2121), so one that closes a cycle decides on
+/// another entity's.
+fn deciding(the: &str, of: &str) -> serde_json::Value {
+    let mut read = reading(the, "one", serde_json::json!(1));
+    read["where"]["of"] = serde_json::json!({ "?": { "name": of } });
+    read
+}
+
 /// `to` of an entity from its `from`.
 fn passing(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {
     let value = serde_json::json!({ "?": { "name": "v" } });
@@ -37,7 +47,8 @@ fn passing(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {
     }))
 }
 
-/// `to` of an entity from its `x/n`, reading `tested` as `absence` says.
+/// `to` of an entity from its `x/n`, reading `tested` as `absence` says. Where
+/// it decides on the relation it concludes, it does on another entity's.
 fn testing(order: Order, absence: Absence, to: &str, tested: &str) -> Result<DeductiveRule> {
     let value = serde_json::json!({ "?": { "name": "v" } });
     let mut rule = serde_json::json!({
@@ -59,7 +70,8 @@ fn testing(order: Order, absence: Absence, to: &str, tested: &str) -> Result<Ded
             rule["when"].as_array_mut().expect("a list").push(read);
         }
         _ => {
-            let read = reading(tested, "one", serde_json::json!(1));
+            let of = if to == tested { "other" } else { "this" };
+            let read = deciding(tested, of);
             rule["when"].as_array_mut().expect("a list").push(read);
         }
     }
@@ -214,7 +226,7 @@ async fn waiting_scenario<S: PeerSpace>(
             "when": [
                 reading("x/n", "many", value),
                 reading("q/d", "many", serde_json::json!({ "?": { "name": "d" } })),
-                reading("x/v", "one", serde_json::json!(1))
+                deciding("x/v", "other")
             ]
         }))?
         .needing(vec!["q/d".to_string()])?;
@@ -226,14 +238,25 @@ async fn waiting_scenario<S: PeerSpace>(
 }
 
 /// What closes no such cycle is written: a test of what is not on it, and a
-/// cycle whose rules pass one value along. Nothing of either is set aside.
+/// cycle whose rules pass one value along, or rewrite the value they read.
+/// Nothing of them is set aside.
 async fn accepted_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
     order: Order,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
+    let value = serde_json::json!({ "?": { "name": "v" } });
+    let rewriting = order.rule(serde_json::json!({
+        "deduce": [{
+            "attribute": { "the": "x/v" },
+            "of": { "?": { "name": "this" } },
+            "is": value
+        }],
+        "when": [reading("x/n", "many", value), deciding("x/v", "this")]
+    }))?;
     let programs = [
+        vec![passing(order, "x/v", "x/n")?, rewriting],
         vec![
             testing(order, Absence::Negated, "x/v", "x/absent")?,
             passing(order, "y/w", "x/v")?,
