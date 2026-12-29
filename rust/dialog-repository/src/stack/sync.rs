@@ -1,30 +1,63 @@
 //! Syncing a stack: the primary pulled and pushed, and the trees it
 //! points its durable layers at carried with it.
 
+use std::collections::HashMap;
+
 use dialog_capability::{Fork, Provider};
 use dialog_corpus::{Changes, Entity, Evaluating};
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
 use dialog_network::Served;
+use futures_util::future::{join, join_all};
 use futures_util::{StreamExt as _, stream};
 use std::sync::Arc;
 use thiserror::Error;
 
+use crate::hydrate::fetch_from;
 use crate::repository::branch::resolve::resolve;
 use crate::repository::branch::session::under_way;
 use crate::repository::branch::transaction::probe_lines;
+use crate::routes::route_of;
 use crate::stack::durable::{Durables, Pinned, merge};
 use crate::stack::invoke::MAX_RERUNS;
 
 use crate::{
-    CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
+    Branch, CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
     ResolveUpstreamsError, Revision, Stack, StackEnv, Upstream,
 };
 
 /// How many layers a sync merges at once. A peer may declare any number of
 /// them, and each merge holds what it reads until it ends.
 const MERGED_TOGETHER: usize = 32;
+
+/// Ask the remotes `primary` pulls from, and no other, for what its effects wait
+/// for, all of it at once, so that it is held here. What does not come is left:
+/// the effects go on waiting for it.
+async fn ask_lacking<Env: SyncEnv>(
+    primary: &Branch,
+    durables: &Durables,
+    from: &[Upstream],
+    env: &Env,
+) {
+    let head = primary.revision();
+    let owed = primary.owed();
+    let owed = owed.beside(primary.induction_cell(), head.as_ref(), env);
+    let Ok(Some((_, owes))) = owed.await else {
+        return;
+    };
+    let marks = owes.behind.iter().flat_map(|behind| &behind.marks);
+    let lacks = marks.filter_map(|mark| mark.lacks.as_deref());
+    let blocks = lacks.flat_map(|lack| &lack.blocks);
+    // Once each, however many effects wait for it.
+    let blocks: HashMap<_, _> = blocks.map(|it| (&it.block, it.value)).collect();
+    let archive = durables.archive();
+    let routes = from.iter().filter_map(|it| route_of(&it.fallback()));
+    let routes: Vec<_> = routes.collect();
+    let blocks = blocks.into_iter();
+    let blocks = blocks.map(|(block, value)| fetch_from(env, &routes, &archive, block, value));
+    join_all(blocks).await;
+}
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
 /// dispatch needs, and what a pull and a push need.
@@ -247,13 +280,27 @@ impl<'a> Pass<'a> {
         // that pulls nothing notes nothing, and its push asks.
         self.served = Some(primary.routes().note());
         let mut pull = primary.pull(download).pointing(self.layers.clone());
+        let asks = match &from {
+            Some(upstream) => vec![upstream.clone()],
+            None => primary.pulls().iter().cloned().collect(),
+        };
         if let Some(upstream) = from {
             pull = pull.taking_from(upstream);
         }
         if !confirm {
             pull = pull.assuming_upstream();
         }
-        let pulled = Box::pin(pull.perform(env)).await;
+        let pull = Box::pin(pull.perform(env));
+        // What effects wait for is asked for beside it, all at once: one
+        // round trip, as a pull that confirms takes at least. What does not
+        // come fails nothing, and the next such pull asks for it again.
+        let pulled = match confirm {
+            true => {
+                let asked = Box::pin(ask_lacking(primary, &self.durables, &asks, env));
+                join(pull, asked).await.0
+            }
+            false => pull.await,
+        };
         if let Err(error) = &pulled
             && primary.revision() != self.head
         {

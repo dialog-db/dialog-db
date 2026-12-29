@@ -783,7 +783,7 @@ const ACCOUNTS: &str = r#"
     (concept :account/row :the xyz.account/row :as {:html any})
     (view/html (?a :account/row ?row)
       (?a :account/name ?n :account/retired-at (option ?r))
-      (?row = [:li ?n [:span {:title ?r} ?r]]))"#;
+      (?row = [:li ?n (option [:span {:title ?r} ?r])]))"#;
 
 /// Two accounts, `ann` retired in 2026 and `bob` not.
 async fn accounts() -> Result<Notebook> {
@@ -866,20 +866,19 @@ const BLOCKS: &str = r#"
     (view/html (?n :nb/item ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)
-      (?b :blk/label ?l :blk/tag (option ?t))
+      (?b :blk/label ?l :blk/tag ?t)
       (?item = [:div ... (distinct [:span {:data-block ?b :title ?t} ?l])]))"#;
 
 /// The blocks of a notebook, each with an optional tag, drawn by a `span`
-/// that mentions the tag itself: the block's own outermost element. That
-/// element is drawn once where the tag has a value and not at all where
-/// it has none, so a block without its tag has no row. Watched while a
+/// that shows the tag itself: the block's own outermost element. The tag is
+/// read without `option`, so a block without it has no row. Watched while a
 /// label and a tag change in one write and a tag is retracted, then a
 /// block is added and the tag put back: each block's label and tag stay
 /// together, the block whose tag is retracted goes and comes back, and
 /// every frame holds what a view watched afresh holds.
 #[dialog_common::test]
-async fn it_draws_the_row_its_outermost_element_mentions_an_optional_field_of_only_with_it()
--> Result<()> {
+async fn it_draws_a_row_only_while_the_field_its_outermost_element_shows_has_a_value() -> Result<()>
+{
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, BLOCKS).await?;
     write(
@@ -997,7 +996,7 @@ async fn watched_tags(text: &str) -> Result<(Vec<String>, Vec<String>, Vec<Strin
 /// element alone.
 #[dialog_common::test]
 async fn it_draws_an_element_whose_text_is_an_optional_field_once_or_not_at_all() -> Result<()> {
-    let (frames, drawn, log) = watched_tags(&tagged("[:i ?t]")).await?;
+    let (frames, drawn, log) = watched_tags(&tagged("(option [:i ?t])")).await?;
     assert_eq!(
         frames,
         [
@@ -1029,11 +1028,11 @@ async fn it_draws_an_element_whose_text_is_an_optional_field_once_or_not_at_all(
 }
 
 /// A single-valued optional field written in an attribute of an element
-/// nested in the block's: where the tag is absent the whole element is
+/// nested in the block's: marked, where the tag is absent the whole element is
 /// left out, not the attribute alone, and the block's row stays.
 #[dialog_common::test]
 async fn it_leaves_out_the_element_an_absent_optional_field_is_an_attribute_of() -> Result<()> {
-    let (frames, drawn, _) = watched_tags(&tagged("[:i {:title ?t}]")).await?;
+    let (frames, drawn, _) = watched_tags(&tagged("(option [:i {:title ?t}])")).await?;
     assert_eq!(
         frames,
         [
