@@ -8,7 +8,10 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_common::Blake3Hash as NodeHash;
+use dialog_corpus::history::region_in;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Value};
+use dialog_credentials::Credential;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -22,7 +25,8 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::placement::{branch_rules_attr, memory_layer};
 use crate::stack::durable::claims;
-use crate::{Branch, Download, LayerDeclaration, LayerType, Stack, erased};
+use crate::stack::merge_history_tests::malform_layer_of;
+use crate::{Branch, Download, Index, LayerDeclaration, LayerType, Repository, Stack, erased};
 
 type Site<S> = (Peer<S, Session>, Peer<S>);
 
@@ -133,7 +137,13 @@ impl Replica {
 /// Three replicas that hold the same: both layers declared, with what the
 /// rules read in [`notes`], and a fact in [`other`].
 async fn replicas<S: PeerSpace>((env, peer): &Site<S>) -> Result<Vec<Replica>> {
-    let repo = test_repo(env, peer).await;
+    replicas_of(&test_repo(env, peer).await, env).await
+}
+
+async fn replicas_of<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    env: &Peer<S, Session>,
+) -> Result<Vec<Replica>> {
     let mut lines = Vec::new();
     for name in ["a", "b", "c"] {
         let branch = repo.branch(name).open().perform(env).await?;
@@ -290,4 +300,133 @@ async fn it_follows_the_rules_two_replicas_wrote_apart() -> Result<()> {
 async fn it_follows_the_rules_two_replicas_wrote_apart_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     every(&filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// Whose head of [`other`] is damaged: it keeps a context no head writes
+/// (#1864).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Damaged {
+    /// The one the third replica stands at.
+    Own,
+    /// The one that arrives there.
+    Arriving,
+}
+
+/// What the second replica writes into [`other`] once all hold the first's
+/// rule, and how many things the rules derive once it arrived.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Beside {
+    /// The rule taken back.
+    TakesBack,
+    /// Another rule.
+    Another,
+    /// A fact, which leaves the note as it was.
+    Fact,
+}
+
+/// Whether the context the tree of [`other`] keeps is one a head writes.
+async fn is_sound<S: PeerSpace>(replica: &Replica, env: &Peer<S, Session>) -> Result<bool> {
+    let stands = replica.stack.pointed(&other()).expect("the layer stands");
+    let root = NodeHash::from(*stands.tree.hash());
+    let tree = Index::at(replica.branch.subject(), root);
+    Ok(region_in(&tree, &erased(env)).await?.malformed.is_empty())
+}
+
+/// A sync that takes over a damaged head of [`other`] mints a head of it
+/// without writing a rule. The note beside it is the one the rules were
+/// written with, so the live query follows them through it. With `hidden`
+/// nothing in the damaged head says that it has seen the rule's writer.
+async fn takes_over<S: PeerSpace>(
+    (env, peer): &Site<S>,
+    damaged: Damaged,
+    beside: Beside,
+    hidden: bool,
+) -> Result<()> {
+    let label = format!("{damaged:?}, {beside:?}, hidden {hidden}");
+    let repo = test_repo(env, peer).await;
+    let mut replicas = replicas_of(&repo, env).await?;
+    let [a, b, c] = &replicas[..] else {
+        unreachable!("three replicas")
+    };
+    a.write(env, written("doc/base")?).await?;
+    let writer = a.stack.pointed(&other()).expect("the layer stands");
+    a.deliver(env).await?;
+    for replica in [b, c] {
+        replica.receive(env, true).await?;
+    }
+    match beside {
+        Beside::TakesBack => b.write(env, withdrawn("doc/base")?).await?,
+        Beside::Another => b.write(env, written("doc/more")?).await?,
+        Beside::Fact => b.write(env, fact("doc/else", "doc:4", other())?).await?,
+    }
+    // Neither head holds the other, so the sync has to merge them.
+    c.write(env, fact("doc/else", "doc:5", other())?).await?;
+    let at = match damaged {
+        Damaged::Own => c,
+        Damaged::Arriving => b,
+    };
+    malform_layer_of(&at.stack, &other(), env, hidden.then(|| writer.origin())).await?;
+    assert!(!is_sound(at, env).await?, "{label}: damaged");
+    // Opened again, the third does not remember what its layer has seen.
+    let branch = repo.branch("c").open().perform(env).await?;
+    replicas[2].stack = branch.stack().perform(env).await?;
+    replicas[2].branch = branch;
+    let [_, b, c] = &replicas[..] else {
+        unreachable!("three replicas")
+    };
+
+    let mut live = c.stack.subscription(derived()?);
+    live.poll(env).await?;
+    assert_eq!(live.results().len(), 1, "{label}: the rule is held");
+    let evaluated = live.recomputes();
+
+    b.deliver(env).await?;
+    c.receive(env, true).await?;
+    assert!(is_sound(c, env).await?, "{label}: taken over");
+    let rows = match beside {
+        Beside::TakesBack => 0,
+        Beside::Another => 2,
+        Beside::Fact => 1,
+    };
+    for when in ["taken over", "written to since"] {
+        live.poll(env).await?;
+        let asked = c.stack.query();
+        let read = asked.select(derived()?).perform(env);
+        let read: Vec<Claim> = read.try_vec().await?;
+        assert_eq!(read.len(), rows, "{label}, {when}: read");
+        assert_eq!(live.results().len(), rows, "{label}, {when}: held");
+        assert!(!live.check(env).await?, "{label}, {when}: the notes held");
+        if beside == Beside::Fact {
+            assert_eq!(live.recomputes(), evaluated, "{label}, {when}");
+        }
+        c.write(env, fact("doc/else", "doc:6", other())?).await?;
+    }
+    Ok(())
+}
+
+async fn every_takeover<S: PeerSpace>(site: &Site<S>) -> Result<()> {
+    for damaged in [Damaged::Own, Damaged::Arriving] {
+        for beside in [Beside::TakesBack, Beside::Another, Beside::Fact] {
+            for hidden in [false, true] {
+                takes_over(site, damaged, beside, hidden).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_follows_the_rules_through_a_takeover_of_a_damaged_layer() -> Result<()> {
+    every_takeover(&test_session_with_peer().await).await
+}
+
+/// [`it_follows_the_rules_through_a_takeover_of_a_damaged_layer`] on the
+/// filesystem provider. Native only: the filesystem provider is the native
+/// one; in the browser the volatile run pins the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_follows_the_rules_through_a_takeover_of_a_damaged_layer_on_the_filesystem() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    every_takeover(&filesystem_session_with_peer(root.path()).await?).await
 }
