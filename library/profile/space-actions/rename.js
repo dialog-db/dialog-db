@@ -17,13 +17,7 @@ async (self, form, name) => {
     const before = (self.closest('.hub-row')?.querySelector('.hub-name')?.textContent ?? '').trim();
     self.closest('hub-discover')?.follow?.(id, 'repository-rename', 'renamed',
       before ? ['renamed', before, 'to', name] : ['named a space', name]);
-    await window.tonk.transact({ claims: [{ op: 'assert', application: {
-      predicate: { kind: 'transient', concept: { with: {
-        name: { the: 'xyz.tonk.command.rename-repository/name', as: 'Text' },
-        space: { the: 'xyz.tonk.rename-repository/space', as: 'Entity' },
-      } } },
-      parameters: { this: id, name, space: form.dataset.space },
-    } }] });
+    await window.tonk.invoke(':tonk/rename-repository', { name, space: form.dataset.space }, { this: id });
     while (self.isConnected) {
       const { value, done } = await reader.read();
       if (done) throw new Error('Rename status stream ended');

@@ -31,22 +31,13 @@ async (self) => {
   // The line's interpretation, a command of its own: the handler (the
   // parser) records the expression and an intent per command the line
   // could mean, and rules derive values for those commands' fields.
-  // Its own transact, before the ask: the providers of one commit's
+  // Sent on its own, before the ask: the providers of one commit's
   // commands run in no order the page can count on, so an ask sent
   // beside it could be answered before the line was recorded. The
-  // handler runs after the transact returns: wait until it has
+  // handler runs after `invoke` returns: wait until it has
   // recorded this line.
   const interpreted = async (branch) => {
-    const field = (name, as) => ({ the: `tonk.dialog.intent.interpret/${name}`, as });
-    await window.tonk.transact({ claims: [{ op: 'assert', application: {
-      predicate: { kind: 'transient', concept: {
-        description: 'Interpret what was typed in the command palette, where it was opened.',
-        with: {
-          expression: field('expression', 'Entity'), input: field('input', 'Text'),
-          site: field('site', 'Entity'), time: field('time', 'Float'),
-        } } },
-      parameters: { expression, input: typed, site, time: now },
-    } }] }, { with: branch });
+    await window.tonk.invoke(':tonk/intent-interpret', { expression, input: typed, site, time: now }, { with: branch });
     const recorded = { predicate: { with: { input: {
       the: 'tonk.dialog.intent.expression/input', as: 'Text', cardinality: 'one' } } },
       terms: { this: expression, input: { '?': { name: 'input' } } } };
@@ -91,7 +82,7 @@ async (self) => {
   // Only to the space: the profile reads its own.
   const remembered = (branch) => (memory && branch !== profile ? { memory } : {});
   // What the line could mean is the command `intent/suggest`, asked
-  // of each branch through the transact path and answered by a
+  // of each branch and answered by a
   // provider on the branch's stack into its `session:` layer: an
   // `intent/answer` saying how many readings, and one
   // `intent/reading` per reading, every row naming the ask. Once the
@@ -100,21 +91,8 @@ async (self) => {
   // did not record it, the line itself.
   const ofExpression = (branch) => ({ expression, ...subject, now, max, ...remembered(branch) });
   const ofLine = (branch) => ({ input: typed, ...subject, now, max, site, ...remembered(branch) });
-  const askTypes = { input: 'Text', memory: 'Text', now: 'Float', max: 'UnsignedInteger',
-    subject: 'Entity', site: 'Entity', expression: 'Entity' };
-  const askClaim = (ask, fields) => {
-    const given = Object.entries(fields).filter(([, value]) => value !== undefined && value !== null);
-    return { op: 'assert', application: {
-      predicate: { kind: 'transient', concept: {
-        description: 'Ask what a line typed in the command palette could mean.',
-        with: Object.fromEntries(given.map(([name]) =>
-          [name, { the: `tonk.dialog.intent.suggest/${name}`, as: askTypes[name] }])),
-      } },
-      parameters: { this: ask, ...Object.fromEntries(given) },
-    } };
-  };
   const rowsOf = (found) => (Array.isArray(found) ? found : (found && found.rows) || []);
-  // The answer arrives after the transact returns: wait for it.
+  // The answer arrives after `invoke` returns: wait for it.
   const answered = async (branch, ask) => {
     const query = { predicate: { with: {
       ask: { the: 'tonk.dialog.intent.answer/ask', as: 'Entity', cardinality: 'one' },
@@ -165,9 +143,9 @@ async (self) => {
     }) : false;
     if (self.__asked !== asked) return [];
     const ask = `ask:${crypto.randomUUID()}`;
-    const claims = [askClaim(ask, done ? ofExpression(branch) : ofLine(branch))];
     try {
-      await window.tonk.transact({ claims }, { with: branch });
+      await window.tonk.invoke(':tonk/intent-suggest', done ? ofExpression(branch) : ofLine(branch),
+        { this: ask, with: branch });
     } catch (error) {
       console.warn('<command-palette> intent/suggest not asked on', branch, error);
       return [];

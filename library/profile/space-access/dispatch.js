@@ -4,21 +4,9 @@ async (self, session, verb) => {
   const run = tool && 'urn:uuid:' + crypto.randomUUID();
   let busy = false;
   if (session !== self._session) return;
-  const prefix = 'xyz.tonk.' + verb;
-  await window.tonk.transact({ claims: [{ op: 'assert', application: {
-    predicate: { kind: 'transient', concept: { with: {
-      space: { the: prefix + '/space', as: 'Entity' },
-      time: { the: verb === 'enable-sync' ? 'xyz.tonk.command.enable-sync/time' : prefix + '/time', as: 'float:64' },
-      ...(tool ? {
-        fresh: { the: prefix + '/fresh', as: 'Text' },
-        'invoked-at': { the: 'xyz.tonk.command/invoked-at', as: 'Float' },
-        'invoked-concept': { the: 'xyz.tonk.command/concept', as: 'Entity' }
-      } : {})
-    } } },
-    parameters: { space: session.subject, time: Date.now(), ...(tool ? {
-        this: run, fresh: 'new', 'invoked-at': Date.now(), 'invoked-concept': 'tonk:new-agent-invite'
-      } : {}) }
-  } }] });
+  const command = { publish: ':space/publish', unpublish: ':space/unpublish',
+    'enable-sync': ':tonk/enable-sync', 'agent-handoff': ':space/new-agent-invite' }[verb];
+  await window.tonk.invoke(command, { space: session.subject, time: Date.now() }, tool ? { this: run, follow: true } : {});
   const deadline = Date.now() + 60000;
   while (session === self._session && Date.now() < deadline) {
     if (tool) {

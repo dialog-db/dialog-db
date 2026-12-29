@@ -17,12 +17,7 @@ async (self) => {
       terms: { this: id, status: { '?': { name: 'status' } }, detail: { '?': { name: 'detail' } } },
     }).getReader();
     self.__reader = reader;
-    await window.tonk.transact({ claims: [{ op: 'assert', application: {
-      predicate: { kind: 'transient', concept: { with: {
-        at: { the: 'xyz.tonk.resend-activation/at', as: 'natural:64' },
-      } } },
-      parameters: { this: id, at: Date.now() },
-    } }] });
+    await window.tonk.invoke(':account/resend-activation', { at: Date.now() }, { this: id });
     while (self.isConnected) {
       const { value, done } = await reader.read();
       if (done) throw new Error('Resend status stream ended');

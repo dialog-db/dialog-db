@@ -10,13 +10,9 @@ async (self, s) => {
   const base = '/api/repository/profile:tonk/branch/' + encodeURIComponent(branch);
   const request = 'request:' + crypto.randomUUID();
   const field = (the, as) => ({ the, as, cardinality:'one' });
-  const fields = Object.fromEntries(['id','email','account','space'].map(key =>
-    [key,field('xyz.tonk.send-email-invitation/' + key, ['id','email'].includes(key) ? 'Text' : 'Entity')]));
   self.draw();
-  await s.api(base + '/transact', {claims:[{op:'assert',application:{
-    predicate:{kind:'transient',concept:{with:fields}},
-    parameters:{this:request,id:s.id,email,account:s.account,space:s.subject}
-  }}]});
+  await window.tonk.invoke(':tonk/send-email-invitation', {id:s.id, email, account:s.account, space:s.subject},
+    {this:request, with:branch + '@profile:tonk'});
   const deadline = Date.now() + 60000;
   while (s === self._session && Date.now() < deadline) {
     const result = await s.api(base + '/query', {

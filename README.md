@@ -99,13 +99,22 @@ that directory whole and serves it at `/library/`.
 - **Elements.** They stay facts of the library, `tonk:element/…`, their texts put
   in from `core/`, `profile/`, `tree-inspector/` and the rest as the library is
   loaded, which is what `!include/text` does in the YAML.
-- **Six scripts differ from tonk's.** `tree-inspector/send.js` and
+- **Twenty scripts differ from tonk's.** `tree-inspector/send.js` and
   `version-control/detail.js` send their events from the row of the entity they
   mean (#2107). `compare/browser/rows.cjs TONKS_LIBRARY` runs both in a browser.
   `account-settings/refresh.js`, `hub-collection/connected.js`,
   `hub-collection/transfers.js` and `hub-discover/list-retry.js` find or make a
   `tonk-display` by its `model`, which is the concept's name here
   (`xyz.tonk.account/linking`), so they ask for that name, as the styles do.
+  Twelve send a command by its name and record, `window.tonk.invoke(':space/create',
+  {…})`, where tonk's build a `transient` concept by hand: those that create, rename,
+  remove, publish, sync, invite, expel, resend and grant, and the palette's `run.js`
+  and `update.js`. `space-links/load.js` and `views.js` list the pages of a space from
+  `dialog.rule/derives`, which names each view a rule derives. The statuses they read
+  are declared beside their commands in `profile.clj`.
+- **Commands of the worker's that the YAML never declared** are here:
+  `:agent/grant-access`, `:tonk/enable-sync`, `:space/new-agent-invite`,
+  `:tonk/send-email-invitation` and `:tonk/personal-invite`.
 - **Three elements are new facts**: `agent-invite-controls`, `agent-prompt` and
   `blob-media` (`core-elements.clj`). The YAML defines them in scripts inside the
   views, under names starting with `tonk-`, which the page never looks up.

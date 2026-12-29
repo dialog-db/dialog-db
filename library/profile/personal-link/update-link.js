@@ -25,10 +25,7 @@ async (self, action) => {
     const id = 'request:' + crypto.randomUUID();
     const field = (name, as='Text') => ({the:'xyz.tonk.personal-invite/'+name,as,cardinality:'one'});
     const request = JSON.stringify({op:'manage',space:state.session.subject,action});
-    await api(base+'/transact',{claims:[{op:'assert',application:{
-      predicate:{kind:'transient',concept:{with:{request:field('request'),account:field('account','Entity')}}},
-      parameters:{this:id,request,account}
-    }}]});
+    await window.tonk.invoke(':tonk/personal-invite', {account, request}, {this:id, with:active + '@profile:tonk'});
     for (let i=0;i<120 && self._state === state;i++) {
       const rows = await api(base+'/query',{predicate:{with:{answer:field('answer')}},
         terms:{this:id,answer:{'?':{name:'answer'}}}});

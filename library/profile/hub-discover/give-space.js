@@ -5,12 +5,7 @@ async (self, agent, space, name, access) => {
   status.textContent = '';
   self.agentsRender(self._agents);
   try {
-    const field = (key,as) => ({the:'xyz.tonk.invite-agent/' + key, as, cardinality:'one'});
-    await window.tonk.transact({claims:[{op:'assert',application:{
-      predicate:{kind:'transient',concept:{with:{
-        agent:field('agent','Entity'),space:field('space','Entity'),access:field('access','Text')
-      }}},parameters:{this:'request:' + crypto.randomUUID(),agent:agent.did,space,access}
-    }}]}, {with:'main@profile:tonk'});
+    await window.tonk.invoke(':agent/grant-access', {agent:agent.did, space, access}, {with:'main@profile:tonk'});
     for (let i=0; i<30 && self.isConnected; i++) {
       await new Promise(resolve => setTimeout(resolve,1000));
       await self.agents();

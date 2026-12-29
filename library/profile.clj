@@ -94,6 +94,12 @@
 ;   :seed - The URL of a notation document to evaluate into the new space, on top of the standard library. It is parsed at that URL, so what it `!include`s resolves beside it. The worker fetches and checks it before creating anything, and a seed it cannot use fails the create. A page that submits one shows where the definitions come from and asks first: a seed is somebody else's content, often code.
 (concept :space/create :the xyz.tonk.space/create :as {:name text :open text :description (option text) :copy-from (option entity) :template (option text) :seed (option text)})
 
+; How `space/create` went: "created" or "failed". A session fact on the command's own entity.
+(concept :space-creation/status :the xyz.tonk.space-creation/status :as text)
+
+; The path of the new space, or why there is none, in words a person can be shown.
+(concept :space-creation/detail :the xyz.tonk.space-creation/detail :as text)
+
 ; Pull a space this device holds no replica of.
 ;   :space - The space to pull, as its subject DID.
 (concept :space/replicate :the xyz.tonk.space/replicate :as {:space entity})
@@ -101,6 +107,12 @@
 ; A request to remove a space from this device (its list entry and local data).
 ;   :subject - The subject DID of the space to remove.
 (concept :space/remove :the xyz.tonk.space/remove :as {:subject entity})
+
+; How `space/remove` went: "removed" or "failed". A session fact on the command's own entity.
+(concept :space-removal/status :the xyz.tonk.space-removal/status :as text)
+
+; Why it failed, in words a person can be shown; empty when it did not.
+(concept :space-removal/detail :the xyz.tonk.space-removal/detail :as text)
 
 ; What the palette does with a field of a command, `role:` of the YAML. A command
 ; here is one record and its fields are no attributes, so the role stands on the
@@ -118,6 +130,12 @@
 ;   :name - The new repository name.
 ;   :space - The target space DID.
 (concept :tonk/rename-repository :the xyz.tonk/rename-repository :as {:name text :space entity})
+
+; How `tonk/rename-repository` went: "renamed" or "failed". A session fact on the command's own entity.
+(concept :repository-rename/status :the xyz.tonk.repository-rename/status :as text)
+
+; What to tell the person, whether it worked or not.
+(concept :repository-rename/detail :the xyz.tonk.repository-rename/detail :as text)
 
 ; Words that say a command, on the command itself: what the palette lists it by.
 (concept :action/name :the tonk.dialog.intent.action/name :as text)
@@ -142,9 +160,21 @@
 ;   :name - The new name, read from the editable's value on commit.
 (concept :profile/rename :the xyz.tonk.profile/rename :as {:name text})
 
+; How `profile/rename` went: "renamed" or "failed". A session fact on the command's own entity.
+(concept :profile-rename/status :the xyz.tonk.profile-rename/status :as text)
+
+; What to tell the person, whether it worked or not.
+(concept :profile-rename/detail :the xyz.tonk.profile-rename/detail :as text)
+
 ; Ask the account service to send the pending activation email again.
 ;   :at - The click timestamp, so every resend is a distinct request.
 (concept :account/resend-activation :the xyz.tonk.account/resend-activation :as {:at natural})
+
+; How `account/resend-activation` went: "requested" or "failed". A session fact on the command's own entity.
+(concept :resend-activation/status :the xyz.tonk.resend-activation/status :as text)
+
+; What to tell the person, whether it worked or not.
+(concept :resend-activation/detail :the xyz.tonk.resend-activation/detail :as text)
 
 ; Ask whether a newer seed is waiting for a space.
 ;   :time - The click's timestamp; makes each ask a distinct transient.
@@ -248,6 +278,13 @@
 
 (assert (:xyz.tonk.space/invite-agent :action/name* "invite agent"))
 
+; Give one of your agents a chosen level of access to a space. A command of its
+; own, apart from `space/invite-agent`, whose handler always lets the agent write.
+;   :agent - The agent, by its agent space's DID.
+;   :space - The space.
+;   :access - "read", "write" or "share".
+(concept :agent/grant-access :the xyz.tonk.agent/grant-access :as {:agent entity :space entity :access text})
+
 (assert (:xyz.tonk.invite-email/email :attribute/role "object"))
 
 ; The space to let it into.
@@ -266,6 +303,40 @@
 (assert (:xyz.tonk.space/invite-email :action/name* "invite"))
 
 (assert (:xyz.tonk.space/invite-email :action/name* "invite by email"))
+
+; Email someone an invitation to a space, from its people pane.
+;   :id - Names the invitation, so that a retry sends the same one. Whoever holds it can claim the invitation.
+;   :email - Where to send it.
+;   :account - The account that invites.
+;   :space - The space it is for.
+(concept :tonk/send-email-invitation :the xyz.tonk/send-email-invitation :as {:id text :email text :account entity :space entity})
+
+; How `tonk/send-email-invitation` went: "sent" or "failed". A session fact on
+; the command's own entity.
+(concept :email-invitation-status/state :the xyz.tonk.email-invitation-status/state :as text)
+
+; Why it failed, in words a person can be shown.
+(concept :email-invitation-status/message :the xyz.tonk.email-invitation-status/message :as text)
+
+; Read, make, replace or redeem the personal invite link of a space.
+;   :account - The account it is asked for.
+;   :request - What is asked, as JSON. It can hold a secret.
+(concept :tonk/personal-invite :the xyz.tonk/personal-invite :as {:account entity :request text})
+
+; The answer to `tonk/personal-invite`, as JSON. A session fact on the command's
+; own entity.
+(concept :personal-invite/answer :the xyz.tonk.personal-invite/answer :as text)
+
+; Turn on sync for a space.
+;   :space - The space.
+;   :time - When it was asked, so asking again re-fires.
+(concept :tonk/enable-sync :the xyz.tonk/enable-sync :as {:space entity :time float})
+
+; Create an agent invitation for a space, from the hub. In the space's own pages
+; it is `:tonk/new-agent-invite`, in `core.clj`, which names no space.
+;   :space - The space.
+;   :time - When it was asked, so asking again re-fires.
+(concept :space/new-agent-invite :the xyz.tonk.space/new-agent-invite :as {:space entity :time float})
 
 (assert (:xyz.tonk.command.home/time :attribute/role "now"))
 
@@ -1160,7 +1231,7 @@
 ;   :site - The tab's site, whose selection is tried in every reading.
 ;   :expression - The palette opening `intent/interpret` recorded; its intents and what rules derived onto them fill the readings.
 ;   :memory - What was run from the palette, kept on another branch, as JSON with `choices` and `picks`, each a list of rows.
-(concept :tonk/intent-suggest :the xyz.tonk/intent-suggest :as {:input text :now float :max natural :subject (option entity) :site (option entity) :expression (option entity) :memory (option text)})
+(concept :tonk/intent-suggest :the xyz.tonk/intent-suggest :as {:now float :input (option text) :max (option natural) :subject (option entity) :site (option entity) :expression (option entity) :memory (option text)})
 
 ; The `intent/suggest` command it answers.
 (concept :answer/ask :the tonk.dialog.intent.answer/ask :as entity)

@@ -1,37 +1,23 @@
 async (self, form) => {
   let reader;
   const error = self.querySelector('[data-space-create-error]');
-  const parameters = { name: form.elements.name.value,
+  const record = { name: form.elements.name.value,
     description: form.elements.description?.value ?? '', open: form.elements.open.value };
-  const fields = {
-    name: { the: 'xyz.tonk.command.create-space/name', as: 'Text' },
-    open: { the: 'xyz.tonk.command.create-space/open', as: 'Text' },
-    description: { the: 'xyz.tonk.command.create-space/description', as: 'Text' },
-  };
   // A form that carries a seed (the /seed page's) creates the space
   // from those definitions; every other form leaves it out.
   const seed = form.elements.seed?.value?.trim();
-  if (seed) {
-    parameters.seed = seed;
-    fields.seed = { the: 'xyz.tonk.command.create-space/seed', as: 'Text' };
-  }
+  if (seed) record.seed = seed;
   const template = form.elements.template?.value?.trim();
-  if (template) {
-    parameters.template = template;
-    fields.template = { the: 'xyz.tonk.command.create-space/template', as: 'Text' };
-  }
+  if (template) record.template = template;
   const copyFrom = form.elements.copyFrom?.value;
-  if (copyFrom) {
-    parameters.copyFrom = copyFrom;
-    fields.copyFrom = { the: 'xyz.tonk.command.create-space/copy-from', as: 'Entity' };
-  }
+  if (copyFrom) record['copy-from'] = copyFrom;
   try {
     await window.tonk.ready;
     if (!self.isConnected) return;
     // The Hub lives in an opaque-origin guest. Resolve bundled seeds
     // against the host's origin, never the guest's about:srcdoc URL.
     if (seed?.startsWith('/')) {
-      parameters.seed = new URL(seed, window.tonk.context.origin).href;
+      record.seed = new URL(seed, window.tonk.context.origin).href;
     }
     const id = 'urn:uuid:' + Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
     reader = window.tonk.subscribe({
@@ -42,10 +28,7 @@ async (self, form) => {
       terms: { this: id, status: { '?': { name: 'status' } }, detail: { '?': { name: 'detail' } } },
     }).getReader();
     self.__reader = reader;
-    await window.tonk.transact({ claims: [{ op: 'assert', application: {
-      predicate: { kind: 'transient', concept: { with: fields } },
-      parameters: { this: id, ...parameters },
-    } }] });
+    await window.tonk.invoke(':space/create', record, { this: id });
     while (self.isConnected) {
       const { value, done } = await reader.read();
       if (done) throw new Error('Creation status stream ended');
@@ -53,7 +36,7 @@ async (self, form) => {
       if (result?.status === 'failed') {
         // In the hub's words; what was typed stays.
         if (error) error.textContent = self.hasAttribute('data-inline')
-          ? `Couldn’t make ${parameters.name}. Check your connection and try again.`
+          ? `Couldn’t make ${record.name}. Check your connection and try again.`
           : result.detail;
         return;
       }
@@ -71,7 +54,7 @@ async (self, form) => {
     }
   } catch (failure) {
     if (error) error.textContent = self.hasAttribute('data-inline')
-      ? `Couldn’t make ${parameters.name}. Check your connection and try again.`
+      ? `Couldn’t make ${record.name}. Check your connection and try again.`
       : "Couldn't confirm creation. Check your spaces before trying again.";
   } finally {
     if (reader) await reader.cancel().catch(() => {});

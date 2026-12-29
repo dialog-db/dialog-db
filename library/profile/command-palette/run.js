@@ -16,17 +16,14 @@ async (self) => {
   // The profile's panel commands open the matching disclosure. A URL
   // can only select a panel, never authorize a change to access.
   if (proposal.branch === self.getAttribute('profile')) {
-    const panels = new Map([['add-account','account'], ['share-link','share'],
-      ['view-members','people'], ['connect-agent','tool'], ['connect-space','local']]);
-    const fields = proposal.claim.claims?.[0]?.application?.predicate?.concept?.with || {};
-    const publication = Object.values(fields).some(field =>
-      ['xyz.tonk.publish/time','xyz.tonk.unpublish/time'].includes(field.the));
-    const panel = publication ? 'public' : [...panels].find(([verb]) => Object.values(fields).some(field =>
-      field.the === 'xyz.tonk.command.' + verb + '/time'))?.[1];
+    const { command, record } = proposal.claim;
+    const publication = [':space/publish', ':space/unpublish'].includes(command);
+    const panel = publication ? 'public' : { ':account/add': 'account', ':space/share-link': 'share',
+      ':space/view-members': 'people', ':agent/connect': 'tool', ':space/connect': 'local' }[command];
     if (panel) {
       const link = document.createElement('a');
       link.target = 'tonk-hub';
-      const subject = publication && proposal.claim.claims[0].application.parameters?.space;
+      const subject = publication && record?.space;
       link.setAttribute('href', '/?' + new URLSearchParams({space:subject || self.getAttribute('space'), panel}));
       self.append(link);
       link.click();
@@ -34,32 +31,16 @@ async (self) => {
       return;
     }
   }
-  // Name this run, and stamp it with when it was run and which
-  // command it is: that asks the branch's stack to keep its life on
+  // Name this run and have it followed: that asks the branch's stack to keep its life on
   // this entity in `session:` (see `invocation` in this file), which
   // `follow` shows in the bar.
   const id = `urn:uuid:${crypto.randomUUID()}`;
-  const claim = JSON.parse(JSON.stringify(proposal.claim));
-  for (const entry of claim.claims || []) {
-    const application = entry.application || {};
-    const concept = ((application.predicate || {}).concept) || {};
-    concept.with = {
-      ...(concept.with || {}),
-      'invoked-at': { the: 'xyz.tonk.command/invoked-at', as: 'Float' },
-      'invoked-concept': { the: 'xyz.tonk.command/concept', as: 'Entity' },
-    };
-    application.parameters = {
-      ...(application.parameters || {}),
-      this: id,
-      'invoked-at': Date.now(),
-      'invoked-concept': proposal.command,
-    };
-  }
   const said = (proposal.display || []).map((segment) => segment.text).join(' ').trim()
     || proposal.input || 'command';
   self.report(said, { case: 'case:sent' });
   try {
-    await window.tonk.transact(claim, { with: proposal.branch });
+    await window.tonk.invoke(proposal.claim.command, proposal.claim.record,
+      { this: id, with: proposal.branch, follow: true });
     self.remember(proposal);
   } catch (error) {
     console.error('<command-palette> run failed', error);

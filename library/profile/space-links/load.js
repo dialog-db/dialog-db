@@ -9,7 +9,7 @@ async (self) => {
     terms: Object.fromEntries(['this', ...Object.keys(fields)].map(name => [name, { '?': { name } }])) });
   const [role, views] = await Promise.all([self.api(`${base}/invite`).catch(() => undefined),
     Promise.all([query({ path: field('xyz.tonk.route/path', 'Text'), concept: field('xyz.tonk.route/concept', 'Entity') }),
-      query({ directory: field('xyz.tonk.view/directory', 'Text') })]).then(([routes, dirs]) => self.views(routes, dirs)).catch(() => null)]);
+      query({ derives: { the: 'dialog.rule/derives', as: 'Entity', cardinality: 'many' } })]).then(([routes, rules]) => self.views(routes, rules)).catch(() => null)]);
   self._shareRole = role;
   self._views = views;
   if (self._linkKind === 'pass' && !role) self._linkKind = 'view';

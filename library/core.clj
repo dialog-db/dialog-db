@@ -95,6 +95,9 @@
 ; Marker emitted only by the scoped invitation adapter.
 (concept :agent-handoff/mode :the xyz.tonk.agent-handoff/mode :as text)
 
+; The invitation's receipt: the agent connection that will confirm it.
+(concept :agent-handoff/receipt :the xyz.tonk.agent-handoff/receipt :as text)
+
 ; Session-only explicit action for another scoped invitation.
 (concept :tonk/connection-invite-controls :the xyz.tonk/connection-invite-controls :as {:mode text})
 (rule (deduce (?this :tonk/connection-invite-controls {:mode ?mode}))

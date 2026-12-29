@@ -13,12 +13,7 @@ async (self, form, name, was) => {
       terms: { this: id, status: { '?': { name: 'status' } }, detail: { '?': { name: 'detail' } } },
     }).getReader();
     self._nameReader = reader;
-    await window.tonk.transact({ claims: [{ op: 'assert', application: {
-      predicate: { kind: 'transient', concept: { with: {
-        name: { the: 'xyz.tonk.command.profile-rename/name', as: 'Text' },
-      } } },
-      parameters: { this: id, name },
-    } }] });
+    await window.tonk.invoke(':profile/rename', { name }, { this: id });
     while (self.isConnected) {
       const { value, done } = await reader.read();
       if (done) throw new Error('Rename status stream ended');

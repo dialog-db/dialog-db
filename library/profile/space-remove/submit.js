@@ -25,12 +25,7 @@ async (self, form) => {
     const name = (self.dataset.spaceName ?? '').trim() || 'a space';
     self.closest('hub-discover')?.follow?.(id, 'space-removal', 'removed',
       [action === 'leave' ? 'left' : 'deleted', name]);
-    await window.tonk.transact({ claims: [{ op: 'assert', application: {
-      predicate: { kind: 'transient', concept: { with: {
-        subject: { the: 'xyz.tonk.command.remove-space/subject', as: 'Entity' },
-      } } },
-      parameters: { this: id, subject: form.dataset.remove },
-    } }] });
+    await window.tonk.invoke(':space/remove', { subject: form.dataset.remove }, { this: id });
     while (self.isConnected) {
       const { value, done } = await reader.read();
       if (done) throw new Error('Removal status stream ended');
