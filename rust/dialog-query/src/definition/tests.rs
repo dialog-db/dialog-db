@@ -1105,6 +1105,27 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     canonical
 }
 
+/// A write says no type of a variable that a fact gives, since the fact gives
+/// no value of another type. A type nothing else gives stays.
+#[dialog_common::test]
+fn it_says_the_type_a_fact_gives_once() {
+    let canonical = |read: &str, written: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is {read}}})}} \
+             :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let typed = "(dialog/natural8 ?1)";
+    assert_eq!(canonical(typed, typed), canonical(typed, "?1"));
+    assert_ne!(canonical("?1", typed), canonical("?1", "?1"));
+    assert_ne!(
+        canonical("(dialog/natural ?1)", typed),
+        canonical("(dialog/natural ?1)", "?1")
+    );
+}
+
 /// A cell of the tree's own nodes that is asked for and named nowhere else says
 /// nothing, as one that is not asked for. So such a premise is one definition
 /// however it is said, and is said once.
@@ -1387,6 +1408,11 @@ fn it_says_each_part_in_one_way() {
     let with = |more: &str| canonical_of(&format!("{base} {more}"), &names(6, 0));
     for (one, other) in [
         ("({1} dialog/= 1)", "(1 dialog/= {1})"),
+        // The one input of a formula, bare or by the name of its cell.
+        (
+            "({1} dialog/text-from {3})",
+            "({:value {1}} dialog/text-from {3})",
+        ),
         ("({1} dialog/< 1)", "(1 dialog/> {1})"),
         ("({1} dialog/>= 1)", "(1 dialog/<= {1})"),
         ("({1} dialog/< {2})", "({2} dialog/> {1})"),

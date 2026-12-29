@@ -1,14 +1,53 @@
-//! The type a write says of a variable that a fact gives already.
+//! What a part of a rule says that the rule says without it: the type a write
+//! has for a variable that a fact gives already, and the name of the one cell a
+//! formula takes.
 
-use super::settle::{terms, terms_of};
-use super::{Kind, Member, Premise, Term, Write, Written};
+use super::lower::one_taken;
+use super::settle::{premise_of, terms, terms_of};
+use super::{Formula, Kind, Member, Premise, Shape, Term, Write, Written};
+use crate::corpus::Value;
 use std::collections::BTreeMap;
+
+/// Takes both out of a rule of `when` and `writes`.
+pub(super) fn once_said(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
+    for member in when.iter_mut() {
+        if let Premise::Formula(formula) = premise_of(member) {
+            bare(formula);
+        }
+    }
+    untyped(when, writes);
+}
+
+/// Takes the one input of `formula` out of the record that names its cell:
+/// `({:value ?0} dialog/text-from ?1)` is `(?0 dialog/text-from ?1)`. One under
+/// the name of another cell stays, for what lowers it to refuse.
+fn bare(formula: &mut Formula) {
+    let Shape::Record {
+        entries,
+        each: None,
+        rest: None,
+    } = &formula.input
+    else {
+        return;
+    };
+    let [(Value::String(cell), held)] = entries.as_slice() else {
+        return;
+    };
+    // One that holds the cell again would be read as the record of the cells.
+    let again = |held: &Shape| {
+        matches!(held, Shape::Record { entries, each: None, rest: None }
+            if matches!(entries.as_slice(), [(Value::String(key), _)] if key == cell))
+    };
+    if !again(held) && one_taken(formula).as_ref() == Some(cell) {
+        formula.input = held.clone();
+    }
+}
 
 /// Takes the type off each variable of `writes` that the facts which must hold
 /// give the same type. It says no more there: `(natural ?0)` written of a `?0`
 /// that is read as a `natural` is `?0`. A variable that two facts give two
 /// types keeps the one its write says.
-pub(super) fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
+fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
     let mut given: BTreeMap<String, Option<Kind>> = BTreeMap::new();
     for member in when {
         let Member::Holds(premise @ Premise::Fact(_)) = member else {

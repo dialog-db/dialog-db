@@ -3,7 +3,7 @@
 //! author chose.
 
 use super::canonical::blanked;
-use super::given::untyped;
+use super::given::once_said;
 use super::lower::given_by_name;
 use super::once::once;
 use super::tie::untied;
@@ -25,7 +25,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
     };
     untied(when, &mut writes)?;
-    untyped(when, &mut writes);
+    once_said(when, &mut writes);
     for held in when.iter_mut() {
         terms(premise_of(held), &mut |term, _| near(term));
     }

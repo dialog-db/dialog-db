@@ -51,7 +51,7 @@ use crate::selective::{Ranking, Selective};
 use crate::term::Term as EngineTerm;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
-use crate::{Aggregator, Cardinality};
+use crate::{Aggregator, Cardinality, Schema};
 use dialog_corpus::Relation;
 use dialog_corpus::position::Position;
 use dialog_corpus::{is_channel, is_layer, memory_layer};
@@ -1038,23 +1038,9 @@ impl Body {
             return self.coalesce(formula);
         }
         let resolver = resolver(name);
-        let schema = match &resolver {
-            Some(resolver) => resolver.schema(),
-            None => {
-                let registered = FormulaQuery::registered().into_iter();
-                registered
-                    .filter(|(known, _)| *known == name)
-                    .map(|(_, schema)| schema)
-                    .next()
-                    .ok_or_else(|| LowerError::UnknownFormula(said()))?
-            }
-        };
+        let schema = schema_of(name).ok_or_else(|| LowerError::UnknownFormula(said()))?;
         let known = || schema.iter().map(|(cell, _)| cell.as_str());
-        let inputs: Vec<&str> = schema
-            .iter()
-            .filter(|(cell, field)| *cell != OUTPUT && field.requirement().is_required())
-            .map(|(cell, _)| cell.as_str())
-            .collect();
+        let inputs = required(&schema);
         let gives = |cell: &str| schema.contains(cell);
         let mut cells: Vec<(String, &Shape)> = Vec::new();
         // One input stands bare or under its cell. What `entity/from` is given
@@ -1570,6 +1556,35 @@ pub(super) fn given_by_name(formula: &Formula) -> Option<Vec<String>> {
         .iter()
         .filter(|(_, field)| !field.requirement().is_required());
     Some(given.map(|(cell, _)| cell.clone()).collect())
+}
+
+/// The one cell `formula` takes, where it takes one alone: what stands bare
+/// for it. None of `entity/from`, which is given a record itself, nor of a name
+/// the engine has no formula for.
+pub(super) fn one_taken(formula: &Formula) -> Option<String> {
+    let name = engine_name(formula).filter(|name| *name != ENTITY_FROM && *name != COALESCE)?;
+    match required(&schema_of(name)?).as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+/// The cells of the engine's `name`. `None` where it has nothing of the name.
+fn schema_of(name: &str) -> Option<Schema> {
+    if let Some(resolver) = resolver(name) {
+        return Some(resolver.schema());
+    }
+    let mut registered = FormulaQuery::registered().into_iter();
+    registered.find_map(|(known, schema)| (known == name).then_some(schema))
+}
+
+/// The cells of `schema` that have to be given.
+fn required(schema: &Schema) -> Vec<&str> {
+    schema
+        .iter()
+        .filter(|(cell, field)| *cell != OUTPUT && field.requirement().is_required())
+        .map(|(cell, _)| cell.as_str())
+        .collect()
 }
 
 /// The resolver `name`, of nothing yet. What the notation supplies is one no
