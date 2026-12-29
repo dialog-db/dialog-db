@@ -850,7 +850,7 @@ where
                 search = None;
                 changes.undo(take(&mut folded));
             } else {
-                let mut looking = match search.take() {
+                let looking = match search.take() {
                     Some(mut looking) => {
                         let turning = match settled {
                             true => BTreeSet::new(),
