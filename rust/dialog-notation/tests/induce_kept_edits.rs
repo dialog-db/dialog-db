@@ -529,6 +529,92 @@ where
     Ok(())
 }
 
+/// What came with the title stands for a rule that also takes something back,
+/// and for one that reads the relation it writes without its match ending by
+/// that. What is empty is filled.
+async fn keeps_what_a_pull_brings_beside_other_writes<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for body in [
+        "(induce {:when #{(?i :g/title ?t)} :retract #{(?i :g/label _)}
+            :assert #{(?i :g/label ?t)}})",
+        "(induce {:when #{(?i :g/title ?t)} :retract #{(?i :g/shelf _)}
+            :assert #{(?i :g/label ?t)}})",
+        r#"(induce {:when #{(?i :g/title ?t) (unless (?i :g/label "locked"))}
+            :assert #{(?i :g/label ?t)}})"#,
+    ] {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit(body).await?;
+        let mut plain = notebook(&operator, &repository).await?;
+        plain.submit(&item("i:milk", "Milk")).await?;
+        plain.submit(&item("i:eggs", "Eggs")).await?;
+        plain
+            .submit(r#"(assert (i:milk :g/label "Oat milk")) (assert (i:milk :g/shelf "3"))"#)
+            .await?;
+        pull(&mut desk, &plain).await?;
+        let milk = label(&mut desk, "i:milk").await?;
+        assert_eq!(milk, [r#"(i:milk :g/label* "Oat milk")"#], "{body}");
+        let shelf = desk.submit("(select (i:milk :g/shelf* ?s))").await?.0;
+        assert_eq!(shelf, [r#"(i:milk :g/shelf* "3")"#], "{body}");
+        let eggs = label(&mut desk, "i:eggs").await?;
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{body}");
+    }
+    Ok(())
+}
+
+/// What a rule with an `unless` or a trigger writes for a pull came with the
+/// pull, for the rule that reads it: the shelf that came stands.
+async fn fills_after_a_rule_that_replaces<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for body in [
+        "(induce {:when #{(?i :g/title ?t) (unless (?i :g/label _))} :assert #{(?i :g/label ?t)}})",
+        "(induce {:on :g/title :when #{(?i :g/title ?t) (unless (?i :g/label ?t))}
+            :assert #{(?i :g/label ?t)}})",
+    ] {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit(body).await?;
+        let shelves = "(induce {:when #{(?i :g/label ?label)} :assert #{(?i :g/shelf ?label)}})";
+        desk.submit(shelves).await?;
+        let mut plain = notebook(&operator, &repository).await?;
+        plain.submit(&item("i:milk", "Milk")).await?;
+        plain.submit(&item("i:eggs", "Eggs")).await?;
+        plain.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
+        bring(&mut desk, &plain).await?;
+        desk.submit(&item("i:rice", "Rice")).await?;
+        for (id, title, shelf) in [
+            ("i:milk", "Milk", "3"),
+            ("i:eggs", "Eggs", "Eggs"),
+            ("i:rice", "Rice", "Rice"),
+        ] {
+            let labelled = label(&mut desk, id).await?;
+            assert_eq!(
+                labelled,
+                [format!(r#"({id} :g/label* "{title}")"#)],
+                "{body}"
+            );
+            let shelved = desk
+                .submit(&format!("(select ({id} :g/shelf* ?s))"))
+                .await?
+                .0;
+            assert_eq!(
+                shelved,
+                [format!(r#"({id} :g/shelf* "{shelf}")"#)],
+                "{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A rule that ends its match by what it writes replaces what came with it: it
 /// takes the title it read, or reads the label it writes.
 async fn replaces_where_it_ends_its_match<S: PeerSpace + 'static>(
@@ -624,6 +710,12 @@ on_both_providers! {
     fills_after_another_rule:
         it_fills_after_another_rule_on_a_volatile_branch,
         it_fills_after_another_rule_on_a_filesystem_branch;
+    keeps_what_a_pull_brings_beside_other_writes:
+        it_keeps_what_a_pull_brings_beside_other_writes_on_a_volatile_branch,
+        it_keeps_what_a_pull_brings_beside_other_writes_on_a_filesystem_branch;
+    fills_after_a_rule_that_replaces:
+        it_fills_after_a_rule_that_replaces_on_a_volatile_branch,
+        it_fills_after_a_rule_that_replaces_on_a_filesystem_branch;
     replaces_where_it_ends_its_match:
         it_replaces_where_it_ends_its_match_on_a_volatile_branch,
         it_replaces_where_it_ends_its_match_on_a_filesystem_branch;

@@ -1579,14 +1579,38 @@ where
                 }
                 // What a peer wrote beside the facts a pull brought stands, as
                 // a value written here since does: the rule fills what is
-                // empty. One that touches what it reads ends its matches by
-                // that, and writes as it does for a commit made here.
+                // empty. One that ends its matches by what it writes, writes
+                // as it does for a commit made here.
                 let fills = pulled
-                    && rule.fires_on().is_empty()
+                    && trigger.is_none()
                     && !installs.contains(&entity)
-                    && !touches_its_reads(&rule)
-                    && !reads_records(&rule);
-                if fills && with_pulled.is_none() {
+                    && !reads_records(&rule)
+                    && !ends_its_match(&rule);
+                // What any rule writes for a pull is told from what it writes
+                // for this commit, as a rule that reads it may fill.
+                let came = || {
+                    let rows: Vec<Fact> = match &previous {
+                        Some(_) => refilled
+                            .iter_in()
+                            .filter_map(|(_, of, the, change)| {
+                                let is = change.asserted()?.clone();
+                                let (the, of) = (the.clone(), of.clone());
+                                Some(Fact { the, of, is })
+                            })
+                            .collect(),
+                        None => stimulus
+                            .placed(arrived)
+                            .filter_map(|(_, row)| row.asserted().cloned())
+                            .collect(),
+                    };
+                    match &trigger {
+                        Some(trigger) => trigger.wakes(&rows, &expanded),
+                        None => !reads_records(&rule),
+                    }
+                };
+                let tells =
+                    fills || (pulled && !transient_head && !installs.contains(&entity) && came());
+                if tells && with_pulled.is_none() {
                     with_pulled = Some(Box::new(match &previous {
                         Some((view, landing)) => with(before(view, *landing), &refilled),
                         None => pass.before(&view, composite, changes, &(0..0), &[]),
@@ -1596,7 +1620,8 @@ where
                 let mut emits = Emits {
                     rule: &entity,
                     stood: stood.as_deref().filter(|_| comes_to_hold),
-                    brought: with_pulled.as_deref().filter(|_| fills),
+                    brought: with_pulled.as_deref().filter(|_| tells),
+                    fills,
                     filled: &mut filled,
                     novelty: &mut derived,
                     held_claims: &mut held,
@@ -3360,9 +3385,12 @@ struct Emits<'e> {
     /// The state before the round, for a rule that writes nothing for a match
     /// it holds.
     stood: Option<&'e QueryEnv<'e>>,
-    /// The state with what a pull brought alone, for a rule that fills empty
-    /// cells for a match that holds there and replaces nothing.
+    /// The state with what a pull brought alone, where the matches that hold
+    /// there are told from the others.
     brought: Option<&'e QueryEnv<'e>>,
+    /// Whether the rule only fills empty cells for those matches: it replaces
+    /// nothing, and takes nothing back.
+    fills: bool,
     /// The durable heads those matches derive.
     filled: &'e mut Changes,
     /// The durable heads the other matches derive.
@@ -3487,6 +3515,7 @@ impl Scratch {
             leaves: None,
             stood: None,
             brought: None,
+            fills: false,
             filled: &mut self.filled,
             ends: false,
             acted: Vec::new(),
@@ -3733,18 +3762,79 @@ fn premise_reach(rule: &InductiveRule) -> PremiseReach {
     reach
 }
 
-/// Whether `rule` writes a relation it reads: its match ends by what it
-/// writes, or is judged by it.
-fn touches_its_reads(rule: &InductiveRule) -> bool {
-    let PremiseReach {
-        positive,
-        unless,
-        direct,
-    } = premise_reach(rule);
-    rule.writes().iter().any(|(_, write)| {
+/// Whether a match of `rule` ends by what the rule writes for it: it takes a
+/// fact it read, puts another value in the place of one it read, or says what
+/// its `unless` is about. Such a rule has something to do for as long as the
+/// match holds, whoever wrote what it replaces.
+fn ends_its_match(rule: &InductiveRule) -> bool {
+    use dialog_query::rule::statement::direct_reach;
+    use dialog_query::{Negation, Pattern, proposition::shaped::Shaped};
+
+    let analysis = rule.analysis();
+    let premises = match &analysis.authored {
+        Some(authored) => &authored.premises,
+        None => &analysis.premises,
+    };
+    // Each fact read, of which entity and with which value, `None` for one
+    // read through a pattern, and whether an `unless` reads it.
+    let mut reads: Vec<(bool, Reach, Term<Any>, Option<Term<Any>>)> = Vec::new();
+    for premise in premises {
+        let (proposition, negated) = match premise {
+            Premise::Assert(proposition) => (proposition, false),
+            Premise::Unless(Negation(proposition)) => (proposition, true),
+        };
+        let read = match proposition {
+            Proposition::Concept(query) => {
+                let term = |name: &str| query.terms.get(name).cloned();
+                let of = term("this").unwrap_or_else(Term::blank);
+                reads.extend(query.predicate.with().iter().map(|(name, field)| {
+                    let is = term(name).unwrap_or_else(Term::blank);
+                    let the = Reach::of(field.descriptor().the());
+                    (negated, the, of.clone(), Some(is))
+                }));
+                continue;
+            }
+            Proposition::Attribute(query) => {
+                (Term::<Any>::from(query.of()), Some(query.is().clone()))
+            }
+            Proposition::OptionalAttribute(query) => {
+                (Term::<Any>::from(query.of()), Some(query.is().clone()))
+            }
+            Proposition::Shaped(shaped) => match &**shaped {
+                Shaped::Read(read) => (Term::<Any>::from(&read.of), None),
+                Shaped::Formula(_) => continue,
+            },
+            _ => continue,
+        };
+        if let Some(the) = direct_reach(proposition) {
+            reads.push((negated, the, read.0, read.1));
+        }
+    }
+    // One variable, whatever type it is read as, or one constant.
+    let same = |one: &Term<Any>, other: &Term<Any>| match (one.name(), other.name()) {
+        (Some(one), Some(other)) => one == other,
+        (None, None) => one.as_constant().is_some() && one.as_constant() == other.as_constant(),
+        _ => false,
+    };
+    rule.writes().iter().any(|(polarity, write)| {
         let writes = Reach::of(write.the());
-        let mut reads = positive.iter().chain(&unless).chain(&direct);
-        reads.any(|read| read.overlaps(&writes))
+        let mut cell = reads
+            .iter()
+            .filter(|(_, the, of, _)| the.overlaps(&writes) && same(of, &write.of));
+        cell.any(|(negated, _, _, is)| {
+            // Whether the fact read is there once the write is made.
+            let meets = match (is, &write.is) {
+                (Some(is), Pattern::Term(written)) => is.is_blank() || same(is, written),
+                _ => false,
+            };
+            match (polarity, negated) {
+                (Polarity::Retract, negated) => !negated,
+                (Polarity::Assert, true) => meets || is.is_none(),
+                (Polarity::Assert, false) => {
+                    write.attribute.cardinality() == Cardinality::One && !meets
+                }
+            }
+        })
     })
 }
 
@@ -4288,14 +4378,15 @@ async fn emit_matches<'a>(
     write_matches(rule, transient_head, matches, view, false, emits).await
 }
 
-/// Writes the heads of `matches`, as [`emit_matches`] says. Where it `fills`,
-/// an assertion under one is left out where its cell holds a value.
+/// Writes the heads of `matches`, as [`emit_matches`] says. Those that a pull
+/// `brought` are written apart, and where the rule fills, an assertion under
+/// one is left out where its cell holds a value, and so is every retraction.
 async fn write_matches<'a>(
     rule: &InductiveRule,
     transient_head: bool,
     matches: Vec<Match>,
     view: &QueryEnv<'a>,
-    fills: bool,
+    brought: bool,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
     if matches.is_empty() {
@@ -4459,7 +4550,10 @@ async fn write_matches<'a>(
                 }
                 continue;
             }
-            if fills && polarity == Polarity::Assert && cardinality == Cardinality::One {
+            if brought && emits.fills && polarity == Polarity::Retract {
+                continue;
+            }
+            if brought && emits.fills && cardinality == Cardinality::One {
                 let from = layer.clone().unwrap_or_else(memory_layer);
                 let held = super::succession::held_in(view, &from, &fact.the, &fact.of);
                 if !Box::pin(held).await?.0.is_empty() {
@@ -4528,7 +4622,7 @@ async fn write_matches<'a>(
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
         }
-        let novelty = match fills {
+        let novelty = match brought {
             true => &mut *emits.filled,
             false => &mut *emits.novelty,
         };
@@ -5024,6 +5118,7 @@ mod oracle {
                 leaves: emits.leaves,
                 stood: emits.stood,
                 brought: emits.brought,
+                fills: emits.fills,
                 filled: &mut filled,
                 ends: false,
                 acted: Vec::new(),
