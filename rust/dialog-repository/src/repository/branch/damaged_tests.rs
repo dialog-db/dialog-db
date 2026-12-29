@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
 use super::twin_tests::{Disk, Replica, World, volatile};
+use crate::helpers::Counting;
 use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::repository::remote::Examined;
 use crate::{
@@ -776,5 +777,65 @@ async fn it_syncs_with_the_other_remotes_beside_a_damaged_head() -> Result<()> {
     assert_eq!(fresh.stored().await?, planted, "nothing written there");
     writer.pull(1).await?;
     assert_eq!(writer.notes().await?, ["base", "ours"]);
+    Ok(())
+}
+
+/// What a branch asks of a remote it never synced with is what it asked
+/// before a damaged head there was refused: a first push to a remote with
+/// nothing in it lands, and the next replica reads it; and of a damaged head
+/// no more is read, and nothing is sent.
+#[dialog_common::test]
+async fn it_asks_no_more_of_a_remote_it_never_synced_with() -> Result<()> {
+    // Every request to the remote, and those for its head.
+    let asked = |env: &Counting<_>| {
+        let counts = env.snapshot();
+        let of = |what: &str| -> u64 {
+            let sent = counts
+                .iter()
+                .filter(|(name, _)| name.contains("fork::Fork"));
+            sent.filter(|(name, _)| name.contains(what))
+                .map(|(_, count)| count)
+                .sum()
+        };
+        (of(""), of("memory::Resolve"), of("memory::Publish"))
+    };
+    let world = World::new(1).await?;
+    let first = world.replica("first", volatile().await?).await?;
+    let env = Counting::new(first.session.clone());
+    let pull = first.branch.pull(Download::MinimalRanges);
+    let pulled = pull.from(&first.remotes[0]).perform(&env).await?;
+    assert_eq!(pulled, None, "there is nothing there");
+    assert_eq!(asked(&env), (1, 1, 0), "a pull of nothing");
+
+    first.write("base").await?;
+    env.reset();
+    let push = first.branch.push().to(&first.remotes[0]);
+    assert_eq!(push.perform(&env).await?, first.branch.revision());
+    let (_, read, written) = asked(&env);
+    assert_eq!((read, written), (1, 1), "a first push");
+    let second = world.replica("second", volatile().await?).await?;
+    second.sync(0).await?;
+    assert_eq!(second.notes().await?, ["base"]);
+
+    let (_, bytes) = damaged(&first).await?.swap_remove(1);
+    first.plant(bytes).await?;
+    let fresh = world.replica("fresh", volatile().await?).await?;
+    fresh.write("ours").await?;
+    let env = Counting::new(fresh.session.clone());
+    let pull = fresh.branch.pull(Download::MinimalRanges);
+    let pulled = pull.from(&fresh.remotes[0]).perform(&env).await;
+    assert!(
+        matches!(pulled, Err(PullError::DamagedHead { .. })),
+        "{pulled:?}"
+    );
+    assert_eq!(asked(&env), (1, 1, 0), "a pull of a damaged head");
+    env.reset();
+    let push = fresh.branch.push().to(&fresh.remotes[0]);
+    let pushed = push.perform(&env).await;
+    assert!(
+        matches!(pushed, Err(PushError::DamagedHead { .. })),
+        "{pushed:?}"
+    );
+    assert_eq!(asked(&env), (2, 2, 0), "a push over a damaged head");
     Ok(())
 }

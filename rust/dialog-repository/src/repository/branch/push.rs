@@ -572,10 +572,9 @@ where
                     }
                     _ => upstream.fetch().examine_twice(env).await?,
                 };
-                //
-                // Unless this branch never synced with this upstream: what the
-                // head led to is not here, and may be nowhere else, so only a
-                // person who knows that replaces it.
+                // A damaged head of an upstream this branch never synced with is
+                // not replaced: what it led to is not here, and may be nowhere
+                // else, so only a person who knows that replaces it.
                 let replaceable = |reason: &dyn Display| {
                     if base.is_some() || replacing {
                         return Ok(());
