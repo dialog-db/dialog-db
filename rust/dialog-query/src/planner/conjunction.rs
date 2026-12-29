@@ -12,6 +12,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
@@ -30,7 +31,7 @@ use std::vec::IntoIter;
 
 /// The rows given to a plan that may be left for another, which is then given
 /// the same ones: they are kept until it is told which plan goes on.
-struct Given<'a> {
+struct Replayed<'a> {
     rows: Fuse<Pin<Box<dyn Selection + 'a>>>,
     /// The rows given so far, while they may have to be given again.
     kept: Option<Vec<Result<Match, EvaluationError>>>,
@@ -38,7 +39,7 @@ struct Given<'a> {
     next: IntoIter<Result<Match, EvaluationError>>,
 }
 
-impl<'a> Given<'a> {
+impl<'a> Replayed<'a> {
     /// `first` and then the `rest`.
     fn new(first: Match, rest: Pin<Box<dyn Selection + 'a>>) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
@@ -75,7 +76,7 @@ impl<'a> Given<'a> {
     }
 }
 
-fn lock<'l, 'a>(given: &'l Mutex<Given<'a>>) -> MutexGuard<'l, Given<'a>> {
+fn lock<'l, 'a>(given: &'l Mutex<Replayed<'a>>) -> MutexGuard<'l, Replayed<'a>> {
     given.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -190,6 +191,22 @@ impl Conjunction {
             self.others = Some(Arc::new(others.iter().map(change).collect()));
         }
         self
+    }
+
+    /// This plan, each step of it that makes a value told apart as
+    /// `maker`'s: what a row left out because the value is past a limit is
+    /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
+    /// where a step makes one.
+    ///
+    /// [`LeavesOut`]: crate::unmade::LeavesOut
+    pub fn made_by(self, maker: impl Fn() -> Maker) -> Self {
+        let hold = |mut plan: Self| {
+            for step in plan.steps.iter_mut().filter(|step| step.makes()) {
+                step.hold(maker());
+            }
+            plan
+        };
+        hold(self).with_others(|other| hold(other.clone()))
     }
 
     /// This plan with the kind of each named value narrowed on its scans:
@@ -418,10 +435,10 @@ impl Conjunction {
                 return;
             };
             let first = first?;
-            let given = Given::new(first.clone(), selection);
+            let given = Replayed::new(first.clone(), selection);
             let mut rows = self
                 .clone()
-                .evaluate_within(Given::rows(&given), env, descent.clone());
+                .evaluate_within(Replayed::rows(&given), env, descent.clone());
             let told = Box::pin(self.narrowest_of(&others, &first, env));
             let (told, row) = match future::select(told, rows.next()).await {
                 Either::Left((told, _)) => (told, None),
@@ -433,7 +450,7 @@ impl Conjunction {
                     // Dropped first: it is asked for nothing more.
                     drop(rows);
                     lock(&given).again();
-                    rows = plan.clone().evaluate_within(Given::rows(&given), env, descent);
+                    rows = plan.clone().evaluate_within(Replayed::rows(&given), env, descent);
                 }
                 None => lock(&given).settle(),
             }
@@ -1392,7 +1409,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Given, lock};
+    use super::{Replayed, lock};
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
     use crate::formula::math::Sum;
@@ -1745,16 +1762,16 @@ mod tests {
         let rest = || Box::pin(stream::iter([row(1), Err(error()), row(2)]));
         let all = [row(0), row(1), Err(error()), row(2)];
         for taken in 0..=4 {
-            let given = Given::new(row(0)?, rest());
-            let before: Vec<_> = Given::rows(&given).take(taken).collect().await;
+            let given = Replayed::new(row(0)?, rest());
+            let before: Vec<_> = Replayed::rows(&given).take(taken).collect().await;
             assert_eq!(before, all[..taken]);
             lock(&given).again();
-            let again: Vec<_> = Given::rows(&given).collect().await;
+            let again: Vec<_> = Replayed::rows(&given).collect().await;
             assert_eq!(again, all, "after {taken}");
         }
-        let given = Given::new(row(0)?, rest());
+        let given = Replayed::new(row(0)?, rest());
         lock(&given).settle();
-        let rows: Vec<_> = Given::rows(&given).collect().await;
+        let rows: Vec<_> = Replayed::rows(&given).collect().await;
         assert_eq!(rows, all);
         assert!(
             lock(&given).kept.is_none(),

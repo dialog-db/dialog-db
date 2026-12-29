@@ -169,6 +169,7 @@ pub(crate) mod test {
     use super::*;
     use crate::recall::{BodyMemo, Memo};
     use crate::session::RuleRegistry;
+    use crate::unmade::{LeavesOut, LeftOut};
     use dialog_capability::Provider;
     use dialog_capability::Resume;
     use dialog_corpus::selector::Constrained;
@@ -268,6 +269,12 @@ pub(crate) mod test {
             self.selects.store(0, Ordering::SeqCst);
             self.streamed.store(0, Ordering::SeqCst);
         }
+    }
+
+    /// A test of the evaluator alone reads its rows: what was left out is
+    /// tested where it is reported.
+    impl LeavesOut for TestEnv<'_> {
+        fn leave_out(&self, _row: LeftOut) {}
     }
 
     impl BodyMemo for TestEnv<'_> {

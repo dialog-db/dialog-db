@@ -264,9 +264,11 @@ impl<L: Line> Transaction<L> {
         self
     }
 
-    /// Report into `report` what the commit could not check, and each rule
+    /// Report into `report` what the commit could not check, each rule
     /// it set aside because its firings did not settle
-    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)). The commit of
+    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)), and each that left
+    /// rows out for a value past a limit
+    /// ([`Entry::RowsLeftOut`](crate::Entry::RowsLeftOut)). The commit of
     /// a rule judges it with the rules it may recur through, fetching
     /// those this replica does not hold. One that cannot be fetched now
     /// refuses nothing: the commit lands, and `report` holds
