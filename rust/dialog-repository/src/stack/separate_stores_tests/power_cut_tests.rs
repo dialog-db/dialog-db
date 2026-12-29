@@ -7,20 +7,37 @@ use std::collections::BTreeSet;
 use std::env::temp_dir;
 use std::path::PathBuf;
 
-use base58::FromBase58 as _;
+use base58::{FromBase58 as _, ToBase58 as _};
+
+use dialog_corpus::{Asset, Instruction};
+use dialog_effects::blob::{BlobError, BlobReader, ByteRange};
 
 use super::*;
-use crate::ResolveError;
+use crate::{Blob, ResolveError, Unheld};
 
 /// How a file that was written last stands after the cut.
 #[derive(Clone, Copy, Debug)]
 enum Left {
     /// With its name and no content.
     Empty,
+    /// With its name and the first half of its content.
+    Cut,
     /// With its name and its length, and zeros for its content.
     Zeros,
     /// Not at all.
     Missing,
+}
+
+/// Leave the file at `path` as the cut does.
+fn damage(path: &Path, left: Left) -> Result<()> {
+    let held = fs::read(path)?;
+    match left {
+        Left::Empty => fs::write(path, b"")?,
+        Left::Cut => fs::write(path, &held[..held.len() / 2])?,
+        Left::Zeros => fs::write(path, vec![0; held.len()])?,
+        Left::Missing => fs::remove_file(path)?,
+    }
+    Ok(())
 }
 
 /// Every file in an archive below `at`.
@@ -43,18 +60,22 @@ struct Homes {
     b: Apart<NativeSpace>,
     seed: Seed,
     home: PathBuf,
+    /// A second remote, which neither tracks.
+    mirror: SiteAddress,
 }
 
 impl Homes {
     async fn new(value: u64, root: &Path) -> Result<Homes> {
         let seed = Seed::new(value);
         let peers = filesystem_peers(&seed, 2, root).await?;
-        let (a, b) = pair(apart(&seed, peers).await?);
+        let (replicas, mut mirrors) = apart_mirrored(&seed, peers, 1).await?;
+        let (a, b) = pair(replicas);
         Ok(Homes {
             a,
             b,
             seed,
             home: root.join("replica-0"),
+            mirror: mirrors.remove(0),
         })
     }
 
@@ -70,13 +91,39 @@ impl Homes {
         let new: Vec<PathBuf> = after.difference(before).cloned().collect();
         assert!(!new.is_empty(), "blocks were written");
         for path in &new {
-            match left {
-                Left::Empty => fs::write(path, b"")?,
-                Left::Zeros => fs::write(path, vec![0; fs::metadata(path)?.len() as usize])?,
-                Left::Missing => fs::remove_file(path)?,
-            }
+            damage(path, left)?;
         }
         Ok(new)
+    }
+
+    /// The file the first replica keeps of the blob `entity`.
+    fn blob(&self, entity: &Entity) -> Result<PathBuf> {
+        let hash = entity.blob_hash().expect("a blob's entity");
+        let name = hash.to_base58();
+        let mut under = vec![self.home.clone()];
+        while let Some(at) = under.pop() {
+            for entry in fs::read_dir(at)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    under.push(path);
+                } else if path.ends_with(Path::new("blob").join(&name)) {
+                    return Ok(path);
+                }
+            }
+        }
+        Err(anyhow!("no file of {name}"))
+    }
+
+    /// Take the remotes away.
+    fn go_offline(&self, root: &Path) -> Result<()> {
+        for (at, remote) in fs::read_dir(temp_dir())?.enumerate() {
+            let remote = remote?.path();
+            let name = remote.file_name().and_then(|name| name.to_str());
+            if name.is_some_and(|name| name.starts_with(&self.seed.name("apart-remote")[..29])) {
+                fs::rename(&remote, root.join(format!("away-{at}")))?;
+            }
+        }
+        Ok(())
     }
 
     async fn open(&self) -> Result<Apart<NativeSpace>> {
@@ -143,13 +190,7 @@ async fn it_fetches_the_blocks_a_power_cut_damaged_after_a_sync() -> Result<()> 
         assert!(whole > 0, "{left:?}: what was read is whole again");
 
         // What was fetched is kept: the next opening needs no remote.
-        for (at, remote) in fs::read_dir(temp_dir())?.enumerate() {
-            let remote = remote?.path();
-            let name = remote.file_name().and_then(|name| name.to_str());
-            if name.is_some_and(|name| name.starts_with(&homes.seed.name("apart-remote")[..29])) {
-                fs::rename(&remote, root.path().join(format!("away-{at}")))?;
-            }
-        }
+        homes.go_offline(root.path())?;
         assert_eq!(homes.open().await?.read().await?, all, "{left:?}: again");
     }
     Ok(())
@@ -231,5 +272,232 @@ async fn it_says_that_a_head_does_not_read() -> Result<()> {
 
     fs::write(&head, kept)?;
     assert_eq!(homes.open().await?.read().await?, ids(&["first"]));
+    Ok(())
+}
+
+/// An attached file longer than one chunk of a read.
+fn attached() -> Vec<u8> {
+    (0..200_000_u32).map(|at| (at % 251) as u8).collect()
+}
+
+async fn attach(to: &Apart<NativeSpace>, bytes: &[u8]) -> Result<Entity> {
+    let chunks: Vec<Result<Vec<u8>, BlobError>> = vec![Ok(bytes.to_vec())];
+    let write = Blob::import(stream::iter(chunks)).write(to.stack.primary().into());
+    Ok(write.perform(&to.operator).await?)
+}
+
+async fn opened(at: &Apart<NativeSpace>, blob: Blob) -> Result<BlobReader, CommitError> {
+    blob.read(at.stack.primary().into())
+        .perform(&at.operator)
+        .await
+}
+
+/// What a read of the whole of `entity` hands out, and how it ends.
+async fn whole(at: &Apart<NativeSpace>, entity: &Entity) -> (Vec<u8>, Result<(), CommitError>) {
+    let mut bytes = Vec::new();
+    let mut reader = match opened(at, Blob::from(entity.clone())).await {
+        Ok(reader) => reader,
+        Err(error) => return (bytes, Err(error)),
+    };
+    loop {
+        match reader.next().await {
+            Ok(Some(chunk)) => bytes.extend(chunk),
+            Ok(None) => return (bytes, Ok(())),
+            Err(error) => return (bytes, Err(error.into())),
+        }
+    }
+}
+
+fn says_damaged<T>(read: &Result<T, CommitError>) -> bool {
+    matches!(read, Err(CommitError::Blob(BlobError::Damaged { .. })))
+}
+
+/// A remote has the attached file. One that is empty, cut or gone here is
+/// fetched before a byte is handed out. One with other bytes of the same
+/// length ends its first read in an error, and the next read fetches it.
+#[dialog_common::test]
+async fn it_fetches_an_attached_file_a_power_cut_damaged() -> Result<()> {
+    for (at, left) in [Left::Empty, Left::Cut, Left::Zeros, Left::Missing]
+        .into_iter()
+        .enumerate()
+    {
+        let root = tempfile::tempdir()?;
+        let homes = Homes::new(2_417 + at as u64, root.path()).await?;
+        let bytes = attached();
+        let entity = attach(&homes.a, &bytes).await?;
+        homes.a.sync(Download::MinimalRanges).await?;
+        let file = homes.blob(&entity)?;
+        damage(&file, left)?;
+        let damaged = fs::read(&file).ok();
+
+        let a = homes.open().await?;
+        if matches!(left, Left::Zeros) {
+            let (_, ended) = whole(&a, &entity).await;
+            assert!(says_damaged(&ended), "{left:?}: {ended:?}");
+            assert_eq!(
+                fs::read(file.with_extension("damaged")).ok(),
+                damaged,
+                "{left:?}: what was there is kept"
+            );
+        }
+        let (read, ended) = whole(&a, &entity).await;
+        ended?;
+        assert!(read == bytes, "{left:?}: {} bytes", read.len());
+        assert!(fs::read(&file)? == bytes, "{left:?}: the file is whole");
+        assert!(!file.with_extension("damaged").exists(), "{left:?}");
+
+        homes.go_offline(root.path())?;
+        let (read, ended) = whole(&homes.open().await?, &entity).await;
+        ended?;
+        assert!(read == bytes, "{left:?}: and needs no remote");
+    }
+    Ok(())
+}
+
+/// A read of a part checks the size: a cut file is fetched, one of the right
+/// length is not looked into.
+#[dialog_common::test]
+async fn it_fetches_a_cut_attached_file_for_a_read_of_a_part() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let homes = Homes::new(2_421, root.path()).await?;
+    let bytes = attached();
+    let entity = attach(&homes.a, &bytes).await?;
+    homes.a.sync(Download::MinimalRanges).await?;
+    let file = homes.blob(&entity)?;
+    let part = ByteRange {
+        offset: 90_000,
+        length: Some(20_000),
+    };
+    for (left, expected) in [
+        (Left::Cut, bytes[90_000..110_000].to_vec()),
+        (Left::Zeros, vec![0; 20_000]),
+    ] {
+        damage(&file, left)?;
+        let blob = Blob::from(entity.clone()).slice(part);
+        let mut reader = opened(&homes.a, blob).await?;
+        let mut read = Vec::new();
+        while let Some(chunk) = reader.next().await? {
+            read.extend(chunk);
+        }
+        assert!(read == expected, "{left:?}: {} bytes", read.len());
+    }
+    Ok(())
+}
+
+/// Nobody else has the attached file. It is said to be damaged, not missing,
+/// each time; what is left of it is kept; a push does not publish a head that
+/// names it, and says why; and everything else goes on.
+#[dialog_common::test]
+async fn it_says_that_an_attached_file_nobody_else_has_is_damaged() -> Result<()> {
+    for (at, left) in [Left::Empty, Left::Cut, Left::Zeros]
+        .into_iter()
+        .enumerate()
+    {
+        for read_first in [true, false] {
+            let root = tempfile::tempdir()?;
+            let value = 2_425 + 2 * at as u64 + u64::from(read_first);
+            let homes = Homes::new(value, root.path()).await?;
+            homes.a.write("first").await?;
+            homes.a.sync(Download::MinimalRanges).await?;
+            let entity = attach(&homes.a, &attached()).await?;
+            let file = homes.blob(&entity)?;
+            damage(&file, left)?;
+            let damaged = fs::read(&file)?;
+
+            let a = homes.open().await?;
+            for _ in 0..if read_first { 2 } else { 0 } {
+                let (_, ended) = whole(&a, &entity).await;
+                assert!(says_damaged(&ended), "{left:?}: {ended:?}");
+            }
+            let pushed = a.stack.primary().push().perform(&a.operator).await;
+            assert!(
+                matches!(
+                    &pushed,
+                    Err(PushError::Unheld {
+                        missing: Unheld::Damaged(_),
+                        ..
+                    })
+                ),
+                "{left:?}: {pushed:?}"
+            );
+            assert!(fs::read(file.with_extension("damaged"))? == damaged, "kept");
+
+            a.write("later").await?;
+            assert_eq!(a.read().await?, ids(&["first", "later"]), "{left:?}");
+            homes.b.sync(Download::MinimalRanges).await?;
+            assert_eq!(homes.b.read().await?, ids(&["first"]), "{left:?}");
+
+            // The file is attached again, and the push goes through.
+            assert_eq!(attach(&a, &attached()).await?, entity);
+            a.sync(Download::MinimalRanges).await?;
+            homes.b.sync(Download::MinimalRanges).await?;
+            let (read, ended) = whole(&homes.b, &entity).await;
+            ended?;
+            assert!(read == attached(), "{left:?}: the peer has it");
+        }
+    }
+    Ok(())
+}
+
+/// A push to a remote that lacks an attached file sends the good copy another
+/// remote has where the one here is damaged.
+#[dialog_common::test]
+async fn it_pushes_a_damaged_attached_file_from_another_remote() -> Result<()> {
+    for (at, left) in [Left::Empty, Left::Cut, Left::Zeros]
+        .into_iter()
+        .enumerate()
+    {
+        let root = tempfile::tempdir()?;
+        let homes = Homes::new(2_433 + at as u64, root.path()).await?;
+        let a = &homes.a;
+        let entity = attach(a, &attached()).await?;
+        a.sync(Download::MinimalRanges).await?;
+        damage(&homes.blob(&entity)?, left)?;
+
+        let mirror = connect("mirror", homes.mirror.clone(), a.origin.did(), &a.operator).await?;
+        let target = mirror.branch("main").open().perform(&a.operator).await?;
+        let push = a.stack.primary().push().to(&target);
+        push.perform(&a.operator).await?;
+        let hash = Blake3Hash::from(entity.blob_hash().expect("a blob's entity"));
+        let sent = Subject::from(mirror.did())
+            .reader()
+            .archive()
+            .blob()
+            .read(hash);
+        let mut sent = sent.perform(&mirror.connection(&a.operator)).await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = sent.next().await? {
+            bytes.extend(chunk);
+        }
+        assert!(bytes == attached(), "{left:?}: {} bytes", bytes.len());
+    }
+    Ok(())
+}
+
+/// A peer recorded a size that is not the file's. The file here is the one its
+/// hash names, so it is read as before, with no remote.
+#[dialog_common::test]
+async fn it_reads_a_sound_attached_file_whose_size_a_peer_recorded_wrongly() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let homes = Homes::new(2_437, root.path()).await?;
+    let entity = attach(&homes.a, &attached()).await?;
+    homes.a.sync(Download::MinimalRanges).await?;
+    homes.b.sync(Download::MinimalRanges).await?;
+    let hash = entity.blob_hash().expect("a blob's entity");
+    let wrong = Asset::stored(hash, 3).fact()?;
+    let right = Asset::stored(hash, attached().len() as u64).fact()?;
+    let edits = vec![Instruction::Retract(right), Instruction::Assert(wrong)];
+    let commit = homes.b.stack.primary().commit(stream::iter(edits));
+    commit.machinery().perform(&homes.b.operator).await?;
+    homes.b.sync(Download::MinimalRanges).await?;
+    homes.a.sync(Download::MinimalRanges).await?;
+    let archive = homes.a.stack.primary().into();
+    let size = Blob::from(entity.clone()).size(archive);
+    assert_eq!(size.perform(&homes.a.operator).await?, Some(3));
+
+    homes.go_offline(root.path())?;
+    let (read, ended) = whole(&homes.a, &entity).await;
+    ended?;
+    assert!(read == attached());
     Ok(())
 }

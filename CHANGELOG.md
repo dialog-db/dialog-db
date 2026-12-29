@@ -2981,7 +2981,7 @@ a space, which is when the replica holds the least.
 
 - Nothing stored or synced changes, and there is nothing to run.
 
-### Breaking: a block damaged on disk is fetched again, and damage is named
+### Breaking: a block or an attached file damaged on disk is fetched again, and damage is named
 
 For [#2387](https://github.com/dialog-db/dialog-db/issues/2387).
 
@@ -2997,6 +2997,21 @@ What this changes for you:
 - Where no remote has the block, or none answers, the error says that the block is
   damaged in the local archive and names it. It said that bytes did not match a hash,
   and not of which block.
+- An attached file (`Blob::read`) that is empty, cut or too long is fetched again before
+  a byte of it is handed out. One with other bytes of the right length is noticed when
+  the whole of it has been read: the read then ends in `BlobError::Damaged` where it
+  ended as if all were well, and the next read fetches the file. So use nothing of a
+  whole read before it has ended. A read of a part (`Blob::slice`) checks the size
+  alone, and can hand out bytes that are not the file's.
+- What was found damaged of a file is kept beside it, as `<hash>.damaged`, until a good
+  copy is written.
+- A push whose own copy of a file, or of a long value, is damaged sends the copy another
+  remote has. Where none has it, the push is refused with `Unheld::Damaged`. It failed
+  with a digest mismatch.
+- New variants, for a `match` over every one: `BlobError::Damaged` and `Unheld::Damaged`.
+  `ReadBlob::perform` also asks its environment for `Provider<blob::Size>`.
+- A layer that cannot be read because a block of it is damaged says so. It said that the
+  block is not held.
 - A local cell that does not decode, a branch head above all, is
   `ResolveError::Damaged { cell, reason }`. It was `ResolveError::Decode`, which is
   now only for what a remote answers. A `match` over every `ResolveError` needs the new
@@ -3005,8 +3020,10 @@ What this changes for you:
   does not open. That takes a flush of each commit's blocks, whose cost is being
   measured.
 
-Compatibility and migration: nothing stored changes. A folder damaged under an older
-release is repaired as it is read. 0.5.0 has the same fault.
+Compatibility and migration: nothing stored or synced changes. A folder damaged under an
+older release is repaired as it is read. A peer that asks for a file whose copy is damaged
+is told that it is not there, which older releases know. 0.5.0 has the same fault, and
+does not look at a `.damaged` file.
 
 Why: the store took a file with a block's name for the block, so a good copy never
 replaced a bad one, and a read that found the bad one failed without asking a remote.

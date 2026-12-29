@@ -20,7 +20,7 @@
 //! # use dialog_effects::archive::{Get, Import, Put};
 //! # use dialog_effects::authority::{Attest, Identify};
 //! # use dialog_effects::blob::{
-//! #     BlobError, ByteRange, Import as BlobImport, Read as BlobRead, Write as BlobWrite,
+//! #     BlobError, ByteRange, Import as BlobImport, Read as BlobRead, Size, Write as BlobWrite,
 //! # };
 //! # use dialog_effects::memory::{Publish, Resolve};
 //! # use dialog_repository::{Blob, Branch, CommitError, RemoteSite};
@@ -41,6 +41,7 @@
 //! #         + Provider<Attest>
 //! #         + Provider<BlobRead>
 //! #         + Provider<BlobWrite>
+//! #         + Provider<Size>
 //! #         + Provider<BlobImport>
 //! #         + Provider<dialog_effects::archive::Load>
 //! #         + Provider<dialog_effects::blob::Load>
@@ -77,7 +78,10 @@ use crate::repository::archive::erased;
 use crate::repository::branch::asset::recorded_size;
 use crate::repository::remote::Step;
 use crate::repository::source::{Live, View};
+use crate::stack::Local;
 use crate::{Branch, CommitError, Index, RemoteFallback, RemoteSite, Snapshot};
+use base58::ToBase58 as _;
+use blake3::Hasher;
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
@@ -91,7 +95,8 @@ use dialog_effects::authority::{Attest, Identify};
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _};
 use dialog_effects::blob::{
-    BlobError, BlobReader, ByteRange, Import as BlobImport, Read as BlobRead, Write as BlobWrite,
+    BlobError, BlobReader, ByteRange, Import as BlobImport, Read as BlobRead, Size as HeldSize,
+    Write as BlobWrite,
 };
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::nodes;
@@ -265,6 +270,68 @@ where
     Ok(tree.content_size(&store, hash.as_bytes()).await?)
 }
 
+/// Whether the file held of the blob `hash` can be it, by its size: one that
+/// a power cut left empty or cut is not.
+///
+/// The size it should have is the one the line's tree records, read from the
+/// blocks held here alone, so that asking makes no round trip. A tree records
+/// what whoever wrote it said, so a file of another size is damaged only if
+/// its content says so too.
+async fn fits<Env>(line: &Live<'_>, hash: &Blake3Hash, env: &Env) -> Result<bool, CommitError>
+where
+    Env: Provider<BlobRead>
+        + Provider<HeldSize>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Resolve>
+        + Provider<ArchiveLoad>
+        + Provider<nodes::Write<CorpusNode>>
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<BlobLoad>
+        + dialog_common::Holds
+        + ConditionalSync
+        + 'static,
+{
+    let blob = line.archive().blob();
+    let Some(held) = blob.clone().size(hash.clone()).perform(env).await? else {
+        return Ok(true);
+    };
+    let view = line.pin();
+    let recorded = match view.revision() {
+        Some(revision) => {
+            let store = Local(erased(env));
+            let tree = Index::at(view.subject(), NodeHash::from(*revision.tree.hash()));
+            tree.content_size(&&store, hash.as_bytes()).await
+        }
+        None => Ok(None),
+    };
+    match recorded {
+        Ok(Some(size)) if size == held => return Ok(true),
+        // The size is not known here: the end of the read tells.
+        Ok(None) | Err(_) if held > 0 => return Ok(true),
+        _ => {}
+    }
+    let read = match blob.read(hash.clone()).perform(env).await {
+        Ok(mut reader) => {
+            let mut hasher = Hasher::new();
+            loop {
+                match reader.next().await {
+                    Ok(Some(chunk)) => hasher.update(&chunk),
+                    Ok(None) => break Ok(hasher.finalize()),
+                    Err(error) => break Err(error),
+                };
+            }
+        }
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(read) => Ok(read.as_bytes() == hash.as_bytes()),
+        Err(BlobError::Damaged { .. } | BlobError::NotFound(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Whether the line's blob index itself still references `hash`: content a
 /// tree recorded before assets, which a retraction tombstones.
 async fn index_references<Env>(
@@ -345,11 +412,24 @@ impl ReadBlob<'_> {
     /// local digest-verified [`Import`](dialog_effects::blob::Import) sink (so a
     /// lying remote surfaces as `DigestMismatch` at `finish`), then the
     /// requested (possibly ranged) read is served from the now-local copy.
+    ///
+    /// A local copy that is damaged is fetched again:
+    ///
+    /// - One of another size than the blob, before any byte is handed out.
+    ///   Where no good copy is to be had the read fails with
+    ///   [`BlobError::Damaged`].
+    /// - One of the right size is noticed only when a read of the whole blob
+    ///   has handed it out: the read then ends in [`BlobError::Damaged`]
+    ///   instead of `None`, the copy is set aside, and the next read fetches
+    ///   the blob. Use nothing of a whole read before it has ended.
+    /// - A read of a [`slice`](Blob::slice) checks the size alone. It can hand
+    ///   out bytes that are not the blob's.
     pub async fn perform<Env>(self, env: &Env) -> Result<BlobReader, CommitError>
     where
         Env: Provider<Get>
             + Provider<Put>
             + Provider<BlobRead>
+            + Provider<HeldSize>
             + Provider<BlobImport>
             + Provider<Resolve>
             + Provider<ArchiveLoad>
@@ -378,9 +458,16 @@ impl ReadBlob<'_> {
             .perform(env)
             .await;
 
-        let miss_key = match local {
-            Ok(reader) => return Ok(reader),
-            Err(BlobError::NotFound(key)) => key,
+        let miss = match local {
+            Ok(reader) => {
+                if fits(&line, &hash, env).await? {
+                    return Ok(reader);
+                }
+                BlobError::Damaged {
+                    digest: hash.as_bytes().to_base58(),
+                }
+            }
+            Err(miss @ (BlobError::NotFound(_) | BlobError::Damaged { .. })) => miss,
             Err(other) => return Err(other.into()),
         };
 
@@ -393,10 +480,14 @@ impl ReadBlob<'_> {
         };
         let remote = match route {
             RemoteFallback::Remote(remote) => remote,
-            RemoteFallback::None => return Err(BlobError::NotFound(miss_key).into()),
+            RemoteFallback::None => return Err(miss.into()),
             RemoteFallback::Unavailable { remote, reason } => {
+                let miss = match miss {
+                    BlobError::Damaged { .. } => format!("{miss}, and "),
+                    _ => String::new(),
+                };
                 return Err(CommitError::Blob(BlobError::Storage(format!(
-                    "upstream {remote} is unreachable: {reason}"
+                    "{miss}upstream {remote} is unreachable: {reason}"
                 ))));
             }
         };
@@ -404,7 +495,7 @@ impl ReadBlob<'_> {
         // The tree must already vouch for the blob for us to import it; without
         // a size we have no import to issue and the miss is genuine.
         let Some(size) = index_size(&line.pin(), &hash, env).await? else {
-            return Err(BlobError::NotFound(miss_key).into());
+            return Err(miss.into());
         };
 
         // Full-blob read from the remote, forked to its site, written
@@ -413,7 +504,7 @@ impl ReadBlob<'_> {
         let hash = &hash;
         // Only the peer's side fails over: the local import would fail the
         // same at every address.
-        remote
+        let fetched = remote
             .reach(|address| async move {
                 let mut source = address
                     .subject
@@ -440,7 +531,14 @@ impl ReadBlob<'_> {
                 Ok::<_, Step<BlobError>>(())
             })
             .await
-            .map_err(Step::into_inner)?;
+            .map_err(Step::into_inner);
+        match (fetched, miss) {
+            // Damaged here, and not there: that is what there is to say.
+            (Err(BlobError::NotFound(_)), miss @ BlobError::Damaged { .. }) => {
+                return Err(miss.into());
+            }
+            (fetched, _) => fetched?,
+        }
 
         // Serve the requested read from the now-local copy.
         line.archive()

@@ -45,7 +45,7 @@ use dialog_corpus::{
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::Load as BlobLoad;
-use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
+use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobSize};
 use dialog_effects::memory::Resolve;
 use dialog_search_tree::nodes;
 use dialog_ucan::{Scope, UcanCertificate, UcanDelegation, UcanProof};
@@ -116,6 +116,7 @@ impl IssuedBy<'_> {
             + Provider<Put>
             + Provider<Resolve>
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<BlobImport>
             + Provider<ArchiveLoad>
             + Provider<nodes::Write<CorpusNode>>
@@ -158,6 +159,7 @@ impl IssuedTo<'_> {
             + Provider<Put>
             + Provider<Resolve>
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<BlobImport>
             + Provider<ArchiveLoad>
             + Provider<nodes::Write<CorpusNode>>
@@ -201,6 +203,7 @@ impl Retained<'_> {
             + Provider<Put>
             + Provider<Resolve>
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<BlobImport>
             + Provider<ArchiveLoad>
             + Provider<nodes::Write<CorpusNode>>
@@ -238,6 +241,7 @@ where
         + Provider<Put>
         + Provider<Resolve>
         + Provider<BlobRead>
+        + Provider<BlobSize>
         + Provider<BlobImport>
         + Provider<ArchiveLoad>
         + Provider<nodes::Write<CorpusNode>>
@@ -522,6 +526,7 @@ impl ProveDelegation<'_> {
             + Provider<Put>
             + Provider<Resolve>
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<BlobImport>
             + Provider<ArchiveLoad>
             + Provider<nodes::Write<CorpusNode>>
@@ -832,6 +837,7 @@ impl ProveDelegation<'_> {
             + Provider<Put>
             + Provider<Resolve>
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<BlobImport>
             + Provider<ArchiveLoad>
             + Provider<nodes::Write<CorpusNode>>

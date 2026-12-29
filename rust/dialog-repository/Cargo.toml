@@ -41,6 +41,7 @@ anyhow = { workspace = true, optional = true }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 base58 = { workspace = true }
+blake3 = { workspace = true }
 ed25519-dalek = { workspace = true }
 futures-util = { workspace = true }
 pin-project-lite = { workspace = true }

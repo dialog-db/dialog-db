@@ -1487,8 +1487,8 @@ where
                 // Bytes this replica does not hold: the record rode into
                 // the head by reference, or the bytes were lost. Probe the
                 // target, forward from a source remote on a miss, refuse
-                // when no store holds them.
-                Err(BlobError::NotFound(_)) => {
+                // when no store holds them. A damaged copy is as good as none.
+                Err(BlobError::NotFound(_) | BlobError::Damaged { .. }) => {
                     ensure_blob_on_target(digest, size, branch, remote, sources, env).await?;
                     return Ok(());
                 }
@@ -1499,21 +1499,20 @@ where
             // serves the first; one that follows a failed attempt reads
             // the bytes again.
             let mut opened = Some(source);
-            remote
+            let sent = remote
                 .reach(|address| {
                     let digest = digest.clone();
                     let opened = opened.take();
                     async move {
                         let mut source = match opened {
                             Some(source) => source,
-                            None => {
-                                branch
-                                    .archive()
-                                    .blob()
-                                    .read(digest.clone())
-                                    .perform(env)
-                                    .await?
-                            }
+                            None => branch
+                                .archive()
+                                .blob()
+                                .read(digest.clone())
+                                .perform(env)
+                                .await
+                                .map_err(Step::Local)?,
                         };
                         let mut sink = address
                             .subject
@@ -1524,16 +1523,25 @@ where
                             .import(digest, size)
                             .fork(address.site())
                             .perform(env)
-                            .await?;
-                        while let Some(chunk) = source.next().await? {
-                            sink.write_all(&chunk).await?;
+                            .await
+                            .map_err(Step::Remote)?;
+                        while let Some(chunk) = source.next().await.map_err(Step::Local)? {
+                            sink.write_all(&chunk).await.map_err(Step::Remote)?;
                         }
-                        sink.finish().await?;
-                        Ok::<_, BlobError>(())
+                        sink.finish().await.map_err(Step::Remote)?;
+                        Ok::<_, Step<BlobError>>(())
                     }
                 })
-                .await?;
-            Ok(())
+                .await
+                .map_err(Step::into_inner);
+            match sent {
+                // The copy here turned out damaged as it was read, and is set
+                // aside: the blob is sent from another store, if one has it.
+                Err(BlobError::Damaged { .. }) => {
+                    ensure_blob_on_target(digest, size, branch, remote, sources, env).await
+                }
+                sent => Ok(sent?),
+            }
         }
         // A value larger than the inline threshold lives in the blob store
         // under its 32-byte value reference (or, spilled before values
@@ -1546,20 +1554,16 @@ where
             // fetched to find out.
             let local = BlobLoad::new(branch.archive(), digest.clone());
             let bytes = match load_spill(env, &local).await? {
-                Some(bytes) => bytes,
-                // Held by reference, or lost: not this replica's to
+                Some(bytes) if bytes.blake3_hash() == &digest => bytes,
+                // Held by reference, lost or damaged: not this replica's to
                 // ship. Probe the target, forward on a miss, refuse when
                 // no store holds it.
-                None => {
-                    ensure_spill_on_target(
-                        digest,
-                        LocalCopy::Missing,
-                        branch,
-                        remote,
-                        sources,
-                        env,
-                    )
-                    .await?;
+                held => {
+                    let local = match held {
+                        Some(_) => LocalCopy::Damaged,
+                        None => LocalCopy::Missing,
+                    };
+                    ensure_spill_on_target(digest, local, branch, remote, sources, env).await?;
                     return Ok(());
                 }
             };
@@ -1632,10 +1636,11 @@ where
 
 /// A spilled value's bytes from wherever this replica can reach them: the
 /// local archive first (its blob store, then its block catalog), then each
-/// source remote the same way.
+/// source remote the same way. `local` is what is known of the local copy,
+/// and says afterwards what was found.
 async fn spill_from_anywhere<Env>(
     digest: &NodeHash,
-    local: LocalCopy,
+    local: &mut LocalCopy,
     branch: &Branch,
     sources: &[ConnectedReplica],
     env: &Env,
@@ -1653,7 +1658,10 @@ where
             .await
             .map_err(|error| dialog_search_tree::DialogSearchTreeError::Storage(error.into()))?
     {
-        return Ok(Some(bytes.into_vec()));
+        if bytes.blake3_hash() == digest {
+            return Ok(Some(bytes.into_vec()));
+        }
+        *local = LocalCopy::Damaged;
     }
     for source in sources {
         let read = Subject::from(source.did())
@@ -1676,13 +1684,15 @@ where
 }
 
 /// Whether the local archive has yet to be asked for a spilled value, or
-/// was asked and does not hold it, so a lookup asks it at most once.
+/// was asked and does not hold it whole, so a lookup asks it at most once.
 #[derive(Clone, Copy)]
 enum LocalCopy {
     /// Not looked for yet.
     Unprobed,
     /// Looked for and not held.
     Missing,
+    /// Held, with bytes that are not the value.
+    Damaged,
 }
 
 /// Make sure the target holds a spilled value: probe once, and forward the
@@ -1692,7 +1702,7 @@ enum LocalCopy {
 /// bytes locally: the pusher is a bridge here, not a replica.
 async fn ensure_spill_on_target<Env>(
     digest: NodeHash,
-    local: LocalCopy,
+    mut local: LocalCopy,
     branch: &Branch,
     target: &ConnectedReplica,
     sources: &[ConnectedReplica],
@@ -1710,10 +1720,13 @@ where
     if target_has_spill(&digest, target, env).await? {
         return Ok(());
     }
-    let Some(bytes) = spill_from_anywhere(&digest, local, branch, sources, env).await? else {
+    let Some(bytes) = spill_from_anywhere(&digest, &mut local, branch, sources, env).await? else {
         return Err(PushError::Unheld {
             branch: branch.name().to_string(),
-            missing: Unheld::SpilledValue(digest),
+            missing: match local {
+                LocalCopy::Damaged => Unheld::Damaged(digest),
+                LocalCopy::Unprobed | LocalCopy::Missing => Unheld::SpilledValue(digest),
+            },
         });
     };
     upload_spill(&digest, &bytes, target, env).await
@@ -1864,16 +1877,43 @@ where
         Err(error) => return Err(error.into()),
     }
 
+    match forward_blob(&digest, size, branch, target, sources, env).await {
+        // The copy here turned out damaged as it was read, and is set aside:
+        // now it is sent from a remote, or refused.
+        Err(PushError::Blob(BlobError::Damaged { .. })) => {
+            forward_blob(&digest, size, branch, target, sources, env).await
+        }
+        sent => sent,
+    }
+}
+
+/// Stream a blob's bytes to the target from the first store that has them.
+async fn forward_blob<Env>(
+    digest: &dialog_common::Blake3Hash,
+    size: u64,
+    branch: &Branch,
+    target: &ConnectedReplica,
+    sources: &[ConnectedReplica],
+    env: &Env,
+) -> Result<(), PushError>
+where
+    Env: Provider<BlobRead>
+        + Provider<Fork<RemoteSite, BlobRead>>
+        + Provider<Fork<RemoteSite, BlobImport>>
+        + Provider<Resolve>
+        + ConditionalSync
+        + 'static,
+{
+    let unheld = |missing| PushError::Unheld {
+        branch: branch.name().to_string(),
+        missing,
+    };
     // An attempt is the whole transfer, since an import can fail at any
     // point up to its finish. The source found here serves the first;
     // one that follows a failed attempt is found again.
-    let source = match blob_source(&digest, branch, sources, env).await {
-        Err(BlobError::NotFound(_)) => {
-            return Err(PushError::Unheld {
-                branch: branch.name().to_string(),
-                missing: Unheld::Blob(digest),
-            });
-        }
+    let source = match blob_source(digest, branch, sources, env).await {
+        Err(BlobError::NotFound(_)) => return Err(unheld(Unheld::Blob(digest.clone()))),
+        Err(BlobError::Damaged { .. }) => return Err(unheld(Unheld::Damaged(digest.clone()))),
         source => source?,
     };
     let mut opened = Some(source);
@@ -1914,7 +1954,9 @@ where
 }
 
 /// A reader of blob `digest` from wherever this replica can reach it:
-/// the local archive first (free), then each source remote.
+/// the local archive first (free), then each source remote. When none has it,
+/// it fails with [`BlobError::Damaged`] if the local copy is damaged, and with
+/// [`BlobError::NotFound`] if there is none.
 async fn blob_source<Env>(
     digest: &dialog_common::Blake3Hash,
     branch: &Branch,
@@ -1924,6 +1966,7 @@ async fn blob_source<Env>(
 where
     Env: Provider<BlobRead> + Provider<Fork<RemoteSite, BlobRead>> + ConditionalSync,
 {
+    let mut damaged = None;
     match branch
         .archive()
         .blob()
@@ -1932,6 +1975,7 @@ where
         .await
     {
         Err(BlobError::NotFound(_)) => {}
+        Err(error @ BlobError::Damaged { .. }) => damaged = Some(error),
         found => return found,
     }
     for origin in sources {
@@ -1947,10 +1991,12 @@ where
             found => return found,
         }
     }
-    Err(BlobError::NotFound(format!(
-        "blob {digest:?} is referenced by the head but {NOWHERE}: not local, not on the \
-         push target, not on any tracked remote"
-    )))
+    Err(damaged.unwrap_or_else(|| {
+        BlobError::NotFound(format!(
+            "blob {digest:?} is referenced by the head but {NOWHERE}: not local, not on the \
+             push target, not on any tracked remote"
+        ))
+    }))
 }
 
 /// How a push says a blob it was to transfer is held by no store it can

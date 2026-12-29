@@ -260,8 +260,9 @@ where
 /// size it names, before any revision records it.
 ///
 /// Reachable means one of two things. The local blob store holds the bytes:
-/// it keys them by their verified hash, so presence proves the hash, and it
-/// reports their length without the bytes being read. Or the line already
+/// it keys them by the hash verified as they were written, and it reports
+/// their length without the bytes being read. A copy damaged since and of
+/// that length is not noticed here, but when it is read. Or the line already
 /// records this asset at this size, so its bytes are held by reference and
 /// hydrate from the remote on demand, as after a pull; re-asserting such an
 /// asset changes nothing. Anything else, bytes this replica has never held
@@ -297,8 +298,10 @@ where
         .perform(env)
         .await?;
     let held = match local {
-        Some(size) => size,
-        None => match recorded_size(view, asset.hash(), env).await? {
+        Some(size) if size == asset.size() => size,
+        // Held at another size: the asset names a wrong one, or the copy here
+        // is damaged and is fetched again when it is read.
+        local => match recorded_size(view, asset.hash(), env).await?.or(local) {
             Some(size) => size,
             None => return Err(BlobError::NotFound(digest.to_string()).into()),
         },

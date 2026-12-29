@@ -2041,6 +2041,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "base58",
+ "blake3",
  "criterion",
  "dialog-capability",
  "dialog-common",

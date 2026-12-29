@@ -143,6 +143,7 @@ use crate::repository::branch::induction::Missing;
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::session::Erased;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
+use crate::says_damaged;
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
 use crate::{Mint, Outcome};
@@ -603,13 +604,20 @@ pub(crate) async fn judge<T>(
     match locally.await {
         Ok(read) => Ok(Ok(read)),
         Err(held) if corrupt(&held) => Err(held),
-        Err(held) if unreadable_claim(&held) => Ok(Err(Unread {
-            reason: format!(
-                "it is not held in the local archive and could not be fetched now: {}",
-                read_failure(&error)
-            ),
-            later: true,
-        })),
+        Err(held) if unreadable_claim(&held) => {
+            let failure = read_failure(&error);
+            // A local read answers a damaged block as one that is not held.
+            let held = match says_damaged(&failure) {
+                true => "a block of it is damaged",
+                false => "it is not held",
+            };
+            Ok(Err(Unread {
+                reason: format!(
+                    "{held} in the local archive and could not be fetched now: {failure}"
+                ),
+                later: true,
+            }))
+        }
         Err(_) => Err(error),
     }
 }

@@ -53,7 +53,7 @@ use dialog_corpus::Entity;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
 use dialog_effects::blob::Write as BlobWrite;
-use dialog_effects::blob::{BlobError, Import as BlobImport, Read as BlobRead};
+use dialog_effects::blob::{BlobError, Import as BlobImport, Read as BlobRead, Size as BlobSize};
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_identity::Authority;
 use dialog_identity::access::Access;
@@ -158,6 +158,7 @@ migrate_storage!(
     Resolve,
     Publish,
     BlobRead,
+    BlobSize,
     BlobWrite,
     BlobImport,
     ArchiveLoad,
@@ -243,6 +244,7 @@ impl MigrateCertificates {
     where
         S: SpaceProvider
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<BlobWrite>
             + Provider<BlobImport>
             + Provider<nodes::Read<CorpusNode>>

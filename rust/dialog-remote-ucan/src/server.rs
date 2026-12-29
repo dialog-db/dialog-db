@@ -1144,7 +1144,11 @@ impl From<archive::ArchiveError> for Failure {
 impl From<BlobError> for Failure {
     fn from(error: BlobError) -> Self {
         match error {
-            BlobError::NotFound(_) => Self::Answered(Response::status(404)),
+            // A damaged copy is one this store does not have: whoever asked
+            // looks elsewhere, and may send the blob again.
+            BlobError::NotFound(_) | BlobError::Damaged { .. } => {
+                Self::Answered(Response::status(404))
+            }
             BlobError::DigestMismatch { expected, actual } => {
                 Self::digest_mismatch(expected, actual)
             }

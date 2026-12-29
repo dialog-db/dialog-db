@@ -27,7 +27,7 @@
 //! # use dialog_capability::{Fork, Provider};
 //! # use dialog_effects::archive::{Get, Import, Put};
 //! # use dialog_effects::authority::{Attest, Identify};
-//! # use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Write as BlobWrite};
+//! # use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobSize, Write as BlobWrite};
 //! # use dialog_effects::memory::{Publish, Resolve};
 //! # use dialog_repository::{Branch, CommitError, RemoteSite};
 //! # use dialog_ucan::UcanDelegation;
@@ -47,6 +47,7 @@
 //! #         + Provider<BlobWrite>
 //! #         + Provider<BlobImport>
 //! #         + Provider<BlobRead>
+//! #         + Provider<BlobSize>
 //! #         + Provider<dialog_effects::archive::Load>
 //! #         + Provider<dialog_effects::blob::Load>
 //! #         + dialog_capability::Provider<dialog_search_tree::nodes::Read<dialog_corpus::tree::CorpusNode>>
@@ -90,6 +91,7 @@ use dialog_effects::authority::{Attest, Identify};
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
+use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::blob::Write as BlobWrite;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::nodes;
@@ -238,6 +240,7 @@ impl RetainDelegation<'_> {
     where
         Env: Provider<BlobImport>
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<Get>
             + Provider<Put>
             + Provider<Import>
@@ -344,6 +347,7 @@ impl RetractDelegation<'_> {
     where
         Env: Provider<BlobImport>
             + Provider<BlobRead>
+            + Provider<BlobSize>
             + Provider<Get>
             + Provider<Put>
             + Provider<Import>

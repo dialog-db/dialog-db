@@ -28,15 +28,25 @@ where
 /// The spilled value `load` names, as `env` holds it: its blob, or else the
 /// block it was stored as in the subject's default catalog, before values
 /// moved to the blob store.
+///
+/// Of a value whose blob is damaged here, it answers with bytes that are not
+/// the value (none, once the file is set aside), as [`load_block`] does for a
+/// damaged block: the reader tells by the hash.
 pub async fn load_spill<Env>(env: &Env, load: &blob::Load) -> Result<Option<Buffer>, ArchiveError>
 where
     Env: Provider<Get> + Provider<blob::Read> + ConditionalSync + ?Sized,
 {
-    match load.capability().perform(env).await {
-        Ok(reader) => Ok(Some(Buffer::from(
-            read_all(reader).await.map_err(archive_error)?,
-        ))),
+    let read = match load.capability().perform(env).await {
+        Ok(reader) => read_all(reader).await,
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(bytes) => Ok(Some(Buffer::from(bytes))),
         Err(BlobError::NotFound(_)) => legacy_spill(env, &load.archive, &load.digest).await,
+        Err(BlobError::Damaged { .. }) => {
+            let block = legacy_spill(env, &load.archive, &load.digest).await?;
+            Ok(block.or_else(|| Some(Buffer::from(Vec::new()))))
+        }
         Err(error) => Err(archive_error(error)),
     }
 }

@@ -326,6 +326,12 @@ where
                 Ok(
                     match Provider::<blob::Read>::execute(&self.store, capability).await {
                         Ok(reader) => Answer::Reading(reader),
+                        // A damaged copy is one this store does not have, and
+                        // an older peer would not know the word.
+                        Err(blob::BlobError::Damaged { digest }) => {
+                            let absent = blob::BlobError::NotFound(digest);
+                            Answer::Value(performed(Err::<BlobAnswer, _>(absent)))
+                        }
                         // The store declining is an answer, so it rides
                         // where a successful one would have.
                         Err(error) => Answer::Value(performed(Err::<BlobAnswer, _>(error))),

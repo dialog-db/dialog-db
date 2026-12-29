@@ -994,7 +994,11 @@ impl SnapshotExport {
                         // surfaces as `DigestMismatch` at `finish`, and the
                         // bytes are cached like every other download), then
                         // serve the read from the now-local copy.
-                        (Err(BlobError::NotFound(_)), Some(remote)) => {
+                        // A damaged copy is fetched again the same way.
+                        (
+                            Err(BlobError::NotFound(_) | BlobError::Damaged { .. }),
+                            Some(remote),
+                        ) => {
                             // An attempt is the whole transfer, since
                             // the read can fail at any point.
                             let (digest, subject) = (&digest, &subject);
@@ -1044,6 +1048,7 @@ impl SnapshotExport {
                     match reader {
                         Ok(chunks) => Ok((digest, Found::Bytes(size, chunks))),
                         Err(BlobError::NotFound(_)) => Ok((digest, Found::Absent)),
+                        Err(BlobError::Damaged { .. }) if sparse => Ok((digest, Found::Absent)),
                         Err(error) => Err(SnapshotError::from(error)),
                     }
                 }

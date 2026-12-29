@@ -218,6 +218,7 @@ use crate::schema::Replica;
 use crate::untyped::Untyped;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
+pub(crate) use durable::Local;
 use durable::{Durables, Noted, noted};
 use layout::{Layout, Resolved};
 use subscribe::Subscriptions;

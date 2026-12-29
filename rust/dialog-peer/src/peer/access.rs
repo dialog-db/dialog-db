@@ -46,7 +46,9 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
 use dialog_effects::blob::Load as BlobLoad;
-use dialog_effects::blob::{BlobError, Import as BlobImport, Read as BlobRead, Write as BlobWrite};
+use dialog_effects::blob::{
+    BlobError, Import as BlobImport, Read as BlobRead, Size as BlobSize, Write as BlobWrite,
+};
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_repository::{Branch, RemoteSite};
 use dialog_search_tree::DialogSearchTreeError;
@@ -102,6 +104,7 @@ trait LocalEnv:
     + Provider<Identify>
     + Provider<Attest>
     + Provider<BlobRead>
+    + Provider<BlobSize>
     + Provider<BlobWrite>
     + Provider<BlobImport>
     + ConditionalSync
@@ -118,6 +121,7 @@ impl<T> LocalEnv for T where
         + Provider<Identify>
         + Provider<Attest>
         + Provider<BlobRead>
+        + Provider<BlobSize>
         + Provider<BlobWrite>
         + Provider<BlobImport>
         + ConditionalSync
@@ -159,7 +163,8 @@ macro_rules! delegate_local {
 }
 
 delegate_local!(
-    Get, Put, Import, Resolve, Publish, Identify, Attest, BlobRead, BlobWrite, BlobImport,
+    Get, Put, Import, Resolve, Publish, Identify, Attest, BlobRead, BlobSize, BlobWrite,
+    BlobImport,
 );
 
 #[dialog_capability::provider]

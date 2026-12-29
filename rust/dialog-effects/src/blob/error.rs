@@ -23,6 +23,15 @@ pub enum BlobError {
     #[error("Blob not found: {0}")]
     NotFound(String),
 
+    /// The copy this store keeps of the blob is damaged: its bytes are not
+    /// the ones its hash names. It is set aside, so that it is never handed
+    /// out as the blob again; the bytes read so far are not to be trusted.
+    #[error("Blob {digest} is damaged in the local store: its bytes do not match its hash")]
+    Damaged {
+        /// The blob's content hash.
+        digest: String,
+    },
+
     /// The written content did not hash to the declared digest.
     #[error("Blob digest mismatch: expected {expected}, got {actual}")]
     DigestMismatch {

@@ -1144,6 +1144,9 @@ pub enum Unheld {
     Blob(Blake3Hash),
     /// A value too large for its row, by its reference.
     SpilledValue(Blake3Hash),
+    /// The bytes of a blob or of a value too large for its row, by their
+    /// hash, which this replica has only a damaged copy of.
+    Damaged(Blake3Hash),
 }
 
 impl fmt::Display for Unheld {
@@ -1152,6 +1155,9 @@ impl fmt::Display for Unheld {
             Unheld::Node(hash) => write!(f, "tree node {hash}"),
             Unheld::Blob(hash) => write!(f, "blob {hash}"),
             Unheld::SpilledValue(hash) => write!(f, "spilled value {hash}"),
+            Unheld::Damaged(hash) => {
+                write!(f, "blob {hash}, damaged in this replica's store")
+            }
         }
     }
 }

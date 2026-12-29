@@ -173,10 +173,18 @@ impl Display for Kept {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Whole => "is in the local archive",
-            Self::Damaged => "is damaged in the local archive",
+            Self::Damaged => DAMAGED,
             Self::Missing => "is not in the local archive",
         })
     }
+}
+
+/// How every failure to read a block that is damaged here says so.
+const DAMAGED: &str = "is damaged in the local archive";
+
+/// Whether `reason`, why a read failed, is that a block is damaged here.
+pub(crate) fn says_damaged(reason: &str) -> bool {
+    reason.contains(DAMAGED)
 }
 
 /// What is said of the block `name`, held damaged, that no remote has.
