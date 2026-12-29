@@ -259,6 +259,8 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use std::collections::BTreeMap;
+
     use anyhow::Result;
 
     use super::*;
@@ -278,7 +280,7 @@ mod tests {
             parents: vec![parent],
             skips: Vec::new(),
             signature: Vec::new(),
-            rest: Default::default(),
+            rest: BTreeMap::new(),
         })
     }
 

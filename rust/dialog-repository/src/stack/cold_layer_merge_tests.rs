@@ -32,6 +32,7 @@ use super::merge_history_tests::notes;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, Interposing, Order, Under, connect};
+use crate::repository::branch::twin::Doubted;
 use crate::stack::durable::context_of;
 use crate::{
     Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PushError,
@@ -417,7 +418,7 @@ async fn merge_cold(
         (nothing.as_ref(), &theirs, ours),
         own.clone(),
         false,
-        Default::default(),
+        Doubted::default(),
         ArchiveScope::new(subject),
         erased(&env),
     );

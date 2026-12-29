@@ -86,6 +86,88 @@ releases read them. A field added by a later release is read from this release o
 Why: what a record should say about its commit, such as a digest of what it wrote,
 can then be added without breaking the replicas that run this release.
 
+### A page that draws one of two views says that a read may answer the other
+
+[#2376](https://github.com/dialog-db/dialog-db/pull/2376), part of
+[#2149](https://github.com/dialog-db/dialog-db/issues/2149)
+
+Where two rules conclude one view's relation, a page draws the view stored
+last for every subject. A read of the relation as data elects a rule for
+each subject: the one whose facts were written last, and where none were, one
+chosen by a hash of the value. The two can differ, also where both views read
+the same facts. The warning
+the page already got named the rules and which is drawn. It now also says
+that a read may answer another of them for some subjects, or a subject the
+drawn view leaves out.
+
+What this changes for you:
+
+- The warning's text is longer. It still names the rule that is drawn and
+  the `(uninstall rule:…)` that leaves one view.
+- Nothing is drawn or answered differently.
+
+Why: the difference was known and nothing told a page that draws a view it
+did not define. With one view the page and a read agree, and the warning says
+how to get there. A program that defines one of the views is still told
+nothing, and the difference itself is not cured (#2149).
+### Breaking: a list or a record a rule builds reads alike on every device
+
+For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
+[#2337](https://github.com/dialog-db/dialog-db/issues/2337) and
+[#2278](https://github.com/dialog-db/dialog-db/issues/2278).
+
+```clj
+(assert (s:1 :shop/items "Tea"))
+
+(rule (deduce (?shop :shop/items [... (distinct ?name)]))
+  (?shop :shop/name _) (?item :item/shop ?shop) (?item :item/name ?name))
+
+(select (s:1 :shop/items ?items))
+```
+
+The program that wrote the rule read the list, and every other one the later of
+the two, `"Tea"`. Both now read the later, and `:shop/items*` gives both, as
+where a rule counts or takes the least.
+
+What this changes for you:
+
+- A select of a list or a record that a rule of the program builds compiles to
+  `Step::Query`, and is answered and kept (`Live::standing`) as any other select
+  is. `Step::Subscribed` is a select of a page, `{:html …}`. A value of another
+  kind, `{:tui …}` too, is a record.
+- `Subscription::edits(&analyzer, &checked)` gives the subscription such a select
+  had, for a program that keeps a list or a record a row at a time with
+  `Live::watch`. It says what the rule alone concludes.
+- The members of such a record come by name, `{:lists […] :name "Home"}`, not in
+  the order the rule writes them.
+- A select that names some members, `{:name ?n}`, is answered with the whole
+  record, as a select of any other record is. The program that wrote the rule
+  answered with the members named.
+- A rule collects what another rule collected, `[... (distinct ?v)]` or
+  `(count ?v)` of a list, whoever wrote either. The program that knew the first
+  rule refused the second, or answered it from the first one's rows.
+- A rule of a list or a record may ask for a part of another rule's list,
+  `[?first ... _]`, for a member its value doesn't have, or in a layer it isn't in,
+  and finds nothing in the last two. The program that knew the first rule refused
+  these.
+- A select of such a value with `_` for its entity is refused, as of any other:
+  write a variable, `(select (?all :todo/total {:n ?n}))`.
+- A value that is not a number is left out of a list or a set, as every other
+  program did, and no longer empties the set where the engine reads it.
+- An `assert` under the name of such a rule, by a program that knows the rule, is
+  still refused.
+- The first select of such a value by the program that wrote the rule, on a replica
+  that holds nothing, takes the round trips it took: the program asks for the
+  rules and the facts they read together. It makes more requests, 8 where it made
+  3 in the case measured.
+
+Why: what a program knew of a rule decided what the same facts and rules answered.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. An older build reads
+  what this one stores, and answers as it did for the rules it knows.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
