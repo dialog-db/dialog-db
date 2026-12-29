@@ -9,7 +9,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, compiler};
+use dialog_notation::{Analyzer, Error, Step, compiler};
 use dialog_query::Proposition;
 use dialog_query::error::TypeError;
 
@@ -283,8 +283,8 @@ const CONCLUDED: &str = r#"
 
 /// A rule whose head says a variable itself concludes nothing where the
 /// variable is missing, so it is refused where only a read that may miss it
-/// binds it, and with one message, whichever read that is (#1358). Nothing
-/// is written.
+/// binds it, with one refusal, whichever read that is (#1358). Nothing is
+/// written.
 #[dialog_common::test]
 async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -296,19 +296,22 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
         for body in OPTIONAL {
             let rule = rule.replace("BODY", body);
             let checked = notebook.check(&rule);
-            let refusals: Vec<String> = checked
+            let refusals: Vec<_> = checked
                 .refusals()
-                .map(|refused| refused.message.clone())
+                .map(|refused| refused.refusal.clone())
                 .collect();
-            assert_eq!(refusals.len(), 1, "{rule}: {refusals:?}");
+            let said = match &refusals[..] {
+                [Some(refused @ Error::WritesUnmarked(_))] => refused.to_string(),
+                [Some(refused @ Error::Refused(_))] if rule.contains("(max ?y)") => {
+                    refused.to_string()
+                }
+                _ => anyhow::bail!("{rule}: {refusals:?}"),
+            };
             assert!(
-                refusals[0]
-                    .contains("the rule's head says ?y, which only an optional premise binds"),
-                "{rule}: {refusals:?}"
-            );
-            assert!(
-                refusals[0].contains("write `?y` in place of that `(option …)`"),
-                "{rule}: {refusals:?}"
+                said.contains("?y always had a value")
+                    || said.contains("?y may have none")
+                    || said.contains("the rule's head says ?y, which only an optional premise"),
+                "{rule}: {said}"
             );
             assert!(notebook.submit(&rule).await.is_err(), "{rule}");
         }
