@@ -118,8 +118,14 @@ async fn past<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result
             let newer = expected.contains(&row(docs[0], "b"));
             assert_eq!(newer, added.contains(&docs[0]), "{case}: the write is seen");
             assert_eq!(rows, expected, "{case}: it fired, and saw what was added");
-            let taken = fired(&branch, &operator).await?;
-            assert_eq!(taken.len(), expected.len(), "{case}");
+            let mut taken = Changes::new();
+            for of in &docs {
+                for is in ["a", "b"] {
+                    let is = Value::String(is.into());
+                    taken.dissociate("log/seen".parse()?, of.parse()?, is);
+                }
+            }
+            stacked!(branch, &operator, taken);
             stacked!(branch, &operator, note("doc:61")?);
             assert_eq!(
                 fired(&branch, &operator).await?,
