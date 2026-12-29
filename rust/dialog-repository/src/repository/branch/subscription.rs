@@ -73,6 +73,7 @@
 //!
 //! [`AnalyzedRule::is_entity_local`]: dialog_query::rule::analyzer::AnalyzedRule::is_entity_local
 
+pub(crate) static ZZ_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::is_source_storage;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -1561,7 +1562,7 @@ where
             // every fact there is. But only where this replica holds all of
             // that: the walk fetches the tree in a few wide rounds, which
             // leaves the queries polled after it nothing to wait for.
-            let arrived = head_moved && self.revision.is_none() && self.results.is_empty();
+            let arrived = !ZZ_OFF.load(std::sync::atomic::Ordering::SeqCst) && head_moved && self.revision.is_none() && self.results.is_empty();
             let anew = arrived && {
                 let reading = self
                     .reading(env, current.as_ref(), &session, &memories)
