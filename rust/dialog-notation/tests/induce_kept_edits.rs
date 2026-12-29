@@ -451,6 +451,8 @@ where
         let name = dialog_peer::helpers::unique_name("branch");
         let branch = repository.branch(name).open().perform(&operator).await?;
         let mut new = Notebook::on(operator.clone(), branch)?;
+        // It knows the relations, with nothing written.
+        assert!(new.check(CONCEPTS).refusals().next().is_none());
         bring(&mut new, &ruled).await?;
         bring(&mut new, &plain).await?;
         assert!(label(&mut new, "i:milk").await?.is_empty(), "{reads}");
