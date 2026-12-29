@@ -11,7 +11,7 @@ use std::{
 };
 
 use async_stream::try_stream;
-use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
+use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_core::Stream;
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use nonempty::NonEmpty;
@@ -1654,18 +1654,6 @@ where
 /// and one put out before the walk comes to it is read twice.
 const READ_WHOLE: usize = 1024;
 
-/// Which way to the range's entries a node [`read_whole`] reads is on.
-#[derive(Clone, Copy, PartialEq)]
-enum Lane {
-    /// To the first leaf, which the walk waits for before all others.
-    First,
-    /// To the second leaf of a range that may hold two alone, which the walk
-    /// reads beside the first ([`second_way`]).
-    Second,
-    /// To any other leaf.
-    Rest,
-}
-
 /// Reads every node below `node` of the range from `start` to `end`. `above` is
 /// the path to `node`, below which the range begins. Each node is asked for as
 /// soon as the one that names it is there, so it takes a round trip for each
@@ -1673,14 +1661,9 @@ enum Lane {
 /// environment keeps them. Children that hold nothing `sought` are not read.
 /// Past [`READ_WHOLE`] nodes the range is left to the read-ahead of the walk.
 ///
-/// A site carries so many reads at once, and what this asks for sooner than
-/// the walk would must not take the place of what another reader waits for. So
-/// until the first leaf is there, only what the walk would have asked for by
-/// then is asked for as `reading` ranks it. The rest is asked for as
-/// [`Priority::Likely`], and fills the places left over. Once the first leaf is
-/// there, all that is still out is asked for again as `reading` ranks it, and
-/// what waits moves up. Only a node this replica lacks is asked for twice: one
-/// it holds is read once.
+/// All of it is asked for as `reading` ranks it, as the read-ahead of the walk
+/// is. Asked for behind that, it would let a reader that begins meanwhile go
+/// first, and this one would wait longer than for the walk alone.
 ///
 /// A read that fails is left out: the walk reads that node again when it comes
 /// to it, and fails there.
@@ -1704,117 +1687,45 @@ where
         + ConditionalSync,
     Sought: Relevance,
 {
-    let held = reading.clone().locally();
-    let ahead = reading
-        .clone()
-        .ranked(reading.priority.min(Priority::Likely));
-    let ask = async |reading: &Reading, name: Blake3Hash| {
+    let ask = async |name: Blake3Hash, first: bool, above: IndexedPath<Key, Value>| {
         let node = reading.read(&name).perform(env).await;
-        (name, node)
+        (node, first, above)
     };
-    // Reads of what is here, and of what this replica lacks.
-    let mut here = FuturesUnordered::new();
-    let mut away = FuturesUnordered::new();
-    // The nodes asked for and not come yet, each with the path to it, which
-    // is only asked for by what is sought.
-    let mut out: HashMap<Blake3Hash, (Lane, IndexedPath<Key, Value>)> = HashMap::new();
-    let mut lacking: HashSet<Blake3Hash> = HashSet::new();
-
-    let (node, above) = below;
-    let mut next = Some((node, above, Lane::First));
+    // The nodes asked for and not come yet, each with whether the range begins
+    // below it, and the path to it, which only what is sought asks for.
+    let mut out = FuturesUnordered::new();
     let mut left = READ_WHOLE;
-    // Whether the range may still hold two leaves alone.
-    let mut narrow = true;
-    let mut parted = false;
-    let mut entered = false;
+    let mut next = Some((below.0, true, below.1));
     loop {
-        if let Some((node, above, lane)) = next.take() {
-            let mut goes_on = false;
-            if let NodeBody::Index(index) = node.body() {
-                let from = match lane == Lane::First && !index.is_empty() {
-                    true => index.route(start.as_ref())?,
-                    false => 0,
-                };
-                let within = index.children_within(end)?;
-                if lane == Lane::First {
-                    narrow &= match parted {
-                        true => from + 1 == index.len(),
-                        false => within <= from + 2,
-                    };
+        if let Some((node, first, above)) = next.take()
+            && let NodeBody::Index(index) = node.body()
+        {
+            let from = match first && !index.is_empty() {
+                true => index.route(start.as_ref())?,
+                false => 0,
+            };
+            for at in from..index.children_within(end)? {
+                if let Some(sought) = &sought
+                    && !may_hold(&**sought, &above, index, at)?
+                {
+                    continue;
                 }
-                for at in from..within {
-                    if let Some(sought) = &sought
-                        && !may_hold(&**sought, &above, index, at)?
-                    {
-                        continue;
-                    }
-                    if left == 0 {
-                        break;
-                    }
-                    left -= 1;
-                    let below = match lane {
-                        Lane::First if at == from => Lane::First,
-                        Lane::First if narrow && !parted => Lane::Second,
-                        Lane::Second if narrow && within <= 1 => Lane::Second,
-                        _ => Lane::Rest,
-                    };
-                    goes_on |= below == Lane::First;
-                    let mut way = Vec::new();
-                    if sought.is_some() {
-                        way.extend(above.iter().cloned());
-                        way.push((node.clone(), Some(at)));
-                    }
-                    let name = index.hash_at(at)?.clone();
-                    out.insert(name.clone(), (below, way));
-                    here.push(ask(&held, name));
+                if left == 0 {
+                    break;
                 }
-                parted |= within > from + 1;
-            }
-            // The first leaf is there, or the way to it is at its end.
-            if lane == Lane::First && !goes_on && !entered {
-                entered = true;
-                away.extend(lacking.drain().map(|name| ask(reading, name)));
+                left -= 1;
+                let mut way = Vec::new();
+                if sought.is_some() {
+                    way.extend(above.iter().cloned());
+                    way.push((node.clone(), Some(at)));
+                }
+                out.push(ask(index.hash_at(at)?.clone(), first && at == from, way));
             }
         }
-        if out.is_empty() {
-            return Ok(());
-        }
-        let came = std::future::poll_fn(|context| {
-            if let Poll::Ready(Some(came)) = here.poll_next_unpin(context) {
-                return Poll::Ready(Some((came, true)));
-            }
-            match away.poll_next_unpin(context) {
-                Poll::Ready(Some(came)) => Poll::Ready(Some((came, false))),
-                Poll::Ready(None) if here.is_empty() => Poll::Ready(None),
-                _ => Poll::Pending,
-            }
-        })
-        .await;
-        let Some(((name, node), is_here)) = came else {
-            return Ok(());
-        };
-        if let (true, Ok(None)) = (is_here, &node) {
-            let lane = out.get(&name).map(|(lane, _)| *lane);
-            if entered || lane != Some(Lane::Rest) {
-                away.push(ask(reading, name));
-            } else {
-                lacking.insert(name.clone());
-                away.push(ask(&ahead, name));
-            }
-            continue;
-        }
-        // One asked for twice comes twice.
-        let Some((lane, way)) = out.remove(&name) else {
-            continue;
-        };
-        lacking.remove(&name);
-        match node {
-            Ok(Some(node)) => next = Some((node, way, lane)),
-            _ if lane == Lane::First && !entered => {
-                entered = true;
-                away.extend(lacking.drain().map(|name| ask(reading, name)));
-            }
-            _ => {}
+        match out.next().await {
+            Some((Ok(Some(node)), first, above)) => next = Some((node, first, above)),
+            Some(_) => {}
+            None => return Ok(()),
         }
     }
 }
