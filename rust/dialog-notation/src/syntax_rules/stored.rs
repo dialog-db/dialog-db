@@ -10,7 +10,7 @@
 //! or by a spelling of it.
 //!
 //! ```clj
-//! (claim :app-do/part :the app.do.form/part :as any)
+//! (concept :app-do/part :the app.do.form/part :as any)
 //! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
 //!          :assert #{(?f :app-do/part* ?part)}})
 //! ; is stored as
@@ -24,7 +24,7 @@
 //! template means is stored beside them, by the claim of the rule's author:
 //!
 //! ```clj
-//! (claim :app/greeting :the demo.app/greeting :as text)
+//! (concept :app/greeting :the demo.app/greeting :as text)
 //! (deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
 //!          :assert #{(?f :syntax-expansion*
 //!                        `(assert (?who :app/greeting ?text)))}})
@@ -319,7 +319,7 @@ pub fn told<'a>(rules: impl IntoIterator<Item = &'a SyntaxRule>) -> Result<Vec<S
     for rule in rules {
         for (the, _) in named(rule.definition()) {
             if !the.starts_with(KEPT) {
-                claims.insert(format!("(claim :{} :the {the} :as any)", short_of(&the)));
+                claims.insert(format!("(concept :{} :the {the} :as any)", short_of(&the)));
             }
         }
         told.push(form(rule)?);

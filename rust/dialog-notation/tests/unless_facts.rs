@@ -14,21 +14,21 @@ use session::Notebook;
 mod driven;
 
 const CLAIMS: &str = r#"
-    (claim (:m/go text) :xyz.m/go)
-    (claim (:m/a* any) :xyz.m/a)
-    (claim (:m/c* any) :xyz.m/c)
-    (claim (:m/n natural) :xyz.m/n)
-    (claim (:m/r* {:v any :w any}) :xyz.m/r)
-    (claim (:m/e* {keyword any}) :xyz.m.e)
-    (claim (:o/a* any) :other.o/a)
-    (claim (:d/a* any) :xyz.d/a)
-    (claim (:d/c* any) :xyz.d/c)
-    (deduce (?t :d/a* ?v) (?t :m/a* ?v))
-    (deduce (?t :d/c* ?v) (?t :m/c* ?v))
-    (claim :out/found :the xyz.out/found :as {:go text})
-    (claim (:out/rule* boolean) :xyz.out/rule)
-    (claim (:out/effect* boolean) :xyz.out/effect)
-    (claim (:out/induce* boolean) :xyz.out/induce)
+    (concept :m/go :the xyz.m/go :as text)
+    (concept :m/a :the xyz.m/a :as any)
+    (concept :m/c :the xyz.m/c :as any)
+    (concept :m/n :the xyz.m/n :as natural)
+    (concept :m/r :the xyz.m/r :as {:v any :w any})
+    (concept :m/e :the xyz.m.e :as {keyword any})
+    (concept :o/a :the other.o/a :as any)
+    (concept :d/a :the xyz.d/a :as any)
+    (concept :d/c :the xyz.d/c :as any)
+    (rule (deduce (?t :d/a* ?v)) (?t :m/a* ?v))
+    (rule (deduce (?t :d/c* ?v)) (?t :m/c* ?v))
+    (concept :out/found :the xyz.out/found :as {:go text})
+    (concept :out/rule :the xyz.out/rule :as boolean)
+    (concept :out/effect :the xyz.out/effect :as boolean)
+    (concept :out/induce :the xyz.out/induce :as boolean)
 "#;
 
 /// `t:1` holds the first of each pair, `t:2` the second and `t:3` both.
@@ -55,18 +55,18 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         ("select", String::new(), format!("(select {body})")),
         (
             "deduce",
-            format!("(deduce (?x :out/rule* true) {body})"),
+            format!("(rule (deduce (?x :out/rule* true)) {body})"),
             asked("rule"),
         ),
         (
             "concept",
-            format!("(concept (?x :out/found {{:go ?g}}) (?x :m/go ?g) {body})"),
+            format!("(rule (deduce (?x :out/found {{:go ?g}})) (?x :m/go ?g) {body})"),
             "(select (?x :out/found {:go _}))".into(),
         ),
         (
             "effect",
             format!(
-                r#"(effect @name :app/e (?x :m/go "k") (unless {unless}) (assert (?x :out/effect* true)))"#
+                r#"(rule @name :app/e (?x :m/go "k") (unless {unless}) (assert (?x :out/effect* true)))"#
             ),
             asked("effect"),
         ),
@@ -169,7 +169,7 @@ async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook
-        .submit(r#"(concept (?x :out/found {:go ?g}) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))"#)
+        .submit(r#"(rule (deduce (?x :out/found {:go ?g})) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))"#)
         .await?;
     notebook.submit(FACTS).await?;
     notebook.submit(GO).await?;
@@ -245,8 +245,8 @@ async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
         notebook.submit(CLAIMS).await?;
         notebook
             .submit(
-                "(claim (:b/a* any) :xyz.b/a) (claim (:b/c* any) :xyz.b/c)
-                 (deduce (?t :b/a* ?v :b/c* ?w) (?t :m/a* ?v) (?t :m/c* ?w))",
+                "(concept :b/a :the xyz.b/a :as any) (concept :b/c :the xyz.b/c :as any)
+                 (deduce {:when #{(?t :m/a* ?v) (?t :m/c* ?w)} :assert #{(?t :b/a* ?v :b/c* ?w)}})",
             )
             .await?;
         let mut facts = String::new();
@@ -316,8 +316,9 @@ async fn it_gives_one_rule_one_identity_in_every_order() -> Result<()> {
         "(?x :o/a* 5 :m/c* 3 :m/a* 5)",
         "(?x :m/c* 3 :m/a* 5 :o/a* 5)",
     ] {
-        let rule =
-            format!(r#"{CLAIMS} (deduce (?x :out/rule* true) (?x :m/go "k") (unless {unless}))"#);
+        let rule = format!(
+            r#"{CLAIMS} (rule (deduce (?x :out/rule* true)) (?x :m/go "k") (unless {unless}))"#
+        );
         let checked = driven::check(&dialog_notation::Analyzer::new()?, &rule).await?;
         assert!(checked.refusals().next().is_none(), "{unless}");
         let rules: Vec<String> = checked
@@ -411,7 +412,7 @@ async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
 async fn it_refuses_a_fact_of_several_relations_in_a_rule_about_syntax() -> Result<()> {
     let rule = |unless: &str| {
         format!(
-            "{CLAIMS} (deduce (?f :syntax-expansion* `(select (_ :m/n ?n)))
+            "{CLAIMS} (rule (deduce (?f :syntax-expansion* `(select (_ :m/n ?n))))
                       (?f :syntax-form `(my/reads ?n)) {unless})"
         )
     };

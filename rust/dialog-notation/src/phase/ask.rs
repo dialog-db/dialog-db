@@ -634,8 +634,8 @@ impl Asking<'_> {
                 Error::Unsupported(format!(
                     "(?{count} count ?{counted}) in a select: a count is a read's term, \
                      `(?l :list/item* (count ?{count}))`, binding ?{count} to how many \
-                     items ?l has, or a field of a rule's head, `(assert (?l :list/size {{:n \
-                     (count ?t)}}) (?l :list/item* ?t))`"
+                     items ?l has, or a field of a rule's head, `(rule (deduce (?l :list/size {{:n \
+                     (count ?t)}})) (?l :list/item* ?t))`"
                 )),
             )
                 .into());

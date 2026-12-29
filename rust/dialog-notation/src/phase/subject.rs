@@ -172,7 +172,7 @@ pub(crate) fn settle(definition: &mut Definition, written: &Core) -> Result<(), 
                     written.kind.word(),
                     match written.kind {
                         Kind::Assert => {
-                            ", or add the premises that say when it holds, `(assert HEAD premise…)`"
+                            ", or add the premises that say when it holds, `(rule (deduce HEAD) premise…)`"
                         }
                         _ => "",
                     }

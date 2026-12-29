@@ -13,10 +13,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim :todo/title :the app.todo/title :as text)
-    (claim :todo/flag :the app.todo/flag :as text)
-    (claim :todo/raw :the app.todo/raw :as any)
-    (claim :todo/plain :the app.todo/plain :as any)";
+    (concept :todo/title :the app.todo/title :as text)
+    (concept :todo/flag :the app.todo/flag :as text)
+    (concept :todo/raw :the app.todo/raw :as any)
+    (concept :todo/plain :the app.todo/plain :as any)";
 
 /// `t:1` has a flag, in its record too; `t:2` has none in either; `t:3` has
 /// one in its record alone, and `t:4` one that its record lacks.
@@ -41,7 +41,7 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
                 body.reverse();
             }
             let concept = format!(
-                "(claim :c/read :the demo.c/read :as any) (assert (?t :c/read {head}) {})",
+                "(concept :c/read :the demo.c/read :as any) (rule (deduce (?t :c/read {head})) {})",
                 body.join(" ")
             );
             let mut notebook = Notebook::open().await?;
@@ -158,8 +158,8 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(claim :todo/copy :the app.todo/copy :as text)
-             (assert (?t :todo/copy (text ?y))
+            "(concept :todo/copy :the app.todo/copy :as text)
+             (rule (deduce (?t :todo/copy (text ?y)))
                (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
         )
         .await?;
@@ -325,12 +325,14 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         notebook.submit(TODOS).await?;
         notebook
             .submit(
-                "(assert (?t :app.c/opt {:x ?x :y (option ?y)})
+                "(rule (deduce (?t :app.c/opt {:x ?x :y (option ?y)}))
                    (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
             )
             .await?;
         notebook
-            .submit(&format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {body})"))
+            .submit(&format!(
+                "(rule (deduce (?t :app.c/read {{:x ?x :y ?y}})) {body})"
+            ))
             .await?;
         let mut rows = notebook.submit("(select (?t :app.c/read ?v))").await?.0;
         rows.sort();
@@ -349,7 +351,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
 /// every order of its premises and whichever concept is defined first.
 #[dialog_common::test]
 async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
-    let concept = "(assert (?t :app.c/oth {:x ?x :y (option ?y)})
+    let concept = "(rule (deduce (?t :app.c/oth {:x ?x :y (option ?y)}))
            (?t :todo/title ?x) (?t :todo/other (option ?y)))";
     let premises = [
         "(?t :todo/title ?x)",
@@ -365,7 +367,7 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
         [2, 1, 0],
     ] {
         let when = order.map(|at: usize| premises[at]).join(" ");
-        let reader = format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {when})");
+        let reader = format!("(rule (deduce (?t :app.c/read {{:x ?x :y ?y}})) {when})");
         for documents in [
             vec![format!("{concept} {reader}")],
             vec![format!("{reader} {concept}")],
@@ -374,9 +376,9 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    r#"(claim :todo/title :the xyz.todo/title :as text)
-                       (claim :todo/flag :the xyz.todo/flag :as text)
-                       (claim :todo/other :the xyz.todo/other :as text)
+                    r#"(concept :todo/title :the xyz.todo/title :as text)
+                       (concept :todo/flag :the xyz.todo/flag :as text)
+                       (concept :todo/other :the xyz.todo/other :as text)
                        (assert (t:1 :todo/title "has both"))
                        (assert (t:1 :todo/flag "f"))
                        (assert (t:1 :todo/other "f"))
