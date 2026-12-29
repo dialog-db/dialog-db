@@ -186,8 +186,11 @@ const ANEW: usize = 4;
 ///
 /// A name is looked for among the claims of `texts` and of `analyzer`. One that
 /// neither has is looked up in the branch, as [`check_on`](crate::check_on)
-/// does, for each form that defines something: so what a check accepted is in
-/// force though the document that claims a name is not told. Each claim found
+/// does, for each form that defines something and that the branch says a rule
+/// came of (`dialog.source/form`): so what a check accepted and `apply` stored
+/// is in force though the document that claims a name is not told. A form of a
+/// rule stored without that, saved in Rust or by an earlier release, needs the
+/// document. Each claim found
 /// is one its author may have known, as if a document told it, and a relation
 /// written in the primitive form is held to its claims so too. The analyzer is
 /// not told of it: a document to come reads the name where it claims it, or where
@@ -227,10 +230,8 @@ const ANEW: usize = 4;
 /// read is then read by the claims they stand on, so a claim that no rule
 /// stands on changes nothing, however many there are. A few rounds may follow,
 /// where what is found changes how others read. Names no document claims are
-/// looked up beside the first round, and what the forms come to by the claims
-/// found is asked for after it: a round more, but for a branch of few rules,
-/// where those are fetched beside the names. Where every name is claimed none is
-/// looked up.
+/// looked up beside the first round, and so are the rules stored as come of the
+/// forms that use them. Where every name is claimed none is looked up.
 ///
 /// The documents are read together, whatever their order. It decides one
 /// thing alone: where two authors each wrote a view of one relation, neither
@@ -429,6 +430,8 @@ struct Found {
     rules: BTreeSet<Entity>,
     called: Vec<Meta>,
     asked: BTreeSet<String>,
+    /// Those of them that a form uses which a rule is stored as come of.
+    held: BTreeSet<String>,
     claims: Vec<Claim>,
     /// Those found under a relation, each called by it.
     of_relations: Vec<Claim>,
@@ -467,7 +470,8 @@ impl Untold {
         }
         names.retain(|name| !given.contains(name));
         of.retain(|the| !given.contains(the) && known.kept_under(the).is_empty());
-        let (mut forms, mut calls) = (BTreeSet::new(), BTreeSet::new());
+        let mut forms: BTreeMap<Vec<u8>, BTreeSet<String>> = BTreeMap::new();
+        let mut calls = BTreeSet::new();
         // Beside those that use such a name, those that wait for one of them, as
         // what nothing concludes yet refuses what reads it.
         let looks = !names.is_empty() || !of.is_empty();
@@ -475,12 +479,11 @@ impl Untold {
         let texts = readings.texts.iter().zip(&readings.says).zip(documents);
         for ((text, says), document) in texts {
             for (at, form) in text.trees.iter().enumerate() {
-                let untold = || {
-                    document.landing.refused.contains(&at)
-                        || !used(form).is_disjoint(&names)
-                        || !relations(form).is_disjoint(&of)
-                };
-                if says.contains(&at) || !untold() {
+                let mut uses: BTreeSet<String> = used(form);
+                uses.extend(relations(form));
+                uses.retain(|name| names.contains(name) || of.contains(name));
+                let untold = !uses.is_empty() || document.landing.refused.contains(&at);
+                if says.contains(&at) || !untold {
                     continue;
                 }
                 // The form of the text, which is what the rule was stored with.
@@ -488,7 +491,7 @@ impl Untold {
                     continue;
                 };
                 if let Some(Value::Bytes(form)) = form.source() {
-                    forms.insert(form);
+                    forms.entry(form).or_default().extend(uses);
                 }
                 calls.extend(crate::relate::names(form));
             }
@@ -500,12 +503,16 @@ impl Untold {
                 let found = claims_of(names, of, branch, env).await;
                 found.map_err(|error| EvaluationError::Store(error.to_string()))
             };
+            let by = forms.keys().cloned().collect();
             let ((claims, of_relations, set_aside), (rules, called)) =
-                try_join(claims, came_of(branch, forms, calls, env)).await?;
+                try_join(claims, came_of(branch, by, calls, env)).await?;
+            let came = rules.iter().filter_map(|(form, _)| forms.get(form));
+            let held = came.flatten().cloned().collect();
             Ok(Found {
-                rules,
+                rules: rules.into_iter().map(|(_, rule)| rule).collect(),
                 called,
                 asked,
+                held,
                 claims,
                 of_relations,
                 set_aside,
@@ -529,6 +536,11 @@ impl Untold {
         self.asked.extend(found.asked);
         self.set_aside.extend(found.set_aside);
         for claim in found.claims.into_iter().chain(found.of_relations) {
+            // Read for a form with a rule that says it came of it. What another
+            // came to is told by its claims in a round of its own.
+            if !found.held.contains(&claim.name) && !found.held.contains(&claim.the) {
+                continue;
+            }
             let own = claim.the.strip_prefix(INFERRED);
             let own = own.and_then(|own| own.strip_prefix('.'));
             let claim = match own.filter(|own| own.contains('/')).map(str::to_string) {
@@ -1094,14 +1106,14 @@ fn holds<'a>(effect: bool, facts: impl Iterator<Item = &'a Relation>) -> bool {
     body && found
 }
 
-/// The rules of `branch` stored as come of one of `forms`, and what is called
-/// one of `calls`, all asked for together.
+/// The rules of `branch` stored as come of one of `forms`, each with that form,
+/// and what is called one of `calls`, all asked for together.
 async fn came_of<E: Reader>(
     branch: &Branch,
     forms: BTreeSet<Vec<u8>>,
     calls: BTreeSet<Entity>,
     env: &E,
-) -> Result<(BTreeSet<Entity>, Vec<Meta>), EvaluationError> {
+) -> Result<(Vec<(Vec<u8>, Entity)>, Vec<Meta>), EvaluationError> {
     let under = |the: Relation, is: Value| async move {
         let facts = AttributeQueryAll::new(
             Term::from(the),
@@ -1117,7 +1129,12 @@ async fn came_of<E: Reader>(
     let calls = calls.into_iter().map(Value::Entity);
     let calls = try_join_all(calls.map(|is| under(the!("dialog.meta/name"), is)));
     let (rules, called) = try_join(forms, calls).await?;
-    let rules = rules.into_iter().flatten().map(|fact| fact.of.clone());
+    let rules = rules.into_iter().flatten().filter_map(|fact| {
+        let Value::Bytes(form) = &fact.is else {
+            return None;
+        };
+        Some((form.clone(), fact.of.clone()))
+    });
     let called = called.into_iter().flatten().map(|fact| Meta {
         the: fact.the.clone().into(),
         of: fact.of.clone(),
