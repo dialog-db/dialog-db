@@ -2418,12 +2418,15 @@ pub(crate) async fn integrate_difference(
 /// replica does not hold is passed over, and what `theirs` holds there is
 /// read whole. Where the head of either side does not publish its context
 /// ([`Known::sound`]), all that `theirs` holds is read, once: the merge minted
-/// publishes one again.
+/// publishes one again. `believed` is whether every claim of the sides being
+/// merged is: a side that is not taken at its word may have seen a writer it
+/// is no longer said to have seen, so two sides are not told to never have met.
 async fn merge_two<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     lineage: &Entity,
     (ours, ours_context, ours_doubts): Side,
     (theirs, theirs_context, theirs_doubts): Side,
+    believed: bool,
     contexts: &ContextCache,
     store: &dyn TreeEnv,
     env: &Env,
@@ -2449,10 +2452,15 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     // holds: comparing the trees rests on its leaving nothing out, and so
     // does telling that the two sides never met.
     let both_sound = ours_context.sound && theirs_context.sound;
-    let strangers = both_sound && unacquainted(&ours_context.context, &theirs_context.context);
+    let strangers = believed
+        && both_sound
+        && unacquainted(&ours_context.context, &theirs_context.context);
     let empty = Index::empty_in(subject.clone());
     let own = local.clone();
-    let doubted = Doubted::of(&ours_doubts, &theirs_doubts);
+    // What theirs holds of a writer beyond what it is believed to have seen
+    // is merged all the same: the layer has no other copy of it once the
+    // claim that names their revision is retracted.
+    let doubted = Doubted::of(&ours_doubts, &None);
     let merging = async {
         if strangers || !both_sound {
             integrate::<CommitError>(
@@ -2824,16 +2832,14 @@ pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
     // the merge, which so waits for nothing more. Where a claim does not
     // hold, what was merged is dropped and the sides are merged again without
     // it.
-    let own = Identify.perform(env).await?.did();
-    let own = origin_of(&durables.lineage(index, &[]), &own);
     let claimants: Vec<_> = sides
         .iter()
         .map(|(at, (revision, known, _))| {
-            let own = revision.origin() == own
-                || ours.is_some_and(|ours| ours.version() == revision.version());
-            let whose = if own { Whose::Ours } else { Whose::Theirs };
             let tree = Index::at(subject.clone(), NodeHash::from(*revision.tree.hash()));
-            let side = twin::Side::new(revision, whose, known.context.clone(), &tree);
+            // A claim of the layer cannot be refused as a remote's head can:
+            // it is the layer's own whoever minted it, and one left beside
+            // may hide the rest.
+            let side = twin::Side::new(revision, Whose::Ours, known.context.clone(), &tree);
             (*at, side)
         })
         .collect();
@@ -3059,6 +3065,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             return Ok(Ok((stands, dropped)));
         }
     }
+    let believed = kept.iter().all(|(_, (_, _, doubts))| doubts.is_none());
     let (base, mut acc) = kept.remove(first);
     // The sides merged into `acc` so far, each with its tree.
     let mut taken: Vec<(usize, TreeReference)> = vec![(base, acc.0.tree.clone())];
@@ -3069,6 +3076,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             lineage,
             acc.clone(),
             next.clone(),
+            believed,
             contexts,
             store,
             env,
@@ -3076,7 +3084,8 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
         acc = match Box::pin(merging).await {
             Ok(side) => side,
             Err(error) => {
-                let locally = merge_two(durables, lineage, acc, next, contexts, &local, env);
+                let locally =
+                    merge_two(durables, lineage, acc, next, believed, contexts, &local, env);
                 match judge(error, Box::pin(locally)).await? {
                     Ok(side) => side,
                     // The side that does not read through is the one

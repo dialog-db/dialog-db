@@ -185,11 +185,11 @@ async fn it_reads_such_commits_of_a_layer_on_the_filesystem() -> Result<()> {
 }
 
 /// A revision of a layer that descends from a commit whose record is of a
-/// later format is another release's to merge. It is set aside as a claim this
-/// replica cannot read, and stays for one that can: neither what it holds nor
-/// what this replica wrote is lost.
+/// later format is merged like any other. This replica cannot tell whether the
+/// commit was made, so it doubts that claim alone, and neither what the
+/// revision holds nor what this replica wrote is lost.
 #[dialog_common::test]
-async fn it_leaves_a_revision_beside_that_descends_from_a_later_format() -> Result<()> {
+async fn it_merges_a_revision_that_descends_from_a_later_format() -> Result<()> {
     let seed = Seed::new(2408);
     let _entropy = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -235,26 +235,28 @@ async fn it_leaves_a_revision_beside_that_descends_from_a_later_format() -> Resu
     let added = State::Added(datum);
     let planted = vec![(entity, added.clone()), (attribute, added)];
     replant(c, operator, planted, gone).await?;
-    let theirs = c.stack.pointed(&notes()).expect("the layer stands");
     c.deliver(operator).await?;
 
     for id in ["a1", "a2", "a3", "a4"] {
         a.write(operator, id).await?;
     }
+    a.stack
+        .primary()
+        .pull_from(&c.mail)
+        .perform(operator)
+        .await?;
     for _ in 0..2 {
-        a.stack
-            .primary()
-            .pull_from(&c.mail)
-            .perform(operator)
-            .await?;
         a.sync(operator).await?;
-        let claims = claims_of(a, operator).await?;
-        assert!(
-            claims.iter().any(|claim| claim.tree == theirs.tree),
-            "what c wrote stays: {claims:?}"
+        a.deliver(operator).await?;
+        c.sync(operator).await?;
+        c.deliver(operator).await?;
+        b.sync(operator).await?;
+    }
+    for replica in &replicas {
+        assert_eq!(
+            replica.read(operator).await?,
+            ["a1", "a2", "a3", "a4", "base", "c"]
         );
-        assert_eq!(a.read(operator).await?, ["a1", "a2", "a3", "a4"]);
-        assert!(!reports(&a.stack).is_empty(), "it is reported");
     }
     Ok(())
 }
