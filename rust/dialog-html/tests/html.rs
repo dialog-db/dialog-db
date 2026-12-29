@@ -678,3 +678,244 @@ async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
     );
     Ok(())
 }
+
+/// Tonk's logo and a fold's chevron, as its views write them, beside what
+/// rows say: a bar's height and its paint.
+const DRAWN: &str = r#"
+    (concept :bar/of :the xyz.bar/of :as entity)
+    (concept :bar/high :the xyz.bar/high :as natural)
+    (concept :bar/paint :the xyz.bar/paint :as text)
+    (concept :bar/item :the xyz.bar/item :as {:html any})
+    (concept :fold/title :the xyz.fold/title :as text)
+    (concept :fold/open :the xyz.fold/open :as text)
+    (concept :fold/toggle :the xyz.fold/toggle :as {:fold entity})
+    (concept :fold/item :the xyz.fold/item :as {:html any})
+    (view/html (?b :bar/item ?item)
+      (?b :bar/high ?high)
+      (?b :bar/paint ?paint)
+      (?item = [:rect {:xmlns "http://www.w3.org/2000/svg" :height ?high :fill ?paint}]))
+    (view/html (?f :fold/item ?item)
+      (?f :fold/title ?title)
+      (?f :fold/open ?class)
+      (?b :bar/of ?f)
+      (?b :bar/item {:html ?bar})
+      (?item = [:div
+        [:svg {:viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+          [:path {:d "M0 0h9"}] [:path {:d "M20 0h9"}] [:path {:d "M40 0h9"}]]
+        [:svg {:viewBox "0 0 16 16" :aria-hidden "true" :class ?class :onclick (:fold/toggle! {:fold ?f})}
+          [:path {:d "M4 6l4 4 4-4"}]]
+        [:h2 ?title]
+        [:svg {:viewBox "0 0 9 9"} ... (distinct ?bar)]]))"#;
+
+/// A page draws a view's drawings, a click on one invokes its command, and
+/// an edit beside them leaves them: a title renamed and a bar grown are each
+/// set in place, and nothing is made again.
+#[dialog_common::test]
+async fn it_draws_drawings_and_leaves_them_as_they_are() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, DRAWN).await?;
+    write(
+        &mut notebook,
+        r#"(assert (f:1 :fold/title "Sales" :fold/open "down"))
+           (assert (b:1 :bar/of f:1 :bar/high 3 :bar/paint "teal"))"#,
+    )
+    .await?;
+    let select = "(select (?f :fold/item {:html ?item}))";
+    let page = |title: &str, high: u32| {
+        format!(
+            "<div><svg viewBox=\"0 0 202 54\" fill=\"currentColor\" role=\"img\" \
+             aria-label=\"Tonk\"><path d=\"M0 0h9\"></path><path d=\"M20 0h9\"></path>\
+             <path d=\"M40 0h9\"></path></svg><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" \
+             class=\"down\"><path d=\"M4 6l4 4 4-4\"></path></svg><h2>{title}</h2>\
+             <svg viewBox=\"0 0 9 9\"><rect height=\"{high}\" fill=\"teal\"></rect></svg></div>"
+        )
+    };
+    assert_eq!(once(&notebook, DRAWN, select).await?, page("Sales", 3));
+    let mut drawing = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut drawing).await?;
+    let nodes = &drawing.html.host().nodes;
+    let created = nodes.len();
+    for (node, _) in nodes {
+        if let HtmlNode::Element {
+            tag,
+            namespace,
+            events,
+            ..
+        } = node
+        {
+            let svg = matches!(tag.as_str(), "svg" | "path" | "rect");
+            assert_eq!(*namespace == dialog_html::Namespace::Svg, svg, "{tag}");
+            assert!(events.is_empty() || tag == "svg", "{tag}: {events:?}");
+        }
+    }
+    let clicks = nodes.iter().filter(|(node, _)| {
+        matches!(node, HtmlNode::Element { events, .. }
+            if events.iter().any(|event| event.kind == "click" && event.posts))
+    });
+    assert_eq!(clicks.count(), 1, "the chevron's click invokes its command");
+    write(&mut notebook, r#"(assert (f:1 :fold/title "Costs"))"#).await?;
+    write(&mut notebook, "(assert (b:1 :bar/high 5))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(once(&notebook, DRAWN, select).await?, page("Costs", 5));
+    assert_eq!(
+        drawing.html.host().nodes.len(),
+        created,
+        "nothing made again"
+    );
+    Ok(())
+}
+
+/// What paints a drawing is a row's, which a peer may have written: one that
+/// names an image or a document is left out and the rest is drawn, first and
+/// after an update alike. The page says which it left out for as long as it
+/// stands, and no more of a value than a line holds.
+#[dialog_common::test]
+async fn it_leaves_out_a_rows_paint_that_would_load() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, DRAWN).await?;
+    let select = "(select (?b :bar/item {:html ?item}))";
+    let long = format!("url(https://example.org/{})", "é".repeat(1000));
+    let mut kept: Option<Drawing> = None;
+    for (paint, drawn) in [
+        ("teal", Some("teal")),
+        ("url(https://example.org/seen)", None),
+        ("url(#sky)", Some("url(#sky)")),
+        ("image-set('//example.org/seen' 1x)", None),
+        (long.as_str(), None),
+        ("teal", Some("teal")),
+    ] {
+        write(
+            &mut notebook,
+            &format!("(assert (b:1 :bar/high 3 :bar/paint \"{paint}\"))"),
+        )
+        .await?;
+        let fill = drawn.map_or(String::new(), |paint| format!(" fill=\"{paint}\""));
+        let shown = format!("<rect height=\"3\"{fill}></rect>");
+        assert_eq!(once(&notebook, DRAWN, select).await?, shown, "{paint}");
+
+        let mut page = match kept.take() {
+            Some(page) => page,
+            None => drawing(&mut notebook, select).await?,
+        };
+        notebook.frame(&mut page).await?;
+        assert_eq!(page.html.host().render(), shown, "{paint}");
+        let left_out = page.html.left_out()?;
+        match (drawn, left_out.as_slice()) {
+            (Some(_), []) => {}
+            (None, [left]) => {
+                assert_eq!(
+                    (
+                        left.tag.as_str(),
+                        left.attribute.as_str(),
+                        left.value.as_str()
+                    ),
+                    ("rect", "fill", paint)
+                );
+                let said = left.to_string();
+                assert!(said.contains("`:fill` of `[:rect …]`"), "{said}");
+                assert!(said.chars().count() < 300, "{said}");
+            }
+            (_, left_out) => anyhow::bail!("{paint}: {left_out:?}"),
+        }
+        kept = Some(page);
+    }
+    Ok(())
+}
+
+/// A clip that comes from a fact is `none` or one element of the page. The page
+/// says which rows it draws without theirs as rows come, change, move and go,
+/// rows inside another view's among them.
+#[dialog_common::test]
+async fn it_says_which_rows_are_drawn_without_their_clip() -> Result<()> {
+    const CLIPPED: &str = r#"
+    (concept :bar/of :the xyz.bar/of :as entity)
+    (concept :bar/clip :the xyz.bar/clip :as text)
+    (concept :bar/item :the xyz.bar/item :as {:html any})
+    (concept :chart/title :the xyz.chart/title :as text)
+    (concept :chart/view :the xyz.chart/view :as {:html any})
+    (view/html (?b :bar/item [:g {:xmlns "http://www.w3.org/2000/svg"} [:rect {:clip-path ?clip}]])
+      (?b :bar/clip ?clip))
+    (view/html (?c :chart/view [:div [:h2 ?title] [:svg ... (distinct ?bar)]])
+      (?c :chart/title ?title) (?b :bar/of ?c) (?b :bar/item {:html ?bar}))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CLIPPED).await?;
+    write(
+        &mut notebook,
+        r##"(assert (c:1 :chart/title "One"))
+            (assert (b:1 :bar/of c:1 :bar/clip "url(#a) red"))
+            (assert (b:2 :bar/of c:1 :bar/clip "url(#a)"))"##,
+    )
+    .await?;
+    let select = "(select (?c :chart/view {:html ?view}))";
+    let mut page = drawing(&mut notebook, select).await?;
+    for (text, expected) in [
+        ("", vec!["url(#a) red"]),
+        (
+            r#"(assert (b:3 :bar/of c:1 :bar/clip "red"))"#,
+            vec!["red", "url(#a) red"],
+        ),
+        (
+            r#"(assert (c:1 :chart/title "Two"))"#,
+            vec!["red", "url(#a) red"],
+        ),
+        (r#"(assert (b:1 :bar/clip "none"))"#, vec!["red"]),
+        (
+            r##"(assert (b:2 :bar/clip "url(#a) url(#b)"))"##,
+            vec!["red", "url(#a) url(#b)"],
+        ),
+        ("(retract (b:3 :bar/of c:1))", vec!["url(#a) url(#b)"]),
+        (r#"(assert (b:2 :bar/clip "none"))"#, vec![]),
+    ] {
+        if !text.is_empty() {
+            write(&mut notebook, text).await?;
+        }
+        notebook.frame(&mut page).await?;
+        let left_out = page.html.left_out()?;
+        let mut values: Vec<&str> = left_out.iter().map(|left| left.value.as_str()).collect();
+        values.sort_unstable();
+        assert_eq!(values, expected, "{text}");
+        for left in &left_out {
+            assert_eq!((left.tag.as_str(), left.path.len()), ("rect", 2));
+            let said = left.to_string();
+            assert!(said.contains("`none` there"), "{said}");
+        }
+        let shown = page.html.host().render();
+        assert_eq!(shown, once(&notebook, CLIPPED, select).await?, "{text}");
+        assert!(!shown.contains("red"), "{shown}");
+    }
+    Ok(())
+}
+
+/// A row of HTML is refused inside a drawing though it names its namespace:
+/// a page would show it nowhere. So is a shape outside one.
+#[dialog_common::test]
+fn it_refuses_a_row_where_a_page_would_not_show_it() {
+    for (row, holder, why) in [
+        (
+            r#"[:p {:xmlns "http://www.w3.org/1999/xhtml"} ?t]"#,
+            ":svg",
+            "in a drawing",
+        ),
+        (
+            r#"[:text {:xmlns "http://www.w3.org/2000/svg"} ?t]"#,
+            ":div",
+            "outside a drawing",
+        ),
+    ] {
+        let text = format!(
+            "(concept :row/title :the xyz.row/title :as text)
+             (concept :row/of :the xyz.row/of :as entity)
+             (concept :row/item :the xyz.row/item :as {{:html any}})
+             (concept :all/name :the xyz.all/name :as text)
+             (concept :all/view :the xyz.all/view :as {{:html any}})
+             (view/html (?r :row/item {row}) (?r :row/title ?t))
+             (view/html (?a :all/view [{holder} ... (distinct ?row)])
+               (?a :all/name _) (?r :row/of ?a) (?r :row/item {{:html ?row}}))"
+        );
+        let refused = subscription(&text, "(select (?a :all/view {:html ?v}))").map(|_| ());
+        assert!(
+            matches!(&refused, Err(error) if error.to_string().contains(why)),
+            "{row}: {refused:?}"
+        );
+    }
+}
