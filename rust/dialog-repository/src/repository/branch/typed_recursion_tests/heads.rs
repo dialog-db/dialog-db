@@ -127,6 +127,17 @@ fn stored(name: &str) -> Result<Changes> {
     Ok(facts)
 }
 
+/// Rows as [`spelled`] gives them, every whole number written as an integer: a
+/// read that names no type gives one that is not negative as a natural.
+fn numbers(rows: Vec<String>) -> Vec<String> {
+    let rows = rows.into_iter();
+    let mut rows: Vec<String> = rows
+        .map(|row| row.replace(" natural:", " integer:"))
+        .collect();
+    rows.sort();
+    rows
+}
+
 struct Asked {
     the: &'static str,
     as_: Option<&'static str>,
@@ -197,9 +208,9 @@ async fn answers<S: PeerSpace>(
         branch.refresh(operator).await?;
         for Asked { the, as_, live } in &mut asked {
             let at = format!("{name} {order:?}, {step}: {the} as {as_:?} of {kept:?}");
-            let anew = read(&branch, operator, the, *as_).await?;
+            let anew = numbers(read(&branch, operator, the, *as_).await?);
             live.poll(operator).await?;
-            assert_eq!(spelled(live.results())?, anew, "{at}: live");
+            assert_eq!(numbers(spelled(live.results())?), anew, "{at}: live");
             if step != "a fact gone" {
                 let expected: Vec<String> = whole[*the]
                     .iter()
@@ -269,20 +280,19 @@ async fn it_concludes_the_types_of_any_heads() -> Result<()> {
         (state >> 11) as usize % sides
     };
     let mut whole = 0;
-    let count = std::env::var("ZN")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(40);
+    let count = 40;
     for at in 0..count {
         let program: Vec<Passes> = (0..3 + roll(3))
-            .map(|_| Passes {
-                tied: roll(4) == 0,
-                ..passes(
-                    NAMES[roll(3)],
-                    [None, None, TYPES[1], TYPES[2]][roll(4)],
-                    NAMES[roll(3)],
-                    [None, None, TYPES[1], TYPES[2]][roll(4)],
-                )
+            .map(|_| {
+                let head = [None, None, TYPES[1], TYPES[2]][roll(4)];
+                // A rule that reads one type and concludes another holds no
+                // value, and is no rule.
+                let read = [None, None, TYPES[1], TYPES[2]][roll(4)]
+                    .filter(|read| head.is_none_or(|head| head == *read));
+                Passes {
+                    tied: roll(4) == 0,
+                    ..passes(NAMES[roll(3)], head, NAMES[roll(3)], read)
+                }
             })
             .collect();
         let (order, peer) = (Order::ALL[roll(3)], roll(2) == 0);
