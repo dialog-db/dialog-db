@@ -1229,7 +1229,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, a `(assert head …)`, closed over its body's equalities as
+/// `definition`, a `(rule (deduce head) …)`, closed over its body's equalities as
 /// a select is ([`closed_select`]): a variable a read reads keeps its tie to
 /// a number, so a read of it under `unless` compares the number and is not
 /// refused for a type that holds no such number (#1592). A variable only an
@@ -1337,7 +1337,7 @@ pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
     })
 }
 
-/// `(effect part :key value… part…)`, its premises and what it writes in
+/// `(rule part :key value… part…)`, its premises and what it writes in
 /// whatever order, closed over the equalities among its premises, as
 /// [`closed_core`] closes the `induce` it stands for.
 pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {

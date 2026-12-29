@@ -182,16 +182,16 @@ const SELECT: &str = "(select (?p :z/view {:html ?view}))";
 /// A page with three relations to items, and an item's text, notes and
 /// the items under it.
 const CLAIMS: &str = r#"
-    (claim :z/title :the xyz.z/title :as text)
-    (claim :z/open :the xyz.z/open :as entity)
-    (claim :z/done :the xyz.z/done :as entity)
-    (claim :z/late :the xyz.z/late :as entity)
-    (claim :z/text :the xyz.z/text :as text)
-    (claim :z/note :the xyz.z/note :as text)
-    (claim :z/part :the xyz.z/part :as entity)
-    (claim :z/view :the xyz.z/view :as {:html any})
-    (claim :z/finish :the xyz.z/finish :as {:item entity})
-    (claim :z/reopen :the xyz.z/reopen :as {:item entity :said text})
+    (concept :z/title :the xyz.z/title :as text)
+    (concept :z/open :the xyz.z/open :as entity)
+    (concept :z/done :the xyz.z/done :as entity)
+    (concept :z/late :the xyz.z/late :as entity)
+    (concept :z/text :the xyz.z/text :as text)
+    (concept :z/note :the xyz.z/note :as text)
+    (concept :z/part :the xyz.z/part :as entity)
+    (concept :z/view :the xyz.z/view :as {:html any})
+    (concept :z/finish :the xyz.z/finish :as {:item entity})
+    (concept :z/reopen :the xyz.z/reopen :as {:item entity :said text})
 "#;
 
 /// The view of the issue: two lists of one tag, whose text the lists
@@ -330,7 +330,7 @@ async fn it_posts_a_value_that_may_be_missing_from_a_list_in_a_list() -> Result<
         write(
             &mut notebook,
             &format!(
-                "(claim :z/tell :the xyz.z/tell :as {{:item entity :said (option text)}})
+                "(concept :z/tell :the xyz.z/tell :as {{:item entity :said (option text)}})
                  (view/html (?p :z/view ?view)
                    (?p :z/title _) (?p :z/open* ?a) (?a :z/part* ?q)
                    (?q :z/text (option ?s))
