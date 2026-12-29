@@ -14,6 +14,58 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a list or a record a rule builds reads alike on every device
+
+For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
+[#2337](https://github.com/dialog-db/dialog-db/issues/2337) and
+[#2278](https://github.com/dialog-db/dialog-db/issues/2278).
+
+```clj
+(assert (s:1 :shop/items "Tea"))
+
+(rule (deduce (?shop :shop/items [... (distinct ?name)]))
+  (?shop :shop/name _) (?item :item/shop ?shop) (?item :item/name ?name))
+
+(select (s:1 :shop/items ?items))
+```
+
+The program that wrote the rule read the list, and every other one the later of
+the two, `"Tea"`. Both now read the later, and `:shop/items*` gives both, as
+where a rule counts or takes the least.
+
+What this changes for you:
+
+- A select of a list or a record that a rule of the program builds compiles to
+  `Step::Query`, and is answered and kept (`Live::standing`) as any other select
+  is. `Step::Subscribed` is a select of a view.
+- `Subscription::edits(&analyzer, &checked)` gives the subscription such a select
+  had, for a program that keeps a list or a record a row at a time with
+  `Live::watch`. It says what the rule alone concludes.
+- The members of such a record come by name, `{:lists […] :name "Home"}`, not in
+  the order the rule writes them.
+- A select that names some members, `{:name ?n}`, is answered with the whole
+  record, as a select of any other record is. The program that wrote the rule
+  answered with the members named.
+- A rule collects what another rule collected, `[... (distinct ?v)]` or
+  `(count ?v)` of a list, whoever wrote either. The program that knew the first
+  rule refused the second, or answered it from the first one's rows.
+- A value that is not a number is left out of a list or a set, as every other
+  program did, and no longer empties the set where the engine reads it.
+- An `assert` under the name of such a rule, by a program that knows the rule, is
+  still refused.
+- (being measured) The first select of such a value on a replica that holds nothing
+  may take one more round trip, for the program that wrote the rule.
+
+Why: what a program knew of a rule decided what the same facts and rules answered.
+
+#### Compatibility and migration
+
+- A rule of a list or a record that holds the value of another such rule is stored
+  as it is written. A program that knew the other rule stored what that one reads
+  in its place. Such a rule stored by an earlier build answers as it did; stating it
+  again stores it beside the old one, until the old one is uninstalled.
+- An older build reads what this one stores. Nothing is rewritten.
+
 ### Breaking: a page marks what may be missing, `(option ?note)` or `(option [:b ?note])`
 
 For [#2309](https://github.com/dialog-db/dialog-db/issues/2309).

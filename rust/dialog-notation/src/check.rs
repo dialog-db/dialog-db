@@ -1343,8 +1343,8 @@ struct Foreseen {
     compiled: Vec<Result<Vec<Step>, Error>>,
 }
 
-/// The steps `tree` compiles to under `analyzer`. A select of a shaped
-/// rule's value is its subscription, and any other read of one reads what
+/// The steps `tree` compiles to under `analyzer`. A select of a view is its
+/// subscription, and any other read of a shaped rule's value reads what
 /// it is stored as, as it would any relation; a write of one is refused,
 /// since the rule is what it holds. A shaped rule is kept by `analyzer`,
 /// for the selects after it.
@@ -1372,6 +1372,10 @@ fn compiled_under(
         )));
     }
     for step in &mut steps {
+        #[cfg(feature = "repository")]
+        if let Step::Query(query) = step {
+            query.know(analyzer.shapes());
+        }
         let Step::Shaped(shaped) = step else {
             continue;
         };

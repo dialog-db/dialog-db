@@ -1207,6 +1207,7 @@ fn fold_positioned(
     let mut placed: Vec<(Place, Vec<u8>, Value)> = positions
         .iter()
         .zip(values)
+        .filter(|(_, value)| holdable(value))
         .map(|(position, value)| (Place::of(position), value.identity_key(), value))
         .collect();
     placed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
@@ -1241,6 +1242,13 @@ impl Place {
     }
 }
 
+/// Whether a set or a list can hold `value`: every one but NaN, which no
+/// writer here can commit and a peer may have stored. What is gathered leaves it
+/// out and keeps every other value.
+fn holdable(value: &Value) -> bool {
+    !matches!(value, Value::Float(float) if float.is_nan())
+}
+
 /// Fold one group's column of present values into a computed one.
 fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, EvaluationError> {
     match entry.aggregator {
@@ -1256,7 +1264,7 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
             // Keyed by identity, as `count-distinct` is, so one number
             // held as two types is listed once, as its narrowest type.
             let mut distinct: BTreeMap<Vec<u8>, Value> = BTreeMap::new();
-            for value in values {
+            for value in values.into_iter().filter(holdable) {
                 match distinct.entry(value.identity_key()) {
                     Entry::Vacant(slot) => {
                         slot.insert(value);
@@ -1276,6 +1284,7 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
         Aggregator::List => {
             let mut values: Vec<(Vec<u8>, Value)> = values
                 .into_iter()
+                .filter(holdable)
                 .map(|value| (value.identity_key(), value))
                 .collect();
             values.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2029,6 +2038,33 @@ mod tests {
             matches!(result, Err(EvaluationError::Reduce { .. })),
             "the whole numbers overflow the exact total, got {result:?}"
         );
+    }
+
+    /// A NaN a peer stored is left out of the set and the list it is gathered
+    /// into, by its position too, and the values beside it are kept.
+    #[dialog_common::test]
+    async fn it_gathers_every_value_beside_a_nan() {
+        for (aggregator, positioned) in [
+            (Aggregator::Distinct, false),
+            (Aggregator::List, false),
+            (Aggregator::List, true),
+        ] {
+            let entry = ReduceEntry::new("held", aggregator, Term::var("x"));
+            let values = vec![Value::Float(0.5), Value::Float(f64::NAN), Value::Float(1.5)];
+            let positions = vec![1u128, 2, 3]
+                .into_iter()
+                .map(Value::UnsignedInt)
+                .collect();
+            let held = match positioned {
+                true => fold_positioned(&entry, values, positions),
+                false => fold_values(&entry, values),
+            };
+            let Some(Value::Composite(held)) = held.unwrap() else {
+                panic!("{aggregator}: nothing is gathered");
+            };
+            let held: Vec<Value> = held.items().collect();
+            assert_eq!(held, [Value::Float(0.5), Value::Float(1.5)], "{aggregator}");
+        }
     }
 
     /// count-distinct dedups by dag-cbor bytes: equal values collapse,

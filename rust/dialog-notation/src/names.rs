@@ -52,7 +52,7 @@ use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, source_attr};
 use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
 
 use crate::Error;
@@ -608,6 +608,36 @@ fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
     asked.flatten().take(AHEAD).collect()
 }
 
+/// Where the store holds the rules that build what the selects of `checked`
+/// read, those this program knows: the entries of the relations each
+/// concludes and reads, and its body.
+fn rules_known(checked: &Checked) -> Vec<AttributeQueryAll> {
+    let known = checked.steps().iter().filter_map(|step| match step {
+        Step::Query(query) => Some(&**query),
+        _ => None,
+    });
+    let known = known.flat_map(|query| {
+        let entries = query.looked_up().filter_map(|the| {
+            Some(AttributeQueryAll::new(
+                Term::from(dialog_query::Relation::from(derives_attr())),
+                Term::var("of"),
+                Term::Constant(Value::Entity(on_entity(&the)?)),
+                Term::var("cause"),
+            ))
+        });
+        let bodies = query.known.iter().map(|rule| {
+            AttributeQueryAll::new(
+                Term::from(dialog_query::Relation::from(source_attr())),
+                Term::from(rule.this()),
+                Term::var("is"),
+                Term::var("cause"),
+            )
+        });
+        entries.chain(bodies).collect::<Vec<_>>()
+    });
+    known.take(AHEAD).collect()
+}
+
 /// Whether a name or a relation `checked` uses was looked up.
 fn looked_up(checked: &Checked) -> bool {
     checked.looked_up || !checked.taken.is_empty()
@@ -636,7 +666,18 @@ pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
         true => scans(checked),
         false => Vec::new(),
     };
-    let ahead = join_all(asked.into_iter().map(|query| store.begin(query, env)));
+    // The rules a list or a record it reads is built by are looked up one
+    // after the other, each by what the last one reads.
+    let known = match asked.is_empty() {
+        true => Vec::new(),
+        false => rules_known(checked),
+    };
+    let ahead = join_all(
+        asked
+            .into_iter()
+            .chain(known)
+            .map(|query| store.begin(query, env)),
+    );
     match select(pin!(answers), ahead).await {
         Either::Left((answered, _)) => answered,
         Either::Right((_, answers)) => answers.await,

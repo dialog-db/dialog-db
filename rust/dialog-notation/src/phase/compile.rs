@@ -360,7 +360,15 @@ fn shaped(
     // rule is stored as reads that relation as any rule does.
     let (whole, reads) = (value, premises.clone());
     crate::view::shape::unmarked(&whole, &premises)?;
-    let Some((value, premises, placed)) = crate::view::shape::called(&whole, premises, shapes)?
+    // A view is drawn with what it places put in. A list or a record holds the
+    // value of another rule as it is read, which every program can: one that
+    // knew the rule would else take its rows for its own.
+    let none = Shapes::new();
+    let called = match crate::view::shape::is_view(&whole) {
+        true => shapes,
+        false => &none,
+    };
+    let Some((value, premises, placed)) = crate::view::shape::called(&whole, premises, called)?
     else {
         return Ok(None);
     };

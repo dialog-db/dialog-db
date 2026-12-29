@@ -2349,8 +2349,9 @@ impl Shaped {
 }
 
 /// A select of a shaped rule's value, `(select (b:1 :board/view ?v))`:
-/// its answers are the fold of its subscription's first frame, and a
-/// subscription of it is kept by the same levels.
+/// the edits that keep what the rule alone concludes, a row at a time. The
+/// answers to a select of a view are the fold of its first frame; one of a list
+/// or a record is asked as any relation is ([`Self::edits`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Subscription {
     /// The rule.
@@ -2757,11 +2758,38 @@ impl Subscription {
     ///
     /// A select naming a layer other than the primary is refused,
     /// [`ShapeError::InNoLayer`].
+    ///
+    /// Only a view's value is answered so. A list or a record is read as any
+    /// relation is, from what its rule is stored as: a value asserted under its
+    /// name, or another rule of it, is held against it then, on the device of
+    /// its author as on every other (#2314). [`Self::edits`] gives the
+    /// subscription of one.
     pub(crate) fn of(
         tree: &Syntax,
         shapes: &BTreeMap<String, Shaped>,
     ) -> Result<Option<Self>, ShapeError> {
-        Self::read(tree, shapes).transpose()
+        let asked = Self::read(tree, shapes).transpose()?;
+        Ok(asked.filter(|asked| is_view(&asked.shaped.value)))
+    }
+
+    /// The subscription of each select of `checked` whose value a rule that
+    /// `analyzer` knows builds, a view's or a list's or a record's: what
+    /// [`Live::watch`](crate::live::Live::watch) keeps as edits, a row at a
+    /// time. It says what that rule alone concludes. What the select answers is
+    /// told by [`Checked::steps`](crate::Checked::steps), and may be a value
+    /// asserted under the same name.
+    pub fn edits(
+        analyzer: &crate::Analyzer,
+        checked: &crate::Checked,
+    ) -> Result<Vec<Self>, ShapeError> {
+        let mut shapes = analyzer.shapes().clone();
+        for step in checked.steps() {
+            if let crate::Step::Shaped(shaped) = step {
+                shapes.insert(shaped.name.clone(), (**shaped).clone());
+            }
+        }
+        let asked = checked.analyzed().iter();
+        asked.filter_map(|tree| Self::read(tree, &shapes)).collect()
     }
 
     /// [`Self::of`], `None` where `tree` is no such select.

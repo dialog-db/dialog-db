@@ -9,8 +9,9 @@
 //! the shape, each over premises, an identity and an order the test
 //! writes by hand (`Level`), with no level, mount or host of the fold in
 //! it and nothing of how the shape reads its premises (`Oracle`).
-//! A select of a shaped rule is answered by the fold, so it is the
-//! oracle that checks the fold against something else.
+//! A select of a view is answered by the fold, so it is the oracle that
+//! checks the fold against something else; one of a list or a record is
+//! answered from what the rule is stored as.
 //!
 //! A view is such a rule, its value markup: it is drawn on a page by the
 //! same edits, and after every change the page drawn from them is the
@@ -1130,6 +1131,22 @@ impl Oracle {
 /// The value of each variable one row binds.
 type Binding = std::collections::BTreeMap<String, Syntax>;
 
+/// `value` with the members of each record in it in the order of their names.
+fn by_name(value: &Syntax) -> Syntax {
+    match value {
+        Syntax::Map(entries) => {
+            let mut entries: Vec<(Syntax, Syntax)> = entries
+                .iter()
+                .map(|(key, value)| (key.clone(), by_name(value)))
+                .collect();
+            entries.sort_by_key(|(key, _)| key.to_string());
+            Syntax::Map(entries)
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(by_name).collect()),
+        other => other.clone(),
+    }
+}
+
 /// A select of a shaped rule's value, subscribed on one stack, its edits
 /// folded into a value.
 struct Kept<'a, E> {
@@ -1164,13 +1181,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
         let (transaction, _) = stage(stack.transaction(), &analyzer, &installed, env).await?;
         transaction.commit().publish().perform(env).await?;
         analyzer.applied(&installed);
-        let subscription = checked(&mut analyzer.clone(), select)?
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Subscribed(subscription) => Some((**subscription).clone()),
-                _ => None,
-            })
+        let asked = accepted(&analyzer, select)?;
+        let subscription = Subscription::edits(&analyzer, &asked)?
+            .into_iter()
+            .next()
             .with_context(|| format!("{select} is kept by a subscription"))?;
         let (leveled, mount, host) = Self::subscribe(&stack, &subscription)?;
         let oracle = Oracle::of(&subscription, levels)?;
@@ -1286,8 +1300,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
                 shown(fresh.as_ref())
             );
         }
+        // A select says a record's members by their names, as every device
+        // does, and the edits as the rule wrote them.
         let selected = self.selected().await?;
-        if held != selected {
+        if held.as_ref().map(by_name) != selected.as_ref().map(by_name) {
             bail!(
                 "{step}: the edits fold to\n  {}\nand the select answers\n  {}",
                 shown(held.as_ref()),
@@ -1495,84 +1511,6 @@ async fn it_orders_what_a_moved_row_carries_as_its_rule_means_it() -> Result<()>
         &CARRIED_STEPS,
     )
     .await
-}
-
-/// A page that places the value of another shaped rule, a call: the
-/// callee's lists stand in the page, kept by the page's levels.
-const CALLED: &str = r#"
-(concept :board/name :the app.board/name :as text)
-(concept :board/open :the app.board/open :as boolean)
-(concept :list/board :the app.list/board :as entity)
-(concept :list/name :the app.list/name :as text)
-(concept :board/lists :the app.board/lists :as any)
-(concept :board/page :the app.board/page :as any)
-(rule (deduce (?b :board/lists {:lists [... (distinct {:name ?ln})]}))
-  (?b :board/open true)
-  (?l :list/board ?b) (?l :list/name ?ln))
-(rule (deduce (?b :board/page {:title ?bn :lists ?lists}))
-  (?b :board/name ?bn)
-  (?b :board/lists {:lists ?lists}))
-"#;
-
-/// [`CALLED`]'s page of `b:1` as the test means it: the lists it calls
-/// in, each told apart by its entity.
-const CALLED_LEVELS: &[Level] = &[
-    root("(b:1 :board/name ?bn) (b:1 :board/open true)"),
-    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
-];
-
-/// The page through its callee's answer and its absence: a part with no
-/// answer leaves the page with none (§3.4), and a part with no rows
-/// leaves it with an empty one.
-const CALLED_STEPS: [(&str, &str, Option<&str>); 5] = [
-    (
-        "named and not open: the part has no answer, nor has the page",
-        r#"(assert (b:1 :board/name "Home"))"#,
-        None,
-    ),
-    (
-        "opened with no lists",
-        r#"(assert (b:1 :board/open true))"#,
-        Some(r#"{:title "Home" :lists []}"#),
-    ),
-    (
-        "a list",
-        r#"(assert (l:1 :list/board b:1 :list/name "To do"))"#,
-        Some(r#"{:title "Home" :lists [{:name "To do"}]}"#),
-    ),
-    (
-        "renamed",
-        r#"(assert (b:1 :board/name "Work"))"#,
-        Some(r#"{:title "Work" :lists [{:name "To do"}]}"#),
-    ),
-    (
-        "closed: the part goes, and the page with it",
-        r#"(assert (b:1 :board/open false))"#,
-        None,
-    ),
-];
-
-#[dialog_common::test]
-async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Result<()> {
-    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
-    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
-    let main = repo.branch("main").open().perform(&env).await?;
-    let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(
-        stack,
-        CALLED,
-        "(select (b:1 :board/page ?v))",
-        CALLED_LEVELS,
-        &env,
-    )
-    .await?;
-    kept.poll().await?;
-    kept.agree("nothing yet", None).await?;
-    for (step, text, expected) in CALLED_STEPS {
-        kept.change(text).await?;
-        kept.agree(step, expected).await?;
-    }
-    Ok(())
 }
 
 /// Example (i) with each row a record alone: each repeat is one row per

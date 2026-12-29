@@ -20,6 +20,7 @@ use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::store::Read;
+use dialog_notation::view::shape::Subscription;
 use dialog_notation::{Analyzer, ApplyError, LeftOut, Segment, Severity, Step, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -333,14 +334,6 @@ async fn reports_what_a_subscription_left_out<E: Writer>(branch: Branch, session
         "{:?}",
         checked.diagnostics()
     );
-    assert!(
-        checked
-            .steps()
-            .iter()
-            .any(|step| matches!(step, Step::Subscribed(_))),
-        "its subscription answers the select: {:?}",
-        checked.steps()
-    );
     let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
     let [unreached, asked] = applied.answers.forms.as_slice() else {
         anyhow::bail!("each select answers: {:?}", applied.answers.forms);
@@ -413,24 +406,28 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
     );
     apply(&mut analyzer, &branch, &checked, &session).await?;
     let live: dialog_notation::live::Live = (&branch).into();
-    let mut watched = Vec::new();
-    let mut standing = None;
+    let watched = Subscription::edits(&analyzer, &checked)?;
+    let mut watched = watched
+        .iter()
+        .map(|subscription| live.watch(subscription))
+        .collect::<Result<Vec<_>, _>>()?;
+    // What a select of a value a rule builds answers is kept as any other is.
+    let mut standing = Vec::new();
     for step in checked.steps() {
-        match step {
-            Step::Subscribed(subscription) => watched.push(live.watch(subscription)?),
-            Step::Query(query) => standing = Some(live.standing(&**query)?),
-            _ => {}
+        if let Step::Query(query) = step {
+            standing.push(live.standing(&**query)?);
         }
     }
     let [unreached, reached] = watched.as_mut_slice() else {
         anyhow::bail!("each shaped select is watched");
     };
-    let Some(mut standing) = standing else {
-        anyhow::bail!("the plain select is kept");
+    let [_, built, standing] = standing.as_mut_slice() else {
+        anyhow::bail!("each select is kept");
     };
     let mut said = async |round: &str, left: bool| -> Result<()> {
         unreached.poll(&session).await?;
         reached.poll(&session).await?;
+        built.poll(&session).await?;
         standing.poll(&session).await?;
         assert!(
             unreached.left_out().is_empty(),
@@ -439,6 +436,7 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
         );
         for (what, left_out) in [
             ("levels", reached.left_out()),
+            ("select of what a rule builds", built.left_out()),
             ("select", standing.left_out()),
         ] {
             assert_eq!(

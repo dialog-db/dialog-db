@@ -48,13 +48,9 @@ fn subscription_of(asked: &str) -> Result<Subscription> {
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
     }
-    checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Subscribed(subscription) => Some((**subscription).clone()),
-            _ => None,
-        })
+    Subscription::edits(&analyzer, &checked)?
+        .into_iter()
+        .next()
         .ok_or_else(|| anyhow::anyhow!("{asked} is no select of a view"))
 }
 

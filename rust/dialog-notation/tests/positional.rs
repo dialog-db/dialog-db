@@ -83,13 +83,9 @@ pub async fn folded(notebook: &Notebook) -> Result<String> {
         &analyzer,
         &format!("{LIST}\n(select (list:1 :list/view ?v))"),
     );
-    let subscription: Subscription = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Subscribed(subscription) => Some((**subscription).clone()),
-            _ => None,
-        })
+    let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
+        .into_iter()
+        .next()
         .context("a subscription")?;
     let mut leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
     let mut mount = Mount::new(leveled.chains().to_vec())?;
