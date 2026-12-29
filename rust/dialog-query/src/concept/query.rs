@@ -45,11 +45,13 @@ use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
+use crate::session::FactDetail;
 use crate::source::SelectRules;
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
+use crate::unmade::LimitsMet;
 use crate::{
     Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Requirement, Schema,
     Term, try_stream,
@@ -785,13 +787,6 @@ impl ConceptQuery {
     /// Whether a term of this read is typed by a listing of entities.
     pub(crate) fn lists(&self) -> bool {
         self.listed().next().is_some()
-    }
-
-    /// Whether a term of this read is a variable whose name `asked` holds of.
-    pub(crate) fn reads_any(&self, asked: impl Fn(&str) -> bool) -> bool {
-        self.terms
-            .iter()
-            .any(|(_, term)| term.name().is_some_and(&asked))
     }
 
     /// Each parameter whose variable is typed by a listing of entities
@@ -2362,6 +2357,22 @@ impl ConceptQuery {
         self.predicate
             .attribute_field()
             .is_none_or(|(_, field)| field.descriptor().layer().is_none())
+    }
+
+    /// What this query, a read of a relation's attribute concept elected by
+    /// `ranking`, asks of a fact that the rows of a cycle do not keep, in a
+    /// rule of the relation's own cycle: the first of what it asks. `None`
+    /// where the rows answer it.
+    ///
+    /// Such a rule joins the rows as they are derived, so it can pick none.
+    pub(crate) fn asks(&self, ranking: Option<&Ranking>) -> Option<FactDetail> {
+        if self.terms.get(CAUSE).is_some() {
+            return Some(FactDetail::Cause);
+        }
+        if self.terms.get(DEDUCED).is_some() {
+            return Some(FactDetail::Deduced);
+        }
+        ranking.map(|_| FactDetail::Pick)
     }
 
     /// Whether this query reads its attribute in one layer a constant
@@ -3962,13 +3973,17 @@ where
         plan = plan.reading_stored();
     }
     let body = plan.evaluate_within(seed.seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let folded = match held {
         true => {
             let declared = fixpoint::declared(rule.conclusion());
-            reducer.fold_held(body, declared).await?
+            reducer.fold_held(body, declared, &mut met).await?
         }
-        false => reducer.fold(body).await?,
+        false => reducer.fold(body, &mut met).await?,
     };
+    for limit in met {
+        env.leave_out_of(&rules.maker(rule), limit);
+    }
     let mut operands = fixpoint::operand_names(rule.conclusion());
     if rule.conclusion().attribute_field().is_none() {
         // A read that binds the layer of a field finds it in the row: the

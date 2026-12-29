@@ -107,6 +107,38 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// The rule of the section sends its command for the eggs too, which have no
+/// quantity, and is refused with a plain `?n` in it.
+#[dialog_common::test]
+async fn it_sends_a_command_that_says_what_may_be_missing() -> Result<()> {
+    let mut notebook = grocery().await?;
+    notebook
+        .submit(
+            "(concept :grocery/print :the demo.grocery/print \
+             :as {:name text :quantity (option natural)})
+             (concept :grocery/printed :the demo.grocery/printed :as text)
+             (rule (_ :grocery/print! {:name ?name :quantity (option ?n)})
+               (?item :grocery/name ?name) (assert (?item :grocery/printed ?name)))",
+        )
+        .await?;
+    let rule = "(rule (_ :grocery/order! {:item ?item})
+  (?item :grocery/name ?name :grocery/quantity (option ?n))
+  (assert (:grocery/print! {:name ?name :quantity (option ?n)})))";
+    let plain = rule.replace(":quantity (option ?n)}", ":quantity ?n}");
+    let error = refusal(&mut notebook, &plain).await?;
+    assert!(matches!(error, Error::WritesUnmarked(_)), "{error:?}");
+    notebook.submit(rule).await?;
+    notebook.submit("(:grocery/order! {:item item:2})").await?;
+    assert_eq!(
+        notebook
+            .submit("(select (?item :grocery/printed ?name))")
+            .await?
+            .0,
+        [r#"(item:2 :grocery/printed "Eggs")"#]
+    );
+    Ok(())
+}
+
 /// Two rules for one form, one that greets and one that notes who was
 /// greeted, are both in force, with one warning.
 #[dialog_common::test]

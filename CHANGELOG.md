@@ -14,6 +14,138 @@ says how to cut a release.
 
 ## Unreleased
 
+### A deduction may read a command, and no message calls it a mistake
+
+[#2352](https://github.com/dialog-db/dialog-db/pull/2352)
+
+What a rule says holds while its conditions are met, and a command is a
+condition that is met for one turn. So `(rule (deduce (?item :grocery/tapped
+true)) (_ :grocery/tap! {:item ?item}))` holds for that turn. Dialog warned of
+it and proposed a rule that stores the fact instead.
+
+What this changes for you:
+
+- The warning is gone. The rule means what it meant, and is stored as it was.
+- Messages about rules that write no longer say that an effect fires, or that
+  it writes once. They say which conditions are missing or are met again. The
+  text of `diagnostic::REFIRES` is now "its conditions are met again by its own
+  write". No error variant changes.
+
+Why: the warning treated a rule with a meaning as a mistake, and the words
+"fires" and "once" described deductions and rules that write as two different
+mechanisms. Both hold while their conditions do.
+
+### A select that names `:channel` reads the channel alone
+
+[#2350](https://github.com/dialog-db/dialog-db/pull/2350), for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
+
+`(select (?item :grocery/name ?name :in :channel))`, and the same with `!`,
+answered with the facts of every other layer. A rule with that condition was
+right.
+
+What this changes for you:
+
+- Such a select finds nothing once the turn is over, as the guide says, at first
+  and where a subscription keeps it standing.
+- `(unless (?item :grocery/name _ :in :channel))` in a select no longer drops the
+  rows of what is stored.
+
+Compatibility and migration: nothing stored changes, and no rule means anything
+else.
+
+Why: the compiler left the channel out of a read as it does for a command that is
+written, whose concept says already where it goes.
+
+### Breaking: a record says which of its members may be missing
+
+[#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+A variable that only `(option ?note)` reads may hold nothing. A record that holds
+it has to say so too, with the same mark:
+
+```clj
+(rule (deduce (?item :grocery/card {:name ?name :note (option ?note)}))
+  (?item :grocery/name ?name) (?item :grocery/note (option ?note)))
+```
+
+What this changes for you:
+
+- A plain `?note` there is refused at the check. This holds for a record that a
+  rule concludes, asserts, retracts or builds with `=`, and for a command it
+  sends. The error is `Error::WritesUnmarked`, code `writes-unmarked`. It says to
+  write `:note (option ?note)`, or to add the premise `(text ?note)`, which keeps
+  only the rows that have one.
+- Where the member has to be there, the error says so. Such a rule used to be
+  accepted, and no command was sent for an item without a note.
+- `(?card = {:note ?note ... _})` is refused where the concept of `?card` types
+  `:note` as `(option …)`, as it is where the record is read:
+  `Error::ReadUnmarked`.
+- A variable that another premise reads plainly is there, and stays plain.
+
+Why: the member was left out, or the row or the command was lost, and nothing
+said so. A plain and a marked spelling are stored as two rules, so this is settled
+before a release stores either.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule stored with a plain variable there, a
+  peer's too, runs and answers as before. It is refused only when its text is
+  submitted again. The marked text is another rule, so uninstall the first.
+- A stored macro whose template writes a plain variable there is refused where it
+  is used. Write the macro again with the mark.
+
+### Breaking: a page marks what may be missing, `(option ?note)` or `(option [:b ?note])`
+
+For [#2309](https://github.com/dialog-db/dialog-db/issues/2309).
+
+A condition reads a value that may be missing with `(option ?note)`, and the
+markup of a view now says with the same mark what to leave out without it:
+
+```clj
+(view/html (?item :grocery/line [:li ?name (option [:b ?note])])
+  (?item :grocery/name ?name)
+  (?item :grocery/note (option ?note)))
+```
+
+What this changes for you:
+
+- A plain `?note` in markup, in an attribute or in what a handler sends is
+  refused where a condition may find nothing for it: `ShapeError::Unmarked`,
+  which names the variable and what to write. Before, `[:b ?note]` was left out
+  by itself, and text, an attribute and a sent field were each empty. Write
+  `(option [:b ?note])` for the first, and `(option ?note)` for the others.
+- `(option ?note)` leaves out the value alone: `[:b (option ?note)]` is
+  `<b></b>`, `{:title (option ?note)}` has no `title`, and
+  `(:item/set! {:item ?i :note (option ?note)})` sends no `:note`.
+- `(option FORM)` leaves out the form where a plain variable in it has no value.
+  It goes around an element, an attribute's parts, `{:title (option ["by " ?who])}`,
+  a row of a list, `... (distinct (option [:li ?name ?note]))`, and a handler,
+  `{:onclick (option (:item/need! {:item ?i :note ?note}))}`, which may so send a
+  field its command requires. A mark inside another speaks for its own part.
+- A page's own element cannot be marked, `ShapeError::Outermost`: it stands in
+  nothing it could be left out of. Where there is no page without the value, add a
+  premise that needs it, `(text ?note)`, and `?note` stands plainly.
+- A view with an element of this kind, placed in another view, keeps its row
+  where the value is missing. The row was lost.
+- In the Rust API, `view::markup::Attribute` has a variant `Option`, and
+  `Attribute::shown` gives what is in it.
+
+Why: what a page does without a value was decided by where the variable stood,
+an element left out here and an empty attribute there, and nothing in the view
+said so. The mark says it, as it does in a condition, a record and a head.
+
+#### Compatibility and migration
+
+- A stored view is stored as written, so one with a plain `?note` in its markup is
+  no longer drawn by a program that only synced it: it is answered whole, with a
+  warning, until its author writes it again with the mark. The rule it is stored
+  as still answers.
+- A view respelled with `(option [:b ?note])` is stored as the same rule as before,
+  and its form is kept beside the rule as it is now written. One that marks text, an
+  attribute or a handler is stored as other rules than before.
+- Facts are not touched.
+
 ### A concept that may have no value says so on every device
 
 [#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
@@ -69,6 +201,26 @@ What this changes for you:
 
 Why: a rule that writes needs an `unless` for what it writes, and that can be a
 record or a list.
+
+### A whole number past 64 bits is picked by `max` and `min` as any other
+
+[#2317](https://github.com/dialog-db/dialog-db/pull/2317), for [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
+
+Where several rows of a group hold values that rank alike, a fold keeps the one
+with the smaller DAG-CBOR encoding. DAG-CBOR has no integer past 64 bits, and a
+float with no fraction is held as the whole number it is. So a stored `1.0e30`
+that two rows of a group held failed the fold, and every read of the rule.
+
+What this changes for you:
+
+- `(max ?v)` and `(min ?v)`, alone and with `:by`, answer over such numbers.
+  They failed with `EvaluationError::Serialization`.
+- What a fold keeps of other values that rank alike is what it kept. Such a
+  number stands just before the decimal of it.
+- A formula whose outputs are remembered computes such an input each time, where
+  it failed. Only those that read a revision are remembered.
+
+Why: one number a peer wrote must not fail a read.
 
 ### Breaking: an effect has to end the match it acts on
 
@@ -132,6 +284,25 @@ match is a mistake that showed only as an edit that did not stay.
   `unless`, and uninstall the older one. An older release still runs it.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
   this: it runs as before.
+
+### An `unless` over many rows asks for nothing the replica holds
+
+For [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
+
+From 16 rows on, an `unless` reads its relation once for all of them. It did so
+too where the replica had just fetched, with each row, the fact the `unless`
+asks for, and then waited for the relation's own blocks as well.
+
+What this changes for you:
+
+- An `unless` over 16 rows or more takes 1 to 2 round trips fewer where what it
+  asks of each row is already here. Such are most effects that a guard ends:
+  `(unless (?doc :log/seen ?kind))` beside `(?doc :doc/kind ?kind)`.
+- Where some of it is not here, or over a relation a rule derives, it reads as
+  before. What it answers is the same in every case.
+
+Why: since [#2270](https://github.com/dialog-db/dialog-db/pull/2270) an effect
+over lasting facts ends its match with an `unless`, so many commits have one.
 
 ### The definitions a database stores can be asked for by their form
 
@@ -1317,6 +1488,47 @@ What this changes for you:
 Why: a page that shows the tree had to be written against the engine's own form
 of a rule.
 
+### Breaking: a read under `unless` is of the type its variable has outside
+
+[#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
+The rule in full: [notes/polarity-and-negation.md](./notes/polarity-and-negation.md).
+
+A read of a relation that holds one value a subject chooses among the values of
+its type. Under `unless` it chose among the values of every type, whatever the
+premises beside it said of the variable. Say `:item/note` takes `any` value, and
+eggs had the note `"free range"` and then the newer `:organic`. With a premise
+that gives `?n` the text `"free range"`, both of these held for eggs:
+
+```clojure
+(select (?s :shelf/label* ?n) (?i :item/kind _) (?i :item/note ?n))
+(select (?s :shelf/label* ?n) (?i :item/kind _) (unless (?i :item/note ?n)))
+```
+
+The second now holds for none of what the first holds for. One premise and the
+same one under `unless` part the rows: each row is kept by one of the two. An
+`unless` of several premises keeps the rows where none of them holds, as before.
+
+What this changes for you:
+
+- A row goes from the answer of an `unless` where its relation takes more types
+  than the variable has outside, a subject holds a value of each, and the newest
+  is of another type. It was in the answer beside its opposite.
+- A type written outside reaches inside, `([:done :todo] ?v)` too. One written
+  inside still says nothing of the rows outside.
+- A relation claimed of one type answers as before, and so does a number that
+  the two read each in its own way, as a `natural` and a `float`.
+- To ask what the newest value is of any type, read it in a rule of its own and
+  put `unless` over what that rule concludes.
+
+Why: `unless` says that its premise does not hold, so the two may not both hold
+of one row.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A rule that is stored answers by this from
+  the upgrade on, and an older release goes on answering it as before, so two
+  replicas on different releases may differ in what such an `unless` leaves out.
+
 ### Breaking: one or every value is said where a relation is used
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -1797,6 +2009,45 @@ KiB before and takes 88.
 #### Compatibility and migration
 
 Nothing stored or synced changes, and an embedder runs nothing.
+
+### An `uninstall` takes out the rule it names, whatever is stored beside it, and no other
+
+[#2351](https://github.com/dialog-db/dialog-db/pull/2351), for [#2281](https://github.com/dialog-db/dialog-db/issues/2281).
+
+A peer can store under a rule's entity a body that is no rule of it: one that
+does not decode, say. It answers nothing and is reported under
+`dialog.rule/error`. `(uninstall rule:…)` took out the index a rule is found by
+and left such a body, so the report stayed, and it took a second `uninstall`.
+
+What this changes for you:
+
+- One `(uninstall rule:…)` takes such a body out, whatever index stands beside
+  it, and nothing is said of it after.
+- Where a sound rule is stored under the same entity, it is uninstalled with it,
+  and its own body stays. A body beside it that did not read, or that was
+  another rule's, used to keep it in force although the `uninstall` succeeded.
+- Where that body is a copy of another rule's, the other rule stays installed.
+  It used to lose its body and its index, so a peer's copy could take a rule out
+  that nobody uninstalled.
+- `Branch::upgrade_rules` installs no uninstalled rule again from a body the
+  `uninstall` could not find. 0.5.0 leaves such a body where it stored two rules
+  that differ only in a layer and one of them was retracted. It is withdrawn, and
+  listed in the new `RulesUpgraded::uninstalled`.
+- A rule stored under two entities that earlier releases gave it is taken out at
+  the one named, and stays at the other. It went from both, as did any rule whose
+  body stood there. Upgraded first, it has one entity.
+- The refusal of a rule that types a relation on a cycle a second way says to
+  `uninstall` the rule in its way. It said to retract it, which is refused.
+
+Why: what a report says to do has to end the report, and an `uninstall` has to
+end the rule it names and no other.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A rule taken out by `Transaction::retract`
+  of the rule leaves no body to say so, so `upgrade_rules` installs it again from
+  a body 0.5.0 left without an index, as before. One taken out by `uninstall`
+  stays out.
 
 ### Breaking: a form with a backtick is a value, and a form is kept as a list
 
@@ -3406,6 +3657,47 @@ syntax meant every choice at once, which cost a form of forty effects two
 million tries. Parting says what each kind of member is once, costs one
 pass, and is the same on every replica.
 
+### Breaking: a rule that asks its own cycle what the rows do not keep is refused where it is saved
+
+[#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
+[#1429](https://github.com/dialog-db/dialog-db/issues/1429).
+
+Where rules derive `:k/r*` round a cycle, the rows they make do not keep whether
+a fact was deduced, or what caused it, and a rule of the cycle cannot pick one of
+them by an order such as `(max ?v)`. A rule of the cycle that asked one of these
+of a relation of the cycle was saved without a word, and every read of what it
+concludes then failed.
+
+What this changes for you:
+
+- A commit is refused that writes such a rule, or that closes a cycle through a
+  stored one: `CommitError::InvalidRule` with the new `RuleError::Unkept`, and
+  nothing is written. The message names the relation, what is asked of it and the
+  cycle. Read the relation without asking, or break the cycle. Where a stored rule
+  asks, `by` lists what it is stored under: uninstall that, and the cycle is
+  accepted.
+- Where a peer sent one of them, the last written of the cycle is set aside and
+  reported in `dialog.rule/error`, as `unkept`, and reads answer without it, where
+  they failed.
+- The entries of a keyed collection count as relations here.
+- A rule outside the cycle may ask all of it, and is answered
+  ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
+- A match over `RuleError` needs an arm for `Unkept`. So does one over
+  `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
+- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
+  set aside, as one with `unless`, `option` or a fold is
+  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+
+Why: what is accepted has to run, and a rule nobody can read should be refused
+while its author can still change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A replica that
+holds such a rule opens and commits as before, and its reads answer without the
+rule. An older release reads everything this one writes. There is nothing to
+run.
+
 ### Breaking: what must not hold may be an entry of a collection, at any key
 
 [#1925](https://github.com/dialog-db/dialog-db/pull/1925), fixes
@@ -3514,6 +3806,71 @@ leaves its meaning open.
   runs as it did, by their names, and an older release reads it. Its text is
   refused when it is submitted again: write it with numbers, and retract the
   stored one. Nothing reports such a rule yet, one a peer wrote included.
+
+### Breaking: a row left out because its value would be too large or too deep is reported
+
+[#1994](https://github.com/dialog-db/dialog-db/pull/1994), for
+[#1746](https://github.com/dialog-db/dialog-db/issues/1746).
+
+A text or a composite that a rule or a query makes is of no more than 32 MiB,
+and nests no more than 128 composites deep. The row that would hold a larger or
+deeper one is left out. Nothing said so, and a missing row looked like one that
+nothing derives. Now the report of the read says it: which rule would have made
+the value, or that the query itself would have, and which of the two limits it
+met.
+
+What this changes for you:
+
+- `Report::entries` has `Entry::RowsLeftOut { rule, limit }`, once for each rule
+  and limit however many rows are missing. `rule` is `None` where the query's
+  own premises or fold would have made the value. It names neither the value
+  nor the thing it is of. A standing fold says it in the new
+  `FoldSubscription::leaves_out`.
+- Saying so costs a read nothing it waits for. Whether every other premise takes
+  the row is asked of what the replica holds, once the last row is given, and
+  what it does not hold is not reported.
+- A subscription says it too, and no poll evaluates anything whole for it. A
+  rule is reported until each thing it left a row out of has been derived again
+  without it. Where a poll cannot tell which thing that is (a rule read through
+  another thing, a group, a cycle, a rule that writes about several things, or
+  more than 256 of them), it is reported until the query is next evaluated
+  whole. **Do not take the report for live as the rows are**: a fact of a
+  premise that the query never came to ask, since it left the row out first,
+  wakes no poll, and the line comes, or goes, once the thing is derived again.
+- The notation warns of it beside the answer, as it does of a rule left out.
+- No read fails for it, a select no more than a subscription: the value may be a
+  peer's, and the other rows are answered. A rule or a query that gathers values
+  with `list` or `distinct` did fail, with `EvaluationError::Reduce`, where one
+  of them already nested 128 deep. Now the group that holds it is left out and
+  reported.
+- A commit does not fail for it either. A rule that fires in the commit, or a
+  rule it reads, and that would make such a value is reported under
+  `dialog.rule/set-aside` in `session:`, and in the report the commit is given
+  (`Transaction::reporting`). What else it derives lands.
+- A map, a list or a set that is past a limit as it is written, whatever its
+  variables are bound to, is refused where the rule or the query is made, with
+  `TypeError::Outgrown`. It was accepted, and answered nothing.
+- A program can ask what a read left out for a limit. A query cannot:
+  `dialog.rule/error` says what holds of a rule whatever is read, and this
+  depends on the facts a read meets.
+- `Reduce::fold` takes a `&mut LimitsMet`, which says which limits the groups
+  left out met, and so do `Fold::fold_groups` and `Fold::realize_group`. The
+  last gives `None` for a group left out. `Reduce::fold_rows` is called as
+  before and leaves such a group out without a word: `Reduce::fold_rows_met`
+  says which limits.
+  `Reduce::evaluate` is removed: use `fold`. An environment of your own that
+  evaluates queries implements `unmade::LeavesOut`.
+
+Why: a row that is missing without a word cannot be told from one that was never
+derived, and which peer's fact did it could not be found out.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and every rule keeps its identity.
+- A stored rule that writes a value past a limit whatever its variables are
+  bound to answered nothing. It no longer compiles, so it is quarantined and
+  reported under `dialog.rule/invalid`.
+- A replica on an older release reads what this one writes as before.
 
 ### A record whose only member is `:of` is stored as that record
 
@@ -9997,6 +10354,26 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### A refusal of reads that disagree says the same words in every order
+
+[#1892](https://github.com/dialog-db/dialog-db/pull/1892), for [#1585](https://github.com/dialog-db/dialog-db/issues/1585).
+
+`(?p :w/n ?x) (?q :w/n ?x) (?r :w/t ?x)` is refused, since `?x` is read as a
+number and as text. Which of the two number reads the refusal named went by the
+order the premises were written in, or by what `?p` and `?q` were called. It
+goes by what the premises say now, so one body has one message.
+
+What this changes for you:
+
+- The verdicts are as before. The two reads a message names, and the order it
+  lists types and variables in, can differ from what it said until now.
+- The error's variant is one for a body too. A few bodies were `Refused` in
+  one order and `Unsupported` in another.
+- A `_` is said as you wrote it, where a select could say `?_`.
+
+Why: the order of the premises and the names of variables mean nothing, so they
+decide nothing an author reads.
+
 ### Breaking: a rule whose head says a value that may be missing is refused, whichever read it comes from
 
 [#1456](https://github.com/dialog-db/dialog-db/pull/1456), fixes [#1358](https://github.com/dialog-db/dialog-db/issues/1358).
@@ -10595,8 +10972,8 @@ What this changes for you:
   `text/upper-case` or `text/lower-case`, out of more than 32 MiB, on a cycle or
   not. What is written or read is not made, and may be larger.
 - If a rule of yours outside any cycle makes such a value, or a query does, the
-  row that would hold it is missing from the answer: there is no error, and
-  `dialog.rule/error` does not name the rule yet
+  row that would hold it is missing from the answer. There is no error, and the
+  report of the read names the rule
   ([#1746](https://github.com/dialog-db/dialog-db/issues/1746)). The rule's other
   rows answer. A photo that a rule puts into a map counts, so store what is that
   large as a fact and join it where it is read.
