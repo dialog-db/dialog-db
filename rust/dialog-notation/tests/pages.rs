@@ -474,14 +474,14 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                (concept :todo/due-page :the app.todo/due-page :as {{:html any}})
                (view/html (?todo :todo/due-page ?view)
                  (?todo :todo/title ?title :todo/due (option ?due))
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))
                (assert (site:1 :site/param {{:todo {MILK}}}))
                (assert (site:2 :site/param {{:todo {PLUMBER}}}))
                (concept :site/due-page :the app.site/due-page :as {{:html any}})
                (view/html (?site :site/due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/title ?title :todo/due (option ?due))
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))
                (concept :todo/dated :the app.todo/dated :as {{:title text :due (option text)}})
                (assert ({MILK} :todo/dated {{:title "Buy milk" :due "monday"}}))
                (assert ({PLUMBER} :todo/dated {{:title "Call the plumber"}}))
@@ -489,7 +489,7 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                (view/html (?site :site/card-due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/dated {{:title ?title :due (option ?due)}})
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))"#
         ))
         .await?;
     assert_eq!(
@@ -543,14 +543,14 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
                (concept :todo/card-page :the app.todo/card-page :as {{:html any}})
                (view/html (?todo :todo/card-page ?view)
                  (?todo :todo/card {{:title ?title :due (option ?due)}})
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))
                (assert (site:1 :site/param {{:todo {MILK}}}))
                (assert (site:2 :site/param {{:todo {PLUMBER}}}))
                (concept :site/card-page :the app.site/card-page :as {{:html any}})
                (view/html (?site :site/card-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/card {{:title ?title :due (option ?due)}})
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))"#
         ))
         .await?;
     assert_eq!(

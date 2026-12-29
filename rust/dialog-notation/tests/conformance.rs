@@ -157,7 +157,7 @@ const DATED: &str = r#"
 (view/html (app:main :app/dated ?html)
   (app:main :app/name _)
   (?item :item/dated {:title ?title :due (option ?due)})
-  (?html = [:ul ... (distinct [:li {:data-item ?item} ?title [:small ?due]])]))
+  (?html = [:ul ... (distinct [:li {:data-item ?item} ?title (option [:small ?due])])]))
 "#;
 
 /// [`DATED`] as the test means it: an item's row stands whether or not
