@@ -264,6 +264,12 @@ impl Body {
             }
         }
         let mut beside = Vec::new();
+        for premise in premises {
+            beside.extend(fallback(premise).map_err(|why| BuildError::Premise {
+                premise: premise.to_string(),
+                why,
+            })?);
+        }
         for room in [true, false] {
             for (member, premise) in members.iter_mut().zip(&of) {
                 let held = match member {
@@ -935,6 +941,21 @@ fn given_as(is: &EngineTerm<Any>) -> Said<Shape> {
         // It always gives a value.
         Shape::Optional(held) => *held,
         held => held,
+    })
+}
+
+/// The type the cell of a `coalesce` says its fallback is of, as the premise of
+/// it that stands beside: a row whose fallback is of another is no match, whether
+/// or not the source has a value. None under `unless`, where such a row answers
+/// alike either way.
+fn fallback(premise: &EnginePremise) -> Said<Option<Term>> {
+    let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) = premise
+    else {
+        return Ok(None);
+    };
+    Ok(match given_as(&held.fallback)? {
+        Shape::Term(typed @ Term::Variable { kind: Some(_), .. }) => Some(typed),
+        _ => None,
     })
 }
 

@@ -1673,3 +1673,87 @@ async fn it_keeps_the_type_a_coalesce_gives_its_value_through() -> anyhow::Resul
     }
     Ok(())
 }
+
+/// A `coalesce` built in Rust may say the type of any of its cells. The rule of
+/// its definition answers as it does, whichever say one and whether it must
+/// hold or must not, and two that answer differently are two definitions.
+#[dialog_common::test]
+async fn it_answers_by_the_types_of_the_cells_of_a_coalesce() -> anyhow::Result<()> {
+    let facts = [
+        Value::UnsignedInt(3),
+        Value::SignedInt(-3),
+        Value::Float(3.5),
+        Value::String("x".into()),
+        Value::Boolean(true),
+    ];
+    let natural = Kind::from(crate::Type::UnsignedInt);
+    let text = Kind::from(crate::Type::String);
+    let kinds = [
+        None,
+        Some(natural.clone()),
+        Some(text.clone()),
+        Some(natural.optional()),
+        Some(text.optional()),
+    ];
+    let cell = |name: &str, kind: &Option<Kind>| match kind {
+        Some(kind) => EngineTerm::<Any>::typed_var(name, kind.clone()),
+        None => EngineTerm::var(name),
+    };
+    let one = json!([read("a/n", "one", var("?0"), var("b"))]);
+    let absent: Proposition = serde_json::from_value(json!({
+        "assert": { "the": { "symbol:": "a/none" }, "cardinality": "one", "optional": true },
+        "where": { "of": var("?0"), "is": var("a") }
+    }))?;
+    let mut answered: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let (mut holds, mut not) = (0, 0);
+    for must in [true, false] {
+        for source in &kinds {
+            for fallback in &kinds {
+                for is in &kinds {
+                    // Nothing else binds what it gives under `unless`.
+                    let gives = match (must, is) {
+                        (true, is) => cell("?1", is),
+                        (false, None) => EngineTerm::blank(),
+                        (false, Some(is)) => EngineTerm::blank().with_kind(is.clone()),
+                    };
+                    let coalesce = Coalesce::new(cell("a", source), cell("b", fallback), gives);
+                    let coalesce =
+                        Proposition::Constraint(constraint::Constraint::Coalesce(coalesce));
+                    let mut descriptor: DeduceDescriptor = serde_json::from_value(json!({
+                        "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"),
+                                     "is": var(if must { "?1" } else { "b" }) }],
+                        "when": one,
+                    }))?;
+                    descriptor.deduce.when.push(absent.clone());
+                    match must {
+                        true => descriptor.deduce.when.push(coalesce),
+                        false => descriptor.deduce.unless.push(coalesce),
+                    }
+                    let said = format!("{must} {source:?} {fallback:?} {is:?}");
+                    let Ok(rule) = descriptor.compile() else {
+                        continue;
+                    };
+                    *if must { &mut holds } else { &mut not } += 1;
+                    let form = Definition::try_from(&rule)?;
+                    let Lowered::Deduce(lowered) = form.lower()? else {
+                        panic!("a deduction");
+                    };
+                    let rows = concluded(vec![rule], &facts).await?;
+                    let name = form.canonical()?;
+                    assert_eq!(
+                        Definition::try_from(&*lowered)?.canonical()?,
+                        name,
+                        "{said}"
+                    );
+                    assert_eq!(concluded(vec![*lowered], &facts).await?, rows, "{said}");
+                    let same = answered.entry(format!("{name:?}"));
+                    assert_eq!(same.or_insert_with(|| rows.clone()), &rows, "{said}");
+                }
+            }
+        }
+    }
+    // What must hold is compiled where the source may be missing, the types
+    // agree and what it gives is always there.
+    assert_eq!((holds, not), (23, 125));
+    Ok(())
+}
