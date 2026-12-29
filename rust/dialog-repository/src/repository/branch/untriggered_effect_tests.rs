@@ -101,20 +101,20 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
 /// nothing.
 fn copies(trigger: Option<&str>, copied: Copied) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
-    let absent = |the: &str, any: &str| {
+    let absent = |the: &str| {
         json!({
-            "assert": { "the": the },
-            "where": { "of": var("this"), "is": var(any), "in": "memory:" }
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": {} }, "in": "memory:" }
         })
     };
-    let mut unless = vec![absent("log.effect/name", "any")];
+    let mut unless = vec![absent("log.effect/name")];
     if copied == Copied::Unhidden {
-        unless.push(absent("plain/gone", "gone"));
+        unless.push(absent("plain/gone"));
     }
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
         "when": [{
-            "assert": { "the": copied.relation() },
+            "assert": { "the": { "symbol:": copied.relation() }, "cardinality": "one" },
             "where": { "of": var("this"), "is": var("name"), "in": "memory:" }
         }],
         "unless": unless
