@@ -35,8 +35,12 @@ concurrency:
   # every merge runs its gates to the end and keeps their artifacts. Other
   # refs cancel a run a newer push replaces. On feat/notation-integration
   # the `tests` job alone gives way to a newer merge (see there).
-  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1' }}
+  #
+  # A pull request is one group by its number, whatever the event. Its ref
+  # would not do: the `closed` event of one that merged carries the ref of
+  # the branch it merged into, and would then cancel nothing.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1') }}
 
 # Read-only by default. `actions: read` lets the gates download the base
 # commit's sweep from its run; the one job that writes (the delta report
