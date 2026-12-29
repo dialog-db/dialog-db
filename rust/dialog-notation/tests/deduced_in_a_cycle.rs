@@ -262,15 +262,18 @@ async fn it_folds_picks_and_misses_what_was_deduced_alone() -> Result<()> {
 (concept :v/up :the app.v/up :as entity) (concept :v/is :the app.v/is :as text)
 (concept :o/max :the app.o/max :as integer) (concept :o/count :the app.o/count :as natural)
 (concept :o/each :the app.o/each :as {:all any})
-(concept :o/none :the app.o/none :as text)
+(concept :o/none :the app.o/none :as text) (concept :o/some :the app.o/some :as integer)
 (assert (v:1 :v/is \"one\")) (assert (v:2 :v/is \"two\")) (assert (v:1 :v/from* 1)) (assert (v:1 :v/from* 2))
 (rule (deduce (?x :v/n* ?n)) (?x :v/from* ?n))";
     let read = "(_ claim-many {:the :app.v/n :of ?x :is ?n :deduced true})";
+    let none = read.replace("?n", "_");
+    let optional = read.replace("?n", "(option ?n)");
     let reads = format!(
         "(rule (deduce (?x :o/max (max ?n))) {read})
 (rule (deduce (?x :o/count (count ?n))) {read})
-(rule (deduce (?x :o/each {{:all (distinct ?n)}})) {read})
-(rule (deduce (?x :o/none ?s)) (?x :v/is ?s) (unless {read}))"
+(rule (deduce (?x :o/each {{:all (distinct ?n)}})) (?x :v/from* _) {read})
+(rule (deduce (?x :o/none ?s)) (?x :v/is ?s) (unless {none}))
+(rule (deduce (?x :o/some* ?v)) (?x :v/is _) {optional} ({{:source ?n :fallback 0}} coalesce ?v))"
     );
     let circle = "(rule (deduce (?x :v/n* ?n)) (?x :v/up ?y)
   (_ claim-many {:the :app.v/n :of ?y :is ?n :deduced true}))";
@@ -296,12 +299,11 @@ async fn it_folds_picks_and_misses_what_was_deduced_alone() -> Result<()> {
             let each = notebook.submit("(select (?x :o/each ?n))").await?.0;
             let first = distinct.get_or_insert_with(|| each.clone());
             assert_eq!((each.len(), &each), (1, &*first), "{closes} {step}");
-            let optional = "(select (?x :v/is ?s) (_ claim-many {:the :app.v/n :of ?x :is (option ?n) :deduced true}))";
-            let found = notebook.submit(optional).await?.0;
-            assert_eq!(found.len(), 3, "{closes} {step}: {found:?}");
-            assert!(
-                found.iter().all(|row| !row.contains("99")),
-                "{closes} {step}: {found:?}"
+            // One with no deduced value has the fallback, stored or not.
+            assert_eq!(
+                notebook.submit("(select (?x :o/some* ?n))").await?.0,
+                ["(v:1 :o/some* 1)", "(v:1 :o/some* 2)", "(v:2 :o/some* 0)"],
+                "{closes} {step}"
             );
         }
     }
