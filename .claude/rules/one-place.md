@@ -2,7 +2,8 @@
 
 The maintainer, 2026-12-29: "Notation should leverage engine not recreate
 it's stuff also duplicate logic is not cool, we should be reusing or
-refactoring into shared logic."
+refactoring into shared logic." What follows is how the 0.6 coordinator
+reads that; the maintainer did not say it in these words.
 
 Of 60 closed bugs traced to their cause, 28 came from one question answered
 differently in two places (#2476). A fix corrects one copy and the other
@@ -16,13 +17,16 @@ goes on being wrong.
 - **The notation asks the engine.** What a type is, what a rule answers and
   what is safe to run is decided in `dialog-query`. `dialog-notation` turns
   text into what the engine takes and words the engine's refusals for the
-  person who wrote the text. It has no inference, evaluator or lowering of
-  its own beside the engine's.
+  person who wrote the text. Where it still infers types, evaluates or
+  lowers by itself (#2476, places 3 and 4), that goes; add nothing to it.
 - **A bug that comes from two answers is cured by removing one,** not by
   making the second agree. Where that is too much for the change at hand,
   say so in the pull request and add the pair to #2476.
 - A faster way to the same answer is allowed where a measurement asks for
   it. A test then compares it with the plain way over generated input.
 
-A reviewer sends back a change that adds a second place. Copies that were
-there before are on #2476 and hold no other change.
+A reviewer names a second place that a change adds, and where the first one
+is. It is judged like any other finding: it holds the change only where it
+makes something worse, and otherwise it is taken out in a change that follows
+and stands on #2476 until then. Copies that were there before are on #2476
+too.
