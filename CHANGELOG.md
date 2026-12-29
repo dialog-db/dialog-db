@@ -563,8 +563,8 @@ What this changes for you:
 - Of several views of one relation the page draws the one stored last, also where
   its own program defines one. `Followed::said` gives the warnings: that several
   stand, or that one is not drawn and why.
-- A program that applies its text again stores its view again, and that one is
-  the last from then on.
+- A program that applies its text again does not store its view again, so a newer
+  one stays the last until it is uninstalled.
 - `Live::watch` keeps a select by the view it was checked with, as before.
 - A poll that fails for one list of a page, its blocks out of reach, keeps what
   the other lists said, and the next poll that does not fail tells it. Before,

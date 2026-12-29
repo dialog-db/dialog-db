@@ -3118,7 +3118,7 @@ async fn it_keeps_a_definition_uninstalled_that_a_replica_applied_again_before_i
                 Did::Installed(_, Some(rule)) => Some(rule.clone()),
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("the document defines one");
 
         let (bob, his) = origin.replica().await?;

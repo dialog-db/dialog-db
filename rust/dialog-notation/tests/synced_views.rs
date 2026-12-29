@@ -22,8 +22,7 @@ use dialog_notation::view::mount::{Mount, MountError};
 use dialog_notation::view::policy::{Policies, Policy};
 use dialog_notation::view::shape::Subscription;
 use dialog_notation::{
-    Analyzer, Attribute, Checked, Did, Error, Meta, Step, Syntax, answer, apply, check, check_on,
-    read,
+    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, check_on, read,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
@@ -936,7 +935,8 @@ async fn it_puts_no_older_view_back_when_its_program_starts_again() -> Result<()
         assert_eq!(branch.revision(), head, "nothing new is written");
         // Applying says it was stored, and not whether it is in force.
         let did = applied.report.forms.iter().flat_map(|form| &form.did);
-        let stored = did.filter(|did| matches!(did, Did::Stored(_, of) if *of == old));
+        let stored =
+            did.filter(|did| matches!(did, dialog_notation::Did::Stored(_, of) if *of == old));
         assert_eq!(stored.count(), 1, "{:?}", applied.report);
         assert!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
         // The author who submits it to a notebook is told.
@@ -1658,13 +1658,13 @@ async fn it_follows_a_view_through_every_sync() -> Result<()> {
 
 /// The view a page's own program defines gives way to one that another
 /// device stores later, with a warning that says which stand. The program
-/// started again draws the same as the page did.
+/// started again stores nothing, so the newer view stays until it is
+/// uninstalled.
 #[dialog_common::test]
 async fn it_follows_the_newest_view_over_its_own_programs() -> Result<()> {
     let origin = Origin::new().await?;
     let mut author = Program::open(&origin.branch, &origin.writer).await?;
     author.write(FACTS).await?;
-    author.write(VIEWS).await?;
     let (env, branch) = origin.replica().await?;
     let mut own = Program::open(&branch, &env).await?;
     own.write(VIEWS).await?;
@@ -1682,19 +1682,30 @@ async fn it_follows_the_newest_view_over_its_own_programs() -> Result<()> {
     pulled.await?.context("the other device pulls")?;
     // A program of its own, so the first view stays beside this one.
     let mut other = Program::open(&origin.branch, &origin.writer).await?;
-    other.write(HEADED).await?;
+    let headed = other.write(HEADED).await?;
     sync(&origin, &branch, &env).await?;
     assert_eq!(page.poll(&env).await?, Did::Drawn);
     assert_eq!(page.html(), "<h2>Groceries</h2>");
     assert_eq!(page.said().len(), 1, "{:?}", page.said());
 
-    // The app starts again and applies the view it has always had, which
-    // stores it anew: it is the last now, on the open page and on one opened
-    // after.
+    // The app starts again and applies the view it has always had. It is stored
+    // already, so nothing is written and the newer one stays, on the open page
+    // and on one opened after.
+    let head = branch.revision();
     let mut again = Program::open(&branch, &env).await?;
     again.write(VIEWS).await?;
-    assert_eq!(page.poll(&env).await?, Did::Drawn);
+    assert_eq!(branch.revision(), head, "nothing new is written");
+    assert_eq!(page.poll(&env).await?, Did::Nothing);
     let mut reloaded = Page::open(&again, SHOWN).await?;
+    assert_eq!(reloaded.poll(&env).await?, Did::Drawn);
+    assert_eq!(page.html(), "<h2>Groceries</h2>");
+    assert_eq!(page.html(), reloaded.html());
+    assert_eq!(page.html(), afresh(&branch, &env).await?.0);
+
+    // The older one is drawn once the newer is uninstalled.
+    let headed = stored(&headed, "app.list/view")?;
+    again.write(&format!("(uninstall {headed})")).await?;
+    assert_eq!(page.poll(&env).await?, Did::Drawn);
     assert_eq!(reloaded.poll(&env).await?, Did::Drawn);
     assert_eq!((page.html(), reloaded.html()), (first.clone(), first));
     assert_eq!(page.html(), afresh(&branch, &env).await?.0);
