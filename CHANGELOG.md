@@ -71,6 +71,31 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
+### A rule that adds to a number it reads gets a warning
+
+[#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
+
+A rule can count by hand: it reads a number, adds 1 and asserts the result. Where
+a stored fact has it run, each device that fact reaches adds for itself. So one
+item may be counted once a device, and where two devices add at once a read finds
+the total of one.
+
+What this changes for you:
+
+- Such a rule gets a warning that says so. Where the rule does nothing but add 1
+  for each thing it finds, the warning shows the rule to write instead, made of its
+  own conditions: `(rule (deduce (shop:corner :shop/size (count ?item))) (?item
+  :grocery/name _))`.
+- Where the rule's own write also meets its conditions again, one warning says
+  both. It still holds the text of `diagnostic::REFIRES`, and no longer proposes a
+  command there.
+- A rule that reads a command gets none, nor does one that keeps its number in
+  `:session`. Nothing is refused, and a rule that a peer stored runs as it did.
+
+Compatibility and migration: nothing stored changes.
+
+Why: no rule of one device can know that another has counted a fact already. A
+rule that deduces the count stores nothing, so it is right on all of them.
 
 ### A value stored where a rule counts gets a warning
 
