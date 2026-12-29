@@ -152,6 +152,55 @@ async fn it_waits_for_nothing_after_a_sync() -> Result<()> {
     Ok(())
 }
 
+/// After facts of the primary alone, which name no other revision of a layer,
+/// the poll waits for its own walk and for nothing of the layers, held whole
+/// or not. That their pointers name the trees they did is left to the look,
+/// which reads them in blocks the poll has read, and none of a layer.
+#[dialog_common::test]
+async fn it_leaves_where_the_layers_stand_to_the_look() -> Result<()> {
+    for count in [1, 2, 12, 40] {
+        for pulled in [Download::Everything, Download::MinimalRanges] {
+            let label = format!("{count} layers, {pulled:?}");
+            let seed = Seed::new(1_739_200 + count as u64);
+            let _entropy = seed.entropy();
+            let (a, b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+            let layers: Vec<Entity> = (0..count).map(layer).collect();
+            let mut declared = Changes::new();
+            for layer in &layers {
+                LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+            }
+            a.commit(declared).await?;
+            a.stack.repoint(&a.operator).await?;
+            write(&a, &layers, filler()?).await?;
+            a.sync(Download::MinimalRanges).await?;
+            b.pull().await?;
+            let mut subscription = b.stack.subscription(derived()?);
+            subscription.poll(&b.operator).await?;
+            a.commit(more()?).await?;
+            a.sync(Download::MinimalRanges).await?;
+            let pull = b.stack.primary().pull(pulled);
+            pull.perform(&b.operator).await?;
+
+            let env = Counting::new(b.operator.clone());
+            let evaluated = subscription.recomputes();
+            let (polled, poll) = env.rounds(Order::Together, subscription.poll(&env)).await;
+            polled?;
+            let env = Counting::new(b.operator.clone());
+            let (found, look) = env.rounds(Order::Together, subscription.check(&env)).await;
+            assert!(!found?, "{label}");
+            assert_eq!(subscription.recomputes(), evaluated, "{label}");
+            // The block of the primary that its own walk reads.
+            let walked: &[usize] = match pulled {
+                Download::Everything => &[],
+                _ => &[1],
+            };
+            assert_eq!(poll, walked, "{label}: the poll");
+            assert!(look.is_empty(), "{label}: the look after it: {look:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A rule deducing `doc/r` from `doc/base`, both in `memory:notes`.
 fn rule() -> Result<DeductiveRule> {
     let concept = |the: &str| {

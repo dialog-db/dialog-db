@@ -1804,8 +1804,11 @@ where
                 before.vouches(noted.get(layer).unwrap_or(&nothing))
             });
         if vouched {
-            // Nothing moved, so there is nothing to look into either.
-            let same = noted == self.noted && !self.believed;
+            // Where nothing moved there is nothing to look into either. A
+            // primary that did may point a layer to another tree and name the
+            // same revision, which only the look tells.
+            let unmoved = head == self.revision.as_ref() || noted.is_empty();
+            let same = unmoved && noted == self.noted && !self.believed;
             let placed = same.then(|| self.placed.clone());
             return Ok(Some(Stand { noted, placed }));
         }
@@ -1867,10 +1870,12 @@ where
     ///
     /// The notes are written by whichever replica writes a rule into the
     /// layer, so this finds something only where a faulty peer wrote a wrong
-    /// one, or a release from before there were notes wrote none. Without it a
-    /// rule such a note hides shows once something else has the query
-    /// evaluated. It reads the layers that moved, up to two round trips, and
-    /// nothing where no poll believed anything; call it when nobody waits.
+    /// one, or a release from before there were notes wrote none, or where a
+    /// peer pointed a layer to another tree under the name of the revision it
+    /// stood at. Without it a rule hidden so shows once something else has the
+    /// query evaluated. It reads where the primary points the layers and then
+    /// those that moved, up to two round trips, and nothing where no poll
+    /// believed anything; call it when nobody waits.
     /// A layer whose blocks cannot be fetched now is left for the next
     /// check.
     ///
