@@ -150,6 +150,53 @@ async fn lands<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     Ok(())
 }
 
+/// A branch cannot write into the other layer. The stack catches up only
+/// the effect it missed, and only for commands that still hold.
+async fn branch_alone<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let copy = effect(Some(PRIMARY), Some(LOG))?;
+    let id = copy.this();
+    let effects = vec![copy, effect(Some(PRIMARY), Some(PRIMARY))?];
+    let branch = holding(&repo, &operator, "alone", effects, &minted).await?;
+    alone!(branch, &operator, done(&["doc:1", "doc:2"])?);
+    let listed = waiting(&repo, &operator, "alone", &[]).await?;
+    assert_eq!(
+        listed,
+        [WaitingEffect {
+            effect: Some(id),
+            held_in: PRIMARY.parse()?,
+            layers: vec![],
+        }]
+    );
+    let stack = branch.stack().perform(&operator).await?;
+    assert_eq!(
+        seen(&stack, &operator, Some(PRIMARY)).await?,
+        [row("doc:1", "a"), row("doc:2", "a")]
+    );
+    assert_eq!(seen(&stack, &operator, Some(LOG)).await?, NONE);
+    alone!(branch, &operator, gone("doc:2")?);
+    stacked!(branch, &operator, note("doc:60")?);
+    let stack = branch.stack().perform(&operator).await?;
+    assert_eq!(
+        seen(&stack, &operator, Some(LOG)).await?,
+        [row("doc:1", "a")]
+    );
+    assert!(stack.waiting().perform(&operator).await?.is_empty());
+    let mut remove = Changes::new();
+    remove.dissociate_in(
+        LOG.parse()?,
+        "log/seen".parse()?,
+        "doc:1".parse()?,
+        Value::String("a".into()),
+    );
+    stacked!(branch, &operator, remove);
+    stacked!(branch, &operator, note("doc:61")?);
+    let stack = branch.stack().perform(&operator).await?;
+    assert_eq!(seen(&stack, &operator, Some(LOG)).await?, NONE);
+    Ok(())
+}
+
 /// An effect that reads the primary alone and writes into a layer that is away
 /// waits for it too: the save lands, and the effect writes there once the
 /// layer is back.
@@ -1471,6 +1518,7 @@ async fn ends_another<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -
     let asked = || write(PRIMARY, "cmd/asked", "doc:1", "a");
     for (case, block, uninstalled) in [
         ("here", None, false),
+        ("alone", None, false),
         ("layer", Some(root(&minted)), false),
         ("value", Some(Blake3Hash::hash(large.as_bytes())), false),
         (
@@ -1486,7 +1534,13 @@ async fn ends_another<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -
             .into_iter()
             .collect();
         let before = branch.revision();
-        commit_without(&repo, &operator, case, &away, asked()?).await?;
+        if case == "alone" {
+            alone!(branch, &operator, asked()?);
+            let listed = waiting(&repo, &operator, case, &[]).await?;
+            assert!(listed.iter().any(|it| it.effect == Some(first.this())));
+        } else {
+            commit_without(&repo, &operator, case, &away, asked()?).await?;
+        }
         branch.refresh(&operator).await?;
         assert_ne!(branch.revision(), before, "{case}: it landed");
         if !away.is_empty() {
@@ -1658,6 +1712,9 @@ async fn outgrown<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
 }
 
 on_both_providers! {
+    branch_alone:
+        it_waits_for_a_layer_after_a_branch_only_save_on_a_volatile_replica,
+        it_waits_for_a_layer_after_a_branch_only_save_on_a_filesystem_replica;
     outgrown:
         it_says_what_an_effect_that_waits_leaves_out_once_it_fires_on_a_volatile_replica,
         it_says_what_an_effect_that_waits_leaves_out_once_it_fires_on_a_filesystem_replica;
