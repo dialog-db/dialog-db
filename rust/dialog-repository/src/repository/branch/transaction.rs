@@ -37,6 +37,7 @@ pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
 pub use transact::Transact;
+pub(crate) use withdraw::{concludes, installs_by};
 
 use crate::Channel;
 use crate::Moment;

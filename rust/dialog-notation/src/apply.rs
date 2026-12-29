@@ -762,32 +762,22 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 // A body that is no rule of the entity, a peer's, is reported
                 // whatever is stored beside it, so it goes with the index. Where
                 // the entity holds no other, all a rule is stored as goes, and
-                // what was said of the entity stays: it may be more than a rule. One
-                // of a newer release is a definition this one cannot read, out
-                // of force already.
+                // what was said of the entity stays: it may be more than a rule.
+                // One of a newer release is a definition this one cannot read,
+                // out of force already.
                 let known =
                     |claim: &dialog_query::Claim| is_rule(rule, claim) || is_newer(rule, claim);
                 let (own, none): (Vec<_>, Vec<_>) = facts
                     .iter()
                     .filter(|claim| *claim.the() == body)
                     .partition(|claim| known(claim));
-                match own.is_empty() && !none.is_empty() {
-                    true => {
-                        let stored = |claim: &&dialog_query::Claim| {
-                            claim.the().to_string().starts_with(RULE_FACTS)
-                        };
-                        found = facts.iter().filter(stored).collect();
-                    }
-                    // The commit takes the bytes with the rule's index. To take
-                    // them here as well would have it keep the index, as what
-                    // the rule's own body still needs.
-                    false => {
-                        let alone = found.is_empty();
-                        let ours = |claim: &&dialog_query::Claim| {
-                            alone || !matches!(claim.is, Value::Bytes(_))
-                        };
-                        found.extend(none.into_iter().filter(ours));
-                    }
+                if own.is_empty() && !none.is_empty() {
+                    let stored = |claim: &&dialog_query::Claim| {
+                        claim.the().to_string().starts_with(RULE_FACTS)
+                    };
+                    found = facts.iter().filter(stored).collect();
+                } else {
+                    found.extend(none);
                 }
                 // A view the document writes anew took its place, and what it
                 // was stored as went with it.

@@ -709,7 +709,8 @@ on_both!(
 /// Two rules whose bodies a peer stored each under the other as well. The
 /// `uninstall` of one takes both copies and leaves the other installed with
 /// every fact of its own, and an upgrade puts back neither. Where they conclude
-/// different relations, nothing finds the copy under the other, which stays.
+/// different relations, nothing finds the copy under the other, which stays
+/// until an upgrade takes it.
 async fn takes_crossed_copies<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     const ALIKE: &str = "(rule (deduce (?i :x/loud ?t)) (?i :x/log ?t))";
     const APART: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/log ?t))";
@@ -721,7 +722,8 @@ async fn takes_crossed_copies<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         let other = desk.install(text).await?.remove(0);
         let own = desk.body(&sound).await?;
         let copied = desk.body(&other).await?;
-        let mut held = desk.facts(&other).await?;
+        let before = desk.facts(&other).await?;
+        let mut held = before.clone();
         arrive(&desk, &sound, vec![("source", copied)]).await?;
         arrive(&desk, &other, vec![("source", own.clone())]).await?;
         if !found {
@@ -737,11 +739,11 @@ async fn takes_crossed_copies<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             matches!(answered.as_slice(), [one] if one.contains("item:2")),
             "{head}: {answered:?}"
         );
-        if found {
-            let upgraded = desk.branch.upgrade_rules().perform(desk.env).await?;
-            assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
-            assert!(!desk.in_force(&sound).await?);
-        }
+        let upgraded = desk.branch.upgrade_rules().perform(desk.env).await?;
+        assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
+        assert_eq!(upgraded.uninstalled.is_empty(), found, "{upgraded:?}");
+        assert!(!desk.in_force(&sound).await?, "{head}");
+        assert_eq!(desk.facts(&other).await?, before, "{head}");
     }
     Ok(())
 }
@@ -791,4 +793,97 @@ on_both!(
     retracts_beside_a_body_a_peer_stored,
     it_retracts_beside_a_body_a_peer_stored_on_a_volatile_branch,
     it_retracts_beside_a_body_a_peer_stored_on_a_filesystem_branch
+);
+
+/// Every mix of four bodies a peer may store beside a rule's own, with the
+/// rule's index, with none, and with each index fact alone, and with the rule
+/// stored under another entity too, as an earlier release's is. One `uninstall`
+/// takes the rule out of force and every such body with it, and leaves the
+/// rule's own body and the other rule. An upgrade puts nothing back.
+async fn uninstalls_once_whatever_is_beside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const OTHER: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/title ?t))";
+    const INDEXES: [&str; 9] = [
+        "its own",
+        "none",
+        "conclusion",
+        "derives",
+        "reads",
+        "induces",
+        "on",
+        "trigger",
+        "operator",
+    ];
+    desk.apply(CLAIMS).await?;
+    let other = desk.install(OTHER).await?.remove(0);
+    let held = desk.facts(&other).await?;
+    let strays = [
+        Value::Bytes(b"no rule".to_vec()),
+        Value::String("no rule".into()),
+        desk.body(&other).await?,
+        Value::Bytes(b"nor this".to_vec()),
+    ];
+    let mut wrong = Vec::new();
+    for (at, index) in INDEXES.into_iter().enumerate() {
+        for mix in 0..16 {
+            if index == "none" && mix == 0 {
+                continue;
+            }
+            let elsewhere = (at + mix) % 2 == 0;
+            let text = format!(
+                "(rule (deduce (?i :x/loud ?t)) (?i :x/title ?t) (?i :x/log \"{at} {mix}\"))"
+            );
+            let rule = desk.install(&text).await?.remove(0);
+            let own = desk.body(&rule).await?;
+            let mut facts = desk.facts(&rule).await?;
+            facts.retain(|(name, _)| name == "dialog.rule/conclusion");
+            if index != "its own" {
+                desk.apply(&format!("(uninstall {rule})")).await?;
+            }
+            if elsewhere {
+                let mut facts = vec![("conclusion", facts.remove(0).1)];
+                facts.push(("source", own.clone()));
+                arrive(&desk, &format!("rule:away-{at}-{mix}"), facts).await?;
+            }
+            let mut beside: Vec<_> = strays
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| mix & (1 << at) != 0)
+                .map(|(_, stray)| ("source", stray.clone()))
+                .collect();
+            if !["its own", "none"].contains(&index) {
+                beside.push((index, Value::Entity("on:demo.x/title".parse()?)));
+            }
+            arrive(&desk, &rule, beside).await?;
+
+            desk.apply(&format!("(uninstall {rule})")).await?;
+            let mut faults = Vec::new();
+            for step in ["uninstalled", "upgraded"] {
+                if step == "upgraded" {
+                    desk.branch.upgrade_rules().perform(desk.env).await?;
+                }
+                let mut left = desk.facts(&rule).await?;
+                left.retain(|(name, _)| name.starts_with("dialog.rule/"));
+                if left != [("dialog.rule/source".to_string(), own.clone())] {
+                    faults.push(format!("{step}: left {}", left.len()));
+                }
+                if !desk.rows(ERRORS).await?.is_empty() {
+                    faults.push(format!("{step}: reported"));
+                }
+                if desk.facts(&other).await? != held {
+                    faults.push(format!("{step}: the other rule"));
+                }
+            }
+            if !faults.is_empty() {
+                wrong.push(format!("{index}, {mix:04b}, {elsewhere}: {faults:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+    Ok(())
+}
+
+on_both!(
+    uninstalls_once_whatever_is_beside,
+    it_uninstalls_once_whatever_is_beside_on_a_volatile_branch,
+    it_uninstalls_once_whatever_is_beside_on_a_filesystem_branch
 );

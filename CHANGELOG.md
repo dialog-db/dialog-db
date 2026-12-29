@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### One `uninstall` takes out a stored body that is no rule
+### An `uninstall` takes out the rule it names, whatever is stored beside it, and no other
 
 For [#2281](https://github.com/dialog-db/dialog-db/issues/2281).
 
@@ -33,10 +33,25 @@ What this changes for you:
 - Where that body is a copy of another rule's, the other rule stays installed.
   It used to lose its body and its index, so a peer's copy could take a rule out
   that nobody uninstalled.
+- `Branch::upgrade_rules` installs no uninstalled rule again from a body the
+  `uninstall` could not find. 0.5.0 leaves such a body where it stored two rules
+  that differ only in a layer and one of them was retracted. It is withdrawn, and
+  listed in the new `RulesUpgraded::uninstalled`.
+- A rule stored under two entities that earlier releases gave it is taken out at
+  the one named, and stays at the other. It went from both, as did any rule whose
+  body stood there. Upgraded first, it has one entity.
 - The refusal of a rule that types a relation on a cycle a second way says to
   `uninstall` the rule in its way. It said to retract it, which is refused.
 
-Why: what a report says to do has to end the report.
+Why: what a report says to do has to end the report, and an `uninstall` has to
+end the rule it names and no other.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A rule taken out by `Transaction::retract`
+  of the rule leaves no body to say so, so `upgrade_rules` installs it again from
+  a body 0.5.0 left without an index, as before. One taken out by `uninstall`
+  stays out.
 
 ### A pattern under `unless` in a rule is refused with what to write instead
 
