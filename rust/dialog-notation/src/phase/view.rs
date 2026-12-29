@@ -506,10 +506,14 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         }
     }
     optional.retain(|name| !required.contains(name));
-    let premises = tree
+    // What a value is does not depend on its mark, so it is checked without.
+    let premises: Vec<Syntax> = tree
         .operand()
-        .map(|operand| &operand.items[1..])
-        .unwrap_or_default();
+        .map(|operand| operand.items[1..].iter().map(super::some::unmarked))
+        .into_iter()
+        .flatten()
+        .collect();
+    let premises = &premises[..];
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, before what it makes is checked where it is sent.
     let at_premises = |found: Vec<(Syntax, Error)>| -> Vec<Refusal> {

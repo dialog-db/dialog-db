@@ -220,6 +220,23 @@ fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()>
     Ok(())
 }
 
+/// What a formula makes of a value marked `(some ?x)` has its type in what a page
+/// sends too, as in a rule.
+#[dialog_common::test]
+fn it_refuses_what_a_formula_makes_of_a_marked_value() -> Result<()> {
+    let text = "(concept :c/say :the xyz.c/say :as {:to text})
+                (concept :c/size :the xyz.c/size :as (option natural))
+                (concept :c/page :the xyz.c/page :as {:html any})
+                (view/html (?t :c/page [:button {:onclick (:c/say! {:to ?v})} \"say\"])
+                  (?t :c/size (option ?n)) (((some ?n) 1) math/sum ?v))";
+    let error = refused(text)?;
+    assert!(
+        matches!(&error, Some(Error::Mistyped(misfit)) if misfit.bound != "any"),
+        "{error:?}"
+    );
+    Ok(())
+}
+
 /// What a coalesce gives is taken where each of the two is a listed case,
 /// where another premise reads the result as one, and where the claim takes
 /// any value.
