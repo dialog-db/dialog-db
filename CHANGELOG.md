@@ -47,6 +47,8 @@ What this changes for you:
   first merge after it checks what the followed head claims.
 - Every replica that merges has to have this. One of an older release still
   believes such a claim, and can still take the commits from the remote.
+- What this replica retracted stays retracted when the claim it saw the retracted
+  commit by is given up, in that merge and in every later one.
 - Not covered: a head that carries a copy of a record Bob published, and leaves
   out what that commit wrote. Telling that needs a digest of the commit in the
   record.
@@ -54,10 +56,31 @@ What this changes for you:
 Compatibility and migration: nothing stored or synced is rewritten, and a commit
 signs nothing new. Each replica keeps beside its sync bases how far each writer was
 checked, about 56 bytes a writer, and the claims set aside. An older release leaves
-both out of what it writes, and the next pull that merges asks again.
+both out of what it writes, and the next pull that merges asks again. Only a head
+that gave a claim up, and holds a retraction made by it, says so in what it has
+seen, under an origin nobody writes by (`Context::GAVE_UP`). An older release passes
+that on like any writer, and goes by it no more than it did before.
 
 Why: a commit that was reported as written and pushed must not go away because of
 what somebody else says.
+
+### A read that goes on to a second remote is not told by another read's miss at the first
+
+[#2398](https://github.com/dialog-db/dialog-db/pull/2398).
+
+Reads of one block that run at the same time share one request. They shared it also
+where they asked different remotes, so a read that had gone on to its second remote
+could be handed the answer of another read's first one, "not here", as its own last
+word.
+
+What this changes for you:
+
+- A read or a pull over several remotes no longer fails now and then with `Block not
+  found` for a block that one of them holds.
+- `dialog_network::hydrate` shares a request by `Hydration`, the remote and its
+  subject beside the hash.
+
+Why: whether a block is there is a question about one remote.
 
 ### Breaking: a revision record can gain fields, and this release still reads it
 
@@ -79,6 +102,8 @@ What this changes for you:
 - `RevisionRecord` has a public field `rest` with the unknown fields. Code that
   builds one field by field sets it to an empty map, or uses
   `RevisionRecord::create`.
+- `TreeHistory::with_record_cache` takes a `RecordCache`, which holds each record in
+  an `Arc`.
 
 Compatibility and migration: today's records are the same bytes, and older
 releases read them. A field added by a later release is read from this release on.
