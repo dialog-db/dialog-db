@@ -131,6 +131,62 @@ async fn it_refuses_no_rule_that_adds() -> Result<()> {
     Ok(())
 }
 
+/// The rule shown finds what the author's counts: it keeps an `unless` that is
+/// a condition, and counts what the guard is about. Where neither says what is
+/// counted, or the rule takes it back, none is shown.
+#[dialog_common::test]
+async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
+    let adds = "(?s :shop/size ?n) ({:of ?n :with 1} math-sum ?m) (assert (?s :shop/size ?m))";
+    let guard = "(unless (?i :grocery/counted _)) (assert (?i :grocery/counted true))";
+    let shops = "(concept :grocery/shop :the d.grocery/shop :as entity)
+        (concept :grocery/done :the d.grocery/done :as boolean)
+        (concept :shop/name :the d.shop/name :as text)";
+    let one = "(shop:corner :shop/size ?n) ({:of ?n :with 1} math-sum ?m)
+        (assert (shop:corner :shop/size ?m))";
+    for (rule, shown) in [
+        (
+            format!("(rule (?i :grocery/shop ?s) (unless (?i :grocery/done true)) {guard} {adds})"),
+            Some(
+                "(rule (deduce (?s :shop/size (count ?i))) (?i :grocery/shop ?s) \
+                 (unless (?i :grocery/done true)))",
+            ),
+        ),
+        (
+            format!("(rule (?s :shop/name _) (?i :grocery/shop ?s) {guard} {one})"),
+            Some(
+                "(rule (deduce (shop:corner :shop/size (count ?i))) (?s :shop/name _) \
+                 (?i :grocery/shop ?s))",
+            ),
+        ),
+        (
+            format!("(rule (?s :shop/name _) (?i :grocery/shop ?s) {one})"),
+            None,
+        ),
+        (
+            format!("(rule (?i :grocery/shop ?s) (retract (?i :grocery/shop ?s)) {adds})"),
+            None,
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        holding(&mut notebook, &[CONCEPTS, shops]).await?;
+        let said = told(&notebook.submit(&rule).await?.1);
+        let [said] = said.as_slice() else {
+            anyhow::bail!("{rule}: {said:?}");
+        };
+        match shown {
+            Some(shown) => {
+                assert!(said.contains(shown), "{rule}: {said}");
+                let mut notebook = Notebook::open().await?;
+                holding(&mut notebook, &[CONCEPTS, shops]).await?;
+                let said = notebook.submit(shown).await?.1;
+                assert!(said.is_empty(), "{shown}: {said:?}");
+            }
+            None => assert!(!said.contains("(rule (deduce "), "{rule}: {said}"),
+        }
+    }
+    Ok(())
+}
+
 /// What is told and what is not, and where a rule to write instead is shown.
 #[dialog_common::test]
 async fn it_tells_only_of_what_adds_on_several_devices() -> Result<()> {

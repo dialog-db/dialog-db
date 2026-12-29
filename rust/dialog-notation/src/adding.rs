@@ -123,23 +123,59 @@ impl Adds<'_> {
     /// counts by what its other conditions find:
     /// `(rule (deduce (shop:corner :shop/size (count ?item))) (?item
     /// :grocery/name _))`. `name` is what its relation is called.
+    ///
+    /// The number and what is worked out from it are left out, and so is a
+    /// guard, an `unless` about a fact the rule stores itself. There is none
+    /// where it is not certain what is counted, nor where the rule takes back
+    /// what it counted.
     pub(crate) fn instead(&self, written: &Syntax, name: &str) -> Option<Syntax> {
         if !self.counts || written.applies() != Some("rule") {
             return None;
         }
-        let left_out = ["assert", "retract", "unless"];
-        let when: Vec<&Syntax> = (written.operand()?.items.iter())
-            .filter(|part| !part.applies().is_some_and(|word| left_out.contains(&word)))
-            .filter(|part| variables(part).is_disjoint(&self.held))
-            .collect();
+        let parts = &written.operand()?.items;
+        let facts = |word: &'static str| {
+            let said = parts
+                .iter()
+                .filter(move |part| part.applies() == Some(word));
+            said.filter_map(Syntax::operand).flat_map(|it| &it.items)
+        };
+        if facts("retract").next().is_some() {
+            return None;
+        }
+        let stores = |fact: &Syntax| {
+            let relation = |fact| fact_parts(fact).map(|(_, relation, _)| relation);
+            relation(fact).is_some_and(|the| facts("assert").any(|it| relation(it) == Some(the)))
+        };
+        let mut guarded = BTreeSet::new();
+        let mut when = Vec::new();
+        for part in parts {
+            let facts = part.operand().map(|it| it.items.as_slice());
+            match part.applies() {
+                Some("assert") => {}
+                Some("unless") if facts.unwrap_or_default().iter().any(stores) => {
+                    guarded.extend(variables(part));
+                }
+                _ if !variables(part).is_disjoint(&self.held) => {}
+                _ => when.push(part),
+            }
+        }
+        // What is counted: what the conditions are about, and where that is
+        // of several things the one the guard is about.
         let subjects = variables(&self.fact.of);
-        let counted = when.iter().find_map(|part| {
-            let (of, ..) = fact_parts(part)?;
-            match of? {
+        let mut about: BTreeSet<String> = when
+            .iter()
+            .filter_map(|part| match fact_parts(part)?.0? {
                 Syntax::Variable(of) if !subjects.contains(of) => Some(of.clone()),
                 _ => None,
-            }
-        })?;
+            })
+            .collect();
+        if about.len() > 1 {
+            about.retain(|name| guarded.contains(name));
+        }
+        let counted = match about.len() {
+            1 => about.pop_first()?,
+            _ => return None,
+        };
         let apply = |word: &str, items| {
             Syntax::Application(
                 Box::new(Syntax::Reference(word.into())),
