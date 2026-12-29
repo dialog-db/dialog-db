@@ -56,8 +56,8 @@ pub(crate) const SMALL_DIVERGENCE: u64 = 8;
 
 /// How many changes of our own, of the history and of the data each, a pull
 /// looks at to ask for the nodes they land in while it waits for the
-/// upstream's context ([`landing`]). Some dozen commits of small writes; the
-/// merge asks for what more lands in once it runs.
+/// upstream's context ([`landing`]). It bounds what is walked for a large body
+/// that is held; the merge opens what the changes past it land in.
 const LANDING: usize = 1_024;
 
 /// How many times a pull that lost its publish is made again. See
@@ -1944,8 +1944,10 @@ async fn landing(base: &Index, ours: &Index, theirs: &Index, store: &dyn TreeEnv
         return;
     }
     let (history, data) = (merge::history_scope(), merge::data_scope());
-    let changed =
-        |scope| base.differentiate_within_with(ours, scope, &held, &held, Prefetch::Eager);
+    let changed = |scope| {
+        base.differentiate_within_with(ours, scope, &held, &held, Prefetch::Lazy)
+            .take(LANDING)
+    };
     let tree = theirs.edit();
     let _ = join(
         tree.open_ahead(changed(&history), &store),

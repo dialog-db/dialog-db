@@ -233,7 +233,9 @@ async fn sync_over<S: PeerSpace>(
     upstream.refresh(operator).await?;
     write(&upstream, many(0..size), operator).await?;
 
-    let branch = served.joined(&seed, (&session, &peer)).await?;
+    // Its own for each size: they may share a filesystem.
+    let replica = Seed::new(size as u64);
+    let branch = served.joined(&replica, (&session, &peer)).await?;
     let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;

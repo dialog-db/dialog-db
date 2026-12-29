@@ -14915,7 +14915,7 @@ mod replay_tests {
             .await?
             .persist(&mut Delta::zero())?;
         assert_eq!(merged.root(), alone.root());
-        assert_eq!(storage.read_log(), []);
+        assert!(storage.read_log().is_empty(), "all of it was held");
         Ok(())
     }
 
