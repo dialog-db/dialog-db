@@ -1,0 +1,12 @@
+diff --git a/rust/dialog-remote-fs/Cargo.toml b/rust/dialog-remote-fs/Cargo.toml
+index 2595e2237..b66528a78 100644
+--- a/rust/dialog-remote-fs/Cargo.toml
++++ b/rust/dialog-remote-fs/Cargo.toml
+@@ -33,6 +33,7 @@ getrandom = { workspace = true, features = ["js"] }
+ tokio = { workspace = true, features = ["sync"] }
+ 
+ [dev-dependencies]
++dialog-query = { workspace = true }
+ dialog-repository = { workspace = true }
+ dialog-peer = { workspace = true, features = ["helpers"] }
+ dialog-network = { workspace = true }
