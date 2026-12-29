@@ -428,14 +428,15 @@ The guide gets `decimal:` rows in its type table, in PR #1050 itself:
 "Decimals are in the pr that has not merged yet and we should add them to
 the guide also" (2026-12-19).
 
-**R78.** Arithmetic is exact on the one number band, and a result's
-precision is known or said. Concretely:
+**R78.** Arithmetic of whole numbers and decimals is exact on the one
+number band, and a result's precision is known or said. Concretely:
 1. Every number is stored once, exactly, at any precision (the guide's
    numbers section). `natural:`, `integer:`, `float:`, `decimal:N` and the
    sized types are lenses on it, not kinds of stored number.
-2. Arithmetic computes on the band exactly, never in `f64`. A float lens
-   reads a result as its nearest float. It does not change how the result
-   is computed.
+2. Whole numbers and decimals are computed exactly. What is read through
+   `float:` is computed in `f64`, rounded at each step, and the guide says
+   so. (As amended 2026-12-29. It said that arithmetic is exact and never
+   in `f64`, for floats too.)
 3. The checker derives a result's precision from its inputs' lenses, as
    SQL's `DECIMAL(M,D)` rules do: a sum needs one digit more than its
    widest input, and a product needs its inputs' digits added. Where it
@@ -481,10 +482,15 @@ Source: 2026-12-19, his words typed in the coordinator's session:
   that happens like if we reach key size limit or something".
 - "I meant at write time and if number causes a spill which would be a
   huge number. Yes".
+- 2026-12-29T06:43Z, on the proposal that floats round at each step, that
+  the guide says so, and that `integer` and `decimal` are the exact ones
+  (#1506): "I am ok with your suggestion".
 This closes open decision 25, except how the stated precision and rounding
 are spelled in a formula's record.
-State: not built. Today `dialog-query` (`formula/number.rs`) computes a
-whole number with a float in `f64`.
+State: 2 is how it works (run on 2026-12-29 at 2d0faaef7: 0.1 + 0.2 is
+`0.3` through `decimal:` and `0.30000000000000004` through `float:`). The
+decimal formulas are built, and refuse a result whose places they cannot
+tell (3). The rest was not checked again on that day.
 
 **R70.** Narrowing a variable's type through what it is equal to, and
 passing a caller's narrower type into a concept's plan, works for every
