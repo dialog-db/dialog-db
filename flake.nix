@@ -195,7 +195,16 @@
 
           "lint" = {
             description = "Lint the full source tree";
-            command = "nix flake check";
+            # One check at a time. Side by side, clippy (8 GB at its peak)
+            # and the doc tests (11 GB) want more memory together than a
+            # 16 GB machine has: from 2026-12-29 one CI lint job in eight
+            # lost its runner for it. Each check still compiles on every
+            # core.
+            #
+            # `--keep-going`: nix stops at the first check that fails, and
+            # one at a time the others would not have started, so a second
+            # fault would show only on the next run.
+            command = "nix flake check --max-jobs 1 --keep-going";
           };
 
           "soak:adversarial" = {

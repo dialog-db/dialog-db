@@ -74,6 +74,9 @@
 //!
 //! What applying promises, whichever layer an embedder calls:
 //!
+//! - A definition the branch stores already is not written again, and is
+//!   reported as [`Did::Stored`]: whether it is in force is another question,
+//!   [`not_in_force`]. Ask it wherever an author is shown what a document did.
 //! - [`stage`](stage()) stages a document into a transaction the caller
 //!   holds, on a branch or through a stack, and never commits. Its forms
 //!   are a sequence for what they read as for what they write: a write's
@@ -251,7 +254,7 @@ pub use analyze::{Analysis, Analyzer};
 #[cfg(feature = "repository")]
 pub use apply::{
     Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage, answer,
-    apply, stage,
+    apply, not_in_force, stage,
 };
 pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};

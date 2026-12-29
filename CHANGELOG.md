@@ -918,10 +918,12 @@ What this changes for you:
   effect does not run on a command beside it, and a rule about syntax expands no form
   there. What the document writes in its place does.
 - A definition uninstalled and written in one document, the `uninstall` first, stays in
-  force. So does one that another replica writes again before it hears of it.
-- An effect written again in a later document is a new effect to the engine. One that
-  reads what is stored runs over all of it again, and writes over what a person has
-  changed since.
+  force. One that another replica applied again, unchanged, before it heard of the
+  `uninstall` is out of force there too: a text that is stored already writes nothing.
+  Written again once the `uninstall` has arrived, it is back in force.
+- An effect written again after it was uninstalled is a new effect to the engine. One
+  that reads what is stored runs over all of it again, and writes over what a person has
+  changed since. One that is stored still is not written again.
 - A claim is one fact, so uninstalling it leaves nothing to read.
 - Gone from `dialog_notation`: `Step::Revoke`, `Did::Revoked`, `Did::Strayed`,
   `Did::NoRule`, `apply::Stray` and `UNREVOCABLE`, with its warning. Gone from
@@ -1165,8 +1167,8 @@ What this changes for you:
 - Of several views of one relation the page draws the one stored last, also where
   its own program defines one. `Followed::said` gives the warnings: that several
   stand, or that one is not drawn and why.
-- A program that applies its text again stores its view again, and that one is
-  the last from then on.
+- A program that applies its text again does not store its view again, so a newer
+  one stays the last until it is uninstalled.
 - `Live::watch` keeps a select by the view it was checked with, as before.
 - A poll that fails for one list of a page, its blocks out of reach, keeps what
   the other lists said, and the next poll that does not fail tells it. Before,
@@ -3047,6 +3049,43 @@ now open to authors.
 
 - Nothing stored is rewritten. A stored macro says `:dialog.syntax/form`, as
   before, and keeps its identity.
+
+### A definition a text says again unchanged is not written again
+
+[#2368](https://github.com/dialog-db/dialog-db/pull/2368), for [#2146](https://github.com/dialog-db/dialog-db/issues/2146).
+
+An app applies its text each time it starts. A rule, a macro or a view that the
+branch stores already, as the text writes it, is now left as it is.
+
+What this changes for you:
+
+- An app that starts makes no revision where its text says nothing new.
+- A definition that another replica uninstalled stays out of force where an app
+  applied its text before it had heard of that. The app's write used to bring it back
+  on every replica.
+- An app with an older view no longer puts it over a newer one that is stored beside
+  it. The page keeps the newer one.
+- `apply` and `stage` report such a definition as `Did::Stored(kind, entity)`, not as
+  `Did::Installed`. That says nothing of whether it is in force: a rule can be stored
+  and set aside, and a view stored under a newer one. A match on `Did` needs the new
+  arm.
+- `not_in_force(&branch, &checked, &applied.report, &env)` says so, a warning for each:
+  why a stored rule is not in force, and for an older view the `(uninstall rule:…)`
+  that leaves it alone. Call it wherever an author is shown what a text did.
+- To go back to an older view, write that line. The older text by itself changes
+  nothing while it is stored.
+- A definition that was uninstalled, and that this replica knows to be, is written and
+  in force again as before.
+- A rule saved through the Rust API is written each time, as before.
+
+Why: a text applied at each start says nothing new, and Dialog took it for a new
+decision, which stood over an uninstall and over a newer view.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no format changes. A definition written many times by
+  an older release is read as before. An older release beside this one still writes its
+  definitions at each start, so there the old behaviour stays until it is upgraded.
 
 ### Breaking: a word is Dialog's with no slash or under `dialog/`, and every other is open to macros
 
