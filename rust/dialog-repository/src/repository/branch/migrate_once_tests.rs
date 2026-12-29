@@ -976,13 +976,13 @@ async fn replicates_once_migrated(stacked: bool) -> Result<()> {
     store.pull(&main, &store.branch("late").await?).await?;
     tick.send(())?;
     let told = done.next().await;
-    assert!(
-        matches!(
-            told,
-            Some(Err(ReplicateError::Push(PushError::NeedsMigration { .. })))
-        ),
-        "{told:?}"
-    );
+    // A stack has the pull to record in a commit of its own, which waits first.
+    let waits = match &told {
+        Some(Err(ReplicateError::Push(PushError::NeedsMigration { .. }))) => true,
+        Some(Err(ReplicateError::Commit(CommitError::NeedsMigration(_)))) => stacked,
+        _ => false,
+    };
+    assert!(waits, "stacked: {stacked}: {told:?}");
     Ok(())
 }
 

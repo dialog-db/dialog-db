@@ -942,6 +942,13 @@ impl Alike {
     }
 }
 
+/// The entity of [`alike`] deducing, and its two bodies: the one `main` wrote
+/// and the one this release writes.
+pub(super) fn in_two_bodies() -> Result<(Entity, [Vec<u8>; 2])> {
+    let rule = Alike::new(false)?;
+    Ok((rule.this(), [rule.before(), rule.encode()]))
+}
+
 /// A replica on `main` installed [`alike`] under the entity this release
 /// gives it too, but with the body `main` wrote, with which the rule
 /// fires. When `reinstall`, this release installs it again before

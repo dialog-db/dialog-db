@@ -352,6 +352,8 @@ mod number_meet;
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_as_written.rs"]
+mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
 #[path = "older_store.rs"]
@@ -380,6 +382,8 @@ mod optional_lists;
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "optional_two_types.rs"]
+mod optional_two_types;
 #[path = "optional_written.rs"]
 mod optional_written;
 #[path = "own_name.rs"]

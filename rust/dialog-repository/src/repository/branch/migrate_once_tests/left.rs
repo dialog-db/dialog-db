@@ -32,8 +32,41 @@ async fn it_leaves_no_match_for_a_value_that_is_there() -> Result<()> {
     store.holds(&main, &bob, "migrated").await
 }
 
+/// What a rule concludes may be stored already beneath a value a person wrote
+/// later. The match is left, and said to be: written again, the older value
+/// would take the edit's place.
+#[dialog_common::test]
+async fn it_leaves_an_edit_over_the_value_a_rule_concludes() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    for is in ["Bob", "Edited"] {
+        let many = Cardinality::Many;
+        let claim = ("app.out/label", "user:bob", text(is), many);
+        store.land(&main, &[claim]).await?;
+    }
+    let label: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "out": { "the": "app.out/label", "as": "text:", "cardinality": "one" } }
+    }))?;
+    let bob = async || {
+        let read = store.answers(&main, label.clone()).await?;
+        let read = read.into_iter().filter(|(this, _)| this == "user:bob");
+        Ok::<_, anyhow::Error>(read.map(|(_, out)| out).collect::<Vec<_>>())
+    };
+    assert_eq!(bob().await?, ["Edited"], "before");
+    let migrated = store.migrate(&main).await?;
+    assert_eq!(bob().await?, ["Edited"], "the edit stands");
+    let mut left = migrated.set_aside.iter();
+    assert!(
+        left.any(|aside| aside.reason.contains("app.out/label of user:bob")),
+        "{:?}",
+        migrated.set_aside
+    );
+    Ok(())
+}
+
 /// An effect that says what fires it says that what it writes takes the place
-/// of what is there. One that does not is held to what it adds.
+/// of what is there. One that does not is held to what it adds. The `unless`
+/// ends each match, as an effect with a trigger must.
 #[dialog_common::test]
 async fn it_replaces_a_value_by_an_effect_with_a_trigger_alone() -> Result<()> {
     for triggered in [false, true] {
@@ -46,6 +79,10 @@ async fn it_replaces_a_value_by_an_effect_with_a_trigger_alone() -> Result<()> {
             "when": [{
                 "assert": { "the": { "symbol:": "app.user/name" }, "cardinality": "one" },
                 "where": { "of": var("this"), "is": var("out") }
+            }],
+            "unless": [{
+                "assert": { "with": { "held": { "the": "app.out/fresh", "as": "text:" } } },
+                "where": { "this": var("this"), "held": var("out") }
             }]
         }))?;
         if triggered {
@@ -69,7 +106,8 @@ async fn it_replaces_a_value_by_an_effect_with_a_trigger_alone() -> Result<()> {
 }
 
 /// A reference that came and that no rule has run over fires under the name the
-/// migration gives it, in a cell of its own.
+/// migration gives it, in a cell of its own. The effect reads it as a field: one
+/// that reads the relation by itself runs over all of it.
 #[dialog_common::test]
 async fn it_fires_for_a_reference_that_came_under_its_new_name() -> Result<()> {
     let store = Store::open(DEVICES).await?;
@@ -80,8 +118,8 @@ async fn it_fires_for_a_reference_that_came_under_its_new_name() -> Result<()> {
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "out": { "the": "app.saw/over", "as": "entity:" } } },
         "when": [{
-            "assert": { "the": { "symbol:": "view/over" }, "cardinality": "one" },
-            "where": { "of": var("this"), "is": var("out") }
+            "assert": { "with": { "over": { "the": "view/over", "as": "entity:" } } },
+            "where": { "this": var("this"), "over": var("out") }
         }]
     }))?;
     let begun = main.migration().perform(&store.session).await?;
@@ -164,7 +202,13 @@ async fn it_migrates_from_the_head_another_tab_left() -> Result<()> {
         assert_ne!(left, head);
         assert_eq!(here.revision(), head, "this tab has not seen it");
 
-        let own = begun.expect("a head").batch.migrate();
+        // One that adds nothing would write the very head that tab did.
+        let mut note = Changes::new();
+        let (the, of) = ("plain/note".parse()?, "id:own".parse()?);
+        note.associate(the, of, text("mine"), Cardinality::One);
+        let batch = begun.expect("a head").batch;
+        let batch = batch.transaction().assert(note).commit();
+        let own = batch.perform(&store.session).await?.migrate();
         let own = own.perform(&store.session).await;
         assert!(
             matches!(
@@ -178,7 +222,15 @@ async fn it_migrates_from_the_head_another_tab_left() -> Result<()> {
         here.refresh(&store.session).await?;
         assert_eq!(here.revision() == left, migrated);
         assert!(!here.needs_migration(&store.session).await?);
-        store.holds(&here, &KEPT, "migrated").await?;
+        // What that tab pulled had dropped the rule that labels, so no rule is
+        // left to label Bob.
+        let mut kept = KEPT;
+        if !migrated {
+            kept[2].2 = &[];
+        }
+        store.holds(&here, &kept, "migrated").await?;
+        let own = [("plain/note", "id:own", [].as_slice())];
+        store.holds(&here, &own, "refused").await?;
     }
     Ok(())
 }

@@ -359,7 +359,69 @@ async fn it_works_out_what_the_upgrade_does_only_where_it_is_said() -> Result<()
     assert_eq!(judged::take(), 1, "the rewrite of the one asked for");
     let all = read(&branch, &session, "dialog.rule/error", None).await?;
     assert_eq!(all.len(), 5, "{all:?}");
-    assert_eq!(judged::take(), 5, "and of every one");
+    assert_eq!(judged::take(), 4, "and of each other one");
+    let again = read(&branch, &session, "dialog.rule/error", None).await?;
+    assert_eq!(again, all);
+    assert_eq!(judged::take(), 0, "which is remembered");
+    Ok(())
+}
+
+/// The body a rule leaves when it is uninstalled is judged once, though each
+/// report of the rules held meets it.
+#[dialog_common::test]
+async fn it_judges_the_body_of_an_uninstalled_rule_once() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let rule: DeductiveRule = serde_json::from_value(relay("x/v"))?;
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.this(),
+        Value::Bytes(rule.encode()),
+        Cardinality::Many,
+    );
+    arrive(&branch, &session, changes).await?;
+    branch.refresh(&session).await?;
+
+    judged::take();
+    assert_eq!(
+        read(&branch, &session, "dialog.rule/error", None).await?,
+        []
+    );
+    assert_eq!(judged::take(), 1, "the body, once");
+    assert_eq!(
+        read(&branch, &session, "dialog.rule/error", None).await?,
+        []
+    );
+    assert_eq!(judged::take(), 0, "and it is remembered");
+    Ok(())
+}
+
+/// A branch an earlier release wrote, read before it is upgraded: each of its
+/// many rules, alone under its entity, is judged once.
+#[dialog_common::test]
+async fn it_judges_many_older_rules_once() -> Result<()> {
+    const MANY: usize = 200;
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let body = older(&relay("x/v"))?;
+    let bodies: Vec<_> = (0..MANY)
+        .map(|at| Ok((named(&format!("r{at}"))?, body.clone())))
+        .collect::<Result<_>>()?;
+    land(&branch, &session, &bodies).await?;
+
+    judged::take();
+    assert_eq!(read(&branch, &session, "x/v", None).await?, []);
+    assert_eq!(judged::take(), MANY, "each body once");
+    assert_eq!(read(&branch, &session, "x/v", None).await?, []);
+    assert_eq!(judged::take(), 0, "and it is remembered");
+    let told = read(&branch, &session, "dialog.rule/error", None).await?;
+    assert_eq!(told.len(), MANY);
+    assert_eq!(judged::take(), MANY, "each is rewritten once to say why");
+    read(&branch, &session, "dialog.rule/error", None).await?;
+    assert_eq!(judged::take(), 0, "and that is remembered");
     Ok(())
 }
 

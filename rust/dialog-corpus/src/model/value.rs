@@ -192,7 +192,11 @@ impl Value {
             return Value::decimal(n).ok();
         }
         Some(match (self, kind) {
-            (Value::Decimal(n), ValueDataType::Float) => Value::Float(n.to_f64()),
+            // A finite number past the range of a float is out of the view's
+            // range, and is no infinity.
+            (Value::Decimal(n), ValueDataType::Float) => {
+                Value::Float(Some(n.to_f64()).filter(|float| float.is_finite())?)
+            }
             (Value::Decimal(n), ValueDataType::SignedInt) => {
                 Value::SignedInt(n.decimal_round(0, Rounding::Floor).ok()?.to_i128()?)
             }
@@ -2674,6 +2678,12 @@ mod encoding_tests {
         assert_eq!(decimal("-4.369").viewed_as(cents), Some(decimal("-4.37")));
         assert_eq!(decimal("4.369").viewed_as(cents), Some(decimal("4.36")));
         assert_eq!(Value::Float(f64::INFINITY).viewed_as(cents), None);
+        // A finite number no float reaches is seen by no float read, and one
+        // too small to tell from zero is the float nearest it.
+        let float = ValueDataType::Float;
+        assert_eq!(decimal("1e400").viewed_as(float), None);
+        assert_eq!(decimal("-1e400").viewed_as(float), None);
+        assert_eq!(decimal("1e-400").viewed_as(float), Some(Value::Float(0.0)));
         for invalid in ["decimal:-1", "decimal:02", "decimal:4294967296"] {
             assert_eq!(ValueDataType::named(invalid), None);
         }
