@@ -20,10 +20,10 @@ says how to cut a release.
 [#2165](https://github.com/dialog-db/dialog-db/issues/2165).
 
 A program that saves a rule about syntax through the Rust API writes it each
-time, and now writes it whole, as it writes every other rule. It used to leave out the body when it held the rule already,
-so where another device had retracted all of the rule meanwhile, as older
-releases do, the two came together as a rule with no body, which answers
-nothing.
+time, and now writes it whole, as it writes every other rule. It used to leave
+out the body when it held the rule already, so where another device had retracted
+all of the rule meanwhile, as older releases do, the two came together as a rule
+with no body, which answers nothing.
 
 What this changes for you:
 
