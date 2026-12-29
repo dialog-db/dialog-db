@@ -1,3 +1,4 @@
+use super::archive::routes::Tracked;
 use super::memory::Cell;
 use crate::rules::SharedRuleCache;
 use crate::{CacheBudget, Ephemeral, RemoteFallback, ResolveError, Revision};
@@ -158,6 +159,8 @@ mod cold_report_tests;
 #[cfg(test)]
 mod cold_retract_tests;
 #[cfg(test)]
+mod cold_scan_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod cycle_growth_tests;
@@ -193,6 +196,8 @@ mod first_entry_rule_tests;
 mod first_fact_tests;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod handles_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
@@ -491,8 +496,8 @@ pub struct Branch {
     layer_metadata_cache: LayerMetadataMemo,
     /// Which address answered last, per peer, as the host's connection to
     /// it records it. Filled when the branch resolves its upstreams, and
-    /// shared by every clone, so a remote built from a route fails over
-    /// as the host's connection does rather than starting afresh.
+    /// shared by every handle of the branch, so a remote built from a route
+    /// fails over as the host's connection does rather than starting afresh.
     answers: Answers,
     /// Where the environment this branch was opened through hydrates its
     /// subject's blocks from: the branch registered there when it opened
@@ -624,6 +629,8 @@ pub(crate) struct Writer {
     /// from the issuer alone that such a head is its own writer's doing;
     /// this record can.
     adopted: Mutex<Option<Version>>,
+    /// Where the branch's blocks come from, as any handle last learned it.
+    tracked: Tracked,
 }
 
 impl Writer {
@@ -631,7 +638,14 @@ impl Writer {
         Self {
             lock: AsyncMutex::new(()),
             adopted: Mutex::new(None),
+            tracked: Tracked::default(),
         }
+    }
+
+    /// Where the branch's blocks come from: one record for every handle,
+    /// told by each what its tracking cell is answered.
+    pub(crate) fn tracked(&self) -> &Tracked {
+        &self.tracked
     }
 
     /// The writer of the branch `key` names among `writers`, shared with
@@ -910,11 +924,6 @@ impl Branch {
     /// its subject's blocks from.
     pub(crate) fn routes(&self) -> &crate::Routes {
         &self.routes
-    }
-
-    /// Which address answered last, per peer, as this branch has connected.
-    pub(crate) fn answers(&self) -> &Answers {
-        &self.answers
     }
 
     /// Every upstream, pulled from or pushed to.
