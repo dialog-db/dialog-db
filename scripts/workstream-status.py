@@ -74,6 +74,11 @@ def sections(body):
     }
 
 
+# A draft pull request skips these and runs one test configuration of five
+# (`.github/workflows/test.yml`).
+GATES = ("Perf gate", "Replication gate")
+
+
 def checks(sha):
     runs = api(f"repos/{REPO}/commits/{sha}/check-runs?per_page=100&filter=latest")
     states = [r["conclusion"] or r["status"] for r in runs["check_runs"]]
@@ -83,6 +88,8 @@ def checks(sha):
         return "failing"
     if any(s in ("queued", "in_progress", "pending", "waiting", "requested") for s in states):
         return "running"
+    if any(r["name"] in GATES and r["conclusion"] == "skipped" for r in runs["check_runs"]):
+        return "green on a draft's short run"
     return "green"
 
 
