@@ -150,7 +150,7 @@ Written beside the first two rules, these would give the list a second line for 
 (uninstall rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J)
 ```
 
-`retract` is for facts, and `uninstall` is for definitions. An `uninstall` that finds nothing to take out is refused, with everything applied beside it. A rule taken out answers nothing from then on. What it said stays in the space to be read, and writing the rule again puts it back in force. A rule that writes starts over when it is written again: one that reads what is stored runs on all of it, as a new rule does. A concept is a single fact, so nothing of it is left once it is uninstalled.
+`retract` is for facts, and `uninstall` is for definitions. An `uninstall` that finds nothing to take out is refused, with everything applied beside it. A rule taken out answers nothing from then on. What it said stays in the space to be read, and writing the rule again puts it back in force. A rule that writes starts over when it is written again: one that reads what is stored writes for all of it that meets its conditions, as a new rule does. A concept is a single fact, so nothing of it is left once it is uninstalled.
 
 The list shows the same three lines for Saturday's pancakes. Bob ticks the flour, and the fact is about the need. Next week's pancakes put flour on the list not done, because that is a need nobody has ticked.
 

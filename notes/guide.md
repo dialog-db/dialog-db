@@ -282,9 +282,9 @@ field.
 
 So narrowing is computed from positive premises only: what a negated
 subquery demands says nothing about the rows that survive it. The
-finer points, including the reverse direction (whether positive
-narrowing should flow *into* a negated subquery), are design-note
-territory rather than user-facing behavior: see
+other way round the types do hold: a read under `unless` chooses
+among the values of the type its variable has outside, so it fails
+exactly where the same read outside `unless` would hold. See
 `notes/polarity-and-negation.md`.
 
 ## Where errors surface

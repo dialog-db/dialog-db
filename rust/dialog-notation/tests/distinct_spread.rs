@@ -130,8 +130,8 @@ async fn it_draws_a_distinct_spread_as_a_set() -> Result<()> {
 /// the row of another list. So with a list in the order of `?n`.
 #[dialog_common::test]
 async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> Result<()> {
-    let list = "[:ul ... (distinct [:li ?s [:b ?n]])]";
-    let ordered = "[:ul ... {?n [:li ?s [:b ?n]]}]";
+    let list = "[:ul ... (distinct [:li ?s (option [:b ?n])])]";
+    let ordered = "[:ul ... {?n [:li ?s (option [:b ?n])]}]";
     for (view, before, after) in [
         (list.to_string(), "", ""),
         (format!("[:div {list}]"), "<div>", "</div>"),
@@ -191,13 +191,17 @@ async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> 
     Ok(())
 }
 
-/// Rows that show a value the page lacks are left out, and their list stands
+/// Rows marked for a value the page lacks are left out, and their list stands
 /// empty, inside an element as where the list is the whole of the view.
 #[dialog_common::test]
 async fn it_empties_a_list_whose_rows_show_what_the_page_lacks() -> Result<()> {
     for (view, before, after) in [
-        ("[:ul ... (distinct [:li ?g ?n])]", "", ""),
-        ("[:div [:ul ... (distinct [:li ?g ?n])]]", "<div>", "</div>"),
+        ("[:ul ... (distinct (option [:li ?g ?n]))]", "", ""),
+        (
+            "[:div [:ul ... (distinct (option [:li ?g ?n]))]]",
+            "<div>",
+            "</div>",
+        ),
     ] {
         let mut notebook = notebook().await?;
         let body = "(?p :t/a _) (?p :t/tag* ?g) (?p :t/n (option ?n))";
@@ -215,13 +219,13 @@ async fn it_empties_a_list_whose_rows_show_what_the_page_lacks() -> Result<()> {
     Ok(())
 }
 
-/// A row whose own text is the value is left out with it, and the list
+/// A row that is marked is left out where its value is, and the list
 /// around it stands, wherever that is.
 #[dialog_common::test]
 async fn it_leaves_out_a_row_of_a_missing_value_and_not_its_list() -> Result<()> {
     let mut notebook = notebook().await?;
     let body = "(?p :t/a ?a) (?p :t/log {_ ?m}) (?m :t/a ?s) (?m :t/n (option ?n))";
-    let view = format!("{body} (?v = [:div [:ul ... (distinct [:li ?s ?n])]])");
+    let view = format!("{body} (?v = [:div [:ul ... (distinct (option [:li ?s ?n]))]])");
     let mut page = Page::open(&notebook, &view).await?;
     assert_eq!(page.poll(&notebook).await?, "<div><ul></ul></div>");
     assert_eq!(
@@ -324,7 +328,7 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
 async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
     let mut notebook = notebook().await?;
     let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a (option ?a))
-        (?v = [:ul ... {?a [:li {:key ?k} [:b ?a]]}])";
+        (?v = [:ul ... {?a [:li {:key ?k} (option [:b ?a])]}])";
     let mut page = Page::open(&notebook, names).await?;
     let named = r#"<li key="b"><b>three</b></li><li key="a"><b>two</b></li>"#;
     assert_eq!(
