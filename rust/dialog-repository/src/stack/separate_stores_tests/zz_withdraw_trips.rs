@@ -39,13 +39,13 @@ async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> R
     seen_note()?.assert(&mut noted_in_layer);
     a.commit(noted_in_layer.into_layer(notes())).await?;
     a.sync(Download::MinimalRanges).await?;
-    b.stack.primary().pull(Download::MinimalRanges).perform(&b.operator).await?;
+    b.pull().await?;
     // The mark is set where every layer reads, and what comes after it waits.
     b.write("b1").await?;
     a.write("a1").await?;
     a.write("a2").await?;
     a.sync(Download::MinimalRanges).await?;
-    b.stack.primary().pull(Download::MinimalRanges).perform(&b.operator).await?;
+    b.pull().await?;
 
     let failing = Failing::new(b.operator.clone());
     let at = a.stack.pointed(&notes()).expect("the layer");
@@ -53,6 +53,8 @@ async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> R
     for block in blocks {
         failing.fault(block, Fault::Away);
     }
+    // What is held in memory would answer for a layer that is away.
+    crate::HeldCaches::of(&b.operator).clear();
     let env = Counting::new(failing.clone());
     let branch = b.repository.branch("main").open().perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
@@ -65,9 +67,9 @@ async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> R
     let (done, rounds) = env.rounds(Order::Together, work).await;
     WITHDREW_OFF.store(false, Ordering::SeqCst);
     WITHDREW_EARLY.store(false, Ordering::SeqCst);
-    assert!(WITHDREW_RAN.load(Ordering::SeqCst) > ran, "a rule waits as this one is taken back");
     done?;
-    assert!(failing.failed() > 0, "the layer was tried, and an effect waits");
+    assert!(failing.failed() > 0, "the layer was tried");
+    assert!(WITHDREW_RAN.load(Ordering::SeqCst) > ran, "a rule waits as this one is taken back");
     Ok((rounds, failing.failed()))
 }
 
