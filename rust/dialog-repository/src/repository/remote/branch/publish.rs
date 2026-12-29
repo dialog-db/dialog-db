@@ -3,7 +3,7 @@
 use crate::{ConnectedBranch, PublishError, PublishRemoteBranchError, RemoteSite, Revision};
 use dialog_capability::{Fork, Provider};
 use dialog_common::ConditionalSync;
-use dialog_effects::memory::{Current, Publish};
+use dialog_effects::memory::{Current, Publish, Version};
 
 /// Command to publish a revision to the remote.
 ///
@@ -21,12 +21,26 @@ use dialog_effects::memory::{Current, Publish};
 pub struct PublishRemoteBranch<'a> {
     branch: &'a ConnectedBranch,
     revision: Revision,
+    /// The version of the remote's head to replace, when it is one this
+    /// release does not take, which the upstream cell does not hold.
+    over: Option<Version>,
 }
 
 impl<'a> PublishRemoteBranch<'a> {
     /// Create a new publish command.
     pub fn new(branch: &'a ConnectedBranch, revision: Revision) -> Self {
-        Self { branch, revision }
+        Self {
+            branch,
+            revision,
+            over: None,
+        }
+    }
+
+    /// Replace the head at `version`, one [examined](super::FetchRemoteBranch::examine)
+    /// as damaged. A remote that has moved since refuses it.
+    pub(crate) fn over(mut self, version: Option<Version>) -> Self {
+        self.over = version;
+        self
     }
 
     /// Execute the publish.
@@ -38,10 +52,11 @@ impl<'a> PublishRemoteBranch<'a> {
         // picks up the new CAS edition internally; we then snapshot it
         // below.
         let remote = self.branch.repository().connection(env);
-        self.branch
-            .upstream()
+        let upstream = self.branch.upstream();
+        let when = self.over.or_else(|| upstream.version());
+        upstream
             .publish(self.revision)
-            .perform(&remote)
+            .expecting(when, &remote)
             .await?;
 
         // Persist the upstream edition so that a future open/load can
