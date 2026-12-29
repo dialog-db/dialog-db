@@ -135,7 +135,7 @@ match is a mistake that showed only as an edit that did not stay.
 
 ### An `uninstall` takes out the rule it names, whatever is stored beside it, and no other
 
-For [#2281](https://github.com/dialog-db/dialog-db/issues/2281).
+[#2351](https://github.com/dialog-db/dialog-db/pull/2351), for [#2281](https://github.com/dialog-db/dialog-db/issues/2281).
 
 A peer can store under a rule's entity a body that is no rule of it: one that
 does not decode, say. It answers nothing and is reported under
