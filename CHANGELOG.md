@@ -393,7 +393,7 @@ match is a mistake that showed only as an edit that did not stay.
 
 ### An `unless` over many rows asks for nothing the replica holds
 
-For [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
+[#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
 
 From 16 rows on, an `unless` reads its relation once for all of them. It did so
 too where the replica had just fetched, with each row, the fact the `unless`
@@ -2481,6 +2481,38 @@ the app reads in place cannot be told from one that failed.
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
 
+### A definition is lowered to the rule the engine runs
+
+[#1703](https://github.com/dialog-db/dialog-db/pull/1703), for
+[#1663](https://github.com/dialog-db/dialog-db/issues/1663) and
+[#1936](https://github.com/dialog-db/dialog-db/issues/1936).
+
+`Definition::lower` gives the `DeductiveRule` or `InductiveRule` that a
+primitive form says, or a `LowerError` that says why there is none. Nothing
+calls it yet, so no stored rule, identity or answer changes.
+
+What this changes for you:
+
+- A rule with a difference or a quotient of numbers has a definition.
+  `Definition::try_from(&rule)` refused it with `Unsayable::Type`.
+- Only a quotient of whole numbers built in Rust is refused, with
+  `Unsayable::WholeQuotient`, and nothing an author can write is: the quotient
+  of the notation divides whole numbers too, and reads each as a float.
+- What only a rule about syntax says is refused with `LowerError::OfSyntax`,
+  since a compile runs such a rule and no query does: `:names`, a read of every
+  value at once as `(?p :app/tag* (count ?n))`, the kind of a node as `(keyword
+  ?part)`, a set of parts as `#{(assert ?fact)}`, `...` before a part as
+  `(app/do ... (assert ?fact) ?last)`, and an entry of any key as `{?key ?value}`.
+- A deduction whose definition names a layer, or a variable its premises bind,
+  is lowered to one that concludes there. A channel, a name that is no layer
+  and a variable that holds no entity are refused, `LowerError::Misplaced`.
+- A definition holds `4.0` as `4`, so arithmetic on two constants past 2^53 is
+  exact once it is lowered: `({:of 9007199254740993 :subtract 4.0}
+  math-difference ?x)` gives 9007199254740989, and gives 9007199254740988 as it
+  is compiled today.
+
+Why: a rule is to be stored as its definition, and what is stored has to run.
+
 ### Breaking: a peer whose directory was moved or copied opens its own spaces
 
 [#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).
@@ -3702,6 +3734,25 @@ come of two forms in one compile, and an error about one form would
 otherwise name a rule that fired for the other. A rule cannot conclude its
 own entity (the entity is the hash of its own form), so the compiler
 supplies it.
+
+### An effect on a derived relation looks its rows up together
+
+[#2243](https://github.com/dialog-db/dialog-db/pull/2243), for [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
+
+An effect can fire on a relation that a rule derives from other documents, such
+as a label that is the title of a linked one. When a title changes, the commit
+looks up who links to it, and past 64 of them it reads the relation whole. Each
+lookup waited for the one before it. They are now asked for together.
+
+What this changes for you:
+
+- The first commit after a pull waits less on a replica that holds little of the
+  space. Over 6,000 documents, where 50 link to the one that changed, it takes 4
+  to 6 round trips instead of 40, and where 100 do, 17 to 19 instead of 67. It
+  fetches the same blocks.
+- What an effect does is unchanged.
+
+Why: a round trip is what a person waits for.
 
 ### Breaking: a range of values under one attribute passes over blocks that hold only the others
 

@@ -1369,20 +1369,28 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Every row of `rows`, an evaluation over this environment, driving
-    /// what it asks for ahead ([`Driven`]) where this environment is
-    /// [driving](Self::driving) and a line can fetch what it lacks.
+    /// what it asks for ahead ([`drive`](Self::drive)).
     pub(crate) async fn collect<S>(&self, rows: S) -> Result<Vec<Match>, EvaluationError>
     where
         S: Selection,
     {
+        self.drive(rows.try_collect()).await
+    }
+
+    /// What `reading` answers, which evaluates over this environment, driving
+    /// what it asks for ahead ([`Driven`]) where this environment is
+    /// [driving](Self::driving) and a line can fetch what it lacks. What is
+    /// asked for ahead outside of this is fetched by nobody: the evaluation
+    /// then waits for each lookup after the other.
+    pub(crate) async fn drive<F: Future>(&self, reading: F) -> F::Output {
         let ambient = self.ahead.ambient.get().filter(|_| self.fetches());
         let Some(ambient) = ambient.cloned() else {
-            return rows.try_collect().await;
+            return reading.await;
         };
         let sources = self.sources.clone();
-        Driven::new(Box::pin(rows), sources, self.env, ambient, self.ahead())
-            .try_collect()
-            .await
+        let reading = pin!(stream::once(reading));
+        let mut driven = Driven::new(reading, sources, self.env, ambient, self.ahead());
+        driven.next().await.expect("a future answers once")
     }
 
     /// This environment, whose rows are driven beside the hints of
