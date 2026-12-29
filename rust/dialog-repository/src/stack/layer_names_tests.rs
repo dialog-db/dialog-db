@@ -3098,12 +3098,23 @@ async fn unindexed_body_scenario<S: PeerSpace>(
 /// body and its indexes, and reported; only the body that moves is
 /// withdrawn from the entity, and it is installed under its own
 /// identity. A second run reports the rule naming `mail:box` again and
-/// commits nothing.
+/// commits nothing. So it is where a third rule was retracted there, which
+/// took the index all of them share: the body that is left stays, though
+/// nothing else is stored beside it.
 async fn left_beside_moved_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    for (other, lands) in [("session:tab", "session:tab"), ("control:", "channel:")] {
+    for (other, lands, indexed) in [
+        ("session:tab", "session:tab", true),
+        ("control:", "channel:", true),
+        ("session:tab", "session:tab", false),
+        ("control:", "channel:", false),
+    ] {
+        let written = |the: &str| match indexed {
+            true => !the.starts_with("dialog.source/"),
+            false => the == "dialog.rule/source",
+        };
         let repo = test_repo(operator, peer).await;
         let branch = repo.branch("main").open().perform(operator).await?;
         let shared = ping(None)?.this();
@@ -3122,7 +3133,7 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
             for (of, the, change) in installed.iter() {
                 if let dialog_corpus::Change::Assert(..) = change
                     && *of == rule.this()
-                    && !the.as_str().starts_with("dialog.source/")
+                    && written(the.as_str())
                 {
                     associate(&mut stored, the.clone(), &shared, change.value().clone());
                 }
@@ -3144,9 +3155,7 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
         mail.clone().assert(&mut alone);
         let mut expected: Vec<(String, Value)> = alone
             .iter()
-            .filter(|(of, the, _)| {
-                **of == mail.this() && !the.as_str().starts_with("dialog.source/")
-            })
+            .filter(|(of, the, _)| **of == mail.this() && written(the.as_str()))
             .filter_map(|(_, the, change)| match change {
                 dialog_corpus::Change::Assert(..) => {
                     Some((the.to_string(), change.value().clone()))
@@ -3156,9 +3165,10 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
             .collect();
         expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         expected.dedup();
-        assert!(
+        assert_eq!(
             expected.iter().any(|(the, _)| the != "dialog.rule/source"),
-            "{other}: the rule naming mail:box has indexes"
+            indexed,
+            "{other}: the indexes of the rule naming mail:box"
         );
 
         let upgraded = branch.upgrade_rules().perform(operator).await?;
