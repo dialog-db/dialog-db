@@ -1,0 +1,16 @@
+[package]
+name = "tonk-migration"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "What a space of Dialog 0.5 says, its concepts, commands, views and notebook cells, in the notation of 0.6"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Goes to tonk's repository, where it is a member of that workspace.
+[workspace]

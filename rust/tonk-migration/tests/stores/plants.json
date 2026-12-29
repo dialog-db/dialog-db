@@ -1,0 +1,114 @@
+{
+ "attributes": {
+  "the:6HReStKgGhRNe1hqsBV3BSDYNnn5PbVNcWJKm3TA8wvx": {
+   "description": "d",
+   "id": "xyz.pets.plant/done",
+   "kind": "boolean:",
+   "pick": "last:"
+  },
+  "the:6aAYzDdLYiBqcF7223hBYS1a2HX78Vh1PKz92ZaNeTLg": {
+   "description": "d",
+   "id": "xyz.pets.water/plant",
+   "kind": "entity:",
+   "pick": "last:"
+  },
+  "the:8w3Byg92Y532exHNh4cK16GqNJVMDCbkT7gjwY3F6gxW": {
+   "description": "d",
+   "id": "xyz.pets.plant/kind",
+   "kind": "text:",
+   "pick": "all:"
+  },
+  "the:AzkcXpxKqNnWZ3C6JVxwbhdAbKkb7wRrsYaK2EFkuR57": {
+   "description": "d",
+   "id": "xyz.pets.plant/count",
+   "kind": "natural:",
+   "pick": "last:"
+  },
+  "the:BgNMrfreddNxj9muZ3udkcBVq3MmjVvJfQk8UbVdCSgf": {
+   "description": "d",
+   "id": "xyz.pets.plant/tag",
+   "kind": "text:",
+   "pick": "all:"
+  },
+  "the:CE8uFSAzwyJ21355k8jhU3bi9D7eitxYcQpwxZmrdJT4": {
+   "description": "d",
+   "id": "xyz.pets.plant/note",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:CkEmd4YqBsRLnasgCrDgMokLRQwvkJY6bW9G5uPSrMA3": {
+   "description": "d",
+   "id": "xyz.pets.water/how",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:HkVosDh7ST3CaJhrCnaBE4B4sh2fvSA5DWWcSkdxDim2": {
+   "description": "d",
+   "id": "xyz.pets.plant/name",
+   "kind": "text:",
+   "pick": "last:"
+  }
+ },
+ "cells": {},
+ "concepts": {
+  "concept:4Zf4DUVvbJaV8zT48TFnedh4UJefSzeMEQdNyMLycRhp": {
+   "command": false,
+   "description": "A plant.",
+   "fields": {
+    "count": "the:AzkcXpxKqNnWZ3C6JVxwbhdAbKkb7wRrsYaK2EFkuR57",
+    "done": "the:6HReStKgGhRNe1hqsBV3BSDYNnn5PbVNcWJKm3TA8wvx",
+    "kind": "the:8w3Byg92Y532exHNh4cK16GqNJVMDCbkT7gjwY3F6gxW",
+    "name": "the:HkVosDh7ST3CaJhrCnaBE4B4sh2fvSA5DWWcSkdxDim2",
+    "note": "the:CE8uFSAzwyJ21355k8jhU3bi9D7eitxYcQpwxZmrdJT4",
+    "tag": "the:BgNMrfreddNxj9muZ3udkcBVq3MmjVvJfQk8UbVdCSgf"
+   },
+   "optional": [
+    "count",
+    "done",
+    "kind",
+    "note"
+   ]
+  },
+  "concept:Z7xUnKxPgJDcNfkoBiSTBeiyDhogjXhqkXZgUAbjVhx": {
+   "command": true,
+   "description": "Water it.",
+   "fields": {
+    "how": "the:CkEmd4YqBsRLnasgCrDgMokLRQwvkJY6bW9G5uPSrMA3",
+    "plant": "the:6aAYzDdLYiBqcF7223hBYS1a2HX78Vh1PKz92ZaNeTLg"
+   },
+   "optional": []
+  }
+ },
+ "events": {
+  "did:key:z6MkFf8tksJZpvmMfvUAWpDrA1W5p4Do6siskFvdajRMETop": {
+   "kind": "click",
+   "sources": {
+    "how": ".currentTarget.dataset.how",
+    "plant": "{this}"
+   }
+  }
+ },
+ "library": [],
+ "names": {
+  "on/water": "did:key:z6MkFf8tksJZpvmMfvUAWpDrA1W5p4Do6siskFvdajRMETop",
+  "plant": "concept:4Zf4DUVvbJaV8zT48TFnedh4UJefSzeMEQdNyMLycRhp",
+  "water": "concept:Z7xUnKxPgJDcNfkoBiSTBeiyDhogjXhqkXZgUAbjVhx"
+ },
+ "rules": {},
+ "views": {
+  "concept:4Zf4DUVvbJaV8zT48TFnedh4UJefSzeMEQdNyMLycRhp": {
+   "facets": {
+    "all": "<div>{name}<span>{note}</span></div>\n",
+    "directory": "<section><h1>Plants</h1><ul><li subject={this}><a href=\"/p/{this}\">{name}</a> <i>{note}</i></li></ul><footer>end</footer></section>\n",
+    "kinds": "<ol><li>{name}</li><li class=\"k\"><u>{kind}</u></li></ol>\n",
+    "pairs": "<table><tr><td>{tag}</td><td>{kind}</td></tr></table>\n",
+    "static": "<p>nothing</p>\n",
+    "tags": "<div><p class=\"t {tag}\">{tag}: {name}</p><hr><em>{tag}</em></div>\n",
+    "two": "<h1>{name}</h1> <p>a &amp; <b>b</b> <i>{note}</i></p>\n",
+    "ui": "<article data-id={this}><h2>{name}</h2><p title={note}>{note}</p><ul><li>{tag}</li></ul><b>{count}</b><input type=\"checkbox\" html:checked={done}><button on:water=water data-how=\"much\">w</button></article>\n"
+   },
+   "fonts": {},
+   "styles": {}
+  }
+ }
+}
