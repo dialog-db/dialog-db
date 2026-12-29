@@ -41,6 +41,7 @@ use std::slice::from_ref;
 mod replica;
 use replica::{Replica, SPACE};
 
+mod chained;
 mod joined;
 
 pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");

@@ -570,6 +570,24 @@ wrote again. All on `main`:
    `id:one`.
 3. 0.5.0 installs `noted`, which fires for Ann, and names `user:bob` `Bob`.
 
+## `tonk-v0.6.17-v0.9.5.json.zst` and `tonk-v0.7.0-v0.9.5.json.zst`
+
+Two spaces an application wrote with one release and went on with in the next:
+tonk v0.6.17 or v0.7.0, and then v0.9.5, which holds dialog `v0.5.0`. No later
+release opened them. Each is a device's home directory of which the space, the
+peer's own space and the peer's key are kept, under the paths the stores above
+have; no content is changed. The names and items were made up for this and the
+keys were made for it alone.
+
+1. The first release writes the concepts, the rules `big-item` (derived, of an
+   item over ten) and `rename`, and the items Alpha, Beta and Gamma.
+2. The rule that an item starts "open" is installed, and a person sets Alpha to
+   "done": both by v0.6.17 in the first store, and by v0.9.5 in the second.
+3. v0.9.5 writes the item Delta.
+
+In the first store v0.9.5's own upgrade has put Alpha back to "open".
+`../../migrate_once_tests/chained.rs` migrates them.
+
 ## `v0.5.0-shared-20.json.zst` and `v0.5.0-shared-1000.json.zst`
 
 The directory a space is shared in, as `v0.5.0` pushed to it
