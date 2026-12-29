@@ -40,6 +40,9 @@
 //! without it. So whoever takes over a head knows whether it waits, whichever
 //! branch it was minted on. A branch that waits does not push, so such a head
 //! stays on the replica that minted it.
+//! Its value is always 1, and is to stay a constant: a reader can then put the
+//! fields back on a head that a release at level 0 stored without them, and
+//! tell by the signature.
 
 use bijoux::{Decode as _, Encode as _};
 use std::fmt::{self, Formatter};
