@@ -3696,7 +3696,7 @@ impl Election {
                 // value, so that the one kept is the same in whatever order
                 // the candidates are met.
                 Some(incumbent)
-                    if entry.standing == incumbent.standing
+                    if entry.standing.cmp(&incumbent.standing) == Ordering::Equal
                         && by_source(entry.installed.as_ref(), incumbent.installed.as_ref())
                             != Ordering::Equal =>
                 {

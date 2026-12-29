@@ -885,9 +885,11 @@ impl InMemoryAnswerTable {
                     made.gives(concept, &held.first.row);
                 }
             }
-            // What a held row displaces grows in place, below.
+            // What a held row displaces grows in place, below, and another
+            // rule may become its source.
+            let sourced = held.at(at).installed != answer.installed;
             if let Some(carried) = &mut self.carried
-                && !answer.displaced.is_empty()
+                && (sourced || !answer.displaced.is_empty())
             {
                 carried.note(concept, &key[..].into(), Some(held));
             }
