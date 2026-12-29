@@ -985,8 +985,8 @@ impl From<AttributeDescriptor> for CorpusRelation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ConceptFieldDescriptor;
     use crate::the;
-    use crate::{ConceptDescriptor, ConceptFieldDescriptor};
 
     fn ranked(values: Vec<Value>, content_type: Type) -> AttributeDescriptor {
         AttributeDescriptor::new(
@@ -1506,6 +1506,7 @@ mod collection_tests {
 
     use super::*;
     use crate::the;
+    use crate::{ConceptDescriptor, ConceptFieldDescriptor};
     use dialog_corpus::NameShape;
     use std::str::FromStr;
 

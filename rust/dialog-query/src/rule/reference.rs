@@ -481,7 +481,7 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
         let layer = layer_reference(query, field, &slots)?;
         let binding = match field_binding(query, name, &collections)? {
             Some(binding) => binding,
-            None if layer.is_some() => blank()?,
+            None if layer.is_some() || field.descriptor().reads_deduced_alone() => blank()?,
             None => continue,
         };
         bindings.push((field_reference(field, layer)?, binding));
@@ -656,6 +656,11 @@ fn field_reference(field: &ConceptFieldDescriptor, layer: Option<Reference>) -> 
     }
     if let Some(layer) = layer {
         options.push((field::IN, layer));
+    }
+    // Of a rule the engine rewrote, which is never stored: its plans are kept
+    // by its identity, apart from those of one that reads what is stored too.
+    if field.descriptor().reads_deduced_alone() {
+        options.push((text("deduced"), field::TRUE));
     }
     Some(Type::LIST.list([field.descriptor().reference(), Type::MAP.map(options)]))
 }
