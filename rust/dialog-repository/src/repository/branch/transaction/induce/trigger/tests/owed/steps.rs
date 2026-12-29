@@ -8,6 +8,8 @@ use std::task::Poll;
 
 use dialog_common::time::{Duration, sleep};
 
+use futures_util::future::join_all;
+
 use super::once::{effected, minted_as};
 use super::*;
 use crate::CHANNEL;
@@ -90,17 +92,21 @@ impl<P> Steps<P> {
         held
     }
 
-    /// Let through what is held and has a name `through` takes.
-    fn let_through(&self, through: impl Fn(&str) -> bool) {
+    /// Make what is held: all of it, or the `only` one.
+    fn make(&self, only: Option<usize>) -> Vec<String> {
         let mut state = self.state.lock();
         state.moves += 1;
-        for (name, make) in take(&mut state.held) {
-            if through(&name) {
+        let held = take(&mut state.held);
+        let mut made = Vec::new();
+        for (at, (name, make)) in held.into_iter().enumerate() {
+            if only.is_none_or(|only| only == at) {
                 let _ = make.send(());
+                made.push(name);
             } else {
                 state.held.push((name, make));
             }
         }
+        made
     }
 
     /// Run `save` to its end and say each step it waited for.
@@ -113,38 +119,49 @@ impl<P> Steps<P> {
                 break done;
             }
             steps.push(self.held());
-            self.let_through(|_| true);
+            self.make(None);
         };
         self.state.lock().on = false;
         done?;
         Ok(steps)
     }
 
-    /// End `save` in its step `at` (counted from 0), once what `through`
-    /// takes of that step was made.
-    async fn end<T>(
+    /// End `save` before its step `at` (counted from 0), or once the `only`
+    /// write of that step was made. None where the save has no such step.
+    async fn end(
         &self,
-        save: impl Future<Output = Result<T>>,
+        save: impl Future<Output = ()>,
         at: usize,
-        through: impl Fn(&str) -> bool,
-    ) -> Result<()> {
+        only: Option<usize>,
+    ) -> Option<Ended> {
         let mut save = pin!(save);
         self.state.lock().on = true;
+        let mut made = Vec::new();
         for _ in 0..at {
-            let done = self.settle(&mut save).await;
-            anyhow::ensure!(done.is_none(), "the save ended before its step {at}");
-            self.let_through(|_| true);
+            if self.settle(&mut save).await.is_some() {
+                return None;
+            }
+            made.extend(self.make(None));
         }
-        let done = self.settle(&mut save).await;
-        anyhow::ensure!(done.is_none(), "the save ended before its step {at}");
-        let left = self.held().iter().any(|name| !through(name));
-        self.let_through(through);
-        if left {
-            let done = self.settle(&mut save).await;
-            anyhow::ensure!(done.is_none(), "the save ended with a write not made");
+        if self.settle(&mut save).await.is_some() {
+            return None;
         }
-        Ok(())
+        let held = self.held();
+        if only.is_some() {
+            made.extend(self.make(only));
+            // The other is not made, so this ends once the one is.
+            self.settle(&mut save).await;
+        }
+        Some(Ended { made, held })
     }
+}
+
+/// Where a save ended.
+struct Ended {
+    /// The writes and reads made until then.
+    made: Vec<String>,
+    /// What its last step waited for.
+    held: Vec<String>,
 }
 
 impl<P: Holds> Holds for Steps<P> {
@@ -336,76 +353,226 @@ async fn waits<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     Ok(())
 }
 
+/// The documents with `the` in `layer`, in order.
+async fn stored<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    layer: &str,
+    the: &str,
+) -> Result<Vec<String>> {
+    let layer = Some(layer).filter(|layer| *layer != PRIMARY);
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("is".into(), Term::var("is"));
+    let query = ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": { "is": text(the, layer) } }))?,
+        terms,
+    };
+    let stack = branch.stack().perform(operator).await?;
+    let rows: Vec<ConceptConclusion> = stack
+        .query()
+        .select(query)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut stored: Vec<_> = rows.iter().map(|row| row.entity().to_string()).collect();
+    stored.sort();
+    Ok(stored)
+}
+
+/// What ends together: a save, and behind it the other where there is one.
+struct Case<'a> {
+    by: By,
+    layer: &'a str,
+    /// The documents saved, one by each save, and the relation.
+    saved: &'a [&'a str],
+    the: &'a str,
+    /// What had a peer written into the layer.
+    owed: &'a Revision,
+}
+
+/// End the saves of `case` before their step `at`, or once the `only` write of
+/// it was made, open the branch again and hold what it finds. None where they
+/// have no such step.
+async fn end_at<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    case: &Case<'_>,
+    at: usize,
+    only: Option<usize>,
+) -> Result<Option<Ended>> {
+    let Case { by, layer, .. } = *case;
+    let many = case.saved.len();
+    let name = format!(
+        "{by:?}-{}-{many}-{at}-{}",
+        layer.replace(':', "-"),
+        only.map_or(9, |only| only)
+    );
+    let branch = reading(repo, operator, &name, layer).await?;
+    let mut fires = Vec::new();
+    if layer == NOTES {
+        point(&branch, operator, case.owed).await?;
+        fires.push(row("doc:1", "a"));
+    }
+    branch.refresh(operator).await?;
+    let before = branch.revision();
+    // A branch reads no layer, and is given what is stored in the primary.
+    let place = if by == By::Branch { PRIMARY } else { layer };
+    let changes = |of: &str| write(place, case.the, of, "a");
+    if case.the == "cmd/done" {
+        fires.extend(case.saved.iter().map(|of| row(of, "a")));
+    }
+
+    // As a page that loads, which knows nothing of the branch.
+    HeldCaches::of(operator).clear();
+    let env = Steps::new(operator.clone());
+    let stopping = repo.branch(&name).open().perform(&env).await?;
+    let stack = stopping.stack().perform(&env).await?;
+    let said: Mutex<Vec<String>> = Mutex::default();
+    let saves = case.saved.iter().map(|of| {
+        let (stopping, stack, env, said) = (&stopping, &stack, &env, &said);
+        async move {
+            let changes = changes(of).expect("what is saved");
+            let saved = save(stopping, stack, env, by, changes, None).await;
+            if saved.is_ok() {
+                said.lock().push(of.to_string());
+            }
+        }
+    });
+    let saves = async {
+        join_all(saves).await;
+    };
+    let Some(ended) = env.end(saves, at, only).await else {
+        return Ok(None);
+    };
+
+    // Another process opens the branch.
+    HeldCaches::of(operator).clear();
+    let branch = repo.branch(&name).open().perform(operator).await?;
+    let there = stored(&branch, operator, place, case.the).await?;
+    let moved = ended.made.iter().any(|made| made == "write revision");
+    assert_eq!(branch.revision() != before, moved, "{name}: the head");
+    if many == 1 {
+        let saved = there.contains(&case.saved[0].to_string());
+        assert_eq!(saved, moved, "{name}: there with the head");
+    }
+    for of in said.lock().iter() {
+        assert!(there.contains(of), "{name}: {of} was said to be saved");
+    }
+    for of in case.saved {
+        if !there.contains(&of.to_string()) {
+            stacked!(branch, operator, changes(of)?);
+        }
+    }
+    stacked!(branch, operator, note("doc:9")?);
+    let mut fired_since = Vec::new();
+    for _ in 0..3 {
+        fired_since.extend(fired(&branch, operator).await?);
+    }
+    fired_since.sort();
+    assert_eq!(
+        fired_since, fires,
+        "{name}: each once, after {:?}",
+        ended.made
+    );
+    Ok(Some(ended))
+}
+
 /// A process that ends between any two of the writes of a save, in whichever
-/// order the store makes the two that go together. The save is there exactly
-/// where the head moved, and each effect fires once: for what the save wrote,
-/// once it is made again where it was not there, and for what a peer had
-/// written into the layer before and the branch still owed.
+/// order the store makes the two that go together, also while another save
+/// waits behind it. A branch opened afterwards holds the save exactly where the
+/// head moved, and so each save that was said to be made. Each effect fires
+/// once: for what the save wrote, made again where it was not there, and for
+/// what a peer had written into the layer before and the branch still owed.
 async fn anywhere<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     minted_as(&repo, &operator, "peer").await?;
-    let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
-    // What is made of the two writes that go together: neither, or one.
-    type Through = (&'static str, fn(&str) -> bool);
-    let none: Through = ("nothing", |_| false);
-    let blocks: Through = ("the blocks alone", |name| name == "write nodes");
-    let owed: Through = ("what is owed alone", |name| name == "write owed");
+    let owed = minted(&repo, &operator, done(&["doc:1"])?).await?;
     for by in BY {
         for layer in [PRIMARY, NOTES] {
-            // The watermark is read, a durable layer's blocks are written, then
-            // the blocks and what is owed, the head and the watermark.
-            let later = usize::from(layer == NOTES && by != By::Branch);
-            let together = later + 1;
-            let mut stops: Vec<_> = (0..together + 3).map(|at| (at, none)).collect();
-            stops.extend([(together, blocks), (together, owed)]);
-            for (at, (made, through)) in stops {
-                let case = format!("{by:?} {layer} {at}, {made}");
-                let name = format!("{by:?}-{}-{at}-{}", layer.replace(':', "-"), made.len());
-                let branch = reading(&repo, &operator, &name, layer).await?;
-                let mut fires = Vec::new();
-                if layer == NOTES {
-                    point(&branch, &operator, &minted).await?;
-                    fires.push(row("doc:1", "a"));
+            // By a branch, what waits in the layer is owed and nothing wakes.
+            let the = match (by, layer) {
+                (By::Branch, NOTES) => "doc/plain",
+                _ => "cmd/done",
+            };
+            for saved in [&["doc:2"][..], &["doc:2", "doc:3"]] {
+                if saved.len() > 1 && by == By::Transaction {
+                    continue;
                 }
-                // The branch reads no layer, so a save by it wakes nothing there.
-                let changes = match (by, layer) {
-                    (By::Branch, NOTES) => note("doc:7")?,
-                    _ => {
-                        fires.push(row("doc:2", "a"));
-                        write(layer, "cmd/done", "doc:2", "a")?
-                    }
+                let case = Case {
+                    by,
+                    layer,
+                    saved,
+                    the,
+                    owed: &owed,
                 };
-                branch.refresh(&operator).await?;
-                let stood = branch.revision();
-
-                let env = Steps::new(operator.clone());
-                let stopping = repo.branch(&name).open().perform(&env).await?;
-                let stack = stopping.stack().perform(&env).await?;
-                let saving = save(&stopping, &stack, &env, by, changes.clone(), None);
-                let ended = env.end(saving, at, through).await;
-                ended.with_context(|| case.clone())?;
-
-                HeldCaches::of(&operator).clear();
-                let branch = repo.branch(&name).open().perform(&operator).await?;
-                let landed = branch.revision() != stood;
-                assert_eq!(landed, at > together + 1, "{case}: whether it landed");
-                match landed {
-                    true => stacked!(branch, &operator, note("doc:9")?),
-                    false => stacked!(branch, &operator, changes),
+                let mut together = false;
+                let mut at = 0;
+                while let Some(ended) = end_at(&repo, &operator, &case, at, None).await? {
+                    let pair = ["write nodes", "write owed"];
+                    together |= pair
+                        .iter()
+                        .all(|name| ended.held.iter().any(|held| held == name));
+                    if ended.held.len() > 1 {
+                        for only in 0..ended.held.len() {
+                            end_at(&repo, &operator, &case, at, Some(only)).await?;
+                        }
+                    }
+                    at += 1;
                 }
-                let mut fired_since = Vec::new();
-                for _ in 0..3 {
-                    fired_since.extend(fired(&branch, &operator).await?);
-                }
-                fired_since.sort();
-                assert_eq!(fired_since, fires, "{case}: each once");
+                // A save that wakes nothing writes what is owed after its blocks.
+                let wakes = the == "cmd/done";
+                assert_eq!(together, wakes, "{by:?} {layer}: the two go together");
+                assert!(at > 3, "{by:?} {layer}: {at} steps");
             }
         }
     }
     Ok(())
 }
 
+/// The first save of a branch writes where the rules of an earlier release
+/// stopped, beside its blocks and unread, so it waits for the blocks, the head
+/// and the watermark. One that ends anywhere keeps nobody from saving.
+async fn first<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let together = ["write nodes", "write owed"];
+    for by in BY {
+        let env = Steps::new(operator.clone());
+        let branch = repo.branch(format!("{by:?}")).open().perform(&env).await?;
+        let stack = branch.stack().perform(&env).await?;
+        let saving = save(&branch, &stack, &env, by, note("doc:1")?, None);
+        let took = env.steps(saving).await?;
+        let steps = [&together[..], &["write revision"], &["write induction"]];
+        assert_eq!(took, steps, "{by:?}");
+
+        for (at, only) in [(0, None), (0, Some(0)), (0, Some(1)), (1, None), (2, None)] {
+            let name = format!("{by:?}-{at}-{}", only.unwrap_or(9));
+            let env = Steps::new(operator.clone());
+            let branch = repo.branch(&name).open().perform(&env).await?;
+            let stack = branch.stack().perform(&env).await?;
+            let saving = async {
+                let saved = save(&branch, &stack, &env, by, note("doc:1").unwrap(), None);
+                saved.await.expect("nothing refuses it");
+            };
+            let ended = env.end(saving, at, only).await.context(name.clone())?;
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            stacked!(branch, &operator, note("doc:2")?);
+            let mut there = vec!["doc:2"];
+            if ended.made.iter().any(|made| made == "write revision") {
+                there.insert(0, "doc:1");
+            }
+            let stored = stored(&branch, &operator, PRIMARY, "doc/body").await?;
+            assert_eq!(stored, there, "{name}");
+        }
+    }
+    Ok(())
+}
+
 on_both_providers! {
+    first:
+        it_waits_for_no_read_at_a_first_save_on_a_volatile_replica,
+        it_waits_for_no_read_at_a_first_save_on_a_filesystem_replica;
     waits:
         it_waits_no_more_where_a_rule_woke_on_a_volatile_replica,
         it_waits_no_more_where_a_rule_woke_on_a_filesystem_replica;
