@@ -49,7 +49,7 @@ pub(super) enum Malformed {
 pub(super) const EVERY: [Malformed; 3] = [Malformed::Count, Malformed::Key, Malformed::Missing];
 
 impl<S: PeerSpace> Replica<S> {
-    fn head(&self) -> Result<Revision> {
+    pub(super) fn head(&self) -> Result<Revision> {
         self.branch.revision().context("a head")
     }
 

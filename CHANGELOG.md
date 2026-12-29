@@ -49,6 +49,12 @@ What this changes for you:
   believes such a claim, and can still take the commits from the remote.
 - What this replica retracted stays retracted when the claim it saw the retracted
   commit by is given up, in that merge and in every later one.
+- What a head holds of a commit whose record is missing, or not signed by its
+  writer, is merged all the same: nobody else may have it. The merge only believes
+  less of what the head has seen.
+- Commits that a peer made up in Bob's name go once Bob's own reach the replica that
+  took them in. Where Bob built on them before anybody noticed, a later sync can be
+  refused as two replicas writing with one key. It was before this too.
 - Not covered: a head that carries a copy of a record Bob published, and leaves
   out what that commit wrote. Telling that needs a digest of the commit in the
   record.
@@ -57,9 +63,10 @@ Compatibility and migration: nothing stored or synced is rewritten, and a commit
 signs nothing new. Each replica keeps beside its sync bases how far each writer was
 checked, about 56 bytes a writer, and the claims set aside. An older release leaves
 both out of what it writes, and the next pull that merges asks again. Only a head
-that gave a claim up, and holds a retraction made by it, says so in what it has
-seen, under an origin nobody writes by (`Context::GAVE_UP`). An older release passes
-that on like any writer, and goes by it no more than it did before.
+that gave a claim up says so in what it has seen: one entry for each writer it gave
+up, until it has seen that writer so far, under an origin nobody writes by
+(`Context::give_up`). An older release passes that on like any writer, and goes by it
+no more than it did before.
 
 Why: a commit that was reported as written and pushed must not go away because of
 what somebody else says.

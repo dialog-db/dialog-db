@@ -250,42 +250,98 @@ impl<'de> Deserialize<'de> for Context {
 }
 
 impl Context {
-    /// The origin under which a context says that a claim was given up: see
-    /// [`gave_up`](Self::gave_up). No key and branch hash to it.
-    pub const GAVE_UP: Origin = Origin(*b"dialog/context: a claim given up");
+    /// What the origins begin with under which a context says that a claim was
+    /// given up (see [`give_up`](Self::give_up)). The origin of a key
+    /// and branch is a hash, so none begins so but one looked for among 2^64.
+    const GIVEN_UP: [u8; 8] = *b"gave up:";
 
-    /// Whether the head this context is of gave a claim up, and its tree
-    /// records that a commit it no longer says it has seen was retracted or
-    /// replaced.
+    /// Give up the claim to have seen `version`: say that the tree may hold
+    /// what its writer wrote up to there, though this context does not vouch
+    /// for it.
     ///
-    /// A context leaves out a writer whose commits a head could not vouch for.
-    /// Of such a writer, "not observed" no longer means "news": the claim may
-    /// be one the head covered. So a merge with such a head goes by the
-    /// coverage records as well. It is an entry like any other, of an origin
-    /// nobody writes under, so a release that does not know it carries it on.
-    pub fn gave_up(&self) -> bool {
-        self.observes_origin(&Self::GAVE_UP)
+    /// A context leaves out the commits a head could not vouch for. Of those,
+    /// "not observed" does not mean "news": the head may have read what they
+    /// wrote, and retracted it. So a merge with such a head goes by the
+    /// coverage records as well, and does not take it for one that never met
+    /// the other. That holds until the context has seen the writer that far.
+    ///
+    /// It is an entry like any other, of an origin nobody writes under that
+    /// names the writer, so a release that does not know it carries it on.
+    pub fn give_up(&mut self, version: Version) {
+        self.raise_given_up(Self::naming(&version.origin), version.edition);
     }
 
-    /// Say whether a claim was given up (see [`gave_up`](Self::gave_up)).
-    pub fn set_gave_up(&mut self, gave_up: bool) {
-        match (gave_up, self.gave_up()) {
-            (true, false) => {
-                let (edition, count) = (Edition::GENESIS, 0);
-                self.set(Self::GAVE_UP, Watermark { edition, count });
-            }
-            (false, true) => {
-                let writers = self.writers().map(|(origin, seen)| (*origin, *seen));
-                *self = writers.collect();
-            }
-            _ => {}
+    /// Whether the claim to have seen `version` is given up.
+    pub fn gives_up(&self, version: &Version) -> bool {
+        self.given_up_of(&version.origin)
+            .is_some_and(|given_up| given_up >= version.edition)
+    }
+
+    /// How far the claim to have seen `writer` went that is given up.
+    pub fn given_up_of(&self, writer: &Origin) -> Option<Edition> {
+        self.get(&Self::naming(writer))
+            .map(|given_up| given_up.edition)
+    }
+
+    fn naming(writer: &Origin) -> Origin {
+        let mut named = [0; 32];
+        let (sign, name) = named.split_at_mut(Self::GIVEN_UP.len());
+        sign.copy_from_slice(&Self::GIVEN_UP);
+        name.copy_from_slice(&writer.0[..name.len()]);
+        Origin(named)
+    }
+
+    fn raise_given_up(&mut self, named: Origin, edition: Edition) {
+        if (self.get(&named)).is_none_or(|given_up| given_up.edition < edition) {
+            self.set(named, Watermark { edition, count: 0 });
         }
     }
 
-    /// The entries of the writers this context has seen: all but the one that
-    /// says a claim was given up.
+    /// Give up what `other` did, and take back what this context has seen by
+    /// now.
+    pub fn settle_given_up(&mut self, other: &Context) {
+        for (named, given_up) in other.iter().filter(|(origin, _)| Self::names(origin)) {
+            self.raise_given_up(*named, given_up.edition);
+        }
+        let held: Vec<_> = (self.iter())
+            .filter(|(origin, _)| Self::names(origin))
+            .map(|(named, given_up)| (named.0, given_up.edition))
+            .collect();
+        let seen: Vec<_> = (held.into_iter())
+            .filter(|(named, edition)| {
+                let writer = &named[Self::GIVEN_UP.len()..];
+                (self.writers())
+                    .any(|(origin, seen)| origin.0.starts_with(writer) && seen.edition >= *edition)
+            })
+            .map(|(named, _)| Origin(named))
+            .collect();
+        if !seen.is_empty() {
+            *self = (self.iter())
+                .filter(|(origin, _)| !seen.contains(origin))
+                .map(|(origin, watermark)| (*origin, *watermark))
+                .collect();
+        }
+    }
+
+    /// Whether the head this context is of gave a claim up (see
+    /// [`give_up`](Self::give_up)).
+    pub fn gave_up(&self) -> bool {
+        self.given_up().next().is_some()
+    }
+
+    /// The entries that say a claim was given up.
+    pub fn given_up(&self) -> impl Iterator<Item = &Origin> {
+        (self.iter().map(|(origin, _)| origin)).filter(|origin| Self::names(origin))
+    }
+
+    fn names(origin: &Origin) -> bool {
+        origin.0.starts_with(&Self::GIVEN_UP)
+    }
+
+    /// The entries of the writers this context has seen: all but those that
+    /// say a claim was given up.
     pub fn writers(&self) -> impl Iterator<Item = (&Origin, &Watermark)> {
-        self.iter().filter(|(origin, _)| **origin != Self::GAVE_UP)
+        self.iter().filter(|(origin, _)| !Self::names(origin))
     }
 
     /// This context as far as a head at `edition` can have seen it: see
@@ -800,26 +856,33 @@ mod tests {
 
     #[test]
     fn it_says_that_a_claim_was_given_up_beside_the_writers() {
-        let origin = Origin([7; 32]);
-        let edition = Edition::new(3);
+        let (origin, other) = (Origin([7; 32]), Origin([8; 32]));
         let mut context = Context::new();
-        context.record(Version::new(origin, edition));
+        context.record(Version::new(origin, Edition::new(3)));
         let seen = context.clone();
         assert!(!context.gave_up());
 
-        context.set_gave_up(true);
+        context.give_up(Version::new(other, Edition::new(5)));
+        context.give_up(Version::new(other, Edition::new(2)));
         assert!(context.gave_up());
-        assert_ne!(context, seen);
+        assert!(!context.observes(&Version::new(other, Edition::new(0))));
+        assert!(context.gives_up(&Version::new(other, Edition::new(5))));
+        assert!(!context.gives_up(&Version::new(other, Edition::new(6))));
+        assert!(!context.gives_up(&Version::new(origin, Edition::new(0))));
         let writers: Vec<_> = context.writers().map(|(origin, _)| *origin).collect();
         assert_eq!(writers, [origin]);
-        assert!(
-            context
-                .iter()
-                .all(|(_, watermark)| watermark.check().is_ok())
-        );
+        assert!((context.iter()).all(|(_, watermark)| watermark.check().is_ok()));
         assert_eq!(context.divergence(&seen), 0, "it is no commit to send");
 
-        context.set_gave_up(false);
-        assert_eq!(context, seen);
+        // Who builds on it says so too, until the writer is seen that far.
+        let mut next = seen.clone();
+        next.settle_given_up(&context);
+        assert_eq!(next, context);
+        next.record(Version::new(other, Edition::new(4)));
+        next.settle_given_up(&Context::new());
+        assert!(next.gave_up());
+        next.record(Version::new(other, Edition::new(5)));
+        next.settle_given_up(&context);
+        assert!(!next.gave_up());
     }
 }
