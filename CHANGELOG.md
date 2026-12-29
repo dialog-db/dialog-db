@@ -20353,14 +20353,14 @@ What this changes for you:
 
 - On a device that holds none of the database, such a join waits for fewer round
   trips where one value is far rarer: 3 for a pair of texts over 16,000 things,
-  where it was 11 or 12. Of 1,440 joins counted none waits for more, and together
-  they take 2,374 where they took 4,012.
+  where it was 11 or 12. Of 1,856 joins counted none waits for more. Together they
+  take 3,260 trips where they took 5,148, and 23,027 blocks where they took 48,792.
 - It begins as before unless it learns in time that another value saves
   something: that nothing has it, or that far fewer things have it than the first,
   which more than 256 have. So a join of two rare values is as it was, and so is
   one where both are about as common.
-- To learn it, a few blocks are read of the values it does not begin with. At
-  most 3 blocks more were counted in a join that waits as long as before.
+- To learn it, a few blocks are read of the values it does not begin with. Of
+  the joins that wait as long as before, one in seven fetches 1 to 3 blocks more.
 - The rows are the same, and in the same order. It is decided each time the
   query runs, so a rule, its identity and the order it is written in stay out of
   it. Only what is stored is compared: a join with a relation that a rule
