@@ -1193,7 +1193,9 @@ may be given out twice.
   cases are left as they were in 0.5, and another name avoids both. A branch that
   was only opened and written, and never made with the `create` command, was never
   in that list. And 0.5 itself still counts on for the old writer when it makes
-  the branch again.
+  the branch again. The list's history is never cut, and moves with it into a new
+  layout. It is not synced: a device set up anew has none, and has a key of its
+  own, so it is another writer anyway.
 
 ### Breaking: the parts of an `effect` stand in any order
 
