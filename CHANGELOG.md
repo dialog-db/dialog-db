@@ -1139,6 +1139,42 @@ What this changes for you:
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
 
+### A branch made again under the name of a deleted one loses no writes
+
+[#2433](https://github.com/dialog-db/dialog-db/pull/2433), for
+[#2402](https://github.com/dialog-db/dialog-db/issues/2402)
+
+A commit is known by its writer and a number, and the writer was worked out from
+the branch's name. A branch made again under the name of a deleted one counted
+on for the same writer, so two different commits were known by one name. Merged
+on the device, the second one's writes were dropped without an error. Pushed, the
+branch never synced again. Deleting a branch now leaves a random name for the
+writer of the next branch called that.
+
+What this changes for you:
+
+- A branch can be deleted and made again under its name, from any revision, and
+  its commits merge and sync as those of any other branch.
+- The `branch` of a revision made on such a branch is that random entity, and
+  not the one `branch_of` gives. A query that joins `dialog.revision/branch` with
+  the branch's own entity does not find those revisions.
+- Deleting a branch also takes away what its rules still owed the layers and the
+  record of its last syncs. A later branch of the same name used to start with
+  them.
+
+Why: a replica takes a commit it has seen for the same commit, so no name for one
+may be given out twice.
+
+#### Compatibility and migration
+
+- A branch that was never deleted keeps its writer, also after an upgrade from
+  0.5, and nothing is written for it. Nothing stored is rewritten.
+- A peer of 0.5 reads the revisions of a branch made again as those of one more
+  writer.
+- A branch that 0.5 deleted left no such name behind. If this release makes it
+  again, its commits can still take names the deleted one used, as in 0.5. Use
+  another name there.
+
 ### Breaking: the parts of an `effect` stand in any order
 
 [#2135](https://github.com/dialog-db/dialog-db/pull/2135), for [#2132](https://github.com/dialog-db/dialog-db/issues/2132).
