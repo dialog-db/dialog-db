@@ -456,21 +456,38 @@ impl InductiveRule {
     /// format a concept under `assert!` or `retract!`, which is the set
     /// of writes of its fields.
     pub fn read_stamped(stamp: body::Stamp<'_>) -> Result<Self, body::BodyError> {
+        let defined = |rule: Self| rule.defined();
+        Self::read_undefined(stamp)?
+            .and_then(defined)
+            .map_err(|error| body::BodyError::IllTyped(error.to_string()))
+    }
+
+    /// The rule `bytes` hold, whether or not a definition says it, as an
+    /// upgrade asks of one an earlier release stored. `None` where they hold
+    /// none.
+    pub fn read_unstored(bytes: &[u8]) -> Option<Self> {
+        Self::read_undefined(body::Stamp::of(bytes)).ok()?.ok()
+    }
+
+    /// [`read_stamped`](Self::read_stamped), before the rule's definition is
+    /// taken: what decoding failed on, or else what compiling did.
+    fn read_undefined(stamp: body::Stamp<'_>) -> Result<Result<Self, TypeError>, body::BodyError> {
         let compiled = if stamp.format() == Some(body::WRITES_FORMAT) {
             let descriptor: InduceDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_undefined()
         } else {
             let descriptor: InductiveRuleDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
             body::check_shaped(stamp, descriptor.when.iter().chain(&descriptor.unless))
                 .map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_undefined()
         };
-        let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
-        body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
-            .map_err(body::BodyError::Undecodable)?;
-        Ok(rule)
+        if let Ok(rule) = &compiled {
+            body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
+                .map_err(body::BodyError::Undecodable)?;
+        }
+        Ok(compiled)
     }
 
     /// This rule's canonical spelling: the variables named as its stored

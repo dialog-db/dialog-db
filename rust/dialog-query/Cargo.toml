@@ -100,6 +100,9 @@ count-rows = []
 # (`dialog_query::concept::query::growth::Limits::set`), so that it need not
 # work out all that a release allows.
 set-limits = []
+# Reads a definition written as text (`dialog_query::definition::text`), for
+# the tests that store one no rule compiles to.
+definition-text = []
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }

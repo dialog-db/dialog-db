@@ -141,6 +141,8 @@ pub mod syntax;
 mod syntax_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, feature = "definition-text"))]
+pub mod text;
 mod tie;
 mod word;
 mod write;

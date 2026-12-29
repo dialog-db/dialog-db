@@ -2296,3 +2296,56 @@ async fn it_answers_by_the_types_of_a_coalesce_however_it_is_bound() -> anyhow::
     assert_eq!(unsaid, 16);
     Ok(())
 }
+
+/// The facts of one entity an effect fires on are read together, but not two
+/// of one relation, which one fact would be taken for, and not one it does not
+/// fire on. Those of a deduction are read apart: whether a cycle settles is
+/// judged by each relation.
+#[dialog_common::test]
+fn it_reads_the_facts_an_effect_has_of_one_entity_together() {
+    let fact = |the: &str, of: &str, is: &str| {
+        format!("(_ dialog/claim-many {{:the {the} :of {of} :is {is}}})")
+    };
+    let fields = |premises: &[EnginePremise]| -> Vec<usize> {
+        let mut fields: Vec<_> = (premises.iter())
+            .map(|premise| match premise {
+                EnginePremise::Assert(Proposition::Concept(query)) => {
+                    query.predicate.with().iter().count()
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        fields.sort_unstable();
+        fields
+    };
+    let read = [
+        (":a/n", "?0", "?1"),
+        (":a/m", "?0", "?2"),
+        (":a/k", "?1", "?2"),
+    ];
+    let twice = [
+        (":a/n", "?0", "?1"),
+        (":a/n", "?0", "?2"),
+        (":a/m", "?0", "?2"),
+    ];
+    for (facts, on, together) in [
+        (read, "", vec![1, 2]),
+        (read, ":on #{:a/n :a/m}", vec![1, 2]),
+        (read, ":on #{:a/n :a/k}", vec![1, 1, 1]),
+        (read, ":on :a/n", vec![1, 1, 1]),
+        (twice, "", vec![1, 2]),
+    ] {
+        let when = facts.map(|(the, of, is)| fact(the, of, is)).join(" ");
+        let write = "(:memory dialog/claim-many {:the :c/d :of ?0 :is ?2})";
+        let Ok(Lowered::Induce(effect)) = definition(&format!(
+            "(induce {{:when #{{{when}}} :assert #{{{write}}} {on}}})"
+        ))
+        .lower() else {
+            panic!("an induction of {when}");
+        };
+        let found = fields(&effect.analysis().premises);
+        assert_eq!(found, together, "{when} {on}");
+        let rule = deduced(&concluding(&when, "?2"));
+        assert_eq!(fields(&rule.analysis().premises), [1, 1, 1], "{when}");
+    }
+}

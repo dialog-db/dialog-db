@@ -330,7 +330,7 @@ fn reads_only(premises: &[Premise], head: &str) -> bool {
 }
 
 /// Which of the two states around a change something exists in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Side {
     /// The state the change was applied to.
     Before,
@@ -1029,6 +1029,9 @@ where
     let premises = body.premises();
     let mut heads = Heads::default();
     let mut joins = Vec::new();
+    // The joins that bind an entity alone, by the variable it is bound to: two
+    // premises reading one entity ask the rest of the body the same.
+    let mut asked: HashSet<(String, Side, Entity)> = HashSet::new();
 
     for premise in premises {
         // Attribute premises (positive, optional, or negated) are
@@ -1103,6 +1106,11 @@ where
                         this,
                         Value::Entity(entity.clone()),
                     ) {
+                        continue;
+                    }
+                    // A constant that binds is the entity, and names nothing.
+                    let name = this.name().unwrap_or_default().to_string();
+                    if !asked.insert((name, side, entity.clone())) {
                         continue;
                     }
                     joins.push(Join {

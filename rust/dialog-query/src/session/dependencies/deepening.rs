@@ -206,12 +206,15 @@ fn reads(premise: &Premise) -> Vec<(Entity, Pattern)> {
 
 /// The cycles among `rules`, all concluding one of `members` of one
 /// component, that by some way round make a value deeper.
-pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Vec<Deepening> {
+pub(super) fn deepening<'r, 'a: 'r>(
+    members: &[Node],
+    rules: impl IntoIterator<Item = &'r RuleEdges<'a>>,
+) -> Vec<Deepening> {
     let inside: HashSet<&Node> = members.iter().collect();
     // By identity, so that the answer does not follow the order the rules
     // were read in. A concept's own rule only selects its fields.
     let sources: BTreeMap<&Entity, &DeductiveRule> = rules
-        .iter()
+        .into_iter()
         .filter(|rule| inside.contains(&rule.concept))
         .filter_map(|rule| Some((rule.rule()?, rule.source?)))
         .collect();
@@ -343,12 +346,24 @@ mod tests {
     }
 
     /// The relations the cycle of the rule concluding `is` of `x/v` from
-    /// `from` of it, and from `beside`, makes a value deeper through.
+    /// `from` of it, and from `beside`, makes a value deeper through: the same
+    /// whether the rule reads the relation or its concept.
     fn deepens_beside(is: Json, from: Json, beside: &[Json]) -> Result<Vec<Entity>> {
-        let mut when = vec![json!({
+        let relation = json!({
             "assert": { "the": { "symbol:": "x/v" }, "cardinality": "one" },
             "where": { "of": var("this"), "is": from }
-        })];
+        });
+        let concept = json!({
+            "assert": { "with": { "held": { "the": "x/v", "cardinality": "one" } } },
+            "where": { "this": var("this"), "held": from }
+        });
+        let found = deepens_reading(is.clone(), relation, beside)?;
+        assert_eq!(deepens_reading(is, concept, beside)?, found);
+        Ok(found)
+    }
+
+    fn deepens_reading(is: Json, read: Json, beside: &[Json]) -> Result<Vec<Entity>> {
+        let mut when = vec![read];
         when.extend(beside.iter().cloned());
         let descriptor: DeduceDescriptor = serde_json::from_value(json!({
             "deduce": [{ "attribute": { "the": "x/v" }, "of": var("this"), "is": is }],

@@ -3,6 +3,8 @@ use crate::error::TypeError;
 use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::rule::concluding;
+use crate::rule::write::Polarity;
 use serde::{Deserialize, Serialize};
 
 use super::InductiveRule;
@@ -58,6 +60,11 @@ impl InductiveRuleDescriptor {
     /// evaluation. Fails unless exactly one of `assert!` / `retract!`
     /// is present.
     pub fn compile(self) -> Result<InductiveRule, TypeError> {
+        self.compile_undefined()?.defined()
+    }
+
+    /// [`compile`](Self::compile), of a rule whose definition is not taken yet.
+    pub(crate) fn compile_undefined(self) -> Result<InductiveRule, TypeError> {
         let mut premises: Vec<Premise> = self
             .when
             .into_iter()
@@ -73,8 +80,8 @@ impl InductiveRuleDescriptor {
         // `this`, under the head's one polarity (see
         // [`Writes::of_concept`](crate::rule::write::Writes::of_concept)).
         match (self.assert, self.retract) {
-            (Some(conclusion), None) => InductiveRule::new(conclusion, premises),
-            (None, Some(conclusion)) => InductiveRule::retracting(conclusion, premises),
+            (Some(conclusion), None) => concluding(conclusion, Polarity::Assert, premises),
+            (None, Some(conclusion)) => concluding(conclusion, Polarity::Retract, premises),
             (Some(_), Some(_)) => Err(TypeError::ConflictingHead),
             (None, None) => Err(TypeError::MissingHead),
         }

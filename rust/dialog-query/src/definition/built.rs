@@ -618,7 +618,11 @@ impl Body {
                     Some(EngineTerm::Variable {
                         name: Some(slot), ..
                     }) => match query.terms.get(slot) {
-                        Some(held) if !held.is_blank() => entity_layer(held)?,
+                        // A slot named like a field, or `this`, holds what the
+                        // premise reads there, and binds no layer.
+                        Some(held) if !held.is_blank() && !names_field(&query.predicate, slot) => {
+                            entity_layer(held)?
+                        }
                         _ => return Err(Unsayable::UnboundLayer),
                     },
                     Some(layer) => read_layer(layer)?,
@@ -1263,22 +1267,25 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         return Ok(None);
     };
     if let Term::Constant(value) = term {
-        let kind = type_word(declared)?;
-        let numbers = word::is_number(value) && declared.is_number();
-        let held = match numbers {
-            true => kind.held(value).is_some(),
-            // A text that names an entity is one where an entity is read.
-            false => inhabits(&declared.into(), &value.clone().conform(declared)),
-        };
-        if !held {
-            return Err(Unsayable::NotOfType(shown(value), kind.to_string()));
-        }
-        if numbers {
-            *term = Term::Number {
-                kind,
-                value: value.clone(),
+        if !(word::is_number(value) && declared.is_number()) {
+            // A text that names an entity is one where an entity is read. A map
+            // or a list is of its type by itself, which has no word.
+            return match inhabits(&declared.into(), &value.clone().conform(declared)) {
+                true => Ok(None),
+                false => Err(Unsayable::NotOfType(
+                    shown(value),
+                    type_word(declared)?.to_string(),
+                )),
             };
         }
+        let kind = type_word(declared)?;
+        if kind.held(value).is_none() {
+            return Err(Unsayable::NotOfType(shown(value), kind.to_string()));
+        }
+        *term = Term::Number {
+            kind,
+            value: value.clone(),
+        };
         return Ok(None);
     }
     let other = term.clone();
@@ -1321,6 +1328,11 @@ fn deduced(term: &EngineTerm<bool>) -> Said<Option<Term>> {
         true => Ok(None),
         false => bare(term).map(Some),
     }
+}
+
+/// Whether `slot` is the parameter of a field of `concept`, or `this`.
+fn names_field(concept: &ConceptDescriptor, slot: &str) -> bool {
+    slot == "this" || concept.with().iter().any(|(name, _)| name == slot)
 }
 
 fn read_layer(term: &EngineTerm<Entity>) -> Said<Layer> {

@@ -1137,34 +1137,44 @@ impl DeductiveRule {
 
     /// The rule an engine evaluates and no branch stores
     /// ([`unstored`](Self::unstored)) that [`stored`](Self::stored) gave
-    /// `bytes` for: a query it is laid over reads it from them. `None` where
-    /// they hold none.
+    /// `bytes` for: a query it is laid over reads it from them. Also the rule
+    /// an earlier release stored as them, whether or not a definition says it.
+    /// `None` where they hold none.
     pub fn read_unstored(bytes: &[u8]) -> Option<Self> {
-        let descriptor: DeduceDescriptor = body::decode_stamped(body::Stamp::of(bytes)).ok()?;
-        descriptor.compile_unstored().ok()
+        Self::read_undefined(body::Stamp::of(bytes)).ok()?.ok()
     }
 
     /// [`read`](Self::read) of a body whose [`Stamp`](body::Stamp) the
     /// caller has read, which holds the bytes it was read from.
     pub fn read_stamped(stamp: body::Stamp<'_>) -> Result<Self, body::BodyError> {
+        let defined = |rule: Self| rule.defined();
+        Self::read_undefined(stamp)?
+            .and_then(defined)
+            .map_err(|error| body::BodyError::IllTyped(error.to_string()))
+    }
+
+    /// [`read_stamped`](Self::read_stamped), before the rule's definition is
+    /// taken: what decoding failed on, or else what compiling did.
+    fn read_undefined(stamp: body::Stamp<'_>) -> Result<Result<Self, TypeError>, body::BodyError> {
         // A body in the format of a set of writes holds a `deduce` of
         // writes; one in an earlier format a concept under `deduce`,
         // which is the set of writes of its fields.
         let compiled = if stamp.format() == Some(body::WRITES_FORMAT) {
             let descriptor: DeduceDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_undefined()
         } else {
             let descriptor: DeductiveRuleDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
             body::check_shaped(stamp, descriptor.when.iter().chain(&descriptor.unless))
                 .map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_unstored()
         };
-        let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
-        body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
-            .map_err(body::BodyError::Undecodable)?;
-        Ok(rule)
+        if let Ok(rule) = &compiled {
+            body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
+                .map_err(body::BodyError::Undecodable)?;
+        }
+        Ok(compiled)
     }
 
     /// This rule's source map (see [`source`](crate::rule::source)): the

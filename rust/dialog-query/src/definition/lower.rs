@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
+use std::ptr;
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -457,7 +458,7 @@ impl Induce {
     }
 
     fn lower_viewed(&self) -> Result<InductiveRule, LowerError> {
-        let mut body = Body::of(&self.when)?;
+        let mut body = Body::gathered(&self.when, &self.on)?;
         let mut writes = |writes: &[Write], verb| {
             writes
                 .iter()
@@ -822,7 +823,24 @@ struct Body {
 }
 
 impl Body {
+    /// Of a deduction: a premise for each fact, as whether a cycle of rules
+    /// settles is judged by the relation each premise reads.
     fn of(members: &[Member]) -> Result<Self, LowerError> {
+        Self::made(members, BTreeMap::new())
+    }
+
+    /// Of an effect, which is on no cycle and fires on facts of the relations
+    /// `on`, or on all it reads where there are none: one premise for those of
+    /// an entity, so that the facts of a command, which come together, fire it
+    /// in one evaluation. A fact it does not fire on stands apart, as what
+    /// moved a relation that rules derive is told where it is read by itself.
+    fn gathered(members: &[Member], on: &[Relation]) -> Result<Self, LowerError> {
+        Self::made(members, beside(members, on))
+    }
+
+    /// The body of `members`, with the facts of each entity of `beside` read
+    /// where the first of them stands.
+    fn made(members: &[Member], beside: BTreeMap<&str, Vec<&Fact>>) -> Result<Self, LowerError> {
         let mut bound = BTreeSet::new();
         let mut absent = BTreeSet::new();
         // Those that only the facts of one `unless` name, each of several.
@@ -865,7 +883,20 @@ impl Body {
         for member in members {
             match member {
                 Member::Holds(premise) => {
-                    let lowered = body.premise(premise)?;
+                    let facts = match premise {
+                        Premise::Fact(fact) => about(fact).and_then(|of| beside.get(of)),
+                        _ => None,
+                    };
+                    let at = facts.and_then(|facts| {
+                        let is_it = |fact: &&Fact| matches!(premise, Premise::Fact(it) if ptr::eq(it, *fact));
+                        facts.iter().position(is_it)
+                    });
+                    let lowered = match (at, facts) {
+                        (Some(0), Some(facts)) => body.whole(facts)?,
+                        // Read with the first.
+                        (Some(_), _) => continue,
+                        _ => body.premise(premise)?,
+                    };
                     body.when.push(lowered);
                 }
                 Member::Unless(premises) => {
@@ -986,6 +1017,16 @@ impl Body {
         concept_of(of, fields)
     }
 
+    /// The premise that reads `facts`, all of one entity, as one concept.
+    fn whole(&mut self, facts: &[&Fact]) -> Result<Proposition, LowerError> {
+        for fact in facts {
+            self.counts(fact);
+        }
+        let fields = facts.iter().map(|fact| self.field(fact));
+        let fields = fields.collect::<Result<_, _>>()?;
+        concept_of(entity(&facts[0].of)?, fields)
+    }
+
     /// What a fact reads, and the key it reads an entry by.
     fn read_of(&mut self, the: &The) -> Result<(Attribute, Option<EngineTerm<Any>>), LowerError> {
         Ok(match the {
@@ -1022,7 +1063,40 @@ impl Body {
         })
     }
 
+    /// Keep which variables `fact` reads as a number.
+    fn counts(&mut self, fact: &Fact) {
+        if !self.negated {
+            fact.is.terms(&mut |term| {
+                if let Term::Variable {
+                    name,
+                    kind: Some(Said::Type(word)),
+                } = term
+                    && Primitive::NUMBERS.includes(Kind::from(word.value_type()).primitive_part())
+                {
+                    self.numbers.insert(name.clone());
+                }
+            });
+        }
+    }
+
+    /// The premise that reads `fact`: of the concept of its one relation, whose
+    /// rows a rule and the facts written give alike, and which a cycle of rules
+    /// and an effect ask by what changed. What such a concept does not say, that
+    /// the fact may be absent or whether a rule gave it, is asked of the
+    /// relation itself.
+    ///
+    /// An entry's concept is of its whole collection. To deny one entry through
+    /// it would deny them all where the rule concludes another, and it ranks no
+    /// entry's values, so both are asked of the entry.
     fn fact(&mut self, fact: &Fact) -> Result<Proposition, LowerError> {
+        self.counts(fact);
+        let whole = match fact.the {
+            The::Relation(_) => true,
+            The::Entry { .. } => !self.negated && picked(fact.pick).1.is_none(),
+        };
+        if whole && fact.deduced.is_none() && !matches!(fact.is, Shape::Optional(_)) {
+            return concept_of(entity(&fact.of)?, vec![self.field(fact)?]);
+        }
         let (the, key) = self.read_of(&fact.the)?;
         let the = match the {
             Attribute::Relation(relation) => Selected::Relation(relation.into()),
@@ -1036,18 +1110,6 @@ impl Body {
             is => (false, is),
         };
         let (cardinality, pick) = picked(fact.pick);
-        if !self.negated {
-            fact.is.terms(&mut |term| {
-                if let Term::Variable {
-                    name,
-                    kind: Some(Said::Type(word)),
-                } = term
-                    && Primitive::NUMBERS.includes(Kind::from(word.value_type()).primitive_part())
-                {
-                    self.numbers.insert(name.clone());
-                }
-            });
-        }
         let layer = read_in(&fact.layer);
         let deduced = match &fact.deduced {
             None | Some(Term::Blank { kind: None }) => EngineTerm::blank(),
@@ -1069,8 +1131,7 @@ impl Body {
         }
         // The engine runs a read of a term as one premise, also by a key that
         // is a text or any. By a key that a premise binds, or of a pattern, it
-        // is more than one, and an `unless` is of one: a concept of that one
-        // relation.
+        // is more than one, and an `unless` is of one.
         let by_variable = key.as_ref().is_some_and(|key| key.name().is_some());
         if self.negated && (by_variable || !matches!(is, Shape::Term(_))) {
             if fact.deduced.is_some() || optional {
@@ -1707,6 +1768,40 @@ fn read_in(layer: &Layer) -> EngineTerm<Entity> {
         Layer::Unsaid => EngineTerm::blank(),
         Layer::Variable(name) => EngineTerm::var(named(name)),
     }
+}
+
+/// The variable whose fact `fact` is, where it can be read with others of it.
+fn about(fact: &Fact) -> Option<&str> {
+    match fact {
+        Fact {
+            of: Term::Variable { name, kind: None },
+            the: The::Relation(_),
+            is,
+            deduced: None,
+            ..
+        } if !matches!(is, Shape::Optional(_)) => Some(name),
+        _ => None,
+    }
+}
+
+/// The facts an effect on `on` fires on among `members`, by the variable they
+/// are of, where there are several. Two of one relation are not read together:
+/// a fact that fires the effect would be taken for both.
+fn beside<'a>(members: &'a [Member], on: &[Relation]) -> BTreeMap<&'a str, Vec<&'a Fact>> {
+    let mut beside: BTreeMap<&str, Vec<&Fact>> = BTreeMap::new();
+    for member in members {
+        if let Member::Holds(Premise::Fact(fact)) = member
+            && let Some(of) = about(fact)
+            && (on.is_empty() || matches!(&fact.the, The::Relation(the) if on.contains(the)))
+        {
+            let facts = beside.entry(of).or_default();
+            if facts.iter().all(|other| other.the != fact.the) {
+                facts.push(fact);
+            }
+        }
+    }
+    beside.retain(|_, facts| facts.len() > 1);
+    beside
 }
 
 /// The variables that stand in more than one of `premises`.
