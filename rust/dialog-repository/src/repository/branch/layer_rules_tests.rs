@@ -708,7 +708,9 @@ async fn it_finds_the_rule_of_a_layer_moved_under_one_name_on_the_filesystem() -
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Renamed {
     /// Another tree beside it, by a later commit that says the revision
-    /// again.
+    /// again. Which of the two the layer then stands at says the order of
+    /// their names, so of two trees put beside each other in turn at least
+    /// one moves the layer.
     Beside,
     /// No tree: the layer then stands nowhere, and holds no rule.
     Dropped,
@@ -731,56 +733,64 @@ async fn renamed<S: PeerSpace>((env, peer): &Site<S>, how: Renamed) -> Result<()
     }
     let notes: Entity = "memory:notes".parse()?;
     let other: Entity = "memory:other".parse()?;
-    let branch = repo.branch("main").open().perform(env).await?;
-    for layer in [&notes, &other] {
-        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
-        let declared = branch.transaction().assert(declaration);
-        declared.commit().publish().perform(env).await?;
-    }
-    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
-    // Dropped, the layer loses the rule it held; else it gains one.
-    let (first, second) = match how {
-        Renamed::Dropped => (&trees[1], &trees[0]),
-        Renamed::Beside => (&trees[0], &trees[1]),
-    };
-    let before = usize::from(how == Renamed::Dropped);
-    arrive(&branch, env, moved(&other, None, first)).await?;
-    branch.refresh(env).await?;
-    let stack = branch.stack().perform(env).await?;
-    let mut subscription = stack.subscription(derived(Some(&notes))?);
-    subscription.poll(env).await?;
-    assert_eq!(subscription.results().len(), before, "{how:?}: first");
-
-    let mut same = first.clone();
-    same.tree = second.tree.clone();
-    let mut pointer = Changes::new();
-    match how {
-        Renamed::Beside => pointer = moved(&other, None, &same),
-        Renamed::Dropped => {
-            let tree = tree_value(&first.tree);
-            pointer.dissociate(branch_tree_attr(), other.clone(), tree);
+    let mut found = 0;
+    // The layer holds the rule before, and then it does not; and the other way
+    // around.
+    for held in [true, false] {
+        if how == Renamed::Dropped && !held {
+            continue;
         }
-    }
-    arrive(&branch, env, pointer).await?;
-    branch.refresh(env).await?;
-    subscription.poll(env).await?;
-    assert_eq!(subscription.results().len(), before, "{how:?}: polled");
-    assert!(subscription.check(env).await?, "{how:?}: checked");
-    subscription.poll(env).await?;
-    assert_eq!(subscription.results().len(), 1 - before, "{how:?}: after");
-    let asked = stack.query();
-    let read = asked.select(derived(Some(&notes))?).perform(env);
-    let read: Vec<PremiseRow> = read.try_vec().await?;
-    assert_eq!(read, subscription.results(), "{how:?}: read afresh");
+        let label = format!("{how:?}, the rule held {held}");
+        let branch = repo.branch(format!("main-{held}"));
+        let branch = branch.open().perform(env).await?;
+        for layer in [&notes, &other] {
+            let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+            let declared = branch.transaction().assert(declaration);
+            declared.commit().publish().perform(env).await?;
+        }
+        arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+        let (first, second) = (&trees[usize::from(held)], &trees[usize::from(!held)]);
+        let before = usize::from(held);
+        arrive(&branch, env, moved(&other, None, first)).await?;
+        branch.refresh(env).await?;
+        let stack = branch.stack().perform(env).await?;
+        let mut subscription = stack.subscription(derived(Some(&notes))?);
+        subscription.poll(env).await?;
+        assert_eq!(subscription.results().len(), before, "{label}: first");
 
-    // Nothing more is found where nothing more moved, and a write elsewhere
-    // evaluates nothing.
-    let evaluated = subscription.recomputes();
-    arrive(&branch, env, fact("zz/one")?).await?;
-    branch.refresh(env).await?;
-    subscription.poll(env).await?;
-    assert!(!subscription.check(env).await?, "{how:?}: checked again");
-    assert_eq!(subscription.recomputes(), evaluated, "{how:?}: stands");
+        let mut same = first.clone();
+        same.tree = second.tree.clone();
+        let mut pointer = Changes::new();
+        match how {
+            Renamed::Beside => pointer = moved(&other, None, &same),
+            Renamed::Dropped => {
+                let tree = tree_value(&first.tree);
+                pointer.dissociate(branch_tree_attr(), other.clone(), tree);
+            }
+        }
+        arrive(&branch, env, pointer).await?;
+        branch.refresh(env).await?;
+        subscription.poll(env).await?;
+        assert_eq!(subscription.results().len(), before, "{label}: polled");
+        let asked = stack.query();
+        let read = asked.select(derived(Some(&notes))?).perform(env);
+        let read: Vec<PremiseRow> = read.try_vec().await?;
+        let moved = read.len() != before;
+        assert_eq!(subscription.check(env).await?, moved, "{label}: checked");
+        found += usize::from(moved);
+        subscription.poll(env).await?;
+        assert_eq!(read, subscription.results(), "{label}: read afresh");
+
+        // Nothing more is found where nothing more moved, and a write elsewhere
+        // evaluates nothing.
+        let evaluated = subscription.recomputes();
+        arrive(&branch, env, fact("zz/one")?).await?;
+        branch.refresh(env).await?;
+        subscription.poll(env).await?;
+        assert!(!subscription.check(env).await?, "{label}: checked again");
+        assert_eq!(subscription.recomputes(), evaluated, "{label}: stands");
+    }
+    assert!(found > 0, "{how:?}: it moved the layer");
     Ok(())
 }
 
