@@ -26,7 +26,13 @@ What this changes for you:
 
 - A keyed list has one row for each key and value, whatever stands beside it. One
   member of a record no longer tells apart the rows that show another.
-- Two things with the same name are two rows of a keyed list still.
+- Two things with the same name are two rows of a keyed list still, also where
+  the record names the thing, `(?a :z/rec {:id ?a :n ?n})`.
+- A member that names another thing is a member as any is. Over
+  `(?p :z/rec* {:id ?a :n ?n})`, two records that differ in `?a` alone are one row
+  of `[... {?n [:p ?n]}]`. To have a row for each, show `?a` in it.
+- A list alone changes in one case: over a record read in a layer, `:in ?l`,
+  records that differ in another member alone are one row there too.
 
 Why: what a list holds should follow from the list.
 
@@ -23190,10 +23196,11 @@ and names the rule.
   stored goes on answering as it did, and such a view is not drawn: apply its text
   again. A row that shows or sends its item, a keyed list and a count are stored as
   before. No release has stored either, and nothing is rewritten.
-- **A keyed list of a record's member beside a list or a count of another member**
-  (#2276) is stored as other rules than before. What an unreleased build stored
-  goes on answering as it did, and such a view is not drawn: apply its text again.
-  No release has stored either, and nothing is rewritten.
+- **A keyed list of a record's member beside a list or a count of another member**,
+  or over a record read in a layer (#2276), is stored as other rules than before.
+  What an unreleased build stored goes on answering as it did, and such a view is
+  not drawn: apply its text again. No release has stored either, and nothing is
+  rewritten.
 - **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
   stored go on working: none holds the word. A macro keeps its template as it was
   written. One that writes an older word is refused where it is used, and one that

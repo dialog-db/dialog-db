@@ -874,6 +874,60 @@ async fn it_lists_a_member_of_a_record_alike_whatever_stands_beside_it() -> Resu
     Ok(())
 }
 
+/// What a record is of holds what the record shows, where the record names it
+/// as a member too: two that show the same are two rows, alone and beside a
+/// list or a count of another member.
+#[dialog_common::test]
+async fn it_keeps_a_row_for_each_thing_that_is_a_member_of_its_record() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let premise = "(?p :s/has* ?a) (?a :s/rec {:id ?a :n ?n :m ?m})";
+    let shapes = [
+        ("{:p [... {?n [:p ?n]}]}", r#"{:p [[:p "A"] [:p "A"]]}"#),
+        ("{:p [... {?m [:p ?n]}]}", r#"{:p [[:p "A"] [:p "A"]]}"#),
+        (
+            "{:p [... {?n [:p ?n ?m]}]}",
+            r#"{:p [[:p "A" "B"] [:p "A" "B"]]}"#,
+        ),
+        (
+            "{:p [... {?n [:p ?n]}] :q [... (distinct ?m)]}",
+            r#"{:p [[:p "A"] [:p "A"]] :q ["B"]}"#,
+        ),
+        (
+            "{:p [... {?n [:p ?n]}] :q (count ?m)}",
+            r#"{:p [[:p "A"] [:p "A"]] :q 1}"#,
+        ),
+    ];
+    for (at, (shown, said)) in shapes.iter().enumerate() {
+        let branch = repo.branch(format!("holds{at}")).open().perform(&env);
+        let branch = branch.await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author
+            .write(
+                "(concept :s/rec :the app.s/rec :as {:id entity :n text :m text})
+                 (concept :s/has :the app.s/has :as entity)
+                 (concept :s/title :the app.s/title :as text)
+                 (concept :s/shown :the app.s/shown :as any)",
+            )
+            .await?;
+        author
+            .write(
+                r#"(assert (p:1 :s/title "P"))
+                   (assert (p:1 :s/has* e:1))
+                   (assert (p:1 :s/has* e:2))
+                   (assert (e:1 :s/rec {:id e:1 :n "A" :m "B"}))
+                   (assert (e:2 :s/rec {:id e:2 :n "A" :m "B"}))"#,
+            )
+            .await?;
+        let rule = format!("(rule (deduce (?p :s/shown {shown})) (?p :s/title _) {premise})");
+        author.write(&rule).await?;
+        let rows = author.rows("(select (p:1 :s/shown ?v))").await?;
+        let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        assert_eq!(rows, [format!("(p:1 :s/shown {said})")], "{rule}");
+    }
+    Ok(())
+}
+
 /// A set of what another rule concludes, `... (distinct ?r)`, holds each of
 /// those values whole and once. Two shops of one name that sell other things
 /// are two, each with its own, and two that are equal to the last item one, in

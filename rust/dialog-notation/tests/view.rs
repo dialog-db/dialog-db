@@ -4804,6 +4804,58 @@ async fn it_draws_a_value_of_a_record_once_beside_a_list_of_another() -> Result<
     .await
 }
 
+/// A keyed list has a row for each thing that shows a value, and for each
+/// layer, where the record names the thing or the layer as a member too.
+#[dialog_common::test]
+async fn it_draws_a_row_for_each_thing_that_is_a_member_of_its_record() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let things = [
+        r#"(assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))"#,
+        r#"(assert (e:1 :s/rec {:id e:1 :n "A" :m "B"}))"#,
+        r#"(assert (e:2 :s/rec {:id e:2 :n "A" :m "B"}))"#,
+    ];
+    let layers = [
+        r#"(assert (page:1 :s/lay* {:id memory: :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/lay* {:id session: :n "A" :m "B"} :in :session))"#,
+    ];
+    let thing = [title, "(?p :s/has* ?a)", "(?a :s/rec {:id ?a :n ?n :m ?m})"];
+    let layer = [title, "(?p :s/lay* {:id ?l :n ?n :m ?m} :in ?l)"];
+    let twice = |row: &str| format!("{row}{row}");
+    for (view, drawn) in [
+        ("[:main ... {?n [:p ?n]}]", twice("<p>A</p>")),
+        ("[:main ... {?m [:p ?n]}]", twice("<p>A</p>")),
+        ("[:main ... {?n [:p ?n ?m]}]", twice("<p>AB</p>")),
+        (
+            "[:main ... {?n [:p ?n]} ... (distinct [:q ?m])]",
+            format!("{}<q>B</q>", twice("<p>A</p>")),
+        ),
+        (
+            "[:main ... {?n [:p ?n]} (count ?m)]",
+            format!("{}1", twice("<p>A</p>")),
+        ),
+    ] {
+        draws_in_every_order(&thing, view, &things, &[&drawn]).await?;
+        draws_in_every_order(&layer, view, &layers, &[&drawn]).await?;
+    }
+    // One that names another thing is a member as any is: two rows where they
+    // show it, and one where they show the same.
+    let others = [
+        r#"(assert (page:1 :s/lay* {:id e:1 :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/lay* {:id e:2 :n "A" :m "B"}))"#,
+    ];
+    let other = [title, "(?p :s/lay* {:id ?a :n ?n :m ?m})"];
+    for (view, drawn) in [
+        ("[:main ... {?n [:p ?n]}]", "<p>A</p>"),
+        (
+            "[:main ... {?n [:p {:title ?a} ?n]}]",
+            r#"<p title="e:1">A</p><p title="e:2">A</p>"#,
+        ),
+    ] {
+        draws_in_every_order(&other, view, &others, &[drawn]).await?;
+    }
+    Ok(())
+}
+
 /// A row is told apart by what it shows, and not by what a row inside it shows
 /// of the same record: records of one title stand under it once, with a row for
 /// each that has the members, as where the members are always there. A title
