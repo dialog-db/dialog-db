@@ -1137,7 +1137,7 @@ pub enum Error {
     #[error(
         "`{0}` lets `{1}` be missing before its end: where there is none, what stands behind it \
          would stand in its place. Write a record{record}, which leaves the member out, or write \
-         `(option {1})` as the last part",
+         `(option {1})` as the last part, or `(some {1})`, which makes no list where there is none",
         record = .2.as_ref().map(|record| format!(", `{record}`")).unwrap_or_default()
     )]
     PartMissing(String, String, Option<String>),

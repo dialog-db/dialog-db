@@ -99,8 +99,8 @@ async fn it_joins_a_float_that_may_be_missing_with_any_alike_in_every_form() -> 
                  (assert (x:5 :a/t \"a\")) (assert (x:5 :a/f 2.5)) (assert (x:5 :a/u 2))";
     let held = BTreeSet::from(["x:1".to_string(), "x:4".to_string()]);
     for premises in [
-        "(?p :a/t ?t) (?p :a/f (option ?x)) (?p :a/u ?x)",
-        "(?p :a/t ?t) (?p :a/u ?x) (?p :a/f (option ?x))",
+        "(?p :a/t ?t) (?p :a/f (option ?x)) (?p :a/u (some ?x))",
+        "(?p :a/t ?t) (?p :a/u (some ?x)) (?p :a/f (option ?x))",
     ] {
         for (form, subjects) in answers(facts, premises).await? {
             assert_eq!(subjects, held, "{form} of {premises}");

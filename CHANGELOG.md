@@ -43,6 +43,104 @@ Why: a rule concluded for data its author had ruled out, without a word.
 - An older release reads the same rules and still drops the types. It sets aside
   a rule with `[... (text ?x)]` or `[... (text _)]`, a type alone after the dots.
 
+### Breaking: `(some ?x)` skips what has no value, and a plain `?x` that may have none is refused wherever it is used
+
+[#2361](https://github.com/dialog-db/dialog-db/pull/2361), for [#2325](https://github.com/dialog-db/dialog-db/issues/2325) and
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308), rows 6 and 11.
+
+A variable read with `(option ?x)` may have no value. Each place that uses it
+now says what happens then: `(option ?x)` goes on without the value, and
+`(some ?x)` skips.
+
+```clj
+(rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
+                                   :known (count (some ?n))}))
+  (?shop :shop/name _)
+  (?item :grocery/shop ?shop :grocery/name _)
+  (?item :grocery/quantity (option ?n)))
+```
+
+What this changes for you:
+
+- A plain `?x` is refused as the input of a formula, in a comparison, in
+  another premise, in `count`, `distinct`, `max`, `min` and the like, and in a
+  row after `...`. The error names the variable and what to write. It used to
+  be accepted, and the match, the value or the row was lost without a word.
+- `(some ?x)` skips the smallest thing it stands in: the value in a `count`, the
+  row after `...`, the `(option …)` part of a page, the one fact of a rule that
+  writes several, the comparison under `unless`, and otherwise the match.
+- `(some ?x)` is also taken where a premise reads an optional concept,
+  `(?item :grocery/quantity (some ?n))`. A plain `?n` elsewhere in that rule is
+  then right. A premise that names the type, `(natural ?n)`, still says so too.
+- Two values that are both missing are not equal. `((some ?a) = (some ?b))`
+  skips them, and `(unless ((some ?a) = (some ?b)))` keeps the match. The plain
+  `(unless (?a = ?b))` used to leave it out.
+- `coalesce` marks its source: `({:source (option ?n) :fallback 0} coalesce ?m)`.
+  A plain `?n` that may be missing is refused there. No other formula takes
+  `(option ?n)`.
+- `(count (option ?n))` counts a missing value as one value. `(count (some ?n))`
+  is 0 for a group in which every value is missing. A group with no match has no
+  value, as before.
+- `some` is a reserved word, as `option` is: no formula or macro can have that
+  name.
+- The entry for #2324 below said that a variable another premise reads plainly
+  is there. That premise is now refused, and `(some ?x)` in it says the same.
+
+Why: with a plain variable, reading a rule did not tell which rows it loses, and
+the answer differed from place to place.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and nothing new is stored. A rule in which `(some ?x)`
+  does what the plain `?x` did is stored as that rule was, under the same
+  entity, and an older release runs it.
+- A stored rule runs and answers as before, also one whose spelling is now
+  refused. It is shown with `(some ?x)`, which can be submitted again. One
+  exception: a stored rule whose rows after `...` are ordered by a `(some ?x)`
+  is shown as a refusal and has to be found by its name.
+- Two spellings make a rule of their own, under a new entity: an `unless` that
+  compares two values which may both be missing, since it now answers
+  differently, and a macro whose template gets a mark, since a template is
+  stored as written. Where the old one is stored already, `(uninstall …)` it.
+- A document that is applied at each start and uses such a plain variable is
+  refused as a whole. Write the mark the error names.
+
+### Breaking: a list of rows inside a list stays a list
+
+[#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+
+```clj
+(rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
+  (?shop :shop/name ?name) (?i :item/shop ?shop) (?i :item/name ?item))
+
+(select (?shop :shop/line ?line))
+```
+
+answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
+`["Market" "Milk" "Rye"]`, which is `[?name ... (distinct ?item)]`.
+
+What this changes for you:
+
+- Write `... ROW` in the list itself where the rows are to be its items. In an
+  element of a page both still give the rows as its children.
+- `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
+  a shop with no note, which had no list.
+- `... PATTERN` that marks a part `(option ?x)`, as in
+  `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
+  a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
+  item without that part, and said nothing. The error says how to read the items
+  one at a time, `(?all collection-member [?item (option ?note)])`.
+
+Why: what a rule builds is what its author wrote, and a row is not left out
+without a word.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule with a list of rows inside a list is stored as
+  another rule than before. The stored one runs on and gives the flat list, so
+  uninstall it when you submit its text again. An older release reads the new one.
+- A stored rule that reads by such a `... PATTERN` runs as before.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
@@ -1445,6 +1543,45 @@ peer could have written it, and the caller learns of the rest.
 - A file written by 0.5 goes in with its data. Its rules are left out, each
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
+
+### Breaking: a number a rule concludes is of its claim's type
+
+[#1937](https://github.com/dialog-db/dialog-db/pull/1937).
+
+```clj
+(concept :n/out :the demo.n/out :as integer)
+(rule (deduce (?a :n/out 1)) (?a :n/kind ?k))
+```
+
+A number in what a rule concludes was of the type it is spelled in, here a
+natural. It is now of the type the claim says, as a number an effect writes is.
+
+What this changes for you:
+
+- A rule that concludes a number, by itself or in a record, is accepted where
+  its claim's type has the number.
+- `1` and `1.0` under one claim are one rule. They were two.
+- A number the claim's type does not have is refused for that, "`1.5` is no
+  integer", and not for want of a claim of `float`.
+- A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
+  there is a natural.
+- Under a claim of `any` a number keeps the type it is spelled in.
+- A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
+  is taken in an effect, an assert and a retraction too, which refused it.
+
+Why: how an author spells a number says nothing about the relation it goes
+into, and the claim does.
+
+#### Compatibility and migration
+
+- A rule that concludes a number has another identity where the claim's type
+  is not the one its number was spelled in: `1` under `integer` or `float`,
+  `1.0` under `natural`. Submitting its text again stores a second rule beside
+  the one stored before. Both conclude the same number, so no answer read
+  through the claim changes; read through another claim of the relation, of
+  `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
+  in the form `(integer 1)` written there already was. To leave one,
+  uninstall the older by its entity, `(uninstall rule:…)`.
 
 ### A scan costs less for the rows whose value is in their entry
 
@@ -5670,8 +5807,10 @@ read 3 and its `max` read 5, also after 4 was written over it.
 ### Breaking: a live query follows the rules of every layer
 
 [#2173](https://github.com/dialog-db/dialog-db/pull/2173) with
-[#1708](https://github.com/dialog-db/dialog-db/pull/1708), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636) and
-[#1739](https://github.com/dialog-db/dialog-db/issues/1739).
+[#1708](https://github.com/dialog-db/dialog-db/pull/1708) and
+[#2373](https://github.com/dialog-db/dialog-db/pull/2373), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636),
+[#1739](https://github.com/dialog-db/dialog-db/issues/1739) and
+[#2326](https://github.com/dialog-db/dialog-db/issues/2326).
 
 A live query through a stack watched the layers it read facts in. A rule may
 lie in another layer: when one arrived there, the query missed the rows it
@@ -5690,7 +5829,8 @@ What this changes for you:
   after a pull of the primary alone one round trip more than the poll that missed
   the rule, and after `Stack::sync` none.
 - A note that a faulty peer wrote wrong, or that an older release did not
-  write, can hide a rule for a while.
+  write, can hide a rule for a while, and so can a layer's pointer that a peer
+  moved to another tree under the revision it named before.
   `Stack::settle` looks into it once it has delivered, without waiting for it,
   and schedules a poll where a rule was hidden. A host that settles only when
   something happens to it waits for that with the new `Stack::poll_due`, or it

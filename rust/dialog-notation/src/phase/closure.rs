@@ -5,10 +5,10 @@
 //! (the maintainer, 2026-12-02).
 //!
 //! Only a positive `=` among the definition's own premises ties, each
-//! side a variable or a constant. A formula computes and a comparison
+//! side a variable, `(some ?v)` or a constant. A formula computes and a comparison
 //! compares, so neither ties; an equality under `unless` is a test of a
-//! row, not a binding of it; and a variable only an optional field binds
-//! is never tied, so an equality does not make it required.
+//! row, not a binding of it; and a variable that may be missing is never
+//! tied, so an equality does not make it required: `(some ?v)` in one does.
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,6 +199,7 @@ fn closed_keeping(
     optional: &BTreeSet<String>,
     keep: Keep,
 ) -> Result<Closed, Vec<Error>> {
+    let body = &asked_there(body);
     let keep_numbers = keep != Keep::Nothing;
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
@@ -405,7 +406,8 @@ fn closed_keeping(
 /// stands after `'` is data and holds no variable. A value that may be
 /// missing, `(option ?v)`, whose variable is a constant is there, so where
 /// `there` the mark goes with the variable: `:nick (option ?n)` beside
-/// `(?n = "Al")` is `:nick "Al"`. Within a backtick `(option …)` is what the
+/// `((some ?n) = "Al")` is `:nick "Al"`. A mark `(some ?v)` goes with it
+/// anywhere. Within a backtick `(option …)` is what the
 /// template or the pattern says, and stays.
 fn put(tree: &Syntax, given: &BTreeMap<String, Syntax>, there: bool) -> Syntax {
     let each = |part: &Syntax| put(part, given, there);
@@ -415,8 +417,8 @@ fn put(tree: &Syntax, given: &BTreeMap<String, Syntax>, there: bool) -> Syntax {
             if tree.applies() == Some(QUOTE) {
                 return tree.clone();
             }
-            if there
-                && let Some(Syntax::Variable(name)) = crate::phase::option(tree)
+            let marked = crate::phase::option(tree).filter(|_| there);
+            if let Some(Syntax::Variable(name)) = marked.or_else(|| crate::phase::some(tree))
                 && let Some(constant @ Syntax::Constant(_)) = given.get(name)
             {
                 return constant.clone();
@@ -497,10 +499,37 @@ fn untied(body: &[Syntax]) -> BTreeSet<String> {
         optional_fields(premise, &mut found);
     }
     let mut untied = optional_only(body, &found);
+    untied.extend(crate::phase::optional::may_miss(body));
     for premise in body {
         unlike_a_part(premise, false, &mut untied);
     }
     untied
+}
+
+/// `body` where each equality of its own that says `(some ?x)` is the plain
+/// one, and what it says so of is read `(some ?x)`: it holds of no row without
+/// one, so `?x` is tied as any variable is.
+fn asked_there(body: &[Syntax]) -> Vec<Syntax> {
+    let mut there = BTreeSet::new();
+    let mut body: Vec<Syntax> = body
+        .iter()
+        .map(|premise| {
+            let named = crate::phase::some::equated(premise);
+            let plain = match named.is_empty() {
+                true => premise.clone(),
+                false => crate::phase::some::bare(premise),
+            };
+            there.extend(named);
+            plain
+        })
+        .collect();
+    if !there.is_empty() {
+        for premise in body.iter_mut().filter(|premise| must_hold(premise)) {
+            let some = |held: &Syntax| crate::phase::apply("some", vec![held.clone()]);
+            *premise = crate::phase::optional::read_as(premise, &there, &some);
+        }
+    }
+    body
 }
 
 /// The variables the reads in `tree` read where they must hold, within
@@ -814,6 +843,7 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Vec<Error>> {
         optional_fields(premise, &mut found);
     }
     let optional = optional_only(body, &found);
+    let body = &asked_there(body);
     let Ok((mut classes, consumed)) = tie(body, &optional) else {
         return Ok(());
     };
@@ -825,7 +855,9 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Vec<Error>> {
 /// definition's closure makes ([`closed`]), made of a form that is not
 /// closed, a view's, which would be kept and never hold (#1849).
 pub(crate) fn contradicted(body: &[Syntax]) -> Result<(), Vec<Error>> {
-    let (mut classes, _) = tie(body, &untied(body))?;
+    let untied = untied(body);
+    let body = &asked_there(body);
+    let (mut classes, _) = tie(body, &untied)?;
     if types_asserted(body).is_empty() {
         return Ok(());
     }

@@ -243,6 +243,12 @@ pub(crate) fn resolve_written_whole(
     let unsaid = super::optional::unsaid(&premises, relations);
     let unfit = super::optional::unfit(core, relations);
     let mut said: Vec<Refusal> = unsaid.into_iter().map(premise).collect();
+    let denied: Vec<&Syntax> = core.unless.iter().map(|member| &member.form).collect();
+    let used = super::optional::used(&denied, &premises, relations);
+    said.extend(
+        used.into_iter()
+            .map(|(at, error)| (core.unless[at].written(&[]), error)),
+    );
     said.extend(unfit.into_iter().map(written));
     let unmarked = super::optional::unmarked_written(core, relations);
     said.extend(unmarked.into_iter().map(|(asserts, at, error)| {
@@ -616,7 +622,11 @@ fn concluded(
         (role, _) => role,
     };
     let (mut fact, used, claim) = resolved(member, relations, role)?;
-    if matches!(role, Role::Write | Role::Retract) {
+    // What a rule concludes is stored by no commit, which would compare it
+    // through the claim's type, so a variable there keeps the type its
+    // premises give it. A number written out has none but the claim's.
+    let number = role == Role::Conclude && matches!(fact.is, Syntax::Constant(_));
+    if matches!(role, Role::Write | Role::Retract) || number {
         fact.is = through(fact.is, &claim.value);
     }
     if role == Role::Conclude && !claim.concept {
@@ -4039,11 +4049,13 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
 }
 
 /// `written`, the value an effect or an assert stores in a field of
-/// `kind`, or a retraction takes out of one, said to be of the field's type where that is a number type,
-/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
-/// number with the one its cell holds through the type it is written
-/// through, so that an integer 4 leaves a 4.3 as it is (#1510) and
-/// retracting it takes the 4.3 out, and a stored rule keeps no claim to learn the type from.
+/// `kind`, a retraction takes out of one, or a number a rule concludes there,
+/// said to be of the field's type where that is a number type, sized or not,
+/// `(integer ?k)` or `(integer 4)`. The commit compares a number with the one
+/// its cell holds through the type it is written through, so that an integer 4
+/// leaves a 4.3 as it is (#1510) and retracting it takes the 4.3 out, and a
+/// stored rule keeps no claim to learn the type from: `4` and `4.0` would
+/// conclude a natural and a float.
 fn through(written: Syntax, kind: &Type) -> Syntax {
     let kind = match kind {
         Type::Keyed { value, .. } => value,

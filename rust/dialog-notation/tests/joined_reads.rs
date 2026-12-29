@@ -99,8 +99,8 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
         "(rule (deduce (?p :c/w {:v ?x})) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
         "(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
         "(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
-        "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
-        "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?y) (?c = ?y))",
+        "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i (some ?c)))",
+        "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?y) ((some ?c) = ?y))",
         "(select (?p :a/any (natural ?x)) (?q :a/i ?x))",
         "(select (?p :a/n ?x) (?q :a/any (integer ?x)))",
         "(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/i ?x))",
@@ -189,12 +189,15 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
         .await?;
     for (document, expected) in [
         (
-            "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/n ?c))",
+            "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/n (some ?c)))",
             "z:1",
         ),
         ("(select (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
         ("(select (?p :a/any (natural ?x)) (?q :a/n8 ?x))", "z:6"),
-        ("(select (?p :a/n ?x :a/n64 (option ?y)) (?x = ?y))", "z:7"),
+        (
+            "(select (?p :a/n ?x :a/n64 (option ?y)) (?x = (some ?y)))",
+            "z:7",
+        ),
     ] {
         let refused = refusals(document)?;
         assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -207,7 +210,7 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
     // A fact whose value may be missing, read as another number type than
     // the value it is tied to, is refused: Dialog-DB would read it through
     // the natural's type (#1078).
-    let document = "(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))";
+    let document = "(select (?p :a/n ?x :a/i (option ?y)) (?x = (some ?y)))";
     let refused = refusals(document)?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("may be missing")),

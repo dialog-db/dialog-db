@@ -751,7 +751,7 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
 -> Result<()> {
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
-                   (?item :grocery/note ?note)
+                   (?item :grocery/note (some ?note))
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
     let required = "(concept :grocery/annotate :the demo.grocery/annotate
                       :as {:item entity :note text})";

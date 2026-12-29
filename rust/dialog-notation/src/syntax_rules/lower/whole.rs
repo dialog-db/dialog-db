@@ -752,7 +752,11 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
         let Some((_, value)) = form_premise(&member.form) else {
             continue;
         };
-        let Some(Syntax::Application(_, operand)) = held(value) else {
+        let read = held(value);
+        if let Some(refused) = read.and_then(skipped) {
+            return Err(refused);
+        }
+        let Some(Syntax::Application(_, operand)) = read else {
             continue;
         };
         let Some(entries) = struct_call(operand) else {
@@ -960,6 +964,33 @@ fn empty_of(pattern: &Syntax) -> Option<Syntax> {
             .iter()
             .all(|part| rest_of(part).is_some())
             .then(|| Syntax::Tuple(Vec::new())),
+        _ => None,
+    }
+}
+
+/// The refusal of a key of `pattern`, a macro's, whose value is marked `(some
+/// …)`: a form has the key or leaves it out, and there is nothing to skip.
+/// After a quote it is that list and no mark.
+fn skipped(pattern: &Syntax) -> Option<Error> {
+    if pattern.applies() == Some(QUOTE) {
+        return None;
+    }
+    match pattern {
+        Syntax::Map(entries) => entries.iter().find_map(|(key, value)| {
+            let Some(held) = phase::some(value) else {
+                return skipped(value);
+            };
+            let key = field_name(key).map_or(key.to_string(), |key| format!(":{key}"));
+            Some(Error::Refused(format!(
+                "`{key} {value}` in a macro's pattern: a form has {key} or leaves it out. Write \
+                 `{key} {held}`, which takes a form that has it, or `{key} (option {held})`, which \
+                 takes one without it too"
+            )))
+        }),
+        Syntax::Tuple(items) => items.iter().find_map(skipped),
+        Syntax::Application(_, operand) => {
+            (operand.items.iter().chain(operand.terms.values())).find_map(skipped)
+        }
         _ => None,
     }
 }

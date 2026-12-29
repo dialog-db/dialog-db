@@ -988,7 +988,7 @@ fn notation_word(word: &str) -> bool {
         .chain(crate::primitive::FOLDS.iter())
         .chain(crate::primitive::CARDINALITIES.iter())
         .chain(super::primitive::CONSTRAINTS.iter())
-        .chain(["option"].iter())
+        .chain(["option", super::SOME].iter())
         .any(|known| *known == word);
     primitive || crate::syntax::FORMS.contains(&word) || super::formula_name(word)
 }

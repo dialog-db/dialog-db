@@ -356,7 +356,7 @@ async fn it_draws_rows_that_may_lack_several_members() -> Result<()> {
             :as {:m (option text) :n (option text) :t text})";
         author.write(claim).await?;
         let said = match row.contains("?s") {
-            true => r#"({:source ?m :fallback "-"} coalesce ?s)"#,
+            true => r#"({:source (option ?m) :fallback "-"} coalesce ?s)"#,
             false => "",
         };
         author

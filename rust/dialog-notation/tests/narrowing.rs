@@ -442,7 +442,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
             vec![r#"{:v "listed"}"#],
         ),
         (
-            "(?x :any/v* {:a (option ?u)}) ({:source ?u :fallback \"f\"} coalesce ?a)",
+            "(?x :any/v* {:a (option ?u)}) ({:source (option ?u) :fallback \"f\"} coalesce ?a)",
             "(?x :out/t* {:v ?a})",
             vec![r#"{:v "f"}"#, r#"{:v "p"}"#, r#"{:v "t"}"#],
         ),
@@ -529,10 +529,10 @@ async fn it_judges_a_fallback_only_where_the_source_is_missing() -> Result<()> {
     let write = "(?x :out/t* {:v ?a})";
     for read in FALLBACKS {
         for coalesce in [
-            "(?x :out/o (option ?u)) ({:source ?u :fallback ?f} coalesce ?a)",
-            "(?x :out/o (option ?u)) ({:source ?u :fallback ?f} coalesce ?b) (?a = ?b)",
+            "(?x :out/o (option ?u)) ({:source (option ?u) :fallback ?f} coalesce ?a)",
+            "(?x :out/o (option ?u)) ({:source (option ?u) :fallback ?f} coalesce ?b) (?a = ?b)",
             "(?x :out/o (option ?u)) (?x :none/o (option ?n)) \
-             ({:source ?n :fallback ?f} coalesce ?m) ({:source ?u :fallback ?m} coalesce ?a)",
+             ({:source (option ?n) :fallback ?f} coalesce ?m) ({:source (option ?u) :fallback ?m} coalesce ?a)",
         ] {
             let body = format!("{read} {coalesce}");
             for rule in [
@@ -580,7 +580,7 @@ async fn it_judges_a_fallback_in_a_standing_read() -> Result<()> {
         notebook
             .submit(&format!(
                 "(rule (deduce (?x :out/t* {{:v ?a}})) {read} (?x :out/o (option ?u)) \
-                 ({{:source ?u :fallback ?f}} coalesce ?a))"
+                 ({{:source (option ?u) :fallback ?f}} coalesce ?a))"
             ))
             .await?;
         let query = notebook.select("(select (?x :out/t* ?v))")?;
@@ -619,7 +619,7 @@ async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
                    (assert (x:7 :any/one* 0.1))
                    (induce {{:when #{{(?x :any/one* ?f)}} :assert #{{(?x :out/a* ?f)}}}})
                    (induce {{:when #{{(?x :any/one* ?f) (?x :no/o (option ?u))
-                                    ({{:source ?u :fallback ?f}} coalesce ?a)}}
+                                    ({{:source (option ?u) :fallback ?f}} coalesce ?a)}}
                             :assert #{{(?x :out/b* ?a)}}}})"#
             ))
             .await?;
@@ -645,7 +645,7 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
             "(concept :any/odd :the demo.any/odd :as any) (concept :out/o :the demo.out/none :as text)
              (concept :ty/t :the demo.ty/t :as {{:a text}}) (concept :out/t :the demo.out/t :as {{:v {into}}})
              (rule (deduce (?x :out/t* {{:v ?a}})) {read} (?x :out/o (option ?u))
-               ({{:source ?u :fallback ?f}} coalesce ?a))"
+               ({{:source (option ?u) :fallback ?f}} coalesce ?a))"
         );
         let checked = check(&Analyzer::new()?, &text);
         assert_eq!(checked.refusals().next(), None, "{text}");

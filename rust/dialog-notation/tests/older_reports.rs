@@ -306,7 +306,11 @@ async fn it_meets_an_optional_float_with_any_value_exactly() -> Result<()> {
     let mut replicas = Replicas::open(&documents, &[]).await?;
     replicas
         .holds(
-            &["(?p :a/t ?t)", "(?p :a/f (option ?y))", "(?p :a/u ?y)"],
+            &[
+                "(?p :a/t ?t)",
+                "(?p :a/f (option ?y))",
+                "(?p :a/u (some ?y))",
+            ],
             &["x:1"],
         )
         .await

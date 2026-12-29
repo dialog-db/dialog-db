@@ -161,12 +161,12 @@ const MEMBERS: [&[&str]; 7] = [
     // through an option.
     &[
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
-        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :c/r {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m (some ?v)}) (?x :c/r {:m (option ?v)}))",
         "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :app-k/b* {:m ?v}))",
     ],
     &[
         "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :c/k ?v))",
-        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m ?v}) (?x :app-k/r* {:m (option ?v)}))",
+        "(rule (deduce (?x :app-k/b* {:m ?v})) (?x :app-k/b* {:m (some ?v)}) (?x :app-k/r* {:m (option ?v)}))",
         "(rule (deduce (?x :app-k/r* {:m ?v})) (?x :c/k ?v))",
     ],
 ];

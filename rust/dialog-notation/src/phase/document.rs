@@ -116,6 +116,7 @@ fn resolved(
     resolve: impl Fn(&Core) -> Result<resolve::Resolved, Refusals>,
 ) -> Result<(Vec<resolve::Resolved>, Vec<Core>), Refusals> {
     let cores = words.expand_all(form)?;
+    let cores: Vec<Core> = cores.into_iter().flat_map(super::some::apart).collect();
     let mut resolved = Vec::new();
     let mut refused = Vec::new();
     for core in &cores {
@@ -767,7 +768,9 @@ fn keep_derived(
                 return;
             };
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            match relations.concept_claim(name, &value) {
+            let concluded = super::fact_parts(&head.form).map(|(_, _, concluded)| concluded);
+            let concluded = concluded.unwrap_or(Syntax::Blank);
+            match relations.concept_claim(name, &value, &concluded) {
                 Some(claim) => claim.the.clone(),
                 None => return,
             }

@@ -559,20 +559,20 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         .await?;
     let mut wrong = Vec::new();
     for (at, body) in [
-        "(?q :a/n ?y) (?q :a/f (option ?y))",
-        "(?q :a/i ?y) (?q :a/f (option ?y))",
-        "(?q :a/f ?y) (?q :a/n (option ?y))",
-        "(?q :a/f (option ?y)) (?q :a/n ?y)",
-        "(?q :a/n ?y) (?q :a/f (option (float ?y)))",
-        "(?q :a/f (option (float ?y))) (?q :a/n ?y)",
-        "(?q :a/n ?y) (?q :a/f (option ?z)) (?y = ?z)",
-        "(?q :a/f (option ?z)) (?q :a/n ?y) (?z = ?y)",
-        "(?q :a/i ?y) (?q :a/f (option ?z)) (?z = ?y)",
+        "(?q :a/n (some ?y)) (?q :a/f (option ?y))",
+        "(?q :a/i (some ?y)) (?q :a/f (option ?y))",
+        "(?q :a/f (some ?y)) (?q :a/n (option ?y))",
+        "(?q :a/f (option ?y)) (?q :a/n (some ?y))",
+        "(?q :a/n (some ?y)) (?q :a/f (option (float ?y)))",
+        "(?q :a/f (option (float ?y))) (?q :a/n (some ?y))",
+        "(?q :a/n ?y) (?q :a/f (option ?z)) (?y = (some ?z))",
+        "(?q :a/f (option ?z)) (?q :a/n ?y) ((some ?z) = ?y)",
+        "(?q :a/i ?y) (?q :a/f (option ?z)) ((some ?z) = ?y)",
         "(?q :a/t ?t) (?q :a/n (option ?y)) (?q :a/f (option ?y))",
         "(?q :a/t ?t) (?q :a/f (option ?y)) (?q :a/i (option ?y))",
-        "(?q :a/i ?y) (?q :a/f (option (option ?y)))",
-        "(?q :a/f ?y) (?q :a/n (option (option ?y)))",
-        "(?q :a/n ?y) (?q :a/f (option (option ?z))) (?y = ?z)",
+        "(?q :a/i (some ?y)) (?q :a/f (option (option ?y)))",
+        "(?q :a/f (some ?y)) (?q :a/n (option (option ?y)))",
+        "(?q :a/n ?y) (?q :a/f (option (option ?z))) (?y = (some ?z))",
         "(?q :a/t ?t) (?q :a/n (option (option ?y))) (?q :a/f (option ?y))",
     ]
     .into_iter()

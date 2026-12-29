@@ -391,7 +391,7 @@ fn option_chain(depth: usize) -> String {
     );
     for at in 1..depth {
         text.push_str(&format!(
-            "(concept :o/a{at} :the xyz.o/a{at} :as text)\n(rule (deduce (?x :o/a{at} ?v))\n  (?x :o/base ?v)\n  (?x :o/a{} (option ?v)))\n",
+            "(concept :o/a{at} :the xyz.o/a{at} :as text)\n(rule (deduce (?x :o/a{at} ?v))\n  (?x :o/base (some ?v))\n  (?x :o/a{} (option ?v)))\n",
             at - 1
         ));
     }

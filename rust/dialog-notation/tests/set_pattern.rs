@@ -220,10 +220,13 @@ async fn a_key_written_is_there_and_option_marks_one_that_may_not_be() -> Result
 #[dialog_common::test]
 async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
     for (premise, expected) in [
-        ("(?b = 2)", vec!["(order:10 :order/open :yes)"]),
-        ("(unless (?b = 2))", vec!["(order:9 :order/open :yes)"]),
+        ("((some ?b) = 2)", vec!["(order:10 :order/open :yes)"]),
         (
-            "(unless (?b = 3))",
+            "(unless ((some ?b) = 2))",
+            vec!["(order:9 :order/open :yes)"],
+        ),
+        (
+            "(unless ((some ?b) = 3))",
             vec!["(order:10 :order/open :yes)", "(order:9 :order/open :yes)"],
         ),
     ] {
