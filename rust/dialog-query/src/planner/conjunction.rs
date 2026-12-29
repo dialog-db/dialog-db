@@ -334,8 +334,8 @@ impl Conjunction {
         concluding(fitting(rows, conclusion), conclusions)
     }
 
-    /// The rows of this plan, or of the one of its [`others`](Self::others)
-    /// whose first read finds fewest facts for the first row of `selection`.
+    /// The rows of this plan, or of one of its [`others`](Self::others) whose
+    /// first read finds clearly fewer facts for the first row of `selection`.
     /// Every one of them finds the same rows. They differ in how many facts
     /// the first read gives, for each of which the others are looked up.
     ///
@@ -366,8 +366,9 @@ impl Conjunction {
         })
     }
 
-    /// Which of `others` begins with the read that finds fewest facts for
-    /// `row`, or `None` where this plan does, or where that is not known.
+    /// Which of `others` to begin with for `row`, as its first read finds
+    /// nothing, or clearly fewer facts than that of this plan (see
+    /// [`Narrowest`]), or `None` for this plan, also where that is not known.
     async fn narrowest_of<'a, Env>(
         &self,
         others: &[Self],
@@ -1493,6 +1494,129 @@ mod tests {
                 merges,
                 "to fetch: {cardinality:?} {pinned_by} {value:?}"
             );
+        }
+        Ok(())
+    }
+
+    /// Reads of written values of three relations: `a` of `test/a`, `b` of
+    /// `test/b`, and of `test/c` one that every fourth entity has.
+    fn reads_by_value(a: &str, b: &str) -> [Premise; 3] {
+        [
+            (the!("test/a"), a, "c1"),
+            (the!("test/b"), b, "c2"),
+            (the!("test/c"), "four", "c3"),
+        ]
+        .map(|(the, value, cause)| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("this"),
+                Term::constant(value.to_string()),
+                Term::var(cause),
+                Some(Cardinality::Many),
+            ))))
+        })
+    }
+
+    /// 2,000 entities. Of `test/a` and of `test/b` each has `most`, and one in
+    /// 100 has `rare` beside it; of `test/c` one in four has `four`.
+    async fn held_by_value() -> anyhow::Result<(TestPeer, Branch)> {
+        fixture(|mut tx| {
+            for at in 0..2000 {
+                let entity: Entity = format!("id:thing-{at}").parse().expect("an entity");
+                for the in [the!("test/a"), the!("test/b")] {
+                    tx = tx.assert(the.clone().of(entity.clone()).is("most".to_string()));
+                    if at % 100 == 0 {
+                        tx = tx.assert(the.of(entity.clone()).is("rare".to_string()));
+                    }
+                }
+                if at % 4 == 0 {
+                    tx = tx.assert(the!("test/c").of(entity).is("four".to_string()));
+                }
+            }
+            tx
+        })
+        .await
+    }
+
+    const WRITTEN: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    /// A join of reads by a written value is one plan in whatever order it is
+    /// written, and finds the same rows in the same order whichever of them
+    /// it begins with, also where they find as many facts.
+    #[dialog_common::test]
+    async fn it_finds_the_same_rows_whichever_read_a_join_begins_with() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (a, b, found) in [
+            ("most", "most", 500),
+            ("rare", "rare", 20),
+            ("most", "rare", 20),
+            ("rare", "most", 20),
+            ("rare", "none", 0),
+        ] {
+            let premises = reads_by_value(a, b);
+            let planned = |order: [usize; 3]| {
+                Planner::from(order.map(|at| premises[at].clone()).to_vec())
+                    .plan(&Environment::new())
+            };
+            let plan = planned(WRITTEN[0])?;
+            for order in WRITTEN {
+                assert_eq!(planned(order)?, plan, "{a} {b} written as {order:?}");
+            }
+            let others = plan.others.clone().expect("three reads to begin with");
+            assert_eq!(others.len(), 2);
+            let mut alone = plan.clone();
+            alone.others = None;
+            let mut begun = Vec::new();
+            let mut answers = Vec::new();
+            for plan in [&alone].into_iter().chain(others.iter()).chain([&plan]) {
+                begun.push(plan.steps[0].as_premise().to_string());
+                let rows: Vec<Match> = plan
+                    .clone()
+                    .evaluate(stream::iter([Ok(Match::new())]), &env)
+                    .try_collect()
+                    .await?;
+                let this = Term::<Any>::var("this");
+                let rows: Vec<Binding> = rows
+                    .iter()
+                    .map(|row| row.lookup(&this))
+                    .collect::<Result<_, _>>()?;
+                answers.push(rows);
+            }
+            begun.truncate(3);
+            assert_eq!(begun.iter().collect::<BTreeSet<_>>().len(), 3, "{begun:?}");
+            assert_eq!(answers[0].len(), found, "{a} {b}");
+            for (at, rows) in answers.iter().enumerate() {
+                assert_eq!(rows, &answers[0], "{a} {b}, begun with the read {at}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Of reads by a written value the one that finds fewest facts is begun
+    /// with, whichever relation it is of.
+    #[dialog_common::test]
+    async fn it_begins_a_join_with_the_read_that_finds_fewest() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (a, b, fewest) in [
+            ("most", "rare", "test/b"),
+            ("rare", "most", "test/a"),
+            ("most", "most", "test/c"),
+        ] {
+            let plan = Planner::from(reads_by_value(a, b).to_vec()).plan(&Environment::new())?;
+            let others = plan.others.clone().expect("three reads to begin with");
+            let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
+            let begun = begun.map_or(&plan, |at| &others[at]);
+            let first = begun.steps[0].as_premise().to_string();
+            assert!(first.contains(fewest), "{a} {b}: {first}");
         }
         Ok(())
     }

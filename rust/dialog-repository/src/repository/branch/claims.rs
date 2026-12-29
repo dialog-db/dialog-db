@@ -19,8 +19,8 @@ impl<'a> BranchClaims<'a> {
         Select::new(self.branch, selector)
     }
 
-    /// Which of `selectors` finds fewest facts of this branch
-    /// ([`Narrowest`]).
+    /// Which of `selectors` to begin a join with, by how many facts of this
+    /// branch each finds ([`Narrowest`]).
     pub async fn narrowest<S>(
         self,
         selectors: Vec<Selector<Constrained>>,

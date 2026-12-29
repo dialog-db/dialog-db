@@ -143,12 +143,6 @@ impl RangeExtent {
         self.spread |= self.edges.len() > 2;
         Ok(())
     }
-
-    /// Whether this is sure to hold no more than `other`, a range of the same
-    /// tree read as far as this one.
-    fn within(&self, other: &Self) -> bool {
-        self.most() <= other.least || (!self.spread && other.spread)
-    }
 }
 
 /// What several reads each cover, every one of them a range in each of the
@@ -164,25 +158,26 @@ impl Extents {
         Self { reads }
     }
 
-    /// The read that finds fewest entries, the first of several that find
-    /// alike; none where there is no read.
+    /// The read to begin with: the first, unless it is told in time that
+    /// another saves something. None where there is no read.
     ///
-    /// The first is the one that is read where nothing speaks for another,
-    /// and `together` is of how many entries what follows is asked for at
-    /// once. Every range goes down by itself, as a scan of it would, so one
-    /// whose nodes are held is through at once. It is chosen
+    /// The first is the one that is read where nobody asks, and `together` is
+    /// how many entries are looked up at once. Every range goes down by
+    /// itself, as a scan of it would, so one whose nodes are held is through
+    /// at once. Another is chosen
     ///
-    /// - which is known to find no more than any other;
-    /// - which is through and found one entry or none, as none can save more
-    ///   than that one;
-    /// - once the first is through and found no more than `together`, the one
-    ///   that found fewest by then. To wait for the others would take a round
-    ///   trip that the first, read alone, does not.
+    /// - which is through and found nothing, as nothing is then looked up;
+    /// - once the first is read as far as it is read here, where that found
+    ///   more than `together` and the other finds clearly fewer, as far as is
+    ///   known then: no more, where that is what it holds at most, and no more
+    ///   than half, where it is an estimate.
     ///
-    /// So the first is never waited for longer than a scan of it waits, unless
-    /// it finds more than that. Of the one that is answered nothing was read
-    /// that a scan of it does not read, and of each other no more than the way
-    /// down to it and the leaves it begins and ends on.
+    /// Two that hold alike are estimated to differ by a little, and of no more
+    /// than `together` a smaller number saves no round trip: neither is a
+    /// reason to leave the first. The others are never waited for once the
+    /// first is read. Of the one that is answered nothing was read that a scan
+    /// of it does not read, and of each other no more than the way down to it
+    /// and the leaves it begins and ends on.
     pub async fn narrowest<K, V, Env>(
         mut self,
         together: u64,
@@ -208,8 +203,8 @@ impl Extents {
         let first = self.reads.first().map_or(0, Vec::len);
         let mut told: Vec<(usize, usize)> = others.drain(..first).collect();
         loop {
-            if let Some(chosen) = self.decided().or_else(|| self.enough(together)) {
-                return Ok(Some(chosen));
+            if let Some(empty) = self.empty() {
+                return Ok(Some(empty));
             }
             for (at, tree) in told.drain(..) {
                 let mut range = self.reads[at][tree].clone();
@@ -222,15 +217,17 @@ impl Extents {
             }
             // All that came in by now is taken in before it is decided.
             let next = match read.next().now_or_never().flatten() {
+                None if self.finds_few(together) => return Ok(Some(0)),
                 None if !others.is_empty() => {
                     told.append(&mut others);
                     continue;
                 }
+                None if self.is_read(0) => return Ok(self.fewer(together)),
                 None => read.next().await,
                 next => next,
             };
             let Some(mut next) = next else {
-                return Ok(self.fewest(0..self.reads.len()));
+                return Ok(None);
             };
             loop {
                 let ((at, tree), range) = next?;
@@ -250,32 +247,47 @@ impl Extents {
         sizes.fold(0, u64::saturating_add)
     }
 
-    /// Of `reads` the one that finds fewest as far as is known, the first of
-    /// several.
-    fn fewest(&self, reads: impl Iterator<Item = usize>) -> Option<usize> {
-        reads.min_by_key(|at| (self.most(*at), *at))
+    /// At least how many entries the read `at` finds.
+    fn least(&self, at: usize) -> u64 {
+        let sizes = self.reads[at].iter().map(|range| range.least);
+        sizes.fold(0, u64::saturating_add)
     }
 
-    /// The read to begin with before more is known, as
-    /// [`narrowest`](Self::narrowest) says.
-    fn enough(&self, together: u64) -> Option<usize> {
-        let through = |at: &usize| self.reads[*at].iter().all(RangeExtent::is_through);
-        let fewest = self.fewest((0..self.reads.len()).filter(through))?;
-        let first = through(&0) && self.most(0) <= together;
-        (first || self.most(fewest) <= 1).then_some(fewest)
+    /// Whether the read `at` is read as far as it is read here.
+    fn is_read(&self, at: usize) -> bool {
+        self.reads
+            .get(at)
+            .is_none_or(|trees| trees.iter().all(|range| !range.is_open()))
     }
 
-    /// The read that is sure to find no more than any other, in each tree.
-    fn decided(&self) -> Option<usize> {
-        let found = |one: &[RangeExtent], other: &[RangeExtent]| {
-            one.iter().zip(other).all(|(one, other)| one.within(other))
-        };
+    /// Whether the first is read and found no more than `together`.
+    fn finds_few(&self, together: u64) -> bool {
+        !self.reads.is_empty()
+            && self.reads[0].iter().all(RangeExtent::is_through)
+            && self.most(0) <= together
+    }
+
+    /// The first read that is through and found nothing.
+    fn empty(&self) -> Option<usize> {
         (0..self.reads.len()).find(|at| {
-            self.reads
-                .iter()
-                .enumerate()
-                .all(|(other, read)| other == *at || found(&self.reads[*at], read))
+            let trees = &self.reads[*at];
+            trees.iter().all(RangeExtent::is_through) && self.most(*at) == 0
         })
+    }
+
+    /// The read that finds fewest as far as is known, where the first finds
+    /// more than `together` and that is clearly fewer, and else the first.
+    ///
+    /// Of a range that covers no node whole it is known how many it holds at
+    /// most, by the nodes it begins and ends in. One that does is estimated,
+    /// and then clearly fewer is no more than half.
+    fn fewer(&self, together: u64) -> Option<usize> {
+        let fewest = (0..self.reads.len()).min_by_key(|at| (self.most(*at), *at))?;
+        let estimated = self.reads[fewest].iter().any(|range| range.spread);
+        let found = self.most(fewest).saturating_mul(1 + u64::from(estimated));
+        let first = self.least(0);
+        let fewer = first > together && found <= first;
+        Some(if fewer { fewest } else { 0 })
     }
 }
 
@@ -442,11 +454,11 @@ mod tests {
         ])
     }
 
-    /// Of a range of a few entries and one of many it is the first that is
-    /// chosen, whichever is named first, in one tree and over trees of
-    /// different height. To choose it and then scan it waits no more often
-    /// than to scan it alone, and of the other no more is read than its way
-    /// down and two leaves in each tree.
+    /// Of a range of a few entries and one of many more than are looked up at
+    /// once it is the first that is chosen, whichever is named first, in one
+    /// tree and over trees of different height. To choose it and then scan it
+    /// waits no more often than to scan it alone, and of the other no more is
+    /// read than its way down and two leaves in each tree.
     #[dialog_common::test]
     async fn it_chooses_the_range_that_holds_fewest() -> Result<()> {
         let remote = Remote::default();
@@ -459,6 +471,9 @@ mod tests {
                     remote.forget();
                     let (more, _) = scanned(&trees, &many, &remote).await?;
                     assert!(held < more, "{held} of {few:?}, {more} of {many:?}");
+                    if more as u64 <= 2 * TOGETHER {
+                        continue;
+                    }
                     for turned in [false, true] {
                         let mut ranges = [few.clone(), many.clone()];
                         if turned {
@@ -534,6 +549,11 @@ mod tests {
         assert_eq!(chosen(&trees, &[], &remote).await?.0, None);
         let (at, took) = chosen(&[empty], &ranges, &remote).await?;
         assert_eq!((at, took.trips), (Some(0), 0));
+        // Nor is one left for another that finds a few less, or half of few.
+        for ranges in [[1_000..3_000, 3_000..4_900], [40..60, 3_000..3_001]] {
+            remote.forget();
+            assert_eq!(chosen(&trees, &ranges, &remote).await?.0, Some(0));
+        }
         // One that finds nothing at all is the one to begin with.
         remote.forget();
         let ranges = [40..42, 9_000..9_500];

@@ -43,16 +43,15 @@ impl Command for AtHand {
     type Output = bool;
 }
 
-/// Command for asking which of several reads finds fewest facts: its place
-/// among them, the first of those that find alike, or `None` where nothing
-/// is known of them. The first is the read that would be made if nobody
-/// asked.
+/// Command for asking which of several reads to begin with, by how many facts
+/// each finds: its place among them, or `None` where nothing is known of them.
+/// The first is the read that would be made if nobody asked. It is left for
+/// another only where that finds nothing, or where the first finds more than
+/// [`TOGETHER`](Self::TOGETHER) and the other clearly fewer.
 ///
 /// Answered from the nodes a scan of each reads first, over every line that
-/// is read, and only as far as it takes to tell them apart. It does not wait
-/// for the others once the first is known to find no more than
-/// [`TOGETHER`](Self::TOGETHER), so nothing waits longer than if nobody had
-/// asked
+/// is read, and only as far as a scan of the first reads them, so nothing
+/// waits longer than if nobody had asked
 /// ([`Extents::narrowest`](dialog_search_tree::Extents::narrowest)), where
 /// [`Estimate`] reads the leaves at both ends of a range before a scan would
 /// ask for those between them.
