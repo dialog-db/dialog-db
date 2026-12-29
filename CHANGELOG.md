@@ -1896,6 +1896,27 @@ What this changes for you:
 Why: one word means one thing in every place. The maintainer decided it for
 data and for pages on 2026-12-28.
 
+### A recursion is held by what it derives, not by the ways that lead to it
+
+[#2459](https://github.com/dialog-db/dialog-db/pull/2459), for [#1812](https://github.com/dialog-db/dialog-db/issues/1812).
+
+A rule of a recursion joined its premises one after another and held every row
+of each step. Premises that share no variable multiply, so a few thousand synced
+facts and one accepted rule took gigabytes, and the process with it. Now rows go
+on through the rest of the body some thousands at a time and are let go, and
+what a rule derives in several ways is made one row while it is derived.
+
+What this changes for you:
+
+- A replica that syncs such a rule and such facts stays up, and the relation
+  answers. The issue's program held 524 MB for 5,400 rows a step and holds 63.
+- Such a rule still takes as long as there are ways to go through: a relation
+  over a hundred things that share a hundred tags may take minutes.
+- A rule that makes values is limited as before, and what it reports is the
+  same.
+
+Why: no rule and no fact a peer can write may stop a working replica.
+
 ### Breaking: a read under `unless` is of the type its variable has outside
 
 [#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
