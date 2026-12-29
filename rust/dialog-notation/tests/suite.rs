@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_of_a_cycle.rs"]
+mod asked_of_a_cycle;
 #[path = "assert_rule.rs"]
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
@@ -234,6 +236,8 @@ mod landed;
 mod landed_together;
 #[path = "landed_words.rs"]
 mod landed_words;
+#[path = "large_picked.rs"]
+mod large_picked;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -409,6 +413,8 @@ mod recursive_retraction;
 mod refreshed;
 #[path = "refusal_codes.rs"]
 mod refusal_codes;
+#[path = "refused_reads.rs"]
+mod refused_reads;
 #[path = "relations.rs"]
 mod relations;
 #[path = "required_member.rs"]
@@ -545,6 +551,10 @@ mod unless_beyond_floats;
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unless_parts.rs"]
+mod unless_parts;
+#[path = "unless_trips.rs"]
+mod unless_trips;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
 #[path = "view.rs"]
