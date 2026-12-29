@@ -73,6 +73,36 @@ What this changes for you:
 
 Why: 1 is one value, whichever type it was written in.
 
+### Two facts of named entities are joined on a number whatever type holds it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+`(x:1 :a/float ?n) (x:1 :a/integer ?n)`, with 3.0 and 3 stored, can be answered
+by reading both facts side by side and comparing what they hold. That compared
+the numbers as they are stored, and 3.0 and 3 are stored apart.
+
+What this changes for you:
+
+- A query or a rule that names its entities finds such a pair, as it does where
+  the entity is a variable.
+
+Why: what a join answers doesn't depend on how it is run.
+
+### A rule that writes nothing for a match is not refused for it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+A match whose number doesn't fit the field it is written to, 300 for a
+`natural8`, writes nothing. The check that each match of a writing rule comes
+to an end counted it, and an `unless` could not end it, so the rule was refused
+or the match set aside with a report.
+
+What this changes for you:
+
+- The rule is taken, and writes for its other matches.
+
+Why: what writes nothing doesn't act again.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and

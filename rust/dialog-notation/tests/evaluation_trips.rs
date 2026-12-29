@@ -196,7 +196,8 @@ fn primitives() -> Vec<(&'static str, String)> {
     let read = |at: usize| {
         format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
     };
-    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})}
+    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})
+                                 (unless (:memory claim-one {:the :app.k99/v :of ?e :is _}))}
                          :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
     vec![
         ("one relation written", write(7)),

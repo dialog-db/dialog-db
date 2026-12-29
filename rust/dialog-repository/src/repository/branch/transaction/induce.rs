@@ -140,7 +140,7 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
-use std::iter::once;
+use std::iter::{once, zip};
 use std::mem::take;
 use std::ops::Range;
 use std::pin::pin;
@@ -4185,7 +4185,15 @@ async fn emit_matches<'a>(
     }
     let heads = written_heads(rule, &matches);
     if emits.ends || !rule.fires_on().is_empty() {
-        emits.acted.extend(matches.iter().cloned());
+        // One that writes nothing, its number past the field's range say, acts
+        // on nothing, and has nothing to end.
+        let writes = zip(&matches, &heads).filter(|(_, head)| match head {
+            Ok(cells) => !cells.is_empty(),
+            Err(_) => false,
+        });
+        emits
+            .acted
+            .extend(writes.map(|(matched, _)| matched.clone()));
     }
 
     // A seeded rule is evaluated once per stimulus row a premise names,

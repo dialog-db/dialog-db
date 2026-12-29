@@ -397,14 +397,16 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
     for (rule, reads, expected) in [
         (
             "(induce {:when   #{(?p :a/i16 ?x)
-                                ({:of ?x :with 10000} math-sum ?r)}
+                                ({:of ?x :with 10000} math-sum ?r)
+                                (unless (?p :c/i16 _))}
                       :assert #{(?p :c/i16 ?r)}})",
             vec!["(select (?p :c/i16 ?v))", "(select (?p :any/i16 ?v))"],
             "10006",
         ),
         (
             "(induce {:when   #{(?p :a/n8 ?x)
-                                ({:of ?x :times 2} math-product ?r)}
+                                ({:of ?x :times 2} math-product ?r)
+                                (unless (?p :c/rec _))}
                       :assert #{(?p :c/rec {:v ?r})}})",
             vec!["(select (?p :c/rec ?v))"],
             "12",
@@ -417,7 +419,8 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
         (
             "(induce {:when   #{(?p :a/n8 ?x)
                                 ({:of ?x :with 100} math-sum ?s)
-                                (?s = ?r)}
+                                (?s = ?r)
+                                (unless (?p :c/n8 _))}
                       :assert #{(?p :c/n8 ?r)}})",
             vec!["(select (?p :c/n8 ?v))", "(select (?p :c/n8-any ?v))"],
             "106",

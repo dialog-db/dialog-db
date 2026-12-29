@@ -247,12 +247,12 @@ where
     Peer<S, Session>: Writer,
 {
     let mut desk = notebook(&operator, &repository).await?;
-    let counts = r#"(induce {:when #{(?i :g/count ?n) (?n < 4) (?m = (?n + 1))}
+    let counts = r#"(induce {:when #{(?i :g/count ?n) (?n < 4) ({:of ?n :with 1} math-sum ?m)}
         :assert #{(?i :g/count ?m)}})"#;
     desk.submit(counts).await?;
     desk.submit("(assert (i:milk :g/count 0))").await?;
     let count = "(select (i:milk :g/count* ?n))";
-    assert_eq!(desk.submit(count).await?.0, ["(i:milk :g/count 4)"]);
+    assert_eq!(desk.submit(count).await?.0, ["(i:milk :g/count* 4)"]);
     Ok(())
 }
 
