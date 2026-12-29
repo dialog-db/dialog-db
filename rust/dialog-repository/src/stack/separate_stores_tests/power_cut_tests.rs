@@ -4,6 +4,7 @@
 //! its database, which lands whole.
 
 use std::collections::BTreeSet;
+use std::env::temp_dir;
 use std::path::PathBuf;
 
 use base58::FromBase58 as _;
@@ -142,7 +143,7 @@ async fn it_fetches_the_blocks_a_power_cut_damaged_after_a_sync() -> Result<()> 
         assert!(whole > 0, "{left:?}: what was read is whole again");
 
         // What was fetched is kept: the next opening needs no remote.
-        for (at, remote) in fs::read_dir(std::env::temp_dir())?.enumerate() {
+        for (at, remote) in fs::read_dir(temp_dir())?.enumerate() {
             let remote = remote?.path();
             let name = remote.file_name().and_then(|name| name.to_str());
             if name.is_some_and(|name| name.starts_with(&homes.seed.name("apart-remote")[..29])) {

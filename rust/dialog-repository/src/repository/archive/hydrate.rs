@@ -1103,6 +1103,7 @@ mod tests {
     #[dialog_common::test]
     async fn it_fetches_a_block_whose_file_is_damaged_or_says_it_is_damaged() -> Result<()> {
         use crate::helpers::filesystem_session_with_peer;
+        use std::fs;
 
         for damage in [&b""[..], &[0; 9][..]] {
             for case in ["no remote", "not there", "no answer", "there"] {
@@ -1150,7 +1151,7 @@ mod tests {
                 let mut folders = vec![root.path().to_path_buf()];
                 let mut files = Vec::new();
                 while let Some(folder) = folders.pop() {
-                    for entry in std::fs::read_dir(folder)? {
+                    for entry in fs::read_dir(folder)? {
                         let path = entry?.path();
                         match path.is_dir() {
                             true => folders.push(path),
@@ -1162,14 +1163,14 @@ mod tests {
                 let [file] = &files[..] else {
                     panic!("one file of the block: {files:?}");
                 };
-                std::fs::write(file, damage)?;
+                fs::write(file, damage)?;
 
                 let load = || Load::new(index.clone(), name.clone());
                 assert_eq!(load().locally().perform(&operator).await?, None, "{case}");
                 let loaded = load().perform(&operator).await;
                 if case == "there" {
                     assert_eq!(loaded?, Some(block.clone()));
-                    assert_eq!(std::fs::read(file)?, block.as_ref(), "written again");
+                    assert_eq!(fs::read(file)?, block.as_ref(), "written again");
                     continue;
                 }
                 let said = loaded.expect_err("no good copy is to be had").to_string();
@@ -1177,7 +1178,7 @@ mod tests {
                     said.contains(&format!("block {name} is damaged in the local archive")),
                     "{case}: {said}"
                 );
-                assert_eq!(std::fs::read(file)?, damage, "{case}: left as it is");
+                assert_eq!(fs::read(file)?, damage, "{case}: left as it is");
             }
         }
         Ok(())
