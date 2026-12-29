@@ -431,7 +431,8 @@ where
 
 /// The first commit of a device that has made none labels what no other device
 /// ran the rule over: the rule came from one, and the item from another. The
-/// edit that came with them stands.
+/// edit that came with them stands. It is so where the device asks something
+/// first, too.
 async fn fills_at_the_first_commit<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     repository: Repository,
@@ -439,7 +440,7 @@ async fn fills_at_the_first_commit<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    for (reads, body) in RULES {
+    for ((reads, body), asks) in RULES.iter().flat_map(|rule| [(rule, false), (rule, true)]) {
         let mut ruled = notebook(&operator, &repository).await?;
         ruled.submit(&labels(body)).await?;
         ruled.submit(&item("i:oats", "Oats")).await?;
@@ -454,8 +455,14 @@ where
         // It knows the relations, with nothing written.
         assert!(new.check(CONCEPTS).refusals().next().is_none());
         bring(&mut new, &ruled).await?;
+        if asks {
+            let oats = label(&mut new, "i:oats").await?;
+            assert_eq!(oats, [r#"(i:oats :g/label* "Rolled oats")"#], "{reads}");
+        }
         bring(&mut new, &plain).await?;
-        assert!(label(&mut new, "i:milk").await?.is_empty(), "{reads}");
+        if asks {
+            assert!(label(&mut new, "i:milk").await?.is_empty(), "{reads}");
+        }
         new.submit(&item("i:eggs", "Eggs")).await?;
         let milk = label(&mut new, "i:milk").await?;
         assert_eq!(milk, [r#"(i:milk :g/label* "Milk")"#], "{reads}");

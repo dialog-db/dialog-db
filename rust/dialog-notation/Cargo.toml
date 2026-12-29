@@ -92,6 +92,10 @@ tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "test-uti
 name = "suite"
 path = "tests/suite.rs"
 
+[[test]]
+name = "zk"
+path = "tests/induce_kept_edits.rs"
+
 [lints.rust]
 unsafe_code = "forbid"
 # `dialog_common::test` asks whether its caller runs web integration
