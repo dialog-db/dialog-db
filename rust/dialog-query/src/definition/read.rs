@@ -1,5 +1,6 @@
 //! A value to a [`Definition`].
 
+use super::settle::names_a_variable;
 use super::word::{self, word};
 use super::{
     Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
@@ -289,7 +290,20 @@ fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
         held @ Term::Variable { .. } => Ok(held),
         _ => expected(Part::Fold, value),
     };
-    let fold = match (fold, &parts[1..]) {
+    // What a pick has to be stands last, whatever it ranks by.
+    let (said, fits) = match &parts[1..] {
+        [said @ .., opens, fits]
+            if matches!(fold, word::MAX | word::MIN) && word(opens) == Some(word::AS) =>
+        {
+            let fits = shape(fits)?;
+            if names_a_variable(&fits) {
+                return expected(Part::Fold, value);
+            }
+            (said, Some(fits))
+        }
+        said => (said, None),
+    };
+    let fold = match (fold, said) {
         (word::COUNT, [of]) => Fold::Count(variable(of)?),
         (word::DISTINCT, [of]) => Fold::Distinct(variable(of)?),
         (word::LIST, [of, by, position]) if word(by) == Some(word::BY) => Fold::List {
@@ -300,11 +314,13 @@ fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
             greatest: fold == word::MAX,
             of: variable(of)?,
             by: None,
+            fits,
         },
         (word::MAX | word::MIN, [of, by, rank]) if word(by) == Some(word::BY) => Fold::Pick {
             greatest: fold == word::MAX,
             of: variable(of)?,
             by: Some(variable(rank)?),
+            fits,
         },
         _ => return expected(Part::Fold, value),
     };

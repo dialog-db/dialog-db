@@ -1039,7 +1039,7 @@ async fn a_rule_reads_the_origin_under_unless() -> Result<()> {
 
         let read = Rules::read_by(&format!("{OVERDUE}\n{apart}"), eval);
         assert!(
-            matches!(&read, Err(Error::Refused(why)) if why.contains("a negation is of one")),
+            matches!(&read, Err(Error::Refused(why)) if why.contains("a rule of its own")),
             "{eval:?}: {:?}",
             read.as_ref().map(|_| "read").map_err(ToString::to_string)
         );
