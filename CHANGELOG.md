@@ -1069,6 +1069,30 @@ What this changes for you:
 Why: a view is a rule, and a query follows the rules that answer it as they
 sync. The page read its view once, when it was opened.
 
+### A page's first sync is walked once, not once for each live query
+
+[#2323](https://github.com/dialog-db/dialog-db/pull/2323), for [#2203](https://github.com/dialog-db/dialog-db/issues/2203).
+
+A live query of a branch that held nothing took the first sync as a change to
+maintain. It read every fact the sync brought, left out what it had not asked
+for, and then read each thing that was left once more. With ten queries open,
+all of it was read ten times. Now the first query polled reads it, which also
+brings the tree to the replica, and each one polled after it is asked anew.
+
+What this changes for you:
+
+- The first polls after a pull into an empty branch take 34 ms together
+  where they took 330, with 20,000 facts that none of ten open queries reads.
+- They take the round trips they took, and a save made offline after them is
+  accepted where it was.
+- Queries polled at the same moment each read it all, as before.
+  `Stack::settle` polls one after another.
+- `Subscription::recomputes` counts such a poll and `Subscription::maintenances`
+  does not. A poll that finds no row gives an empty change where it gave `None`.
+  A query that holds rows of the session is maintained as before.
+
+Why: a page opens its queries before its data has arrived.
+
 ### A rule that rewrites the value it reads is kept
 
 [#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
