@@ -17,7 +17,7 @@
 ; custom element, ship with tonk's app: the styles are in views.css beside this.
 
 ; The hyphenated attributes of tonk's own elements, `copy-label` of
-; `wa-copy-button` and `content-type` of `tonk-blob-media`, are taken because the
+; `wa-copy-button` and `content-type` of `blob-media`, are taken because the
 ; page lists them: `listed.txt`, given to `Html::listing`.
 
 ; What a space with no home shows. YAML 180.
@@ -46,7 +46,7 @@
 
 (view/html (?this :connection-invite-controls-view/ui ?view)
   (?this :tonk/connection-invite-controls {:mode ?mode})
-  (?view = [:tonk-agent-invite-controls {:mode ?mode
+  (?view = [:agent-invite-controls {:mode ?mode
                                          :onmount (:tonk/agent-handoff! {:time .timeStamp})}
              [:button {:class "connection-invite-new" :data-invite-account ""
                        :data-invite-action "account activation" :hidden true}
@@ -84,7 +84,7 @@
 
 (view/html (?this :agent-invite-view/ui ?view)
   (?this :tonk/agent-invite {:name ?name :link ?link})
-  (?view = [:tonk-agent-prompt {:link ?link}
+  (?view = [:agent-prompt {:link ?link}
              [:div {:class "agent-prompt"}
                [:div {:data-agent-mode "unsupported" :hidden true}
                  [:p {:class "agent-prompt__note"}
@@ -126,7 +126,7 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
 (view/html (tonk:agent-connection :agent-connection-view/directory ?view)
   (?connection :agent-connection-view/ui {:html ?receipt})
   (?view = [:div {:class "agent-connection-receipts" :aria-label "Agent connection receipts"}
-             ... (distinct ?receipt)]))
+             ... (distinct [:div ?receipt])]))
 
 ; A member's row in the roster, and the roster. YAML 900, 915.
 (concept :member-view/ui :the xyz.tonk.member.view/ui :as {:html any})
@@ -253,7 +253,7 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
 (view/html (?this :blob-view/ui ?view)
   (?this :tonk/blob {:content-type ?type :name ?name})
   (?view = [:div {:subject ?this}
-             [:tonk-blob-media {:entity ?this :content-type ?type :name ?name}]]))
+             [:blob-media {:entity ?this :content-type ?type :name ?name}]]))
 
 (concept :asset-view/ui :the xyz.tonk.asset.view/ui :as {:html any})
 

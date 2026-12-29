@@ -99,9 +99,16 @@ that directory whole and serves it at `/library/`.
 - **Elements.** They stay facts of the library, `tonk:element/…`, their texts put
   in from `core/`, `profile/`, `tree-inspector/` and the rest as the library is
   loaded, which is what `!include/text` does in the YAML.
-- **Two scripts differ from tonk's**: `tree-inspector/send.js` and
+- **Six scripts differ from tonk's.** `tree-inspector/send.js` and
   `version-control/detail.js` send their events from the row of the entity they
   mean (#2107). `compare/browser/rows.cjs TONKS_LIBRARY` runs both in a browser.
+  `account-settings/refresh.js`, `hub-collection/connected.js`,
+  `hub-collection/transfers.js` and `hub-discover/list-retry.js` find or make a
+  `tonk-display` by its `model`, which is the concept's name here
+  (`xyz.tonk.account/linking`), so they ask for that name, as the styles do.
+- **Three elements are new facts**: `agent-invite-controls`, `agent-prompt` and
+  `blob-media` (`core-elements.clj`). The YAML defines them in scripts inside the
+  views, under names starting with `tonk-`, which the page never looks up.
 
 ## The languages
 

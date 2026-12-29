@@ -1,6 +1,6 @@
 (self) => {
   const target = self.ceremonyTarget();
-  const progress = self.querySelector('tonk-display[model="state:ceremony"]');
+  const progress = self.querySelector('tonk-display[model="xyz.tonk.ceremony/status"]');
   if (progress && progress.getAttribute('entity') !== target) {
     self.status('');
     self.removeAttribute('data-ceremony');

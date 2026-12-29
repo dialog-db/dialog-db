@@ -3,7 +3,7 @@ async (self) => {
   const settings = document.querySelector('account-settings');
   if (!notice || !settings) return;
   const rows = [...self.querySelectorAll('.hub-row[data-space-subject]')];
-  const linked = settings.dataset.linked === 'true' && !document.querySelector('tonk-display[model="tonk:account/linking"][data-state="ready"]');
+  const linked = settings.dataset.linked === 'true' && !document.querySelector('tonk-display[model="xyz.tonk.account/linking"][data-state="ready"]');
   const key = linked ? JSON.stringify(rows.map(row => row.dataset.spaceSubject).sort()) : '';
   if (key === self._transferKey) return;
   self._transferKey = key;

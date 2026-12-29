@@ -4,9 +4,6 @@
 ; - Every nested `tonk-display` stays the page's element, those of this branch
 ;   too. profile's styles and scripts find them by `model`, `view` and
 ;   `data-state`, and their slots say what stands while there is no row.
-; - GAP (#2115): a view makes no SVG. The logotype and the chevron are the
-;   element `tonk-icon`, with `data-name` `logo`, `down` or `right`, to ship with
-;   tonk's app.
 ; - A field that may be missing is `(option ?name)` where it is drawn: the
 ;   attribute is left out, as the YAML leaves it, and a label built around it too.
 ; - An attribute that only has to be there is `""`: a `data-…` given `true` is
@@ -14,11 +11,21 @@
 ; - GAP: a view is one element. `space/chrome` has six, so they stand in a `div`.
 ; - The styles are in profile-views.css, by view.
 
+; `data-pinned` and `data-active` say by being there that a space is pinned or a
+; profile is the active one (`html:data-pinned={pinned}` in the YAML): the styles
+; and `hub-collection` ask for the attribute, whatever its text, so there is one
+; only where the value is true.
+(concept :space-view/pinned :the xyz.tonk.space.view/pinned :as text)
+(rule (deduce (?this :space-view/pinned "")) (?this :hub/pinned true))
+(concept :profile-row-view/active :the xyz.tonk.profile.row.view/active :as text)
+(rule (deduce (?this :profile-row-view/active "")) (?this :profile/row {:active true}))
+
 ; YAML 359, `directory`.
 (concept :space-view/directory :the xyz.tonk.space.view/directory :as {:html any})
 
 (view/html (tonk:space :space-view/directory ?view)
-  (?this :tonk/space {:subject ?subject :pinned (option ?pinned) :opened (option ?opened) :owner (option ?owner) :presence (option ?presence) :name (option ?name) :sync (option ?sync) :provider (option ?provider) :founded-at (option ?founded-at)})
+  (?this :tonk/space {:subject ?subject :opened (option ?opened) :owner (option ?owner) :presence (option ?presence) :name (option ?name) :sync (option ?sync) :provider (option ?provider) :founded-at (option ?founded-at)})
+  (?this :space-view/pinned (option ?pinned))
   (?view = [:hub-collection {:class "hub-rows"
                              :with "main@profile:tonk"
                              :data-spaces-view ""
@@ -46,7 +53,9 @@
                                :aria-controls ["body-" ?subject]
                                :disabled true}
                        [:span {:data-manage-label ""} "Manage"]
-                       [:tonk-icon {:class "hub-ic" :data-name "down" :aria-hidden "true"}]]]
+                       [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                         [:path {:d "M4 6l4 4 4-4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                 :stroke-linecap "round" :stroke-linejoin "round"}]]]]
                    [:div {:class "hub-fold"}
                      [:div {:class "hub-fold-in"}
                        [:div {:class "hub-body" :id ["body-" ?subject] :inert true}
@@ -71,9 +80,9 @@
                          [:space-links {:data-space ?subject :data-name (option ?name) :hidden true}]
                          [:space-actions {:class "hub-own" :hidden true}
                            [:button {:class "hub-btn" :type "button" :data-space-pin ""}
-                             "pin space"]
+                             "pin space"] " "
                            [:button {:class "hub-btn" :type "button" :data-space-rename-open ""}
-                             "rename"]
+                             "rename"] " "
                            [:button {:class "hub-btn" :type "button" :data-space-duplicate-open ""}
                              "duplicate"]
                            [:space-remove {:data-space-subject ?subject
@@ -99,7 +108,7 @@
                                     :data-space-remove-error ""
                                     :role "alert"}]
                                [:button {:class "hub-btn" :type "button" :data-row-cancel ""}
-                                 "not now"]
+                                 "not now"] " "
                                [:button {:class "hub-btn hub-btn--ring"
                                          :type "submit"
                                          :form ["remove-" ?subject]
@@ -132,7 +141,7 @@
                                       :data-space-create-error ""
                                       :role "alert"}]]
                                [:button {:class "hub-btn" :type "button" :data-row-cancel ""}
-                                 "not now"]
+                                 "not now"] " "
                                [:button {:class "hub-btn hub-btn--main"
                                          :type "submit"
                                          :form ["duplicate-" ?subject]
@@ -160,7 +169,7 @@
                                     :data-space-rename-error ""
                                     :role "alert"}]]
                              [:button {:class "hub-btn" :type "button" :data-row-cancel ""}
-                               "not now"]
+                               "not now"] " "
                              [:button {:class "hub-btn hub-btn--main"
                                        :type "submit"
                                        :form ["rename-" ?subject]
@@ -226,13 +235,14 @@
 (concept :profile-row-view/directory :the xyz.tonk.profile.row.view/directory :as {:html any})
 
 (view/html (tonk:profile/row :profile-row-view/directory ?view)
-  (?this :profile/row {:name ?name :label ?label :active ?active})
+  (?this :profile/row {:name ?name :label ?label})
+  (?this :profile-row-view/active (option ?active))
   (?view = [:div {:class "account-menu__profiles" :aria-label "other accounts on this browser"} ... (distinct [:button {:class "account-menu__row"
                            :type "button"
                            :data-id ?this
                            :data-profile ?name
                            :data-handle ?name
-                           :data-active ?active
+                           :data-active (option ?active)
                            :onclick {:assert (:tonk/switch-profile! {:handle ?name :time .timeStamp}) :prevent-default true}}
                    [:span {:class "account-menu__name"} ?label]])]))
 
@@ -371,7 +381,7 @@
                "Use your recovery phrase to sign in without a passkey. Anyone with the phrase can sign in as you."]
              [:label {:class "recovery-ack"}
                [:input {:type "checkbox" :data-recovery-ack ""}]
-               [:span "I understand I can’t revoke or replace this phrase."]]
+               [:span "I understand I can’t revoke or replace this phrase."]] " "
              [:button {:class "hub-btn"
                        :type "button"
                        :data-add-recovery-phrase ""
@@ -411,7 +421,10 @@
   (?view = [:div {:class "hub-page tonk-hub" :style "visibility:hidden" :data-styling ""}
              [:tab-title {:text "Tonk"}]
              [:hub-bar {:class "hub-top"}
-               [:tonk-icon {:class "hub-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]
+               [:svg {:class "hub-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                 [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                 [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                 [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]
                [:a {:class "hub-me account-trigger"
                     :href "/settings"
                     :data-account-trigger ""
@@ -421,7 +434,9 @@
                  [:span {:data-account-label ""}
                    [:tonk-display {:model :xyz.tonk.account/link :view "label" :data-account-link ""}
                      [:span {:slot "empty"} "add an account"]]]
-                 [:tonk-icon {:class "hub-ic" :data-name "down" :aria-hidden "true"}]]]
+                 [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                   [:path {:d "M4 6l4 4 4-4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                           :stroke-linecap "round" :stroke-linejoin "round"}]]]]
              [:main
                [:h1 {:class "hub-sr"} "your spaces and account"]
                [:tonk-display {:model :xyz.tonk.account/status :view "notice"}]
@@ -435,7 +450,9 @@
                              :aria-expanded "false"
                              :aria-controls "agent-setup"}
                      [:span "Connect an agent"]
-                     [:tonk-icon {:class "hub-ic" :data-name "down" :aria-hidden "true"}]]
+                     [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                       [:path {:d "M4 6l4 4 4-4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                               :stroke-linecap "round" :stroke-linejoin "round"}]]]
                    [:div {:id "agent-setup" :data-start-sheet ""}
                      [:div {:class "hub-line"}
                        [:div {:class "hub-line-l" :id "start-line"}
@@ -466,7 +483,9 @@
                                    :aria-expanded "false"
                                    :aria-controls "help-body"}
                            [:span "troubleshooting"]
-                           [:tonk-icon {:class "hub-ic" :data-name "down" :aria-hidden "true"}]]]
+                           [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                             [:path {:d "M4 6l4 4 4-4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                     :stroke-linecap "round" :stroke-linejoin "round"}]]]]
                        [:div {:class "hub-fold" :inert true :id "help-body"}
                          [:div {:class "hub-fold-in"}
                            [:div {:class "hub-help-qs"}
@@ -476,7 +495,9 @@
                                            :class "hub-help-toggle"
                                            :aria-expanded "false"
                                            :aria-controls "help-connect"}
-                                   [:tonk-icon {:class "hub-ic" :data-name "right" :aria-hidden "true"}]
+                                   [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                                     [:path {:d "M6 4l4 4-4 4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                             :stroke-linecap "round" :stroke-linejoin "round"}]]
                                    [:span "my agent can’t connect"]]]
                                [:div {:class "hub-fold" :inert true :id "help-connect"}
                                  [:div {:class "hub-fold-in"}
@@ -493,7 +514,9 @@
                                            :class "hub-help-toggle"
                                            :aria-expanded "false"
                                            :aria-controls "help-find"}
-                                   [:tonk-icon {:class "hub-ic" :data-name "right" :aria-hidden "true"}]
+                                   [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                                     [:path {:d "M6 4l4 4-4 4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                             :stroke-linecap "round" :stroke-linejoin "round"}]]
                                    [:span "my agent can’t find my space"]]]
                                [:div {:class "hub-fold" :inert true :id "help-find"}
                                  [:div {:class "hub-fold-in"}
@@ -511,7 +534,9 @@
                                            :class "hub-help-toggle"
                                            :aria-expanded "false"
                                            :aria-controls "help-write"}
-                                   [:tonk-icon {:class "hub-ic" :data-name "right" :aria-hidden "true"}]
+                                   [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                                     [:path {:d "M6 4l4 4-4 4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                             :stroke-linecap "round" :stroke-linejoin "round"}]]
                                    [:span "my agent isn’t allowed to write"]]]
                                [:div {:class "hub-fold" :inert true :id "help-write"}
                                  [:div {:class "hub-fold-in"}
@@ -526,7 +551,9 @@
                                            :class "hub-help-toggle"
                                            :aria-expanded "false"
                                            :aria-controls "help-remove"}
-                                   [:tonk-icon {:class "hub-ic" :data-name "right" :aria-hidden "true"}]
+                                   [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                                     [:path {:d "M6 4l4 4-4 4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                             :stroke-linecap "round" :stroke-linejoin "round"}]]
                                    [:span "how do I remove agent access?"]]]
                                [:div {:class "hub-fold" :inert true :id "help-remove"}
                                  [:div {:class "hub-fold-in"}
@@ -540,7 +567,9 @@
                                            :class "hub-help-toggle"
                                            :aria-expanded "false"
                                            :aria-controls "help-passkey"}
-                                   [:tonk-icon {:class "hub-ic" :data-name "right" :aria-hidden "true"}]
+                                   [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                                     [:path {:d "M6 4l4 4-4 4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                             :stroke-linecap "round" :stroke-linejoin "round"}]]
                                    [:span "where is my passkey?"]]]
                                [:div {:class "hub-fold" :inert true :id "help-passkey"}
                                  [:div {:class "hub-fold-in"}
@@ -553,7 +582,9 @@
                                            :class "hub-help-toggle"
                                            :aria-expanded "false"
                                            :aria-controls "help-without"}
-                                   [:tonk-icon {:class "hub-ic" :data-name "right" :aria-hidden "true"}]
+                                   [:svg {:class "hub-ic" :viewBox "0 0 16 16" :aria-hidden "true"}
+                                     [:path {:d "M6 4l4 4-4 4" :fill "none" :stroke "currentColor" :stroke-width "1.5"
+                                             :stroke-linecap "round" :stroke-linejoin "round"}]]
                                    [:span "can I use tonk without an agent?"]]]
                                [:div {:class "hub-fold" :inert true :id "help-without"}
                                  [:div {:class "hub-fold-in"}
@@ -748,7 +779,10 @@
                             :hidden true
                             :data-link-approval ""}
                        [:header {:class "fabb-top"}
-                         [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                         [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                           [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                           [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                           [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                        [:section {:class "fabb-task"
                                   :data-link-step "ask"
                                   :aria-labelledby "link-title"}
@@ -823,7 +857,10 @@
                             :hidden true
                             :data-local-link-approval ""}
                        [:header {:class "fabb-top"}
-                         [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                         [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                           [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                           [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                           [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                        [:section {:class "fabb-task" :aria-labelledby "local-link-title"}
                          [:header {:class "fabb-task-head"}
                            [:h1 {:class "fabb-task-title" :id "local-link-title" :tabindex "-1"}
@@ -845,7 +882,10 @@
                             :hidden true
                             :data-via-approval ""}
                        [:header {:class "fabb-top"}
-                         [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                         [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                           [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                           [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                           [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                        [:section {:class "fabb-task" :aria-labelledby "via-title"}
                          [:header {:class "fabb-task-head"}
                            [:h1 {:class "fabb-task-title" :id "via-title" :tabindex "-1"}
@@ -872,7 +912,10 @@
                             :data-agent-approval ""
                             :data-agent-step "agent"}
                        [:header {:class "fabb-top"}
-                         [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                         [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                           [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                           [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                           [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                        [:section {:class "fabb-task" :aria-labelledby "agent-title"}
                          [:header {:class "fabb-task-head"}
                            [:span {:class "fabb-task-step" :data-agent-counter ""} "1 of 2"]
@@ -963,7 +1006,10 @@
                      [:div {:data-custody-seat "" :aria-hidden "true"}]]
                    [:div {:class "fabb-page signed-out-wall" :data-signed-out-wall ""}
                      [:header {:class "fabb-top"}
-                       [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                       [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                         [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                         [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                         [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                      [:section {:class "fabb-task" :aria-labelledby "signed-out-title"}
                        [:header {:class "fabb-task-head"}
                          [:h1 {:class "fabb-task-title" :id "signed-out-title" :tabindex "-1"}
@@ -999,7 +1045,7 @@
                      [:input {:type "hidden" :name "open" :value "true"}]
                      [:p {:class "space-create-error" :data-space-create-error "" :role "alert"}]]
                    [:button {:class "m-cancel" :slot "actions" :type "button" :data-dialog "close"}
-                     "cancel"]
+                     "cancel"] " "
                    [:button {:class "m-go"
                              :slot "actions"
                              :type "submit"
@@ -1019,7 +1065,10 @@
              [:tab-title {:text "Tonk"}]
              [:main {:class "join-view fabb-page" :data-path ?path}
                [:header {:class "fabb-top"}
-                 [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                 [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                   [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                   [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                   [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                [:page-mount {:onmount (:tonk/join! {:url .detail.href})}]
                [:tonk-display {:class "join-status-slot" :model :xyz.tonk.join/status}
                  [:span {:slot "empty"}]
@@ -1073,7 +1122,10 @@
              [:tab-title {:text "New space — Tonk"}]
              [:header {:class "hub-top"}
                [:a {:href "/" :aria-label "Tonk home"}
-                 [:tonk-icon {:class "hub-logo" :data-name "logo" :aria-hidden "true"}]]]
+                 [:svg {:class "hub-logo" :viewBox "0 0 202 54" :fill "currentColor" :aria-hidden "true"}
+                   [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                   [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                   [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]]
              [:main
                [:section {:class "hub-sheet" :aria-labelledby "seed-line"}
                  [:div {:class "hub-line"}
@@ -1112,7 +1164,7 @@
                      [:input {:type "hidden" :name "seed" :value ?url}]
                      [:p {:class "space-create-error" :data-space-create-error "" :role "alert"}]]
                    [:button {:class "m-cancel" :slot "actions" :type "button" :data-dialog "close"}
-                     "cancel"]
+                     "cancel"] " "
                    [:button {:class "m-go"
                              :slot "actions"
                              :type "submit"
@@ -1193,7 +1245,10 @@
                      [:tab-title {:text "Open this space — Tonk"}]
                      [:div {:class "fabb-page space-private"}
                        [:header {:class "fabb-top"}
-                         [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                         [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                           [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                           [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                           [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                        [:section {:class "fabb-task" :aria-labelledby "space-open-title"}
                          [:header {:class "fabb-task-head"}
                            [:h1 {:class "fabb-task-title" :id "space-open-title" :tabindex "-1"}
@@ -1218,7 +1273,10 @@
                      [:page-mount {:onmount (:tonk/join! {:url .detail.href})}]
                      [:div {:class "fabb-page space-join"}
                        [:header {:class "fabb-top"}
-                         [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                         [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                           [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                           [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                           [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                        [:tonk-display {:class "join-status-slot" :model :xyz.tonk.join/status}
                          [:span {:slot "empty"}]
                          [:span {:slot "loading"}]
@@ -1226,7 +1284,10 @@
                      [:tab-title {:text "Open this space — Tonk"}]
                      [:div {:class "fabb-page space-private"}
                        [:header {:class "fabb-top"}
-                         [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                         [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                           [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                           [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                           [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                        [:section {:class "fabb-task" :aria-labelledby "space-private-title"}
                          [:header {:class "fabb-task-head"}
                            [:h1 {:class "fabb-task-title" :id "space-private-title" :tabindex "-1"}
@@ -1259,7 +1320,10 @@
              [:tab-title {:text "no page here — Tonk"}]
              [:main {:class "fabb-page nf" :aria-labelledby "nf-title"}
                [:header {:class "fabb-top"}
-                 [:tonk-icon {:class "fabb-logo" :data-name "logo" :role "img" :aria-label "Tonk"}]]
+                 [:svg {:class "fabb-logo" :viewBox "0 0 202 54" :fill "currentColor" :role "img" :aria-label "Tonk"}
+                   [:path {:d "M61.4097 26.2461C61.4097 18.671 67.4444 12.5295 74.8889 12.5295C82.3321 12.5295 88.3669 18.671 88.3669 26.2461C88.3669 33.8225 82.3321 39.964 74.8889 39.964C67.4444 39.964 61.4097 33.8225 61.4097 26.2461ZM130.925 0C124.313 0 118.752 1.74144 114.845 5.27674C112.849 7.08238 111.33 9.28375 110.316 11.8062C110.19 9.83541 109.614 7.085 107.631 4.80894C105.309 2.14503 101.749 0.414067 97.0759 0.50055C95.7813 0.528067 94.7524 1.59992 94.7785 2.89585C94.8047 4.17605 95.8494 5.19681 97.1231 5.19681C97.1388 5.19681 97.1558 5.19681 97.1715 5.19681C100.388 5.1326 102.706 6.32108 104.075 7.87252C106.074 10.1381 105.617 13.5882 105.606 13.6708C105.412 14.947 106.285 16.1421 107.56 16.3425C107.683 16.3622 108.675 16.488 109.147 16.0254C108.933 17.3056 108.819 18.6396 108.819 20.0285C108.819 29.3752 105.425 38.6157 100.012 44.0038C95.7001 48.2952 90.4351 50.3721 83.5522 51.1845C93.6894 47.6164 100.961 37.9343 100.961 26.5422C100.961 12.1193 89.3094 0.428481 74.9347 0.428481C60.5614 0.428481 48.9096 12.1193 48.9096 26.5422C48.9096 40.9651 60.5614 52.6573 74.9347 52.6573C75.4243 52.6573 75.9087 52.6403 76.3904 52.614C87.2345 52.483 94.8296 50.5804 100.72 44.7166C106.327 39.1359 109.823 29.649 109.823 20.0285C109.823 8.21583 117.909 0.877927 130.925 0.877927C152.316 0.877927 153.196 12.0748 153.214 13.617C150.903 14.1661 145.751 16.5994 145.751 21.1764V52.3926H153.364C154.142 52.3926 154.225 51.9052 154.225 51.6274V13.6734C154.225 12.2595 153.566 0 130.925 0Z"}]
+                   [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                   [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]]
                [:section {:class "fabb-task" :data-path ?path}
                  [:header {:class "fabb-task-head"}
                    [:h1 {:class "fabb-task-title" :id "nf-title" :tabindex "-1"} "no page here"]]
@@ -1276,7 +1340,7 @@
                     :role "status"
                     :aria-label "account sync"
                     :data-account-linking ""}
-             [:span {:class "tonk-pulse" :aria-hidden "true"}]
+             [:span {:class "tonk-pulse" :aria-hidden "true"}] " "
              [:span "Bringing your spaces from your account…"]]))
 
 ; YAML 5654, `label`.

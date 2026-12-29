@@ -258,8 +258,8 @@ tonk-display:has(.space-card) > .hub-failed { display:none; }
 .hub-page account-settings .pane[hidden] { display:none; }
 .hub-page account-settings .account-panels { display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; align-items:stretch; }
-.hub-page account-settings tonk-display[model="tonk:account/registered"],
-.hub-page account-settings tonk-display[model="tonk:account/registered"] > tonk-view,
+.hub-page account-settings tonk-display[model="xyz.tonk.account/registered"],
+.hub-page account-settings tonk-display[model="xyz.tonk.account/registered"] > tonk-view,
 .hub-page account-settings [data-account-registered] { display:contents; }
 .hub-page account-settings .account-panels tonk-dialog { display:contents; }
 /* The recovery phrase takes a row of its own, so the panels after
@@ -675,8 +675,8 @@ space-links .hub-link-acts:has(> [data-link-ask]:only-child)::after { order:-1; 
   font:400 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); }
 /* A view keeps its last render when its rows go, so the display's
    own state says whether the link is still running. */
-tonk-display[model="tonk:account/linking"][data-state="ready"] .account-linking-notice { display:flex; }
-.hub-page:has(tonk-display[model="tonk:account/linking"][data-state="ready"]) [data-spaces-sheet] .hub-empty:not(.hub-failed) { display:none; }
+tonk-display[model="xyz.tonk.account/linking"][data-state="ready"] .account-linking-notice { display:flex; }
+.hub-page:has(tonk-display[model="xyz.tonk.account/linking"][data-state="ready"]) [data-spaces-sheet] .hub-empty:not(.hub-failed) { display:none; }
 .visually-hidden { position:absolute; width:1px; height:1px; padding:0; margin:-1px;
   overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 @media (max-width:600px) {
@@ -908,8 +908,9 @@ repository display below lands in its absent-space panel and
 says the space is still arriving. It is here; the branch is not.
 The branch panel tells that, so it hides the other one. */
 body:has(.branch-missing) .space-unknown:not(.branch-missing) { display: none; }
-tonk-view:has(> tonk-display[data-state="no-model"]) > tonk-site,
-tonk-view:has(> tonk-display[data-state="no-model"]) > space-line,
+.space-chrome-view { display: contents; }
+.space-chrome-view:has(> tonk-display[data-state="no-model"]) > tonk-site,
+.space-chrome-view:has(> tonk-display[data-state="no-model"]) > space-line,
 body:has(.branch-missing) space-line { display: none; }
 /* Tonk's line is under the space, never over it: the space's frame
 ends where the line starts. The line reports its own height,

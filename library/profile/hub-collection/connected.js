@@ -43,7 +43,7 @@
   self.details();
   self._observer?.disconnect();
   const observer = new MutationObserver(() => { self.deal(); self.previews(); self.count(); self.words(); self.details(); self.transfers(); });
-  for (const el of document.querySelectorAll('account-settings, tonk-display[model="tonk:account/linking"]')) {
+  for (const el of document.querySelectorAll('account-settings, tonk-display[model="xyz.tonk.account/linking"]')) {
     observer.observe(el, { attributes: true, attributeFilter: ['data-state','data-linked'] });
   }
   observer.observe(self, { childList: true, subtree: true, attributes: true,

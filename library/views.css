@@ -29,7 +29,7 @@
 .invite-link__url { display: block; width: 100%; }
 
 /* :connection-invite-controls-view/ui, core.yaml 526 */
-tonk-agent-invite-controls [hidden] { display: none !important; }
+agent-invite-controls [hidden] { display: none !important; }
 .connection-invite-new {
   min-height: 36px; padding: 0 16px; border: 0; border-radius: 0;
   background: transparent; color: var(--wa-color-text-normal);
@@ -82,8 +82,8 @@ tonk-agent-invite-controls [hidden] { display: none !important; }
 }
 
 /* :agent-invite-view/ui, core.yaml 693 */
-tonk-agent-prompt [hidden] { display: none !important; }
-tonk-agent-prompt [data-agent-mode] { display: flex; flex-direction: column; gap: var(--wa-space-m); }
+agent-prompt [hidden] { display: none !important; }
+agent-prompt [data-agent-mode] { display: flex; flex-direction: column; gap: var(--wa-space-m); }
 .agent-prompt { padding: var(--wa-space-l); border-radius: var(--wa-border-radius-l); background: var(--wa-color-surface-lowered); display: flex; flex-direction: column; gap: var(--wa-space-m); }
 .agent-prompt p { margin: 0; line-height: var(--wa-line-height-normal); text-wrap: pretty; }
 .agent-prompt__action { display: flex; align-items: stretch; }

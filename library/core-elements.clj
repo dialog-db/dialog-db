@@ -47,3 +47,23 @@
 (assert (tonk:element/drag-frame :element/method {"settle" "@include ./core/drag-frame/settle.js"}))
 (assert (tonk:element/drag-frame :element/method {"connected" "@include ./core/drag-frame/connected.js"}))
 (assert (tonk:element/drag-frame :element/method {"disconnected" "@include ./core/drag-frame/disconnected.js"}))
+
+; The three below are written in the YAML as scripts inside the views that draw them
+; (`tonk-agent-invite-controls`, `tonk-agent-prompt`, `tonk-blob-media`). A view
+; carries no script, so each is an element here, its class as tonk has it, given by
+; `define`. The names lose `tonk-`: the page looks for no element of that prefix.
+
+; YAML 472.
+(assert (id:agent-invite-controls :name/referent tonk:element/agent-invite-controls))
+(assert (tonk:element/agent-invite-controls :element/description "The buttons for another scoped invitation, those of its `mode`."))
+(assert (tonk:element/agent-invite-controls :element/method {"define" "@include ./core/agent-invite-controls/define.js"}))
+
+; YAML 647.
+(assert (id:agent-prompt :name/referent tonk:element/agent-prompt))
+(assert (tonk:element/agent-prompt :element/description "An agent's invitation: the block that suits its `link`, and the prompt to copy."))
+(assert (tonk:element/agent-prompt :element/method {"define" "@include ./core/agent-prompt/define.js"}))
+
+; YAML 2309.
+(assert (id:blob-media :name/referent tonk:element/blob-media))
+(assert (tonk:element/blob-media :element/description "A stored file: an image, or a card that downloads it."))
+(assert (tonk:element/blob-media :element/method {"define" "@include ./core/blob-media/define.js"}))
