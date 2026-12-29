@@ -986,9 +986,13 @@ impl Conjunction {
             match derived {
                 Some(_) => estimates.await,
                 None => match future::select(asking.as_mut(), estimates).await {
+                    // Where the rules fail to be read, what is under way still
+                    // lands: dropped, the read made again would ask for it
+                    // again.
                     future::Either::Left((told, estimates)) => {
+                        let sizes = estimates.await;
                         derived = Some(told?);
-                        estimates.await
+                        sizes
                     }
                     future::Either::Right((sizes, _)) => sizes,
                 },
@@ -1208,7 +1212,11 @@ impl Conjunction {
             // estimate wait for one block, an estimate that fails says nothing
             // of it.
             match future::select(pin!(fetching), pin!(told)).await {
-                future::Either::Left((ended, _)) => {
+                future::Either::Left((ended, told)) => {
+                    // As above, what the estimates have under way lands.
+                    if ended.is_err() {
+                        let _ = told.await;
+                    }
                     ended?;
                     false
                 }
