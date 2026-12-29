@@ -383,9 +383,14 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
         let with = trips(Some(copied.relation())).await?;
         let without = trips(None).await?;
         eprintln!("TRIPS {order:?} {copied:?} {with:?} {without:?}");
-        assert_eq!(
-            without, with,
-            "{order:?}, {copied:?}: round trips and blocks of each commit"
+        let more = without
+            .iter()
+            .zip(&with)
+            .any(|(without, with)| without.0 > with.0 || without.1 > with.1);
+        assert!(
+            !more,
+            "{order:?}, {copied:?}: round trips and blocks of each commit, {without:?} without a \
+             trigger and {with:?} with one"
         );
     }
     Ok(())

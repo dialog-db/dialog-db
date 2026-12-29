@@ -365,6 +365,34 @@ impl Pass {
         self.moved.contains(rule)
     }
 
+    /// The state before what arrived ([`arrivals_undone`]) and before what the
+    /// commit writes, `changes`, but with the rules an upgrade moved: they
+    /// concluded there what they do now, under the entities they left, whose
+    /// bodies answer nothing in this release.
+    fn undone<'a>(
+        &self,
+        view: &QueryEnv<'a>,
+        composite: &Composite,
+        changes: &Changes,
+    ) -> QueryEnv<'a> {
+        let arrived = self.stimulus.placed(&self.arrived);
+        if self.moved.is_empty() && self.upgraded.is_none() {
+            return arrivals_undone(view, composite, arrived, &self.dated);
+        }
+        let moved = |row: &Instruction| {
+            let fact = row.fact();
+            (self.moved.contains(&fact.of) || self.is_upgraded(&fact.of))
+                && fact.the.as_str().starts_with("dialog.rule/")
+        };
+        let arrived = arrived.filter(|(_, row)| !moved(row));
+        let state = arrivals_undone(view, composite, arrived, &self.dated);
+        let rules = changes.clone().into_instructions().into_iter();
+        let rules = rules.filter(|row| row.asserted().is_some() && moved(row));
+        let mut layers = state.staged().to_vec();
+        layers.push(Staged::from(rules.collect::<Changes>()));
+        state.restaged(layers)
+    }
+
     /// Whether this pass runs `rule`, which the row at `at` of its stimulus
     /// installs in `layer`.
     fn installs(&self, at: usize, layer: &Entity, rule: &Entity) -> bool {
@@ -1517,10 +1545,7 @@ where
                 if comes_to_hold && stood.is_none() {
                     stood = Some(match &previous {
                         Some((view, landing)) => before(view, *landing),
-                        None => {
-                            let arrived = stimulus.placed(arrived);
-                            arrivals_undone(&view, composite, arrived, dated)
-                        }
+                        None => pass.undone(&view, composite, changes),
                     });
                 }
                 let mut emits = Emits {
@@ -1560,10 +1585,7 @@ where
                         Box::pin(async {
                             let before = undone.then(|| match previous {
                                 Some((view, landing)) => before(view, *landing),
-                                None => {
-                                    let arrived = stimulus.placed(arrived);
-                                    arrivals_undone(view, composite, arrived, dated)
-                                }
+                                None => pass.undone(view, composite, changes),
                             });
                             let fired = pin!(fire_triggered(
                                 &rule,
@@ -1607,10 +1629,7 @@ where
                     let fired = Box::pin(async {
                         let before = match previous {
                             Some((view, landing)) => before(view, *landing),
-                            None => {
-                                let arrived = stimulus.placed(arrived);
-                                arrivals_undone(view, composite, arrived, dated)
-                            }
+                            None => pass.undone(view, composite, changes),
                         };
                         fire_lifted(
                             &rule,

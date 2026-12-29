@@ -1466,21 +1466,14 @@ async fn it_fires_no_moved_rule_of_a_replica_the_release_before_wrote() -> Resul
         let named = dialog_query::the!("user/name")
             .of("user:dan".parse::<Entity>()?)
             .is("Dan".to_string());
-        let dbg = async |at: &str| {
-            let v = values(&branch, &session, "out/echo", "user:ann").await;
-            eprintln!("DBG {before} {at} {v:?}");
-        };
-        dbg("start").await;
         if before {
             let write = branch.transaction().assert(named.clone());
             write.commit().publish().perform(&session).await?;
             branch.refresh(&session).await?;
-            dbg("written").await;
         }
         let upgraded = branch.upgrade_rules().perform(&session).await?;
         assert_eq!(upgraded.reinstalled.len(), 5, "{upgraded:?}");
         branch.refresh(&session).await?;
-        dbg("upgraded").await;
         if !before {
             commits(&branch, &session, "upgraded").await?;
             assert_eq!(
