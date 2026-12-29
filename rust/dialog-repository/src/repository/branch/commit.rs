@@ -933,11 +933,14 @@ where
             batch
         } else {
             // Boxed: the second pass over the write path is a large future.
-            // It writes under the version the first pass just used, so it
-            // amends that version.
+            // It writes under the version the first pass just used.
+            let stamp = match &self.amend {
+                Some(_) => Stamp::Amend(version),
+                None => Stamp::Continue(version),
+            };
             Box::pin(batch.then_apply(
                 &store,
-                Stamp::Amend(version),
+                stamp,
                 stream::iter(self.machinery),
                 WriteScope::Machinery,
             ))

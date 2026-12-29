@@ -1941,6 +1941,10 @@ pub enum Stamp {
     Unversioned,
     /// Writes under a version the tree carries nothing under yet.
     Fresh(Version),
+    /// More writes of a batch that opened as [`Fresh`](Stamp::Fresh), under
+    /// its version. What is recorded under it is in the batch and nowhere
+    /// else, so no node is read from a remote to look for it.
+    Continue(Version),
     /// More writes under a version the tree already carries writes under.
     Amend(Version),
 }
@@ -1950,8 +1954,31 @@ impl Stamp {
     pub fn version(&self) -> Option<Version> {
         match self {
             Stamp::Unversioned => None,
-            Stamp::Fresh(version) | Stamp::Amend(version) => Some(*version),
+            Stamp::Fresh(version) | Stamp::Continue(version) | Stamp::Amend(version) => {
+                Some(*version)
+            }
         }
+    }
+}
+
+/// What an earlier pass under the version of `stamp` recorded at `key`, a key
+/// of the history.
+async fn recorded<W, S>(
+    stamp: Stamp,
+    target: &W,
+    key: &Key,
+    storage: &S,
+) -> Result<Option<State<Datum>>, DialogCorpusError>
+where
+    W: CorpusWriter,
+    S: Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync,
+{
+    match stamp {
+        Stamp::Unversioned | Stamp::Fresh(_) => Ok(None),
+        // What the batch wrote is in the nodes it has in hand. A look-up that
+        // has to leave them ends at a node the batch did not write to.
+        Stamp::Continue(_) => Ok(target.read(key, &Held(storage)).await.unwrap_or(None)),
+        Stamp::Amend(_) => Ok(target.read(key, storage).await?),
     }
 }
 
@@ -2676,9 +2703,10 @@ where
         // batch fold, so amending a commit records exactly what one
         // commit making both sets of writes would have. All of them before
         // any is written, as this may find claims to retract.
-        if matches!(stamp, Stamp::Amend(_)) {
+        if matches!(stamp, Stamp::Continue(_) | Stamp::Amend(_)) {
             for (key, (record, naming)) in &mut history_records {
-                let Some(State::Added(stored)) = transient.read(key, storage).await? else {
+                let stored = recorded(stamp, &transient, key, storage).await?;
+                let Some(State::Added(stored)) = stored else {
                     continue;
                 };
                 let covers = !stored.supersedes.is_empty();

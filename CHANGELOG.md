@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### The first save into a shared layer takes a round trip less on some spaces
+
+For [#2416](https://github.com/dialog-db/dialog-db/issues/2416).
+
+A commit writes the facts it derives itself after the application's, in the same
+batch. For those it looked up what its own version had recorded already, in the
+stored tree too, which cannot hold anything of a new version. On half of the
+spaces measured that was a round trip of its own. It now looks in the batch
+alone.
+
+What this changes for you:
+
+- The first save after opening a space of 2,000 notes over a shared layer took 5
+  or 6 trips, by how the space's keys fell, and takes 5. The first after a pull
+  took 1 or 2, and takes 1.
+- `Stamp` has a new variant, `Continue`, for further writes of a batch that opened
+  under a version of its own. `Stamp::Amend` is as it was.
+
+Why: no everyday step should take more round trips than in 0.5.1.
+
 ### A merge writes through the buffers, as a commit does
 
 [#2395](https://github.com/dialog-db/dialog-db/pull/2395), for [#2394](https://github.com/dialog-db/dialog-db/issues/2394).
