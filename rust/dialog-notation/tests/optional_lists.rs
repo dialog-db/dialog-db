@@ -5,7 +5,7 @@
 
 use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Changes, Statement as _};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, CollectedError, Error, Step, check};
 use dialog_repository::helpers::arrive;
 
 #[path = "support/optional.rs"]
@@ -215,6 +215,26 @@ const LISTS: &[Case] = &[
             &[r#"(l:1 :list/all [["Milk" {:note "oat"}] ["Eggs" {}]])"#],
             &[r#"(l:1 :list/all [["Milk" {:note "oat"}] ["Eggs" {:note "free range"}]])"#],
             &[r#"(l:1 :list/all [["Milk" {}] ["Eggs" {}]])"#],
+        ],
+    },
+    // A list of rows inside a list is one part of it.
+    Case {
+        rule: "(rule (deduce (?i :item/any [?name [... (distinct ?t)] %note])) ITEM \
+               (?l :list/item* ?i) (?l :list/name ?t))",
+        select: ANY,
+        answers: [
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"] "oat"])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"]])"#,
+            ],
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"] "oat"])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"] "free range"])"#,
+            ],
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"]])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"]])"#,
+            ],
         ],
     },
 ];
@@ -510,6 +530,133 @@ async fn it_refuses_a_list_with_another_part_that_may_be_missing() -> Result<()>
             "(view/html (?i :item/view [:p (option ?note) ?name]) {ITEM})"
         ))
         .await
+}
+
+/// Lists of rows inside a list stay lists of their own, wherever they stand.
+/// `... ROW` in the list itself is more of its items, and so is a list of rows
+/// in an element of a page.
+#[dialog_common::test]
+async fn it_keeps_a_list_of_rows_inside_a_list() -> Result<()> {
+    for (value, expected) in [
+        (
+            "[?t [... (distinct ?name)]]",
+            r#"["Groceries" ["Milk" "Eggs"]]"#,
+        ),
+        (
+            "[?t ... (distinct ?name)]",
+            r#"["Groceries" "Milk" "Eggs"]"#,
+        ),
+        (
+            "[[... (distinct ?name)] ?t]",
+            r#"[["Milk" "Eggs"] "Groceries"]"#,
+        ),
+        (
+            "[?t [[... (distinct ?name)]]]",
+            r#"["Groceries" [["Milk" "Eggs"]]]"#,
+        ),
+        (
+            "[[... (distinct ?name)] [... (distinct {:n ?name})] ?t]",
+            r#"[["Milk" "Eggs"] [{:n "Milk"} {:n "Eggs"}] "Groceries"]"#,
+        ),
+        (
+            "{:in [?t [... (distinct ?name)]]}",
+            r#"{:in ["Groceries" ["Milk" "Eggs"]]}"#,
+        ),
+        (
+            "{:html [:ul [:p ?t] [... (distinct [:li ?name])]]}",
+            r#"{:html [:ul [:p "Groceries"] [:li "Milk"] [:li "Eggs"]]}"#,
+        ),
+    ] {
+        let notebook = Notebook::open().await?;
+        let (branch, env) = (&notebook.branch, &notebook.operator);
+        let mut author = Program::open(branch, env).await?;
+        author.write(FACTS).await?;
+        author
+            .write(&format!(
+                "(rule (deduce (?l :list/all {value})) (?l :list/name ?t) (?l :list/item* ?i) \
+                 (?i :item/name ?name))"
+            ))
+            .await?;
+        let second = Program::open(branch, env).await?;
+        for program in [&author, &second] {
+            assert_eq!(
+                program.rows(LIST).await?,
+                [format!("(l:1 :list/all {expected})")],
+                "{value}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `... PATTERN` takes a part of every item side by side, so none of them may be
+/// missing: a select and a rule that mark one are refused, in a list and in a
+/// set, and nothing is written. The error says how to read the items one at a
+/// time, which finds the shorter list too.
+#[dialog_common::test]
+async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
+    let notebook = Notebook::open().await?;
+    let mut program = Program::open(&notebook.branch, &notebook.operator).await?;
+    program
+        .write(
+            r#"(assert (l:1 :list/all [["Milk" "oat"]]))
+               (assert (l:2 :list/all [["Eggs"]]))
+               (assert (l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}]))"#,
+        )
+        .await?;
+    let head = notebook.branch.revision();
+    for (each, name) in [
+        ("[?item (option ?note)]", "note"),
+        ("{:n ?item :o (option ?note)}", "note"),
+        ("[?item [(option ?note)]]", "note"),
+    ] {
+        for (open, close) in [("[", "]"), ("[?first ", "]"), ("#{", "}")] {
+            let text = format!("(select (?l :list/all {open}... {each}{close}))");
+            let checked = check(&program.analyzer, program.branch, &text, program.env).await?;
+            let found: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            let [
+                error @ Error::Collected(CollectedError::MemberMissing {
+                    name: said,
+                    each: whole,
+                    ..
+                }),
+            ] = &found[..]
+            else {
+                bail!("{text}: {found:?}");
+            };
+            assert_eq!((&**said, &**whole), (name, each), "{text}");
+            let way = format!("(?all collection-member {each})");
+            assert!(error.to_string().contains(&way), "{error}");
+            assert_eq!(notebook.branch.revision(), head, "{text}");
+        }
+    }
+    let rule = "(rule (deduce (?l :list/view {:html [... ?item]})) \
+                (?l :list/all [... [?item (option ?note)]]))";
+    let found = refusals(rule)?;
+    assert!(
+        matches!(
+            &found[..],
+            [Error::Collected(CollectedError::MemberMissing { .. })]
+        ),
+        "{found:?}"
+    );
+    // What the error says to write.
+    let read = |each: &str| format!("(select (?l :list/all ?all) (?all collection-member {each}))");
+    assert_eq!(
+        program.rows(&read("[?item (option ?note)]")).await?,
+        [
+            r#"(l:1 :list/all [["Milk" "oat"]])"#,
+            r#"(l:2 :list/all [["Eggs"]])"#
+        ]
+    );
+    assert_eq!(
+        program.rows(&read("{:n ?item :o (option ?note)}")).await?,
+        [r#"(l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}])"#]
+    );
+    Ok(())
 }
 
 /// A rule that writes a list writes one that ends before what is missing.
