@@ -33,8 +33,12 @@ What this changes for you:
   selectors that differ in it alone are equal, and select the same facts. A
   reader that says so and stops early gets the same rows, and has fetched more.
   `Selector::taken_in_part` takes it back.
-- `PreloadQueue::evaluate` counts an evaluation under way in an environment, and
-  `Evaluating::is_alone` says whether it is the only one.
+- `PreloadQueue::evaluate` counts an evaluation under way in an environment for
+  an `Asker`, and `Evaluating::is_alone` says whether nothing is under way for
+  anybody else. `SelectQuery::asked_by` names the asker of a query, for a caller
+  who begins one query so that another finds its blocks at hand; the notation's
+  `Read` has `read_for` and `begin_for` for it, which by default are `read` and
+  `begin`.
 - `Reading` has a new public field, `whole`.
 
 Why: no scan was told how much its reader wants, so each one was read as if its

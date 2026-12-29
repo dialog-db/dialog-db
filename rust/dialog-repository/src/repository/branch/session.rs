@@ -14,9 +14,10 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{CorpusNode, selector_range};
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Evaluating, Fact, FactStream, FactView,
-    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
-    PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
+    Asker, AtHand, Changes, DialogCorpusError, Entity, Estimate, Evaluating, Fact, FactStream,
+    FactView, Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload,
+    PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
+    sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -649,6 +650,7 @@ impl<'a> QueryLayer<'a> {
         SelectQuery {
             layer: self.clone(),
             query,
+            asker: Asker::default(),
         }
     }
 }
@@ -868,6 +870,7 @@ impl From<Changes> for QueryLayer<'_> {
 pub struct SelectQuery<'a, Q> {
     layer: QueryLayer<'a>,
     query: Q,
+    asker: Asker,
 }
 
 impl<'a, Q> SelectQuery<'a, Q> {
@@ -875,7 +878,17 @@ impl<'a, Q> SelectQuery<'a, Q> {
         Self {
             layer: QueryLayer::from(line.into()),
             query,
+            asker: Asker::default(),
         }
+    }
+
+    /// This query, asked for `asker`, as others may be: a query begun so that
+    /// another finds at hand what the two read has the asker of the other. A
+    /// recursion asks for all the blocks it starts from together where nothing
+    /// is under way in the environment for anybody else.
+    pub fn asked_by(mut self, asker: &Asker) -> Self {
+        self.asker = asker.clone();
+        self
     }
 }
 
@@ -912,7 +925,11 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
             + ConditionalSync
             + 'static,
     {
-        let SelectQuery { layer, query } = self;
+        let SelectQuery {
+            layer,
+            query,
+            asker,
+        } = self;
         let report = Report::default();
         let reporting = report.clone();
         let finishing = report.finishing();
@@ -954,7 +971,9 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // env and ending with the stream. See
                 // `crate::repository::fetch`.
                 let queue = Provider::<Speculation>::execute(env, ()).await;
-                let driven = Driven::new(results, sources, env, queue, query_env.ahead());
+                let ahead = query_env.ahead();
+                ahead.asked_by(asker);
+                let driven = Driven::new(results, sources, env, queue, ahead);
                 for await result in driven {
                     yield result?;
                 }
@@ -1099,7 +1118,9 @@ pub(crate) struct QueryEnv<'a> {
 /// what this returns is dropped, so that a recursion beside it takes no place
 /// at the remote from what it reads ([`Ahead::is_alone`]).
 pub(crate) async fn under_way<Env: Provider<Speculation>>(env: &Env) -> Evaluating {
-    Provider::<Speculation>::execute(env, ()).await.evaluate()
+    Provider::<Speculation>::execute(env, ())
+        .await
+        .evaluate(&Asker::default())
 }
 
 /// What a query asks for ahead of reading it.
@@ -1115,6 +1136,9 @@ pub(crate) struct Ahead {
     /// The query, counted among those under way in the env from when its rows
     /// are driven until it ends.
     evaluating: OnceLock<Evaluating>,
+    /// Who asks the query: one of its own unless it was told
+    /// ([`SelectQuery::asked_by`]).
+    asker: OnceLock<Asker>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
     /// The lookups of rows the query holds, and of the blocks its rules lie
@@ -1142,12 +1166,18 @@ impl Ahead {
     /// Say that the query's rows are driven, beside the hints of `ambient`.
     pub(crate) fn drive(&self, ambient: Arc<PreloadQueue>) {
         self.began.get_or_init(|| ambient.fetched());
-        self.evaluating.get_or_init(|| ambient.evaluate());
+        let asker = self.asker.get_or_init(Asker::default);
+        self.evaluating.get_or_init(|| ambient.evaluate(asker));
         let _ = self.ambient.set(ambient);
     }
 
-    /// Whether the query's rows are driven and no other query, commit, pull or
-    /// push is under way in the env.
+    /// Say, before the query's rows are driven, who asks for them.
+    fn asked_by(&self, asker: Asker) {
+        let _ = self.asker.set(asker);
+    }
+
+    /// Whether the query's rows are driven and no query of another asker, commit,
+    /// pull or push is under way in the env.
     fn is_alone(&self) -> bool {
         self.evaluating.get().is_some_and(Evaluating::is_alone)
     }

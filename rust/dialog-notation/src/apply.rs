@@ -54,7 +54,7 @@ use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
-    Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
+    Asker, Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
     StackTransaction, Transaction, Transient,
 };
 
@@ -993,18 +993,19 @@ fn chains_at_once<'a>(views: impl Iterator<Item = &'a Subscription>) -> usize {
 /// What one step that asks answers, and what its reads left out.
 type Answered = Result<(Vec<Syntax>, Vec<LeftOut>), LiveError>;
 
-/// What `asked`, the step at `step`, answers, `chains` lists of a view read
-/// at once.
+/// What `asked`, the step at `step`, answers `asker`, `chains` lists of a view
+/// read at once.
 async fn ask<S: Read<E>, E: Reader>(
     store: &S,
     live: &Live,
     step: usize,
     asked: &Step,
+    asker: &Asker,
     chains: usize,
     env: &E,
 ) -> (usize, Answered) {
     let answered = match asked {
-        Step::Query(query) => rows(store, query, env)
+        Step::Query(query) => rows(store, query, asker, env)
             .await
             .map(|read| (read.rows, read.left_out)),
         Step::Subscribed(view) => match view.leveled(live) {
@@ -1038,11 +1039,13 @@ fn may_pass(error: &LiveError) -> bool {
 }
 
 /// What each of `asks`, steps that ask, answers. None reads what another
-/// answers, so they are read together, a bounded number at once.
+/// answers, so they are read together, a bounded number at once, each for its
+/// own of `askers`, one for each step of the document.
 async fn ask_together<'a, S, E>(
     store: &S,
     live: &Live,
     asks: impl Iterator<Item = (usize, &'a Step)> + Clone,
+    askers: &[Asker],
     env: &E,
 ) -> BTreeMap<usize, Answered>
 where
@@ -1060,7 +1063,10 @@ where
     for (step, asked) in asks {
         match asked {
             Step::Subscribed(view) if !view.shaped.laid.is_empty() => laying.push((step, view)),
-            _ => plain.push(Box::pin(ask(store, live, step, asked, chains, env))),
+            _ => {
+                let asker = &askers[step];
+                plain.push(Box::pin(ask(store, live, step, asked, asker, chains, env)));
+            }
         }
     }
     let mut read: BTreeMap<usize, Answered> =
@@ -1112,8 +1118,9 @@ where
             .enumerate()
             .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
     };
-    let asked = ask_together(store, &live, asks(), env);
-    let mut read = crate::names::begun(checked, store, env, asked).await;
+    let askers: Vec<Asker> = checked.steps.iter().map(|_| Asker::default()).collect();
+    let asked = ask_together(store, &live, asks(), &askers, env);
+    let mut read = crate::names::begun(checked, store, env, &askers, asked).await;
     // Steps read together share the request for a block, and so its failure.
     // Those it failed are read once more, together, so that one request
     // dropped fails none of them. Once: a link that is down stays down.
@@ -1124,7 +1131,7 @@ where
         .collect();
     if !failed.is_empty() {
         let again = asks().filter(|(step, _)| failed.contains(step));
-        read.extend(ask_together(store, &live, again, env).await);
+        read.extend(ask_together(store, &live, again, &askers, env).await);
     }
     let mut answers = Answers::default();
     for (step, asked) in asks() {
@@ -1182,19 +1189,20 @@ where
 async fn rows<S: Read<E>, E: Reader>(
     store: &S,
     query: &crate::Query,
+    asker: &Asker,
     env: &E,
 ) -> Result<Rows<Syntax>, LiveError> {
     if let Some(asked) = &query.asked {
         crate::supplied::supply_stored(env);
         let found: Rows<dialog_query::query::PremiseRow> =
-            store.read(asked.query.clone(), &[], env).await?;
+            store.read_for(asker, asked.query.clone(), &[], env).await?;
         return Ok(Rows {
             rows: query.asked_rows(&found.rows)?,
             left_out: found.left_out,
         });
     }
     let found: Rows<ConceptConclusion> = store
-        .read(query.select.clone(), &query.rules(), env)
+        .read_for(asker, query.select.clone(), &query.rules(), env)
         .await?;
     Ok(Rows {
         rows: found

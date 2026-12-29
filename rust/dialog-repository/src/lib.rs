@@ -89,7 +89,7 @@ pub use rules::error::RuleError;
 pub use rules::syntax::SyntaxRules;
 pub use rules::{RuleCache, Transient};
 
-pub use dialog_corpus::{Exporter, Importer};
+pub use dialog_corpus::{Asker, Exporter, Importer};
 
 /// Test helpers for setting up profiles, operators, repositories, and test data.
 #[cfg(any(test, feature = "helpers"))]

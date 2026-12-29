@@ -294,21 +294,33 @@ pub struct PreloadQueue {
     evaluating: AtomicUsize,
 }
 
+/// Whoever waits for one answer. An answer may take several evaluations, as a
+/// select whose first scan is begun beside it does: each is told the same
+/// asker, and none counts as another reader to the rest. A clone is the same
+/// asker.
+#[derive(Clone, Debug, Default)]
+pub struct Asker(Arc<AtomicUsize>);
+
 /// One evaluation under way beside an env's [`PreloadQueue`], until dropped
 /// ([`PreloadQueue::evaluate`]).
 #[derive(Debug)]
-pub struct Evaluating(Arc<PreloadQueue>);
+pub struct Evaluating {
+    queue: Arc<PreloadQueue>,
+    asker: Asker,
+}
 
 impl Evaluating {
-    /// Whether no other evaluation is under way in the env.
+    /// Whether nothing is under way in the env for anybody but the asker of
+    /// this evaluation.
     pub fn is_alone(&self) -> bool {
-        self.0.evaluating.load(Ordering::Relaxed) == 1
+        self.queue.evaluating.load(Ordering::Relaxed) == self.asker.0.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for Evaluating {
     fn drop(&mut self) {
-        self.0.evaluating.fetch_sub(1, Ordering::Relaxed);
+        self.queue.evaluating.fetch_sub(1, Ordering::Relaxed);
+        self.asker.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -332,11 +344,15 @@ impl PreloadQueue {
         }
     }
 
-    /// Says that an evaluation is under way in the env, until what this
-    /// returns is dropped.
-    pub fn evaluate(self: &Arc<Self>) -> Evaluating {
+    /// Says that an evaluation is under way in the env for `asker`, until what
+    /// this returns is dropped.
+    pub fn evaluate(self: &Arc<Self>, asker: &Asker) -> Evaluating {
         self.evaluating.fetch_add(1, Ordering::Relaxed);
-        Evaluating(self.clone())
+        asker.0.fetch_add(1, Ordering::Relaxed);
+        Evaluating {
+            queue: self.clone(),
+            asker: asker.clone(),
+        }
     }
 
     /// Say that the env asks a remote for a block, whoever wants it.
@@ -437,12 +453,29 @@ mod tests {
     #[dialog_common::test]
     fn it_tells_whether_an_evaluation_is_alone() {
         let queue = Arc::new(PreloadQueue::default());
-        let one = queue.evaluate();
+        let one = queue.evaluate(&Asker::default());
         assert!(one.is_alone());
-        let other = queue.evaluate();
+        let other = queue.evaluate(&Asker::default());
         assert!(!one.is_alone() && !other.is_alone());
         drop(one);
         assert!(other.is_alone());
+    }
+
+    /// What is evaluated for one asker is alone together, and all of it has
+    /// company once another asks.
+    #[dialog_common::test]
+    fn it_is_alone_beside_what_its_own_asker_evaluates() {
+        let queue = Arc::new(PreloadQueue::default());
+        let asker = Asker::default();
+        let begun = queue.evaluate(&asker);
+        let answer = queue.evaluate(&asker);
+        assert!(begun.is_alone() && answer.is_alone());
+        let other = queue.evaluate(&Asker::default());
+        assert!(!begun.is_alone() && !answer.is_alone() && !other.is_alone());
+        drop(begun);
+        assert!(!answer.is_alone() && !other.is_alone());
+        drop(other);
+        assert!(answer.is_alone());
     }
 
     /// `Likely` work drains before `Maybe` work regardless of enqueue

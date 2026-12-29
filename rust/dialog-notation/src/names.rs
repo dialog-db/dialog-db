@@ -53,6 +53,7 @@ use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
+use dialog_repository::Asker;
 use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
 
 use crate::Error;
@@ -601,11 +602,17 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
 
 /// What the selects of `checked` read of the facts stored.
 fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
-    let asked = checked.steps().iter().filter_map(|step| match step {
-        Step::Query(query) => Some(query.scans()),
+    scans_by_step(checked).map(|(_, query)| query).collect()
+}
+
+/// [`scans`], each with the place of its select among the steps.
+fn scans_by_step(checked: &Checked) -> impl Iterator<Item = (usize, AttributeQueryAll)> + '_ {
+    let steps = checked.steps().iter().enumerate();
+    let asked = steps.filter_map(|(at, step)| match step {
+        Step::Query(query) => Some(query.scans().map(move |query| (at, query))),
         _ => None,
     });
-    asked.flatten().take(AHEAD).collect()
+    asked.flatten().take(AHEAD)
 }
 
 /// Whether a name or a relation `checked` uses was looked up.
@@ -625,18 +632,24 @@ fn only_reads(checked: &Checked) -> bool {
 /// its selects read first ([`standing`] asks for those of any other). A
 /// select reads the rules of a relation before its facts, and would wait for
 /// one after the other. It waits for nothing here: what a rule derives may
-/// have no fact stored, and is answered meanwhile.
+/// have no fact stored, and is answered meanwhile. `askers` are who asks each
+/// step.
 pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
     checked: &Checked,
     store: &S,
     env: &E,
+    askers: &[Asker],
     answers: impl Future<Output = T>,
 ) -> T {
     let asked = match only_reads(checked) && !looked_up(checked) {
-        true => scans(checked),
+        true => scans_by_step(checked).collect(),
         false => Vec::new(),
     };
-    let ahead = join_all(asked.into_iter().map(|query| store.begin(query, env)));
+    // Each for the asker of its own select, to which it is no other reader.
+    let ahead = join_all(asked.into_iter().filter_map(|(step, query)| {
+        let asker = askers.get(step)?;
+        Some(store.begin_for(asker, query, env))
+    }));
     match select(pin!(answers), ahead).await {
         Either::Left((answered, _)) => answered,
         Either::Right((_, answers)) => answers.await,
