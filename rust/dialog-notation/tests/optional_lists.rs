@@ -3,16 +3,17 @@
 //! that concludes, writes or retracts one such value alone does nothing where
 //! there is none, and a record inside a record leaves the member out.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 
-use dialog_notation::{Analyzer, Error, Step, check, phase};
-use dialog_query::DeductiveRule;
+use dialog_notation::{Analyzer, Error, check};
 use dialog_repository::helpers::arrive;
 
 #[path = "support/optional.rs"]
 mod support;
-use support::{ANY, CONCEPTS, Case, FACTS, ITEM, LIST, Program, ROWS, answers, filled, refusals};
+use support::{
+    ANY, CONCEPTS, Case, FACTS, ITEM, LIST, Program, ROWS, answers, filled, refusals, unrefused,
+};
 
 #[path = "support/session.rs"]
 mod session;
@@ -540,35 +541,6 @@ async fn it_writes_a_list_that_ends_before_what_is_missing() -> Result<()> {
         [r#"(i:1 :item/any ["Milk" "oat"])"#]
     );
     Ok(())
-}
-
-/// What `text` compiles to in a program that refuses no list and takes no mark
-/// off.
-fn compiled(text: &str) -> Result<Vec<Step>> {
-    let mut relations = phase::Relations::new();
-    let forms = phase::read(&format!("{CONCEPTS}{text}"))?;
-    let refused = phase::declare(&forms, &mut relations);
-    anyhow::ensure!(refused.is_empty(), "{refused:?}");
-    let [form] = &phase::read(text)?[..] else {
-        bail!("one rule: {text}");
-    };
-    let core = phase::expand(form).map_err(|(_, error)| error)?;
-    let core = core.context("a core form")?;
-    let resolved = phase::resolve(&core, &relations).map_err(|(_, error)| error)?;
-    Ok(phase::compile(&resolved.primitive)?.steps)
-}
-
-/// The rules `text` is stored as by a program that refuses no list.
-fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
-    let mut stored = Vec::new();
-    for step in compiled(text)? {
-        match step {
-            Step::Shaped(shaped) => stored.extend(shaped.stored.iter().cloned()),
-            Step::Deduce(rule) => stored.push(*rule),
-            _ => {}
-        }
-    }
-    Ok(stored)
 }
 
 /// A rule a peer stored with a list this release refuses is refused nowhere: the

@@ -357,7 +357,7 @@ A set has no order, so a set pattern divides the set by shape. Each part with `.
 
 `?a` holds every asserted fact and `?r` every retracted one, in whatever order they were written. A variable that was filled this way is written under `...` in a set of the conclusion, `` `#{... ?a} ``. Where two parts of a set pattern fit one member, the more specific part takes it, and two parts that are equally specific are refused when the rule is written.
 
-What may be missing is marked on both sides, as in a [query](./definitions.md#what-may-be-missing). A rule that takes `(option ?note)` in its pattern writes `(option ?note)` in what it concludes, and where the use left the key out, the fact is left out too.
+What may be missing is marked on both sides, as in a [query](./definitions.md#what-may-be-missing). A rule that takes `(option ?note)` in its pattern writes `(option ?note)` in what it concludes, and where the use left the key out, the fact is left out too. A pattern has nothing to skip, so it does not take `(some ?note)`. A use may hold it, and it is passed on as it is written.
 
 ## What a rule about syntax may conclude
 

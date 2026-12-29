@@ -28,8 +28,13 @@
 //! rule concludes, asserts, retracts or sends ([`unmarked_written`]), and in
 //! one an equality builds. A plain `?nick` there is refused: it would leave
 //! the member out, or send no command at all where the command needs it, and
-//! not say so. One that another premise reads plainly is there in every row,
-//! and stands plain.
+//! not say so.
+//!
+//! `(some ?x)` takes the value too, and skips where there is none
+//! ([`super::some`]). What needs a value to work with says it, a formula, a
+//! comparison, another premise, a `max`, and a plain variable there is refused
+//! ([`used`]). A variable that `(some ?x)` or a type, `(text ?x)`, reads in a
+//! condition is there in every row, and stands plain elsewhere.
 //!
 //! A list says it of its last part alone, `[?name (option ?nick)]`, and ends
 //! before it where there is none. Without a part before that, what stands

@@ -2,10 +2,11 @@
 //! them answers: for the tests of `(option ?x)` and `(some ?x)`.
 #![allow(dead_code)]
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Error, Step, answer, apply, check, compiler};
+use dialog_notation::{Analyzer, Error, Step, answer, apply, check, compiler, phase};
+use dialog_query::DeductiveRule;
 use dialog_repository::Branch;
 
 pub const CONCEPTS: &str = "\
@@ -192,4 +193,34 @@ pub async fn answers<E: Writer>(branch: &Branch, env: &E, case: &Case, word: &st
         }
     }
     Ok(())
+}
+
+/// What `text` compiles to in a program that refuses nothing that may be
+/// missing and takes no mark off.
+fn compiled(text: &str) -> Result<Vec<Step>> {
+    let mut relations = phase::Relations::new();
+    let forms = phase::read(&format!("{CONCEPTS}{text}"))?;
+    let refused = phase::declare(&forms, &mut relations);
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    let [form] = &phase::read(text)?[..] else {
+        bail!("one rule: {text}");
+    };
+    let core = phase::expand(form).map_err(|(_, error)| error)?;
+    let core = core.context("a core form")?;
+    let resolved = phase::resolve(&core, &relations).map_err(|(_, error)| error)?;
+    Ok(phase::compile(&resolved.primitive)?.steps)
+}
+
+/// The rules `text` is stored as by a program that refuses nothing
+/// that may be missing.
+pub fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
+    let mut stored = Vec::new();
+    for step in compiled(text)? {
+        match step {
+            Step::Shaped(shaped) => stored.extend(shaped.stored.iter().cloned()),
+            Step::Deduce(rule) => stored.push(*rule),
+            _ => {}
+        }
+    }
+    Ok(stored)
 }

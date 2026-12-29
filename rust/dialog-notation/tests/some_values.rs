@@ -5,11 +5,16 @@
 //! plain variable that may be missing is refused in all of them.
 
 use anyhow::Result;
+use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::Error;
+use dialog_notation::apply::Writer;
+use dialog_repository::helpers::arrive;
 
 #[path = "support/optional.rs"]
 mod support;
-use support::{ANY, CONCEPTS, Case, FACTS, LIST, answers, filled, refusals};
+use support::{
+    ANY, CONCEPTS, Case, FACTS, ITEM, LIST, Program, ROWS, answers, filled, refusals, unrefused,
+};
 
 #[path = "support/session.rs"]
 mod session;
@@ -426,5 +431,157 @@ async fn it_skips_one_fact_of_an_effect() -> Result<()> {
     );
     let tagged = notebook.submit("(select (?i :item/tag ?tag))").await?;
     assert_eq!(tagged.0, [r#"(i:1 :item/tag "oat")"#]);
+    Ok(())
+}
+
+/// The rules the branch holds, each with its entity, as they are shown.
+async fn shown<E: Writer>(program: &Program<'_, E>) -> Result<Vec<String>> {
+    let rows = program.rows("(select (?def :syntax ?form))").await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| !row.contains(" :syntax '(concept "))
+        .collect())
+}
+
+/// The form a row of [`shown`] holds.
+fn form(row: &str) -> &str {
+    let (_, form) = row.split_once(" :syntax '").expect("a form");
+    form.strip_suffix(')').expect("a row")
+}
+
+/// What is stored is shown with the mark, and saved as it is shown it is the
+/// same rule under the same entity. The exception is a rule whose rows are in
+/// the order of what may be missing, which is shown as a refusal.
+#[dialog_common::test]
+async fn it_shows_the_mark_and_takes_what_it_shows() -> Result<()> {
+    let mut wrong = Vec::new();
+    for case in cases() {
+        let rule = filled(case.rule, Some("some"));
+        let notebook = Notebook::open().await?;
+        let mut author = Program::open(&notebook.branch, &notebook.operator).await?;
+        author.write(&rule).await?;
+        let stored = shown(&author).await?;
+        assert!(!stored.is_empty(), "{rule}");
+        if case.rule.contains("{%size ?name}") {
+            assert!(
+                stored.iter().any(|row| row.contains("(refusal ")),
+                "{rule}: {stored:?}"
+            );
+            continue;
+        }
+        if rule.contains("(some ") && !stored.iter().any(|row| row.contains("(some ")) {
+            wrong.push(format!("{rule} is shown as {stored:?}"));
+        }
+        let notebook = Notebook::open().await?;
+        let mut second = Program::open(&notebook.branch, &notebook.operator).await?;
+        let forms: Vec<_> = stored.iter().map(|row| form(row)).collect();
+        match second.write(&forms.join("\n")).await {
+            Ok(()) => {
+                let again = shown(&second).await?;
+                if again != stored {
+                    wrong.push(format!("{rule}: {stored:?} is saved as {again:?}"));
+                }
+            }
+            Err(error) => wrong.push(format!("{rule}: {error:#}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A rule an older release stored with a plain variable, where that skipped
+/// what `(some ?x)` skips, is that rule: writing it with the mark stores
+/// nothing, and it answers as it did.
+#[dialog_common::test]
+async fn it_stores_what_a_plain_variable_was_stored_as() -> Result<()> {
+    for (rule, select, expected) in [
+        (
+            format!("(rule (deduce (?i :item/any ?n)) {ITEM} (%note text-length ?n))"),
+            ANY,
+            "(i:1 :item/any 3)",
+        ),
+        (
+            format!("(rule (deduce (?i :item/any [?name %note])) {ITEM})"),
+            ANY,
+            r#"(i:1 :item/any ["Milk" "oat"])"#,
+        ),
+        (
+            format!("(rule (deduce (?l :list/all (count %note))) {ROWS})"),
+            LIST,
+            "(l:1 :list/all 1)",
+        ),
+        (
+            format!("(rule (deduce (?l :list/all [... (distinct %note)])) {ROWS})"),
+            LIST,
+            r#"(l:1 :list/all ["oat"])"#,
+        ),
+    ] {
+        let notebook = Notebook::open().await?;
+        let (branch, env) = (&notebook.branch, &notebook.operator);
+        let mut reader = Program::open(branch, env).await?;
+        reader.write(FACTS).await?;
+        let mut changes = Changes::new();
+        for stored in unrefused(&filled(&rule, None))? {
+            stored.assert(&mut changes);
+        }
+        arrive(branch, env, changes).await?;
+        let arrived = shown(&reader).await?;
+        assert!(
+            arrived.iter().any(|row| row.contains("(some ")),
+            "{rule}: {arrived:?}"
+        );
+        assert_eq!(reader.rows(select).await?, [expected], "{rule}");
+        reader.write(&filled(&rule, Some("some"))).await?;
+        assert_eq!(shown(&reader).await?, arrived, "{rule}");
+        assert_eq!(reader.rows(select).await?, [expected], "{rule}");
+    }
+    Ok(())
+}
+
+/// A macro's pattern takes a form that has a key or one that leaves it out, so
+/// there is nothing to skip: `(some ?x)` is refused there and names both ways to
+/// write it. A use passes the mark on, and so does what the macro makes.
+#[dialog_common::test]
+async fn it_marks_a_macros_forms_and_not_its_pattern() -> Result<()> {
+    const PATTERN: &str = "(rule (deduce (?f :syntax-expansion* `(assert (?i :item/tag ?tag)))) \
+                           (?f :syntax-form `(app/tag ?i {:tag TAG})))";
+    let found = refusals(&PATTERN.replace("TAG", "(some ?tag)"))?;
+    assert!(
+        matches!(&found[..], [Error::Refused(said)]
+            if said.contains("`:tag ?tag`") && said.contains("`:tag (option ?tag)`")),
+        "{found:?}"
+    );
+    assert!(refusals(&PATTERN.replace("TAG", "?tag"))?.is_empty());
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CONCEPTS).await?;
+    notebook.submit(FACTS).await?;
+    notebook
+        .submit(
+            "(rule (deduce (?f :syntax-expansion* `(rule (deduce (?i :item/any ?value)) \
+             (?i :item/name _) (?i :item/note (option ?note))))) \
+             (?f :syntax-form `(app/copy ?i ?note ?value)))",
+        )
+        .await?;
+    notebook
+        .submit("(app/copy ?i ?note {:note (some ?note)})")
+        .await?;
+    assert_eq!(
+        notebook.submit(ANY).await?.0,
+        [r#"(i:1 :item/any {:note "oat"})"#]
+    );
+    Ok(())
+}
+
+/// The word is the notation's: no rule or claim has it for its name.
+#[dialog_common::test]
+fn it_keeps_the_word() -> Result<()> {
+    for text in [
+        "(rule (deduce (?x some ?y)) (?x text-length ?y))",
+        "(rule (deduce (?f :syntax-expansion* `(assert (i:1 :item/tag ?tag)))) \
+         (?f :syntax-form `(some ?tag)))",
+    ] {
+        assert!(!refusals(text)?.is_empty(), "{text}");
+    }
     Ok(())
 }
