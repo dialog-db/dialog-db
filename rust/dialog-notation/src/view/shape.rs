@@ -111,6 +111,9 @@ pub struct Part {
     /// part's rows are a level and stand nowhere, and the row above holds
     /// their set or their count as one hole ([`spread::Gather::hole`]).
     pub gather: Option<spread::Gather>,
+    /// Whether its row is another rule's value with a list in it, placed in a
+    /// set: two such rows are one where they show the same to the last item.
+    pub whole: bool,
 }
 
 /// A rule's value whose shape is structured, laid out as levels.
@@ -1948,6 +1951,7 @@ impl Reading {
                     holes: Vec::new(),
                     premises: Vec::new(),
                     gather: spread::Gather::of(tree),
+                    whole: false,
                 });
                 self.written.push(tree.clone());
                 self.parts[at].children.push(index);
@@ -2152,6 +2156,7 @@ impl Shaped {
                 holes: Vec::new(),
                 premises: Vec::new(),
                 gather: None,
+                whole: false,
             }],
             written: vec![value.clone()],
         };
@@ -3951,6 +3956,7 @@ fn assign(
         };
         parts[*at].premises = read.premises;
         parts[*at].order = read.order;
+        parts[*at].whole = read.whole;
         parts[*at].identity = read.identity.into_iter().map(here).collect();
         parts[*at].least = read.least.into_iter().map(here).collect();
     }
@@ -4054,6 +4060,7 @@ fn told(
                 .collect();
             let tells = |name: &String| shown[at].contains(name) || of.contains(name);
             given[at].tells.retain(tells);
+            parts[at].whole = !spread::placed(&written[at]).is_empty();
         }
     }
     if let Some(crossed) = (0..premises.len())
@@ -4335,6 +4342,8 @@ fn lay(
             shared: parent.as_ref().map_or(0, |(_, shared)| *shared),
             order: Vec::new(),
             gathered: None,
+            whole: Vec::new(),
+            unshown: Vec::new(),
         },
         Vec::new(),
     ));
@@ -4353,6 +4362,15 @@ fn lay(
         }
     }
     into[index].0.order = line.iter().map(|at| parts[*at].order.clone()).collect();
+    into[index].0.whole = line.iter().map(|at| parts[*at].whole).collect();
+    let unshown = |at: &usize| {
+        let order = parts[*at].order.iter();
+        order
+            .filter(|name| !parts[*at].holes.contains(name))
+            .cloned()
+            .collect()
+    };
+    into[index].0.unshown = line.iter().map(unshown).collect();
     let last = &parts[*line.last().expect("a line has a part")];
     if let (Some(gather), Shape::Hole(of)) = (last.gather, &last.row) {
         into[index].0.gathered = Some(super::mount::Gathered {
