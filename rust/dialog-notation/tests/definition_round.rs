@@ -1,7 +1,7 @@
 //! Every rule goes to its canonical value and back: the definition the engine
 //! runs it by, written as a value, read and lowered to a rule, is the
-//! definition of that rule (#1663). So does the definition the notation makes
-//! of what was written (#1664).
+//! definition of that rule (#1663). The definition the notation makes of what was
+//! written is read back as it is, and lowers (#1664).
 
 use std::collections::BTreeMap;
 
@@ -61,12 +61,31 @@ fn goes_round(definition: &Definition) -> Result<(), String> {
     Ok(())
 }
 
-/// Takes each rule of `checked` round, or says what went wrong with it: the
-/// definition the notation made of it, and the one of the engine's rule.
+/// Reads `definition` back from its canonical value, and lowers it. The rule it
+/// comes to may say more than was written, a variable the engine ties to a
+/// result for one, so its own definition is not compared.
+fn stands(definition: &Definition) -> Result<(), String> {
+    let value = definition
+        .canonical()
+        .map_err(|error| format!("no canonical value: {error}: {definition:?}"))?;
+    let read = Definition::read(&value).map_err(|error| format!("unread: {error}"))?;
+    let again = read
+        .canonical()
+        .map_err(|error| format!("no canonical value once read: {error}: {read:?}"))?;
+    if again != value {
+        return Err(format!("another value: {value:?}\n is now {again:?}"));
+    }
+    read.lower()
+        .map_err(|error| format!("not lowered: {error}: {value:?}"))?;
+    Ok(())
+}
+
+/// Takes the definition of each rule of `checked` round, or says what went wrong
+/// with it. The one the notation made of what was written is read and lowered.
 fn round(checked: &Checked) -> Result<Vec<Came>, String> {
     for made in checked.steps().iter().flat_map(written) {
         let made = made.as_ref().ok_or("no definition of what was written")?;
-        goes_round(made).map_err(|why| format!("as it was written: {why}"))?;
+        stands(made).map_err(|why| format!("as it was written: {why}"))?;
     }
     let mut came = Vec::new();
     for built in checked.steps().iter().filter_map(definition) {
@@ -223,11 +242,11 @@ fn it_takes_the_rules_of_whole_notebooks_round() {
 #[dialog_common::test]
 fn it_takes_the_rules_of_a_shaped_rule_round() {
     let text = "(concept :list/title :the xyz.list/title :as text)
-        (concept :item/list :the xyz.item/list :as entity)
+        (concept :list/item :the xyz.list.item :as {position entity})
         (concept :item/name :the xyz.item/name :as text)
         (concept :list/shown :the xyz.list/shown :as any)
-        (rule (deduce (?l :list/shown {:title ?title :items [... {?i {:name ?name}}]}))
-          (?l :list/title ?title) (?i :item/list ?l) (?i :item/name ?name))";
+        (rule (deduce (?l :list/shown {:title ?title :items [... {?at {:name ?name}}]}))
+          (?l :list/title ?title) (?l :list/item* {?at ?i}) (?i :item/name ?name))";
     let checked = check(&Analyzer::new().expect("an analyzer"), text);
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
     let made: Vec<_> = checked.steps().iter().flat_map(written).collect();
