@@ -29,7 +29,9 @@ use dialog_varsig::Principal as _;
 const HELD: usize = 1000;
 
 const CLAIMS: &str = "(concept :n/o :the app.n/o :as any) (concept :n/e :the app.n/e :as text) (concept :n/i :the app.n/e :as integer)
-     (concept :n/any :the app.n/e :as any)";
+     (concept :n/any :the app.n/e :as any)
+     (concept :j/left :the app.j/left :as natural) (concept :j/a :the app.a/e :as integer)
+     (concept :j/z :the app.z/e :as text) (concept :j/next :the app.j/next :as entity)";
 
 /// What the entity at `at` holds: a text, an integer, or both.
 fn held(at: usize) -> Vec<Value> {
@@ -359,6 +361,59 @@ async fn it_reads_what_was_deduced_alone_in_no_trip_more() -> Result<()> {
                 || requests.iter().zip(asks).any(|(one, other)| one > other)
             {
                 dearer.push((layers, ahead, name, both));
+            }
+        }
+    }
+    assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// A join that reads what rules deduced alone waits for no more trips, and asks
+/// for no more blocks, than one that reads the same relation by its name. How
+/// many facts are stored under it says nothing of its rows: it was taken for
+/// the narrowest read where none is, read to its end, and only then was the
+/// other one asked for (#2331).
+#[tokio::test(start_paused = true)]
+async fn it_joins_what_was_deduced_alone_in_no_trip_more() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let rule = "(rule (deduce (?p :j/left* (count ?x))) (?p :j/a* ?x))
+        (assert (id:0001 :j/next id:0002)) (assert (id:0002 :j/next id:0004))";
+    let read = |alone: bool, of: &str, is: &str| match alone {
+        true => format!("(_ claim-many {{:the :app.j/left :of {of} :is {is} :deduced true}})"),
+        false => format!("({of} :j/left* {is})"),
+    };
+    let texts = |alone: bool| {
+        let read = |of: &str, is: &str| read(alone, of, is);
+        [
+            format!("(select {} (?p :j/z* ?x))", read("?p", "?n")),
+            format!("(select (?p :j/z* ?x) {})", read("?p", "?n")),
+            format!("(select (?p :j/z* ?x) (?p :j/a* ?y) {})", read("?p", "?n")),
+            format!("(select (?p :j/z* ?x) {})", read("?p", "1")),
+            format!("(select (?q :j/next ?p) {})", read("?p", "?n")),
+            format!("(select (id:0002 :j/z* ?x) {})", read("id:0002", "?n")),
+        ]
+    };
+    let mut dearer = Vec::new();
+    for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
+        let mut both = Vec::new();
+        for alone in [false, true] {
+            let texts = texts(alone);
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            both.push(costs(rule, &texts, layers, ahead).await?);
+        }
+        for ((text, plain), alone) in texts(true).iter().zip(&both[0]).zip(&both[1]) {
+            // Seen with `--nocapture`.
+            println!(
+                "{layers} layers, ahead {ahead}, {text}: trips {} and {}, requests {} and {}, rows {}",
+                plain.trips,
+                alone.trips,
+                plain.requests,
+                alone.requests,
+                alone.answers.concat().len()
+            );
+            assert!(!alone.answers.concat().is_empty(), "{text}");
+            if alone.trips > plain.trips || alone.requests > plain.requests {
+                dearer.push((layers, ahead, text.clone()));
             }
         }
     }

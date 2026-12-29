@@ -10,6 +10,7 @@ use crate::proposition::Proposition;
 use crate::proposition::slots::Slot;
 use crate::query::{Application, Restriction};
 use crate::query::{Output, realized};
+use crate::schema::CONCEPT_OVERHEAD;
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
@@ -363,10 +364,17 @@ impl DynamicAttributeQuery {
     }
 
     /// Estimate cost based on how many parameters are constrained and cardinality.
+    ///
+    /// A read of deduced facts alone evaluates rules and scans nothing, so it
+    /// costs what a concept premise of the same relation does.
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        match self {
+        let scan = match self {
             DynamicAttributeQuery::All(q) => q.estimate(env),
             DynamicAttributeQuery::Only(q) => q.estimate(env),
+        };
+        match self.deduced_only() {
+            true => scan.map(|cost| cost + CONCEPT_OVERHEAD),
+            false => scan,
         }
     }
 

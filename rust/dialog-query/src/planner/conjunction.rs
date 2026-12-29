@@ -484,6 +484,11 @@ impl Conjunction {
     /// the store cannot estimate is treated as maximally broad, which keeps
     /// the balanced (all-broad) case eligible and only ever errs toward the
     /// fold.
+    ///
+    /// A read of deduced facts alone is no scan of a range either. What is
+    /// stored under its relation is in none of its rows and says nothing of
+    /// how many there are, so it is weighed as a concept read, which has no
+    /// size before it runs (#2331).
     async fn scans_balanced_for<'a, Env>(&self, base: &Match, env: &'a Env) -> bool
     where
         Env: crate::Scope<'a>,
@@ -492,7 +497,9 @@ impl Conjunction {
             .steps
             .iter()
             .filter_map(|step| match step {
-                Plan::Scan(_, query) => Some((query.as_ref(), query.resolved_selector(base))),
+                Plan::Scan(_, query) if !query.deduced_only() => {
+                    Some((query.as_ref(), query.resolved_selector(base)))
+                }
                 _ => None,
             })
             .collect();
@@ -551,6 +558,7 @@ impl Conjunction {
         // pin alone, as an optional field's is above.
         let relation_pinned = self.steps.iter().any(|step| match step {
             Plan::Concept(_, query) => MergeInput::relation_pinned(query, base),
+            Plan::Scan(_, query) => query.deduced_only() && base.contains(query.is()),
             _ => false,
         });
         if relation_pinned {
@@ -782,8 +790,14 @@ impl Conjunction {
                 let dependent = scans
                     .iter()
                     .zip(&shape)
-                    .any(|(scan, selector)| {
-                        matches!(scan, MergeInput::Scan(_)) && selector.is_none()
+                    .any(|(scan, selector)| match scan {
+                        // Its rows are not those of its scan, which is asked
+                        // here for what it lacks alone.
+                        MergeInput::Scan(scan) if scan.deduced_only() => {
+                            scan.resolved_selector(&first).is_err()
+                        }
+                        MergeInput::Scan(_) => selector.is_none(),
+                        MergeInput::Relation(..) => false,
                     })
                     || optional
                         .iter()
@@ -1186,11 +1200,12 @@ impl MergeInput {
     }
 
     /// What this input reads given a row's bindings, for a stored scan;
-    /// a relation resolves nothing ahead of evaluation.
+    /// a relation resolves nothing ahead of evaluation, and neither does a
+    /// read of deduced facts alone, which reads no stored fact of its own.
     fn resolved_selector(&self, row: &Match) -> Option<Selector<Constrained>> {
         match self {
-            MergeInput::Scan(scan) => scan.resolved_selector(row).ok(),
-            MergeInput::Relation(..) => None,
+            MergeInput::Scan(scan) if !scan.deduced_only() => scan.resolved_selector(row).ok(),
+            MergeInput::Scan(_) | MergeInput::Relation(..) => None,
         }
     }
 }
