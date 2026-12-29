@@ -20,7 +20,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use base58::ToBase58 as _;
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{
@@ -1099,6 +1099,17 @@ fn marking() -> Result<InductiveRule> {
     }))?)
 }
 
+/// [`marking`], of the targets that climb for ever alone.
+fn marking_climbers() -> Result<InductiveRule> {
+    let mut rule = serde_json::to_value(marking()?)?;
+    let when = rule["when"].as_array_mut().context("premises")?;
+    when.push(json!({
+        "assert": { "with": { "kind": { "the": "probe/kind", "as": "text:" } } },
+        "where": { "this": var("this"), "kind": "spin" }
+    }));
+    Ok(serde_json::from_value(rule)?)
+}
+
 /// A head of cardinality one elects the claim it succeeds among what the
 /// rules deriving its cell derive: an evaluation error one of them raises
 /// for one target (one whose height climbs for ever) sets aside that match
@@ -1147,6 +1158,24 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     assert!(
         said[0].contains("succession") && said[0].contains("did not converge"),
         "{said:?}"
+    );
+
+    // A match set aside so wrote nothing, and has nothing to end: a rule that
+    // has only such matches is installed over them.
+    let installed = marking_climbers()?;
+    stack
+        .transaction()
+        .assert(installed.clone())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let said = reasons(&own(&stack), &installed.this());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("succession"), "{said:?}");
+    assert_eq!(
+        stored(&branch, session, "log/mark").await?,
+        vec![seen("id:e", "cmd:2")]
     );
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())

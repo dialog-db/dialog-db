@@ -100,9 +100,10 @@ Why: what a join answers doesn't depend on how it is run.
 [#2375](https://github.com/dialog-db/dialog-db/pull/2375).
 
 A match whose number doesn't fit the field it is written to, 300 for a
-`natural8`, writes nothing. The check that each match of a writing rule comes
-to an end counted it, and an `unless` could not end it, so the rule was refused
-or the match set aside with a report.
+`natural8`, writes nothing. Nor does one that writes into a layer or a channel
+that isn't there, which is set aside with a report. The check that each match of
+a writing rule comes to an end counted both, so the rule was refused with a
+message about an end that it could not reach.
 
 What this changes for you:
 

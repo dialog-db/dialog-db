@@ -703,7 +703,8 @@ async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
 /// The round trips each document of [`primitives`] waits for with the claims of
 /// its relations looked up, and what it waited for while nothing was looked up
 /// for it (#1296): on a replica that holds nothing and on one that read other
-/// claims, each over one layer and over three.
+/// claims, each over one layer and over three. The second number of the rules
+/// was counted before they had their `unless`, whose relation is read too.
 type RelationWaits = [[[u128; 2]; 2]; 2];
 const RELATION_WAITS: [(&str, RelationWaits); 8] = [
     ("one relation written", [[[4, 6], [7, 9]], [[3, 4], [3, 4]]]),
@@ -720,10 +721,10 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
         "one relation written, one name read",
         [[[4, 7], [7, 10]], [[2, 4], [2, 4]]],
     ),
-    ("a primitive rule", [[[8, 9], [10, 11]], [[6, 7], [5, 6]]]),
+    ("a primitive rule", [[[9, 9], [11, 11]], [[6, 7], [5, 6]]]),
     (
         "a primitive rule and a name",
-        [[[9, 12], [11, 14]], [[6, 9], [5, 8]]],
+        [[[9, 12], [11, 14]], [[5, 9], [4, 8]]],
     ),
     (
         "a relation that no claim is of",

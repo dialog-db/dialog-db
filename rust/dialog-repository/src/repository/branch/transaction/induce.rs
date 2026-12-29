@@ -4185,38 +4185,36 @@ async fn emit_matches<'a>(
         }
     }
     let heads = written_heads(rule, &matches);
-    if emits.ends || !rule.fires_on().is_empty() {
-        // One that writes nothing, its number past the field's range say, acts
-        // on nothing, and has nothing to end.
-        let writes = zip(&matches, &heads).filter(|(_, head)| match head {
-            Ok(cells) => !cells.is_empty(),
-            Err(_) => false,
-        });
-        emits
-            .acted
-            .extend(writes.map(|(matched, _)| matched.clone()));
-    }
+    // Whether each match acts, and has to end: one that writes nothing, its
+    // number past the field's range say, has nothing to end.
+    let ends = emits.ends || !rule.fires_on().is_empty();
+    let mut acts: Vec<bool> = heads
+        .iter()
+        .map(|head| ends && head.as_ref().is_ok_and(|cells| !cells.is_empty()))
+        .collect();
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the
     // same binding once per field: each distinct head is written once,
     // the first time it is found. The heads are compared where they
     // stand, without a copy, and only when there are two to compare.
-    let mut first = vec![true; heads.len()];
+    let mut first: Vec<usize> = (0..heads.len()).collect();
     if heads.len() > 1 {
-        let mut seen: hashbrown::HashSet<&WrittenHead> =
-            hashbrown::HashSet::with_capacity(heads.len());
+        let mut seen: hashbrown::HashMap<&WrittenHead, usize> =
+            hashbrown::HashMap::with_capacity(heads.len());
         for (at, head) in heads.iter().enumerate() {
             if let Ok(head) = head {
-                first[at] = seen.insert(head);
+                first[at] = *seen.entry(head).or_insert(at);
             }
         }
     }
 
     let control = channel_layer();
     let this = emits.rule;
-    for (cells, first) in heads.into_iter().zip(first) {
-        if !first {
+    for (at, cells) in heads.into_iter().enumerate() {
+        if first[at] != at {
+            // Set aside with the first, where that is.
+            acts[at] = acts[first[at]];
             continue;
         }
         // A head the data binds to no layer, or to a key that names no
@@ -4278,6 +4276,8 @@ async fn emit_matches<'a>(
             }
         }
         if refused {
+            // For a layer the branch doesn't hold, say: it wrote nothing.
+            acts[at] = false;
             continue;
         }
         // The cells bound for the primary, by polarity: the retractions
@@ -4395,6 +4395,7 @@ async fn emit_matches<'a>(
                 let what =
                     format!("a match's succession{cell}, read through the rules deriving the cell");
                 note(emits.aside, evaluation(rule, &what, error)?);
+                acts[at] = false;
                 continue;
             }
             Err(error) => return Err(error),
@@ -4468,6 +4469,8 @@ async fn emit_matches<'a>(
             }
         }
     }
+    let acted = zip(matches, acts).filter_map(|(matched, acts)| acts.then_some(matched));
+    emits.acted.extend(acted);
     Ok(())
 }
 

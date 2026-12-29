@@ -24,18 +24,22 @@
 //! Each runs on the volatile and the filesystem providers.
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Statement as _, Value};
+use dialog_corpus::{Changes, Entity, Fact, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
+use dialog_query::rule::canonical::Label;
 use dialog_query::{DeductiveRule, EvaluationError, InductiveRule, Parameters, Term};
+use futures_util::TryStreamExt as _;
 
+use crate::CommitError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 
 use super::rule_layer_tests::rule_facts;
+use super::second_body_tests::errors;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -375,7 +379,6 @@ async fn inductive_layers_scenario<S: PeerSpace>(
             "assert!": { "with": { "text": { "the": "mail/body", "as": "text:", "in": layer } } },
             "when": when
         }))?;
-        // Over a title that goes on matching it is refused in any layer.
         let repo = test_repo(operator, peer).await;
         let branch = repo.branch("main").open().perform(operator).await?;
         branch
@@ -408,6 +411,110 @@ async fn inductive_layers_scenario<S: PeerSpace>(
             .map_err(|error| anyhow::anyhow!("{layer}: {error:?}"))?;
     }
     Ok(())
+}
+
+/// A rule that goes on matching the title it is installed over is refused
+/// where it writes for it, `CommitError::EffectHolds`, and writes nothing.
+/// Into a layer the branch doesn't hold it writes nothing: the match is set
+/// aside and reported, and the rule is installed. One that writes for one
+/// title and not for another is refused for the first. The same where it says
+/// what it is `:on`.
+async fn unheld_layers_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for (layer, also, refused) in [
+        (serde_json::Value::from("memory:"), None, true),
+        ("session:x".into(), None, false),
+        ("channel:outbox".into(), None, false),
+        (var("layer"), None, false),
+        (var("layer"), Some("memory:"), true),
+    ] {
+        for on in [None, Some("doc/title")] {
+            let case = format!("{layer}, beside {also:?}, on {on:?}");
+            let mut when = vec![title_premise()];
+            if layer.is_object() {
+                when.push(layer_premise("entity:"));
+            }
+            let rule: InductiveRule = serde_json::from_value(serde_json::json!({
+                "assert!": { "with": { "text": { "the": "mail/body", "as": "text:", "in": layer } } },
+                "when": when
+            }))?;
+            let rule = rule.labeled(Label {
+                trigger: on.map(Into::into),
+            })?;
+            let (_repo, branch) = seeded(operator, peer).await?;
+            if let Some(also) = also {
+                let other: Entity = "doc:2".parse()?;
+                branch
+                    .transaction()
+                    .assert(
+                        dialog_query::the!("doc/title")
+                            .of(other.clone())
+                            .is("bye".to_owned()),
+                    )
+                    .assert(
+                        dialog_query::the!("doc/layer")
+                            .of(other)
+                            .is(also.parse::<Entity>()?),
+                    )
+                    .commit()
+                    .publish()
+                    .perform(operator)
+                    .await?;
+                branch.refresh(operator).await?;
+            }
+            let done = branch
+                .transaction()
+                .assert(&rule)
+                .commit()
+                .publish()
+                .perform(operator)
+                .await;
+            branch.refresh(operator).await?;
+            let said = errors(&branch, operator, &rule.this()).await?;
+            let bodies: Vec<Fact> = branch
+                .claims()
+                .select(Selector::new().the("mail/body".parse()?))
+                .to_owned()
+                .perform(operator)
+                .await?
+                .try_collect()
+                .await?;
+            assert_eq!(bodies, vec![], "{case}");
+            let stored = rule_facts(&branch, operator, &rule.this()).await?;
+            if refused {
+                assert!(
+                    matches!(&done, Err(CommitError::EffectHolds { effect, .. })
+                        if *effect == rule.this()),
+                    "{case}: {done:?}"
+                );
+                assert!(stored.is_empty(), "{case}: nothing is installed");
+            } else {
+                assert!(done.is_ok(), "{case}: {done:?}");
+                assert!(!stored.is_empty(), "{case}: the rule is installed");
+                assert!(
+                    said.len() == 1 && said[0].contains("does not hold"),
+                    "{case}: {said:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_rule_with_no_end_where_it_writes_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    unheld_layers_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_rule_with_no_end_where_it_writes_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    unheld_layers_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
