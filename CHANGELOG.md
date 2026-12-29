@@ -3445,6 +3445,40 @@ a space, which is when the replica holds the least.
 
 - Nothing stored or synced changes, and there is nothing to run.
 
+### Breaking: a block damaged on disk is fetched again, and damage is named
+
+For [#2387](https://github.com/dialog-db/dialog-db/issues/2387).
+
+A power cut while Dialog writes can leave a new block file empty or full of zeros,
+with the branch head that names it in place. Such a replica did not open again,
+even when the remote held every block. A block that does not match its hash now
+counts as one that is missing: it is fetched, and the good copy replaces the
+damaged file.
+
+What this changes for you:
+
+- A replica whose damaged blocks a remote holds opens, reads and commits as before.
+- Where no remote has the block, or none answers, the error says that the block is
+  damaged in the local archive and names it. It said that bytes did not match a hash,
+  and not of which block. Not so for a block of a layer (`memory:notes`): the error
+  still says that it is not held in the local archive and could not be fetched now.
+- A local cell that does not decode, a branch head above all, is
+  `ResolveError::Damaged { cell, reason }`. It was `ResolveError::Decode`, which is
+  now only for what a remote answers. A `match` over every `ResolveError` needs the new
+  arm. The branch does not open as if it were empty; other branches still open.
+- The same holds for a long text value, which is stored in a file of its own.
+- Not cured: an attached file (`Blob::read`) that a power cut damaged is still handed out
+  as it is, without an error. It is fetched only where it is gone.
+- Not cured: a commit that no remote has yet, whose blocks a power cut took, still
+  does not open. That takes a flush of each commit's blocks, whose cost is being
+  measured.
+
+Compatibility and migration: nothing stored changes. A folder damaged under an older
+release is repaired as it is read. 0.5.0 has the same fault.
+
+Why: the store took a file with a block's name for the block, so a good copy never
+replaced a bad one, and a read that found the bad one failed without asking a remote.
+
 ### Breaking: a relation named in a macro means what the macro's author claims
 
 [#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.
