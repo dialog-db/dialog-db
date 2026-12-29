@@ -975,7 +975,12 @@ storing and syncing. That includes views" (#2041). Built
   over `r2` while the install puts `r2` over `r1`, and each of the three
   would lose to another. So the source is asked first for every pair that
   stands equal, also for two sources of one value, and the hash only between
-  candidates of one source (`it_elects_alike_in_every_order`). A value
+  candidates of one source (`it_elects_alike_in_every_order`). A candidate
+  carries its source as a rank among the sources of its relation's rules, a
+  number of two bytes that orders as the sources do, since a pointer in
+  each of the thousands a read gathers showed in the Perf gate
+  (`it_ranks_as_the_sources_order`). Past 65,535 rules of one relation the
+  earliest share the lowest rank, and two of those fall to the hash. A value
   several derivations give counts as from the newest single one of them, and
   of those that stand equal from the source that ranks first, off a cycle of
   rules and on one (`it_joins_and_elects_alike_in_every_order`,

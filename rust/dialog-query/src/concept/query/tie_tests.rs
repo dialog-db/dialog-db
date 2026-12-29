@@ -6,7 +6,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use super::rules::{Installed, RuleSource};
+use super::rules::{Installed, Ranks, RuleSource};
 use super::{Election, Entry};
 use crate::query::{Application as _, Output as _};
 use crate::rule::DeduceDescriptor;
@@ -249,10 +249,14 @@ fn it_elects_alike_in_every_order() -> anyhow::Result<()> {
         ),
     ];
     for (candidates, value, source) in cases {
+        let sources = candidates
+            .iter()
+            .filter_map(|(_, _, source)| source.clone());
+        let ranks = Ranks::of(sources);
         for order in orders(&candidates) {
             let entries = order.iter().map(|(value, edition, source)| Entry {
                 standing: at(*edition),
-                installed: source.clone(),
+                installed: ranks.rank(source.as_ref()),
                 joined: false,
                 value: text(value),
                 identity: Vec::new(),
@@ -263,7 +267,7 @@ fn it_elects_alike_in_every_order() -> anyhow::Result<()> {
                 anyhow::bail!("one is kept of {order:?}");
             };
             assert_eq!(kept.value, text(value), "{order:?}");
-            assert_eq!(kept.installed, source, "{order:?}");
+            assert_eq!(kept.installed, ranks.rank(source.as_ref()), "{order:?}");
         }
     }
     Ok(())
@@ -291,10 +295,14 @@ fn it_joins_and_elects_alike_in_every_order() -> anyhow::Result<()> {
         ("x", newest.clone(), rule(1)?),
         ("y", newest, rule(2)?),
     ];
+    let sources = candidates
+        .iter()
+        .filter_map(|(_, _, source)| source.clone());
+    let ranks = Ranks::of(sources);
     for order in orders(&candidates) {
         let entries = order.iter().map(|(value, standing, source)| Entry {
             standing: Some(standing.clone()),
-            installed: source.clone(),
+            installed: ranks.rank(source.as_ref()),
             joined: false,
             value: text(value),
             identity: Vec::new(),
@@ -309,7 +317,7 @@ fn it_joins_and_elects_alike_in_every_order() -> anyhow::Result<()> {
             .map(|(value, _, source)| (value, source))
             .collect();
         assert_eq!(kept.value, text("y"), "{met:?}");
-        assert_eq!(kept.installed, rule(2)?, "{met:?}");
+        assert_eq!(kept.installed, ranks.rank(rule(2)?.as_ref()), "{met:?}");
     }
     Ok(())
 }

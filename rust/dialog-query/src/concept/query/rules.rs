@@ -97,6 +97,60 @@ pub(crate) fn by_source(one: Option<&RuleSource>, other: Option<&RuleSource>) ->
     }
 }
 
+/// Where a candidate's source lies among the sources an election may meet
+/// ([`Ranks`]): what is stored above every rule's, and of two rules' the
+/// one [`by_source`] puts first above the other. Two candidates compare by
+/// it as their sources do, and it takes no room a candidate did not have,
+/// where a [`RuleSource`] in each would be a pointer more in every one a
+/// read gathers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Rank(u16);
+
+impl Rank {
+    /// Of what is stored.
+    pub(crate) const STORED: Rank = Rank(u16::MAX);
+}
+
+/// The sources an election may meet, each with its [`Rank`].
+///
+/// A rank counts down from the last source, so past 65,535 distinct
+/// sources the earliest of them share the lowest rank, and two candidates
+/// of those fall to the hash of their values as two of one source do. The
+/// ranks are still one order, the same on every replica that holds the
+/// same rules.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Ranks(Vec<RuleSource>);
+
+impl Ranks {
+    /// Those of `sources`, in any order and with repeats.
+    pub(crate) fn of(sources: impl IntoIterator<Item = RuleSource>) -> Self {
+        let mut sources: Vec<RuleSource> = sources.into_iter().collect();
+        sources.sort();
+        sources.dedup();
+        Ranks(sources)
+    }
+
+    /// The rank of `source`, `None` for what is stored. A source that is
+    /// not among these ranks with the last of them that does not come
+    /// after it, so the order of ranks never contradicts the order of
+    /// sources.
+    pub(crate) fn rank(&self, source: Option<&RuleSource>) -> Rank {
+        let Some(source) = source else {
+            return Rank::STORED;
+        };
+        // How many of these do not come after `source`: one more than the
+        // place of the source it ranks with.
+        let upto = self.0.partition_point(|held| held <= source);
+        let below = self.0.len() - upto;
+        let top = usize::from(u16::MAX - 1);
+        let rank = top.saturating_sub(below);
+        match upto {
+            0 => Rank(0),
+            _ => Rank(u16::try_from(rank).unwrap_or(0)),
+        }
+    }
+}
+
 /// Whether a value two derivations give counts as from the source of `one`
 /// and not of `other`, each with what it stands as: the newer derivation's,
 /// and of two that stand equal the one that ranks first. It is what an
@@ -113,6 +167,13 @@ pub(crate) fn newer_source(
     }
 }
 
+/// [`newer_source`] of two whose sources are ranked.
+pub(crate) fn newer_ranked(
+    one: (Option<&Standing>, Rank),
+    other: (Option<&Standing>, Rank),
+) -> bool {
+    one > other
+}
 /// All rules for a single concept, with adornment-keyed plan caching.
 ///
 /// Inspired by magic set optimization: each distinct binding pattern
@@ -135,6 +196,8 @@ pub struct ConceptRules {
     /// Each installed rule as a [`RuleSource`], made on first ask and shared by
     /// every clone until a rule is installed or left out.
     sources: Arc<OnceLock<Vec<RuleSource>>>,
+    /// The rank of each of those, beside it, made and dropped as they are.
+    ranks: Arc<OnceLock<(Ranks, Vec<Rank>)>>,
     /// Beside each installed rule, the rules it was split
     /// from, as they are held; empty where it is the one held, and
     /// shorter than `installed` where that is so of every rule after.
@@ -233,6 +296,7 @@ impl ConceptRules {
             installed: Arc::default(),
             installs: Arc::default(),
             sources: Arc::default(),
+            ranks: Arc::default(),
             held: None,
             plans: Plans::default(),
             guards: Arc::default(),
@@ -357,7 +421,7 @@ impl ConceptRules {
             // One held already and installed again is no newer for it.
             if installed < self.installs[position] {
                 Arc::make_mut(&mut self.installs)[position] = installed;
-                self.sources = Arc::default();
+                self.forget_sources();
             }
             // Two rules held may have one head: both are remembered, the
             // one that is its own head among them.
@@ -378,12 +442,12 @@ impl ConceptRules {
             }
             // A source names the rule by what it is held under.
             if grown {
-                self.sources = Arc::default();
+                self.forget_sources();
             }
         } else {
             Arc::make_mut(&mut self.installed).push(rule);
             Arc::make_mut(&mut self.installs).push(installed);
-            self.sources = Arc::default();
+            self.forget_sources();
             if !held.is_empty() {
                 *Self::held_at(&mut self.held, self.installed.len() - 1) = held.to_vec();
             }
@@ -486,6 +550,35 @@ impl ConceptRules {
         })
     }
 
+    /// The [`Rank`] of each of [`sources`](Self::sources), in the same
+    /// order: how what the rule gives compares, where it stands equal, with
+    /// what another rule of this bundle gives and with what is stored.
+    pub(crate) fn ranks(&self) -> &[Rank] {
+        &self.ranked_sources().1
+    }
+
+    /// The sources of this bundle's rules with their ranks, to rank a
+    /// source by that is not at hand as a place among the rules.
+    pub(crate) fn ranked(&self) -> &Ranks {
+        &self.ranked_sources().0
+    }
+
+    fn ranked_sources(&self) -> &(Ranks, Vec<Rank>) {
+        self.ranks.get_or_init(|| {
+            let sources = self.sources();
+            let ranks = Ranks::of(sources.iter().cloned());
+            let each = sources.iter().map(|source| ranks.rank(Some(source)));
+            let each = each.collect();
+            (ranks, each)
+        })
+    }
+
+    /// Drop the sources and ranks made of the rules as they were.
+    fn forget_sources(&mut self) {
+        self.sources = Arc::default();
+        self.ranks = Arc::default();
+    }
+
     /// The rules each of [`installed`](Self::installed) was split or
     /// rewritten from, as they are held, in the same order: empty for one
     /// that is the rule held, and left out where every rule after is too.
@@ -572,7 +665,7 @@ impl ConceptRules {
         }
         retain(Arc::make_mut(&mut self.installed), kept);
         retain(Arc::make_mut(&mut self.installs), kept);
-        self.sources = Arc::default();
+        self.forget_sources();
         if let Some(held) = &mut self.held {
             retain(Arc::make_mut(held), kept);
         }
@@ -860,6 +953,90 @@ mod tests {
                 let back = by_source(other.as_ref(), one.as_ref());
                 assert_eq!(back, found.reverse(), "{other:?} against {one:?}");
             }
+        }
+    }
+
+    /// A rank fits beside the flags and the layer a candidate of a read
+    /// already holds, in the one word they take: a candidate is no larger
+    /// for saying where it comes from, and a read that gathers thousands
+    /// of them allocates what it did.
+    #[dialog_common::test]
+    fn it_ranks_in_the_room_a_candidate_has() {
+        type Small = (bool, Option<dialog_corpus::LayerId>, bool, Rank);
+        assert!(size_of::<Small>() <= size_of::<u64>());
+    }
+
+    /// The ranks of sources order as the sources do, what is stored
+    /// included, whatever order and however often the sources were given.
+    /// One that is not among them never ranks against the order of
+    /// sources: it ranks with the last that does not come after it.
+    #[dialog_common::test]
+    fn it_ranks_as_the_sources_order() {
+        let rule = |installed: Installed, name: &str| {
+            Some(RuleSource::new(installed, name.parse().expect("an entity")))
+        };
+        let ranked = [
+            rule(Installed::Builtin, "rule:b"),
+            rule(Installed::Registered(1), "rule:a"),
+            rule(Installed::Registered(1), "rule:b"),
+            rule(Installed::Registered(2), "rule:a"),
+            rule(Installed::Pending, "rule:a"),
+            None,
+        ];
+        let given = ranked.iter().rev().chain(ranked.iter()).flatten().cloned();
+        let ranks = Ranks::of(given);
+        for one in &ranked {
+            for other in &ranked {
+                assert_eq!(
+                    ranks.rank(one.as_ref()).cmp(&ranks.rank(other.as_ref())),
+                    by_source(one.as_ref(), other.as_ref()),
+                    "{one:?} against {other:?}"
+                );
+            }
+        }
+        assert_eq!(ranks.rank(None), Rank::STORED);
+
+        // Without the second and the fourth, each ranks with the one before
+        // it, and never over one that comes after it.
+        let fewer = [&ranked[0], &ranked[2], &ranked[4]];
+        let ranks = Ranks::of(fewer.iter().copied().flatten().cloned());
+        for one in &ranked {
+            for other in &ranked {
+                let by_rank = ranks.rank(one.as_ref()).cmp(&ranks.rank(other.as_ref()));
+                let by_order = by_source(one.as_ref(), other.as_ref());
+                assert!(
+                    by_rank == by_order || by_rank == Ordering::Equal,
+                    "{one:?} against {other:?}"
+                );
+            }
+        }
+        assert_eq!(
+            ranks.rank(ranked[1].as_ref()),
+            ranks.rank(ranked[0].as_ref())
+        );
+        assert_eq!(
+            ranks.rank(ranked[3].as_ref()),
+            ranks.rank(ranked[2].as_ref())
+        );
+
+        // More sources than there are ranks: the earliest share the lowest,
+        // the latest still rank apart, and none ranks as what is stored.
+        let many: Vec<RuleSource> = (0..70_000u64)
+            .map(|nth| {
+                RuleSource::new(
+                    Installed::Registered(nth),
+                    "rule:a".parse().expect("an entity"),
+                )
+            })
+            .collect();
+        let ranks = Ranks::of(many.iter().cloned());
+        let rank = |nth: usize| ranks.rank(Some(&many[nth]));
+        assert_eq!(rank(0), rank(1));
+        assert!(rank(69_998) < rank(69_999));
+        assert!(rank(10_000) < rank(69_000));
+        assert!(rank(69_999) < Rank::STORED);
+        for pair in many.windows(2) {
+            assert!(ranks.rank(Some(&pair[0])) <= ranks.rank(Some(&pair[1])));
         }
     }
 
