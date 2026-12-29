@@ -473,6 +473,48 @@ said so. The mark says it, as it does in a condition, a record and a head.
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
 
+### Breaking: a list of rows inside a list stays a list
+
+[#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+
+```clj
+(rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
+  (?shop :shop/name ?name) (?i :item/shop ?shop) (?i :item/name ?item))
+
+(select (?shop :shop/line ?line))
+```
+
+answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
+`["Market" "Milk" "Rye"]`, which is `[?name ... (distinct ?item)]`.
+
+What this changes for you:
+
+- Write `... ROW` in the list itself where the rows are to be its items. That is
+  how an element of a page takes its children, and under `:html` a list of rows
+  inside an element is refused, as before. An element kept under another name is a
+  list like any other: `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is
+  `[:ul [[:li "Milk"]]]`.
+- Rows with nothing in them are an empty list. A shop with no items gives
+  `["Empty" []]`, where it gave `["Empty"]`.
+- `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
+  a shop with no note, which had no list.
+- `... PATTERN` that marks a part `(option ?x)`, as in
+  `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
+  a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
+  item without that part, and said nothing. The error says how to read the items
+  one at a time, `(?all collection-member [?item (option ?note)])`. The item
+  itself is always there, and `[... (option ?x)]` is `[... ?x]`, as before.
+
+Why: what a rule builds is what its author wrote, and a row is not left out
+without a word.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule with a list of rows inside a list is stored as
+  another rule than before. The stored one runs on and gives the flat list, so
+  uninstall it when you submit its text again. An older release reads the new one.
+- A stored rule that reads by such a `... PATTERN` runs as before.
+
 ### A concept that may have no value says so on every device
 
 [#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
