@@ -11,18 +11,18 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :r/best :the app.best :as {text integer})
-    (claim :r/b :the xyz.r/b :as integer) (claim :r/c :the xyz.r/c :as integer)
-    (claim :p/key :the xyz.p/key :as text)
-    (claim :rule/quarantined :the dialog.rule/quarantined :as entity)";
+const CLAIMS: &str = "(concept :r/best :the app.best :as {text integer})
+    (concept :r/b :the xyz.r/b :as integer) (concept :r/c :the xyz.r/c :as integer)
+    (concept :p/key :the xyz.p/key :as text)
+    (concept :rule/quarantined :the dialog.rule/quarantined :as entity)";
 
 const FACTS: &str = r#"(assert (p:1 :r/best {"x" 7})) (assert (p:1 :p/key "k"))"#;
 
 /// The rule that worked before the last was saved, after the one it tests
 /// for.
 const OLDER: [&str; 2] = [
-    r#"(assert (?p :r/c ?v) (?p :r/best {"z" ?v}))"#,
-    r#"(assert (?p :r/best {"y" ?v}) (?p :r/best {"x" ?v}) (unless (?p :r/c ?v)))"#,
+    r#"(rule (deduce (?p :r/c ?v)) (?p :r/best {"z" ?v}))"#,
+    r#"(rule (deduce (?p :r/best {"y" ?v})) (?p :r/best {"x" ?v}) (unless (?p :r/c ?v)))"#,
 ];
 
 /// How many rules are set aside, and the entry `y`.
@@ -93,14 +93,14 @@ async fn older(notebook: &mut Notebook) -> Result<()> {
 
 #[dialog_common::test]
 async fn it_keeps_an_older_rule_of_a_collection() -> Result<()> {
-    keeps_the_older(&["(assert (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/c ?v))"]).await
+    keeps_the_older(&["(rule (deduce (?p :r/best {?k ?v})) (?p :p/key ?k) (?p :r/c ?v))"]).await
 }
 
 #[dialog_common::test]
 async fn it_keeps_an_older_rule_where_another_passes_the_value_along() -> Result<()> {
     keeps_the_older(&[
-        "(assert (?p :r/b ?v) (?p :r/c ?v))",
-        "(assert (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/b ?v))",
+        "(rule (deduce (?p :r/b ?v)) (?p :r/c ?v))",
+        "(rule (deduce (?p :r/best {?k ?v})) (?p :p/key ?k) (?p :r/b ?v))",
     ])
     .await
 }

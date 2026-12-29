@@ -36,17 +36,17 @@ async fn refused(texts: &[&str], asked: &str, relations: &[&str]) -> Result<()> 
     Ok(())
 }
 
-const FLAGS: &str = "(claim (:t/base boolean) :app.t/base)\n\
-                     (claim (:t/p boolean) :app.t/p)\n\
-                     (claim (:t/q boolean) :app.t/q)\n\
+const FLAGS: &str = "(concept :t/base :the app.t/base :as boolean)\n\
+                     (concept :t/p :the app.t/p :as boolean)\n\
+                     (concept :t/q :the app.t/q :as boolean)\n\
                      (assert (t:1 :t/base true))";
 const ASKED: &str = "(select (?t :t/p ?v))";
 
 /// Two rules, the one unless the other, in both orders and in one document.
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_unless() -> Result<()> {
-    let one = "(deduce (?t :t/p true) (?t :t/base true) (unless (?t :t/q true)))";
-    let other = "(deduce (?t :t/q true) (?t :t/p ?v))";
+    let one = "(rule (deduce (?t :t/p true)) (?t :t/base true) (unless (?t :t/q true)))";
+    let other = "(rule (deduce (?t :t/q true)) (?t :t/p ?v))";
     let on = ["app.t/p", "app.t/q"];
     refused(&[FLAGS, one, other], ASKED, &on).await?;
     refused(&[FLAGS, other, one], ASKED, &on).await?;
@@ -60,17 +60,17 @@ async fn it_refuses_a_loop_through_one_value_read_at_a_constant() -> Result<()> 
     let claims = |done: &str| {
         format!(
             "(claim ({done} boolean) :demo.t/done)\n\
-             (claim (:t/drop boolean) :demo.t/drop)\n\
-             (claim (:t/over* boolean) :demo.t/over)\n\
+             (concept :t/drop :the demo.t/drop :as boolean)\n\
+             (concept :t/over :the demo.t/over :as boolean)\n\
              (assert (t:1 {name} true))\n(assert (t:2 :t/drop true))",
             name = done
         )
     };
     let rules = |done: &str| {
         format!(
-            "(deduce (?t :t/over* true) (?t {done} true))\n\
-             (deduce (?t :t/over* true) (?t :t/drop true))\n\
-             (deduce (?t {done} true) (?t :t/over* true))"
+            "(rule (deduce (?t :t/over* true)) (?t {done} true))\n\
+             (rule (deduce (?t :t/over* true)) (?t :t/drop true))\n\
+             (rule (deduce (?t {done} true)) (?t :t/over* true))"
         )
     };
     let asked = "(select (?t :t/done ?v))";
@@ -88,25 +88,25 @@ async fn it_refuses_a_loop_through_one_value_read_at_a_constant() -> Result<()> 
     Ok(())
 }
 
-const NUMBERS: &str = "(claim (:t/base natural) :app.t/base)\n\
-                       (claim (:t/p natural) :app.t/p)\n\
-                       (claim (:t/q* natural) :app.t/q)\n\
+const NUMBERS: &str = "(concept :t/base :the app.t/base :as natural)\n\
+                       (concept :t/p :the app.t/p :as natural)\n\
+                       (concept :t/q :the app.t/q :as natural)\n\
                        (assert (t:1 :t/base 1))";
 
 /// A read of what the loop concludes if it is there.
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_an_optional_read() -> Result<()> {
-    let one = "(deduce (?t :t/q* ?v) (?t :t/base _) (?t :t/p (option ?u)) \
+    let one = "(rule (deduce (?t :t/q* ?v)) (?t :t/base _) (?t :t/p (option ?u)) \
                ({:source ?u :fallback 0} coalesce ?v))";
-    let other = "(deduce (?t :t/p (count ?v)) (?t :t/q* ?v))";
+    let other = "(rule (deduce (?t :t/p (count ?v))) (?t :t/q* ?v))";
     refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
 }
 
 /// A fold over what the loop concludes.
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_a_fold() -> Result<()> {
-    let one = "(deduce (?t :t/p (count ?v)) (?t :t/q* ?v))";
-    let other = "(deduce (?t :t/q* ?v) (?t :t/p ?v))";
+    let one = "(rule (deduce (?t :t/p (count ?v))) (?t :t/q* ?v))";
+    let other = "(rule (deduce (?t :t/q* ?v)) (?t :t/p ?v))";
     refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
 }
 
@@ -116,12 +116,12 @@ async fn it_refuses_a_loop_through_a_fold() -> Result<()> {
 async fn it_says_where_the_rule_is_that_closes_the_loop() -> Result<()> {
     let book = Notebook::open().await?;
     let mut analyzer = Analyzer::new()?;
-    let one = "(deduce (?t :t/p true) (?t :t/base true) (unless (?t :t/q true)))";
+    let one = "(rule (deduce (?t :t/p true)) (?t :t/base true) (unless (?t :t/q true)))";
     for text in [FLAGS, one] {
         let checked = check(&analyzer, text);
         apply(&mut analyzer, &book.branch, &checked, &book.operator).await?;
     }
-    let text = "(assert (t:2 :t/base true))\n\n  (deduce (?t :t/q true) (?t :t/p ?v))";
+    let text = "(assert (t:2 :t/base true))\n\n  (rule (deduce (?t :t/q true)) (?t :t/p ?v))";
     let checked = check(&analyzer, text);
     let before = book.branch.revision();
     let refused = apply(&mut analyzer, &book.branch, &checked, &book.operator)
@@ -144,8 +144,8 @@ async fn it_says_where_the_rule_is_that_closes_the_loop() -> Result<()> {
 }
 
 /// Four nodes, each beneath the one before it.
-const TREE: &str = "(claim (:t/up entity) :app.t/up)\n\
-                    (claim (:t/top boolean) :app.t/top)\n\
+const TREE: &str = "(concept :t/up :the app.t/up :as entity)\n\
+                    (concept :t/top :the app.t/top :as boolean)\n\
                     (assert (t:1 :t/top true))\n\
                     (assert (t:2 :t/up t:1))\n\
                     (assert (t:3 :t/up t:2))\n\
@@ -179,8 +179,8 @@ async fn it_answers_a_depth_once_claimed_to_hold_several_as_the_error_says() -> 
     let claim = |depth: &str| format!("(claim ({depth} natural) :app.t/depth)");
     let rules = |depth: &str| {
         format!(
-            "(deduce (?t {depth} 0) (?t :t/top true))\n\
-             (deduce (?t {depth} ?d) (?t :t/up ?u) (?u {depth} ?p) \
+            "(rule (deduce (?t {depth} 0)) (?t :t/top true))\n\
+             (rule (deduce (?t {depth} ?d)) (?t :t/up ?u) (?u {depth} ?p) \
              ({{:of ?p :with 1}} math-sum ?d))"
         )
     };
@@ -206,15 +206,16 @@ async fn it_answers_a_depth_once_claimed_to_hold_several_as_the_error_says() -> 
 /// cure does as well.
 #[dialog_common::test]
 async fn it_answers_a_flag_handed_on_as_the_error_says() -> Result<()> {
-    let claim = "(claim (:t/hidden boolean) :app.t/hidden)";
-    let base = "(deduce (?t :t/hidden true) (?t :t/top true))";
+    let claim = "(concept :t/hidden :the app.t/hidden :as boolean)";
+    let base = "(rule (deduce (?t :t/hidden true)) (?t :t/top true))";
     let deciding =
-        format!("{base}\n(deduce (?t :t/hidden true) (?t :t/up ?u) (?u :t/hidden true))");
+        format!("{base}\n(rule (deduce (?t :t/hidden true)) (?t :t/up ?u) (?u :t/hidden true))");
     let refused = told(claim, &deciding).await?;
     let cure = "read it into a variable and conclude that variable";
     assert!(refused.contains(cure), "{refused}");
 
-    let handing = format!("{base}\n(deduce (?t :t/hidden ?v) (?t :t/up ?u) (?u :t/hidden ?v))");
+    let handing =
+        format!("{base}\n(rule (deduce (?t :t/hidden ?v)) (?t :t/up ?u) (?u :t/hidden ?v))");
     let asked = "(select (?t :t/hidden true))";
     assert_eq!(answering(claim, &handing, asked).await?, 4);
 
@@ -229,11 +230,11 @@ async fn it_answers_a_flag_handed_on_as_the_error_says() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_an_unless_over_what_the_loop_does_not_conclude_as_the_error_says() -> Result<()>
 {
-    let claims = "(claim (:t/p boolean) :app.t/p)\n(claim (:t/q boolean) :app.t/q)";
+    let claims = "(concept :t/p :the app.t/p :as boolean)\n(concept :t/q :the app.t/q :as boolean)";
     let rules = |tested: &str| {
         format!(
-            "(deduce (?t :t/p true) (?t :t/up _) (unless (?t {tested} true)))\n\
-             (deduce (?t :t/q true) (?t :t/p ?v))"
+            "(rule (deduce (?t :t/p true)) (?t :t/up _) (unless (?t {tested} true)))\n\
+             (rule (deduce (?t :t/q true)) (?t :t/p ?v))"
         )
     };
     let refused = told(claims, &rules(":t/q")).await?;

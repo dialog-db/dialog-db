@@ -16,48 +16,48 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Orders that hold their effects as one set, each effect a list of a
 /// kind and a fact, and a note among the effects of one.
 const ORDERS: &str = r#"
-(claim :order/effects :the app.order/effects :as any)
-(claim :order/asserted :the app.order/asserted :as any)
-(claim :order/kinds :the app.order/kinds :as any)
-(claim :order/only :the app.order/only :as any)
-(claim :order/open :the app.order/open :as any)
-(claim :order/others :the app.order/others :as any)
-(claim :order/kept :the app.order/kept :as any)
-(claim :order/left :the app.order/left :as any)
+(concept :order/effects :the app.order/effects :as any)
+(concept :order/asserted :the app.order/asserted :as any)
+(concept :order/kinds :the app.order/kinds :as any)
+(concept :order/only :the app.order/only :as any)
+(concept :order/open :the app.order/open :as any)
+(concept :order/others :the app.order/others :as any)
+(concept :order/kept :the app.order/kept :as any)
+(concept :order/left :the app.order/left :as any)
 (assert (order:1 :order/effects #{["assert" 1] ["retract" 2] ["assert" 3]}))
 (assert (order:2 :order/effects #{["retract" 2]}))
 (assert (order:3 :order/effects #{["assert" 1] "a note"}))
-(claim :order/tag :the app.order/tag :as any)
-(claim :order/note :the app.order/note :as any)
-(claim :order/tags :the app.order/tags :as any)
-(claim :order/pair :the app.order/pair :as any)
-(claim :order/all :the app.order/all :as any)
+(concept :order/tag :the app.order/tag :as any)
+(concept :order/note :the app.order/note :as any)
+(concept :order/tags :the app.order/tags :as any)
+(concept :order/pair :the app.order/pair :as any)
+(concept :order/all :the app.order/all :as any)
 (assert (order:7 :order/tag "pinned"))
 (assert (order:7 :order/note "pinned"))
 (assert (order:8 :order/tag "other"))
 (assert (order:8 :order/note "n"))
-(assert (?o :order/tags #{"pinned" ?t})
+(rule (deduce (?o :order/tags #{"pinned" ?t}))
   (?o :order/tag ?t))
-(assert (?o :order/pair #{?t ?n})
+(rule (deduce (?o :order/pair #{?t ?n}))
   (?o :order/tag ?t)
   (?o :order/note ?n))
-(assert (?o :order/all #{"seen" ... ?a})
+(rule (deduce (?o :order/all #{"seen" ... ?a}))
   (?o :order/effects #{... ["assert" ?a] ...}))
-(assert (?o :order/asserted #{... ?a})
+(rule (deduce (?o :order/asserted #{... ?a}))
   (?o :order/effects #{... ["assert" ?a] ... [?op ?x]}))
-(assert (?o :order/kinds #{... ?op})
+(rule (deduce (?o :order/kinds #{... ?op}))
   (?o :order/effects #{... [?op ?x] ... ["assert" ?a]}))
-(assert (?o :order/open #{... ?a})
+(rule (deduce (?o :order/open #{... ?a}))
   (?o :order/effects #{... ["assert" ?a] ...}))
-(claim :order/each :the app.order/each :as any)
-(claim :order/turned :the app.order/turned :as any)
-(claim :order/noted :the app.order/noted :as any)
-(claim :order/listed :the app.order/listed :as any)
-(claim :order/first :the app.order/first :as any)
-(claim :order/steps :the app.order/steps :as any)
-(claim :order/record :the app.order/record :as any)
-(claim :order/both :the app.order/both :as any)
-(claim :order/with-a :the app.order/with-a :as any)
+(concept :order/each :the app.order/each :as any)
+(concept :order/turned :the app.order/turned :as any)
+(concept :order/noted :the app.order/noted :as any)
+(concept :order/listed :the app.order/listed :as any)
+(concept :order/first :the app.order/first :as any)
+(concept :order/steps :the app.order/steps :as any)
+(concept :order/record :the app.order/record :as any)
+(concept :order/both :the app.order/both :as any)
+(concept :order/with-a :the app.order/with-a :as any)
 (assert (order:1 :order/steps [["assert" 3] ["assert" 1]]))
 (assert (order:9 :order/record {:a 1}))
 (assert (order:10 :order/record {:a 1 :b 2}))
@@ -78,12 +78,12 @@ const ORDERS: &str = r#"
          :assert #{(?o :order/both ?b)}})
 (deduce {:when   #{(?o :order/record {:a ?a :b (option ?b)})}
          :assert #{(?o :order/with-a ?a)}})
-(assert (?o :order/others ?others)
+(rule (deduce (?o :order/others ?others))
   (?o :order/effects #{... ["assert" ?a] ... ?others}))
-(assert (?o :order/kept ?kept)
+(rule (deduce (?o :order/kept ?kept))
   (?o :order/effects ?effects)
   ({:of ?effects :by ["assert" _]} collection-partition {:match ?kept :rest ?left}))
-(assert (?o :order/left ?left)
+(rule (deduce (?o :order/left ?left))
   (?o :order/effects ?effects)
   ({:of ?effects :by ["assert" _]} collection-partition {:match _ :rest ?left}))"#;
 
@@ -228,7 +228,7 @@ async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
         ),
     ] {
         let rule = format!(
-            "(assert (?o :order/open :yes)\n  \
+            "(rule (deduce (?o :order/open :yes))\n  \
              (?o :order/record {{:a 1 :b (option ?b)}})\n  {premise})\n\
              (select (?o :order/open :yes))"
         );
@@ -319,7 +319,7 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         ("#{... {:a ?b ...} ... {:a ?a ...}}", equal),
     ] {
         let checked = checked(&format!(
-            "(assert (?o :order/first 1) (?o :order/effects {pattern}))"
+            "(rule (deduce (?o :order/first 1)) (?o :order/effects {pattern}))"
         ))?;
         let refused: Vec<_> = checked
             .refusals()
@@ -347,7 +347,7 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         r#"#{... ["assert" ?a] ... ?rest}"#,
     ] {
         let checked = checked(&format!(
-            "(assert (?o :order/first 1) (?o :order/effects {pattern}))"
+            "(rule (deduce (?o :order/first 1)) (?o :order/effects {pattern}))"
         ))?;
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{pattern}: {refused:?}");
@@ -365,8 +365,8 @@ async fn contacts(rule: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
     let mut rows = Vec::new();
     let given = r#"
-(claim :person/contacts :the app.person/contacts :as any)
-(claim :t/out :the app.t/out :as any)
+(concept :person/contacts :the app.person/contacts :as any)
+(concept :t/out :the app.t/out :as any)
 (assert (person:1 :person/contacts
   #{{:email "e1"} {:phone "p1"} {:email "e2" :phone "p2" :kind "work"}}))
 (assert (person:2 :person/contacts #{{:email "e3"} {:fax "f"}}))
@@ -399,7 +399,7 @@ async fn a_member_with_the_keys_of_two_records_is_in_both() -> Result<()> {
         "#{... {:email ?e ...} ... {:phone ?n ...}}",
     ] {
         let taken = contacts(&format!(
-            "(assert (?p :t/out* [#{{... ?e}} #{{... ?n}}]) (?p :person/contacts {pattern}))"
+            "(rule (deduce (?p :t/out* [#{{... ?e}} #{{... ?n}}])) (?p :person/contacts {pattern}))"
         ))
         .await?;
         assert_eq!(
@@ -421,7 +421,7 @@ async fn a_member_with_the_keys_of_two_records_is_in_both() -> Result<()> {
 async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
     assert_eq!(
         contacts(
-            "(assert (?p :t/out* [#{... ?e} #{... ?n} ?rest])
+            "(rule (deduce (?p :t/out* [#{... ?e} #{... ?n} ?rest]))
                (?p :person/contacts #{... {:email ?e} ... {:phone ?n} ... ?rest}))"
         )
         .await?,
@@ -433,7 +433,7 @@ async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
     );
     assert_eq!(
         contacts(
-            "(assert (?p :t/out* [#{... ?e} #{... ?n} #{... [?x ?y]}])
+            "(rule (deduce (?p :t/out* [#{... ?e} #{... ?n} #{... [?x ?y]}]))
                (?p :person/contacts #{... {:email ?e} ... {:phone ?n}
                                       ... {:email ?x :phone ?y}}))"
         )
@@ -446,7 +446,7 @@ async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
     // The more specific of two records takes the member, as before.
     assert_eq!(
         contacts(
-            "(assert (?p :t/out* [#{... ?e} #{... ?x}])
+            "(rule (deduce (?p :t/out* [#{... ?e} #{... ?x}]))
                (?p :person/contacts #{... {:email ?e} ... {:email ?x :phone ?y} ...}))"
         )
         .await?,
@@ -461,7 +461,7 @@ async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
         "(person:3 :t/out* [#{} #{}])",
     ];
     for rule in [
-        "(assert (?p :t/out* [#{... ?e} #{... ?n}])
+        "(rule (deduce (?p :t/out* [#{... ?e} #{... ?n}]))
            (?p :person/contacts ?all)
            (?all = #{... {:email ?e ...} ... {:phone ?n ...}}))",
         "(deduce {:when #{(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})}
@@ -479,9 +479,9 @@ fn checked(text: &str) -> Result<dialog_notation::Checked> {
     Ok(check(
         &analyzer,
         &format!(
-            "(claim :order/effects :the app.order/effects :as any)\n\
-             (claim :order/steps :the app.order/steps :as any)\n\
-             (claim :order/first :the app.order/first :as any)\n{text}"
+            "(concept :order/effects :the app.order/effects :as any)\n\
+             (concept :order/steps :the app.order/steps :as any)\n\
+             (concept :order/first :the app.order/first :as any)\n{text}"
         ),
     ))
 }
@@ -579,8 +579,8 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
 /// naming.
 #[dialog_common::test]
 async fn a_rule_that_builds_a_set_is_one_rule_under_every_naming() -> Result<()> {
-    let claims = "(claim :n/x :the app.n/x :as any) (claim :n/y :the app.n/y :as any) \
-                  (claim :n/z :the app.n/z :as any)\n\
+    let claims = "(concept :n/x :the app.n/x :as any) (concept :n/y :the app.n/y :as any) \
+                  (concept :n/z :the app.n/z :as any)\n\
                   (assert (n:1 :n/x #{1 2})) (assert (n:1 :n/y #{3}))";
     for (rule, expected) in [
         (

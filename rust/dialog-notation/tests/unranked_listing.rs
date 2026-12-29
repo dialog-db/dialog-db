@@ -21,16 +21,16 @@ mod session;
 
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :t/level :the mx.t/level :as [:low :mid :high])
-    (claim :t/only :the mx.t/only :as [:done])
-    (claim :t/any :the mx.t/any :as entity)
-    (claim :t/size :the mx.t/size :as natural)
-    (claim :o/any :the mx.o/any :as any)
-    (claim :o/pick :the mx.o/pick :as {:v any})
-    (claim :o/ranked :the mx.o/ranked :as {:rank any :v any})
-    (claim :o/case :the mx.o/case :as [:low :mid])
-    (claim :o/cased :the mx.o/cased :as {:n any :v [:low :mid]})
-    (claim :o/page :the mx.o/page :as {:html any})";
+const CLAIMS: &str = "(concept :t/level :the mx.t/level :as [:low :mid :high])
+    (concept :t/only :the mx.t/only :as [:done])
+    (concept :t/any :the mx.t/any :as entity)
+    (concept :t/size :the mx.t/size :as natural)
+    (concept :o/any :the mx.o/any :as any)
+    (concept :o/pick :the mx.o/pick :as {:v any})
+    (concept :o/ranked :the mx.o/ranked :as {:rank any :v any})
+    (concept :o/case :the mx.o/case :as [:low :mid])
+    (concept :o/cased :the mx.o/cased :as {:n any :v [:low :mid]})
+    (concept :o/page :the mx.o/page :as {:html any})";
 
 /// What the check of `document` after [`CLAIMS`] refuses, and whether it keeps
 /// a step of it.
@@ -58,24 +58,24 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
             "(select (?t :t/level* (max ?p)))",
             "(select (?t :o/any* ?p) (?t :t/level* (max ?p)))",
             "(select (?t :o/any* (max ?p)) (?t :t/level* ?p))",
-            "(assert (?t :o/any* ?p) (?t :t/level* (max ?p)))",
-            "(assert (?t :o/pick {:v ?p}) (?t :t/level* (max ?p)))",
-            "(assert (?t :o/pick {:v (max ?p)}) (?t :t/level* ?p))",
-            "(assert (?t :o/pick {:v (max ?p)}) (?t :t/any* ([:low :mid] ?p)))",
-            "(assert (?t :o/pick {:v (max ?q)}) (?t :t/level* ?p) (?q = ?p))",
-            "(assert (?t :o/pick {:v (max ?p)}) (?t :t/any* ?p) (?t :t/level* ?p))",
-            "(assert (?t :o/any* 1) (?t :t/any* ?p) (unless (?t :t/level* (max ?p))))",
+            "(rule (deduce (?t :o/any* ?p)) (?t :t/level* (max ?p)))",
+            "(rule (deduce (?t :o/pick {:v ?p})) (?t :t/level* (max ?p)))",
+            "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/level* ?p))",
+            "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/any* ([:low :mid] ?p)))",
+            "(rule (deduce (?t :o/pick {:v (max ?q)})) (?t :t/level* ?p) (?q = ?p))",
+            "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/any* ?p) (?t :t/level* ?p))",
+            "(rule (deduce (?t :o/any* 1)) (?t :t/any* ?p) (unless (?t :t/level* (max ?p))))",
             "(deduce {:when #{(?t :t/level* (max ?p))} :assert #{(?t :o/any* ?p)}})",
             "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick {:v (max ?n :by ?p)})}})",
-            "(assert (?t :o/ranked {:rank (max ?p) :v ?n}) (?t :t/size* ?n) (?t :t/level* ?p))",
+            "(rule (deduce (?t :o/ranked {:rank (max ?p) :v ?n})) (?t :t/size* ?n) (?t :t/level* ?p))",
             // Into a claim that lists its cases, whatever it is read as.
-            "(assert (?t :o/case (max ?p)) (?t :t/any* ?p))",
-            "(assert (?t :o/case (max ?p :by ?p)) (?t :t/any* ?p))",
-            "(assert (?t :o/case (max ?p :by ?q)) (?t :t/any* ?p) (?q = ?p))",
-            "(assert (?t :o/cased {:v (max ?p)}) (?t :t/any* ?p))",
-            "(assert (?t :o/cased {:n ?n :v (max ?p)}) (?t :t/any* ?p) (?t :t/size* ?n))",
+            "(rule (deduce (?t :o/case (max ?p))) (?t :t/any* ?p))",
+            "(rule (deduce (?t :o/case (max ?p :by ?p))) (?t :t/any* ?p))",
+            "(rule (deduce (?t :o/case (max ?p :by ?q))) (?t :t/any* ?p) (?q = ?p))",
+            "(rule (deduce (?t :o/cased {:v (max ?p)})) (?t :t/any* ?p))",
+            "(rule (deduce (?t :o/cased {:n ?n :v (max ?p)})) (?t :t/any* ?p) (?t :t/size* ?n))",
             "(deduce {:when #{(?t :t/any* ?p)} :assert #{(?t :o/case (max ?p))}})",
-            "(effect (?t :t/any* _) @name :mx.app/pick (?t :t/level* (max ?p)) (assert (?t :o/any* ?p)))",
+            "(rule (?t :t/any* _) @name :mx.app/pick (?t :t/level* (max ?p)) (assert (?t :o/any* ?p)))",
             "(view/html (?t :o/page [:p ?p]) (?t :t/level* (max ?p)))",
         ] {
             let form = form.replace("max", word);
@@ -128,16 +128,16 @@ fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
         "(select (?t :t/only* (max ?p)))",
         "(select (?t :t/level* ?p))",
         "(select (?t :t/level* ?p) (?t :t/size* (max ?n)))",
-        "(assert (?t :o/pick {:v (max ?n)}) (?t :t/size* ?n) (?t :t/level* ?p))",
+        "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",
         "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick (max {:v ?p} :by ?n))}})",
-        "(assert (?t :o/ranked {:rank (max ?n) :v ?p}) (?t :t/size* ?n) (?t :t/level* ?p))",
+        "(rule (deduce (?t :o/ranked {:rank (max ?n) :v ?p})) (?t :t/size* ?n) (?t :t/level* ?p))",
         // By a number, into a claim that lists its cases.
-        "(assert (?t :o/case (max ?p :by ?n)) (?t :t/any* ?p) (?t :t/size* ?n))",
-        "(assert (?t :o/cased {:n (max ?n) :v ?p}) (?t :t/any* ?p) (?t :t/size* ?n))",
-        "(assert (?t :o/any* 1) (?t :t/size* ?n) (unless (?t :t/size* (max ?n))))",
+        "(rule (deduce (?t :o/case (max ?p :by ?n))) (?t :t/any* ?p) (?t :t/size* ?n))",
+        "(rule (deduce (?t :o/cased {:n (max ?n) :v ?p})) (?t :t/any* ?p) (?t :t/size* ?n))",
+        "(rule (deduce (?t :o/any* 1)) (?t :t/size* ?n) (unless (?t :t/size* (max ?n))))",
         // A case is only what the `unless` reads, and what is elected is any
         // entity.
-        "(assert (?t :o/pick {:v (max ?e)}) (?t :t/any* ?e) (unless (?t :t/level* ?e)))",
+        "(rule (deduce (?t :o/pick {:v (max ?e)})) (?t :t/any* ?e) (unless (?t :t/level* ?e)))",
     ] {
         let (refused, kept) = checked(form)?;
         assert!(refused.is_empty(), "{form}: {refused:?}");
@@ -155,17 +155,17 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, told) = notebook
         .submit(
-            "(claim :s/seeding :the mx.s/seeding :as boolean)
-             (claim :s/held :the mx.s/held :as boolean)
-             (claim :s/known :the mx.s/known :as boolean)
-             (claim :s/case :the mx.s/case :as {:rank natural :state entity})
-             (claim :s/picked :the mx.s/picked :as {:rank natural :state entity})
-             (claim :s/state :the mx.s/state :as [:seeding :held :remote])
-             (assert (?s :s/case* {:rank 0 :state :seeding}) (?s :s/seeding true :in _))
-             (assert (?s :s/case* {:rank 1 :state :held}) (?s :s/held true))
-             (assert (?s :s/case* {:rank 2 :state :remote}) (?s :s/known true))
-             (assert (?s :s/picked {:rank (min ?r) :state ?c}) (?s :s/case* {:rank ?r :state ?c}))
-             (assert (?s :s/state ?c) (?s :s/picked {:state ([:seeding :held :remote] ?c)}))",
+            "(concept :s/seeding :the mx.s/seeding :as boolean)
+             (concept :s/held :the mx.s/held :as boolean)
+             (concept :s/known :the mx.s/known :as boolean)
+             (concept :s/case :the mx.s/case :as {:rank natural :state entity})
+             (concept :s/picked :the mx.s/picked :as {:rank natural :state entity})
+             (concept :s/state :the mx.s/state :as [:seeding :held :remote])
+             (rule (deduce (?s :s/case* {:rank 0 :state :seeding})) (?s :s/seeding true :in _))
+             (rule (deduce (?s :s/case* {:rank 1 :state :held})) (?s :s/held true))
+             (rule (deduce (?s :s/case* {:rank 2 :state :remote})) (?s :s/known true))
+             (rule (deduce (?s :s/picked {:rank (min ?r) :state ?c})) (?s :s/case* {:rank ?r :state ?c}))
+             (rule (deduce (?s :s/state ?c)) (?s :s/picked {:state ([:seeding :held :remote] ?c)}))",
         )
         .await?;
     assert!(told.is_empty(), "{told:?}");
@@ -197,10 +197,10 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
 /// as before; the same rule written here is refused.
 #[dialog_common::test]
 async fn it_runs_a_peers_rule_that_elects_by_the_names() -> Result<()> {
-    let rule = "(assert (?t :o/pick {:v (max ?p)}) (?t :t/level* ?p))";
-    let pick = "(claim :o/pick :the mx.o/pick :as {:v any})";
-    let entities = format!("(claim :t/level :the mx.t/level :as entity) {pick}");
-    let listing = format!("(claim :t/level :the mx.t/level :as [:low :mid :high]) {pick}");
+    let rule = "(rule (deduce (?t :o/pick {:v (max ?p)})) (?t :t/level* ?p))";
+    let pick = "(concept :o/pick :the mx.o/pick :as {:v any})";
+    let entities = format!("(concept :t/level :the mx.t/level :as entity) {pick}");
+    let listing = format!("(concept :t/level :the mx.t/level :as [:low :mid :high]) {pick}");
     let (mut peer, mut here) = Notebook::open_two().await?;
     peer.submit(&entities).await?;
     peer.submit(rule).await?;
