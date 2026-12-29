@@ -90,9 +90,10 @@ use crate::rules::source;
 use crate::rules::{
     Before, FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said,
     SaidOver, Selecting, SettledHere, SharedRuleCache, assemble, builtin, builtin_derived,
-    builtin_deriving, derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr,
-    error_attr, head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr,
-    source_bodies, source_selector, sources_of, transient_attr, warning_attr,
+    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
+    derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, own_body,
+    quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, sources_of,
+    transient_attr, warning_attr,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3430,7 +3431,7 @@ impl<'a> QueryEnv<'a> {
         // asks for no more: they may be few of the rules a line holds.
         if self.verdict.is_none() {
             let mut listened = true;
-            for attribute in [derives_attr(), source_attr()] {
+            for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
                 let listening = Provider::<Preload>::execute(
                     self,
                     PreloadRequest {
