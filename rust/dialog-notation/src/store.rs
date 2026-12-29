@@ -23,6 +23,7 @@ use dialog_query::DeductiveRule;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
+use dialog_repository::Asker;
 
 mod repository;
 
@@ -64,6 +65,34 @@ pub trait Read<E> {
     /// that a read of it after this one waits for that much less. What it
     /// answers, and a failure, are the later read's to say.
     fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()>;
+
+    /// [`read`](Self::read), for `asker`: what was begun for the same asker
+    /// does not count as another reader beside it
+    /// ([`SelectQuery::asked_by`](dialog_repository::SelectQuery::asked_by)).
+    fn read_for<'a, Q>(
+        &'a self,
+        _asker: &'a Asker,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        self.read(query, rules, env)
+    }
+
+    /// [`begin`](Self::begin), for `asker`, who reads the answer it is begun
+    /// for ([`read_for`](Self::read_for)).
+    fn begin_for<'a>(
+        &'a self,
+        _asker: &'a Asker,
+        query: AttributeQueryAll,
+        env: &'a E,
+    ) -> Pending<'a, ()> {
+        self.begin(query, env)
+    }
 
     /// Read what a commit of this store reads first, whatever it writes, so
     /// that the commit does not. Nothing, unless this is a transaction.

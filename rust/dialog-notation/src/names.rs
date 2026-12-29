@@ -53,7 +53,7 @@ use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::{derives_attr, error_attr, on_attr, on_entity, source_attr};
-use dialog_repository::Transient;
+use dialog_repository::{Asker, Transient};
 use futures_util::future::{Either, join, join_all, join3, join4, select, try_join_all};
 
 use crate::Error;
@@ -61,7 +61,7 @@ use crate::analyze::Analyzer;
 use crate::check::Checked;
 use crate::claimed::{self, SetAside, Taken};
 use crate::competing::settled;
-use crate::compile::Step;
+use crate::compile::{Query, Step};
 use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
@@ -837,26 +837,33 @@ async fn competing<S: Read<E>, E: Reader>(
 /// What the selects of `checked` read of the facts stored: what each asks
 /// for itself, and then what the rules it is known to go through ask for.
 fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
-    let asked = || {
-        checked.steps().iter().filter_map(|step| match step {
-            Step::Query(query) => Some(query),
-            _ => None,
-        })
-    };
-    let own = asked().flat_map(|query| query.scans());
-    let through = asked().flat_map(|query| query.scans_through());
+    let scans = scans_by_step(checked).into_iter();
+    scans.map(|(_, query)| query).collect()
+}
+
+/// The queries of `checked`, each with its place among the steps.
+fn queries(checked: &Checked) -> impl Iterator<Item = (usize, &Query)> + '_ {
+    let steps = checked.steps().iter().enumerate();
+    steps.filter_map(|(at, step)| match step {
+        Step::Query(query) => Some((at, &**query)),
+        _ => None,
+    })
+}
+
+/// [`scans`], each with the place of its select among the steps.
+fn scans_by_step(checked: &Checked) -> Vec<(usize, AttributeQueryAll)> {
+    let own = queries(checked).flat_map(|(at, query)| query.scans().map(move |scan| (at, scan)));
+    let through =
+        queries(checked).flat_map(|(at, query)| query.scans_through().map(move |scan| (at, scan)));
     own.chain(through).take(AHEAD).collect()
 }
 
 /// Where the store holds the rules that build what the selects of `checked`
 /// read, those this program knows: the entries of the relations each
-/// concludes and reads, and its body.
-fn rules_known(checked: &Checked) -> Vec<AttributeQueryAll> {
-    let known = checked.steps().iter().filter_map(|step| match step {
-        Step::Query(query) => Some(&**query),
-        _ => None,
-    });
-    let known = known.flat_map(|query| {
+/// concludes and reads, and its body. Each with the place of its select
+/// among the steps.
+fn rules_known(checked: &Checked) -> Vec<(usize, AttributeQueryAll)> {
+    let known = queries(checked).flat_map(|(at, query)| {
         let entries = query.looked_up().filter_map(|the| {
             Some(AttributeQueryAll::new(
                 Term::from(dialog_query::Relation::from(derives_attr())),
@@ -873,7 +880,8 @@ fn rules_known(checked: &Checked) -> Vec<AttributeQueryAll> {
                 Term::var("cause"),
             )
         });
-        entries.chain(bodies).collect::<Vec<_>>()
+        let known = entries.chain(bodies).map(|query| (at, query));
+        known.collect::<Vec<_>>()
     });
     known.take(AHEAD).collect()
 }
@@ -895,15 +903,17 @@ fn only_reads(checked: &Checked) -> bool {
 /// its selects read first ([`standing`] asks for those of any other). A
 /// select reads the rules of a relation before its facts, and would wait for
 /// one after the other. It waits for nothing here: what a rule derives may
-/// have no fact stored, and is answered meanwhile.
+/// have no fact stored, and is answered meanwhile. `askers` are who asks each
+/// step.
 pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
     checked: &Checked,
     store: &S,
     env: &E,
+    askers: &[Asker],
     answers: impl Future<Output = T>,
 ) -> T {
     let asked = match only_reads(checked) && !looked_up(checked) {
-        true => scans(checked),
+        true => scans_by_step(checked),
         false => Vec::new(),
     };
     // The rules a list or a record it reads is built by are looked up one
@@ -912,12 +922,12 @@ pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
         true => Vec::new(),
         false => rules_known(checked),
     };
-    let ahead = join_all(
-        asked
-            .into_iter()
-            .chain(known)
-            .map(|query| store.begin(query, env)),
-    );
+    // Each for the asker of its own select, to which it is no other reader.
+    let asked = asked.into_iter().chain(known);
+    let ahead = join_all(asked.filter_map(|(step, query)| {
+        let asker = askers.get(step)?;
+        Some(store.begin_for(asker, query, env))
+    }));
     match select(pin!(answers), ahead).await {
         Either::Left((answered, _)) => answered,
         Either::Right((_, answers)) => answers.await,

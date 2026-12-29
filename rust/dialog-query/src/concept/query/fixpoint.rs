@@ -1749,10 +1749,10 @@ impl SplitRule {
     }
 
     /// `plan`, of premises of this rule, each step of it that makes a value
-    /// told apart as the rule's. The concept's own rule reads each value as it
-    /// is stored.
+    /// told apart as the rule's. A recursion takes every row of it, and the
+    /// concept's own rule reads each value as it is stored.
     fn reading(&self, plan: Conjunction) -> Conjunction {
-        let plan = plan.made_by(|| self.maker());
+        let plan = plan.made_by(|| self.maker()).taken_whole();
         if !self.stored {
             return plan;
         }

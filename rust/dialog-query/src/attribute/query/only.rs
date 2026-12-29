@@ -654,6 +654,14 @@ impl AttributeQueryOnly {
         }
     }
 
+    /// See [`AttributeQueryAll::taken_whole`].
+    pub(crate) fn taken_whole(self) -> Self {
+        Self {
+            query: self.query.taken_whole(),
+            ranking: self.ranking,
+        }
+    }
+
     /// See [`AttributeQueryAll::with_subject_kinds`].
     pub(crate) fn with_subject_kinds(self, the: Option<Kind>, of: Option<Kind>) -> Self {
         Self {
@@ -852,7 +860,7 @@ impl AttributeQueryOnly {
                         resolved.cause().clone(),
                     )
                     .with_layer(resolved.layer().clone());
-                    let input: Selector<Constrained> = (&scan).try_into()?;
+                    let input = selector.taking((&scan).try_into()?);
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row
