@@ -58,6 +58,10 @@ the files marks what has no spelling or is known to answer otherwise.
 writes its facts and draws, and `compare/drawcmp.py` compares the elements with
 those of `tonk render`, run by a wrapper `$TONK_DIR/tk/t.sh`.
 
+`compare/viewnames.py` holds every view to the name tonk finds it by: the full name
+of the concept it shows, its slash a dot, then `.view/` and the facet. Three of the
+domains (a person's label, table, notebook) show no concept of one name.
+
 `compare/elcmp.py` compares the methods, getters, setters and defaults of an
 element with the YAML's, text by text. `compare/gen.py` writes one list of
 `table` and `notebook` commands both ways. The YAML's have to be sent a document

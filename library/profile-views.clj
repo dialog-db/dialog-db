@@ -182,7 +182,7 @@
                  "Syncing this space. It will open automatically."]]]))
 
 ; YAML 1688, `directory`.
-(concept :join-status-view/directory :the xyz.tonk.join-status.view/directory :as {:html any})
+(concept :join-status-view/directory :the xyz.tonk.join.status.view/directory :as {:html any})
 
 (view/html (tonk:join/status :join-status-view/directory ?view)
   (?this :join/status _ :in :session)
@@ -196,7 +196,7 @@
                      [:span {:slot "loading"}]]])]))
 
 ; YAML 1711, `ui`.
-(concept :join-failure-view/ui :the xyz.tonk.join-failure.view/ui :as {:html any})
+(concept :join-failure-view/ui :the xyz.tonk.join.failure.view/ui :as {:html any})
 
 (view/html (?this :join-failure-view/ui ?view)
   (?this :join/failure {:kind ?kind})
@@ -223,7 +223,7 @@
   (?view = [:tonk-display {:entity ?this :model ?concept}]))
 
 ; YAML 2136, `directory`.
-(concept :profile-row-view/directory :the xyz.tonk.profile-row.view/directory :as {:html any})
+(concept :profile-row-view/directory :the xyz.tonk.profile.row.view/directory :as {:html any})
 
 (view/html (tonk:profile/row :profile-row-view/directory ?view)
   (?this :profile/row {:name ?name :label ?label :active ?active})
@@ -237,7 +237,7 @@
                    [:span {:class "account-menu__name"} ?label]])]))
 
 ; YAML 2136, `settings`.
-(concept :profile-row-view/settings :the xyz.tonk.profile-row.view/settings :as {:html any})
+(concept :profile-row-view/settings :the xyz.tonk.profile.row.view/settings :as {:html any})
 
 (view/html (?this :profile-row-view/settings ?view)
   (?this :profile/row {:name ?name :label ?label :active ?active})
@@ -253,14 +253,14 @@
              [:span {:class "switch-state" :data-switch-state ""} "switch"]]))
 
 ; YAML 2473, `link-email`.
-(concept :account-registered-view/link-email :the xyz.tonk.account-registered.view/link-email :as {:html any})
+(concept :account-registered-view/link-email :the xyz.tonk.account.registered.view/link-email :as {:html any})
 
 (view/html (?this :account-registered-view/link-email ?view)
   (?this :account/registered {:email ?email})
   (?view = [:span {:data-link-account ""} ?email]))
 
 ; YAML 2473, `email`.
-(concept :account-registered-view/email :the xyz.tonk.account-registered.view/email :as {:html any})
+(concept :account-registered-view/email :the xyz.tonk.account.registered.view/email :as {:html any})
 
 (view/html (?this :account-registered-view/email ?view)
   (?this :account/registered {:email ?email})
@@ -269,7 +269,7 @@
              [:span {:class "hub-kv-text" :data-settings-email ""} ?email]]))
 
 ; YAML 2473, `settings`.
-(concept :account-registered-view/settings :the xyz.tonk.account-registered.view/settings :as {:html any})
+(concept :account-registered-view/settings :the xyz.tonk.account.registered.view/settings :as {:html any})
 
 (view/html (?this :account-registered-view/settings ?view)
   (?this :account/registered {:email ?email})
@@ -306,7 +306,7 @@
                  "Confirm your email to set up a recovery phrase."]]]))
 
 ; YAML 2473, `deletion`.
-(concept :account-registered-view/deletion :the xyz.tonk.account-registered.view/deletion :as {:html any})
+(concept :account-registered-view/deletion :the xyz.tonk.account.registered.view/deletion :as {:html any})
 
 (view/html (?this :account-registered-view/deletion ?view)
   (?this :account/registered {:email ?email})
@@ -333,14 +333,14 @@
                    [:span {:data-delete-submit-label ""} "delete with passkey"]]]]]))
 
 ; YAML 2530, `directory`.
-(concept :account-name-view/directory :the xyz.tonk.account-name.view/directory :as {:html any})
+(concept :account-name-view/directory :the xyz.tonk.account.name.view/directory :as {:html any})
 
 (view/html (?this :account-name-view/directory ?view)
   (?this :account/name {:name ?name})
   (?view = [:span {:data-account-name "" :data-of ?this} ?name]))
 
 ; YAML 2536, `editable`.
-(concept :account-name-view/editable :the xyz.tonk.account-name.view/editable :as {:html any})
+(concept :account-name-view/editable :the xyz.tonk.account.name.view/editable :as {:html any})
 
 (view/html (?this :account-name-view/editable ?view)
   (?this :account/name {:name ?name})
@@ -362,7 +362,7 @@
                     :role "alert"}]]]))
 
 ; YAML 2551, `recovery-setup`.
-(concept :account-active-view/recovery-setup :the xyz.tonk.account-active.view/recovery-setup :as {:html any})
+(concept :account-active-view/recovery-setup :the xyz.tonk.account.active.view/recovery-setup :as {:html any})
 
 (view/html (?this :account-active-view/recovery-setup ?view)
   (?this :account/active _)
@@ -381,7 +381,7 @@
                "set up a recovery phrase"]]))
 
 ; YAML 2566, `directory`.
-(concept :recovery-phrase-view/directory :the xyz.tonk.recovery-phrase.view/directory :as {:html any})
+(concept :recovery-phrase-view/directory :the xyz.tonk.recovery.phrase.view/directory :as {:html any})
 
 (view/html (?this :recovery-phrase-view/directory ?view)
   (?this :recovery/phrase {:created-at ?created-at})
@@ -393,7 +393,7 @@
                "; it cannot be revoked"]]))
 
 ; YAML 2572, `directory`.
-(concept :account-passkey-view/directory :the xyz.tonk.account-passkey.view/directory :as {:html any})
+(concept :account-passkey-view/directory :the xyz.tonk.account.passkey.view/directory :as {:html any})
 
 (view/html (?this :account-passkey-view/directory ?view)
   (?this :account/passkey {:created-on ?created-on :created-at ?created-at})
@@ -1011,7 +1011,7 @@
                  "account"]]]))
 
 ; YAML 4386, `ui`.
-(concept :join-route-view/ui :the xyz.tonk.join-route.view/ui :as {:html any})
+(concept :join-route-view/ui :the xyz.tonk.join.route.view/ui :as {:html any})
 
 (view/html (?this :join-route-view/ui ?view)
   (?this :join/route {:path ?path})
@@ -1056,7 +1056,7 @@
                      [:button {:type "submit" :form "join-paste-form"} "join"]]]]]]))
 
 ; YAML 4486, `ui`.
-(concept :inspector-route-view/ui :the xyz.tonk.inspector-route.view/ui :as {:html any})
+(concept :inspector-route-view/ui :the xyz.tonk.inspector.route.view/ui :as {:html any})
 
 (view/html (?this :inspector-route-view/ui ?view)
   (?this :inspector/route {:repo ?repo :branch ?branch})
@@ -1065,7 +1065,7 @@
              [:tonk-inspector {:with [?branch "@" ?repo]}]]))
 
 ; YAML 4527, `ui`.
-(concept :seed-route-view/ui :the xyz.tonk.seed-route.view/ui :as {:html any})
+(concept :seed-route-view/ui :the xyz.tonk.seed.route.view/ui :as {:html any})
 
 (view/html (?this :seed-route-view/ui ?view)
   (?this :seed/route {:url ?url})
@@ -1128,7 +1128,7 @@
   (?view = [:tab-title {:text [?name " — Tonk"]}]))
 
 ; YAML 4687, `ui`.
-(concept :space-missing-branch-view/ui :the xyz.tonk.space-missing-branch.view/ui :as {:html any})
+(concept :space-missing-branch-view/ui :the xyz.tonk.space.missing-branch.view/ui :as {:html any})
 
 (view/html (?this :space-missing-branch-view/ui ?view)
   (?this :space/missing-branch {:space-repo ?space-repo :space-branch ?space-branch})
@@ -1156,7 +1156,7 @@
                [:a {:class "space-unknown-back" :href "/"} "go to home"]]]))
 
 ; YAML 4744, `ui`.
-(concept :space-chrome-view/ui :the xyz.tonk.space-chrome.view/ui :as {:html any})
+(concept :space-chrome-view/ui :the xyz.tonk.space.chrome.view/ui :as {:html any})
 
 (view/html (?this :space-chrome-view/ui ?view)
   (?this :space/chrome {:id ?id :space-repo ?space-repo :space-branch ?space-branch :profile-branch ?profile-branch :rest (option ?rest)})
@@ -1268,7 +1268,7 @@
                  [:div {:class "fabb-actions"} [:a {:href "/"} "your spaces"]]]]]))
 
 ; YAML 5628, `notice`.
-(concept :account-linking-view/notice :the xyz.tonk.account-linking.view/notice :as {:html any})
+(concept :account-linking-view/notice :the xyz.tonk.account.linking.view/notice :as {:html any})
 
 (view/html (?this :account-linking-view/notice ?view)
   (?this :account/linking _ :in :session)
@@ -1280,7 +1280,7 @@
              [:span "Bringing your spaces from your account…"]]))
 
 ; YAML 5654, `label`.
-(concept :account-link-view/label :the xyz.tonk.account-link.view/label :as {:html any})
+(concept :account-link-view/label :the xyz.tonk.account.link.view/label :as {:html any})
 
 (view/html (?this :account-link-view/label ?view)
   (?this :account/link {:account ?account})
@@ -1290,7 +1290,7 @@
                [:span {:slot "no-entity"}]]]))
 
 ; YAML 5771, `notice`.
-(concept :account-status-view/notice :the xyz.tonk.account-status.view/notice :as {:html any})
+(concept :account-status-view/notice :the xyz.tonk.account.status.view/notice :as {:html any})
 
 (view/html (?this :account-status-view/notice ?view)
   (?this :account/status ?status)
@@ -1303,7 +1303,7 @@
                [:span {:class "resend-status" :data-resend-status "" :role "status"}]]]))
 
 ; YAML 8350, `settings`.
-(concept :ceremony-status-view/settings :the xyz.tonk.ceremony-status.view/settings :as {:html any})
+(concept :ceremony-status-view/settings :the xyz.tonk.ceremony.status.view/settings :as {:html any})
 
 (view/html (?this :ceremony-status-view/settings ?view)
   (?this :ceremony/status {:ceremony ?ceremony :state ?state :detail ?detail})
@@ -1315,7 +1315,7 @@
                    :hidden true}]))
 
 ; YAML 8359, `deletion`.
-(concept :space-owned-view/deletion :the xyz.tonk.space-owned.view/deletion :as {:html any})
+(concept :space-owned-view/deletion :the xyz.tonk.space.owned.view/deletion :as {:html any})
 
 (view/html (?this :space-owned-view/deletion ?view)
   (?this :space/owned _)

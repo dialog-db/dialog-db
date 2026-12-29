@@ -5,6 +5,10 @@ test, and both answer the same.
 
 ## Before the first example
 
+**Where to write it.** Write the text into a file that ends in `.clj` and run
+`tonk eval pets.clj`. It checks every form first, and writes nothing if one is
+wrong. In a notebook, a block fenced as `clojure` is a cell.
+
 **A text is a list of forms**, `(what …)`. `;` starts a comment. A variable starts with
 `?`, and `_` stands for one nobody needs. An entity is written as its address,
 `c:1`.
@@ -276,8 +280,8 @@ view!:
 
 (concept :todo/rename :the xyz.tonk.todo/rename :as {:todo entity :title text})
 
-(concept :todo/ui :the xyz.tonk.todo/ui :as {:html any})
-(view/html (?this :todo/ui
+(concept :todo-view/ui :the xyz.tonk.todo.view/ui :as {:html any})
+(view/html (?this :todo-view/ui
              [:li
                [:input {:type "checkbox" :checked (option ?done)}]
                [:form {:onsubmit {:assert (:todo/rename! {:todo ?this :title .currentTarget.elements.title.value})
@@ -287,11 +291,23 @@ view!:
   (?this :todo/done (option ?done)))
 
 (concept :site/repo :the xyz.tonk.site/repo :as text)
-(concept :todo/directory :the xyz.tonk.todo/directory :as {:html any})
-(view/html (?site :todo/directory [:section [:h2 "Tasks"] ... (distinct ?row)])
+(concept :todo-view/directory :the xyz.tonk.todo.view/directory :as {:html any})
+(view/html (?site :todo-view/directory [:section [:h2 "Tasks"] ... (distinct ?row)])
   (?site :site/repo _ :in :session)
-  (?todo :todo/ui {:html ?row}))
+  (?todo :todo-view/ui {:html ?row}))
 ```
+
+**A view is found by its name.** Take the long name of the concept it shows, write
+its slash as a dot, and add `.view/` and the facet:
+
+| It shows | Its `ui` is `:the` | Its `directory` is `:the` |
+|---|---|---|
+| `xyz.tonk/todo` | `xyz.tonk.todo.view/ui` | `xyz.tonk.todo.view/directory` |
+| `xyz.tonk.workspace/shell` | `xyz.tonk.workspace.shell.view/ui` | `xyz.tonk.workspace.shell.view/directory` |
+
+A view under any other name is accepted and never shown. The short name,
+`:todo-view/ui`, is yours to choose. A `directory` shows what every row of it holds, so
+one that is a list stands on one entity, here the site.
 
 Most handlers are shorter: `:onclick (:todo/complete! {:todo ?this})`, the command
 alone. The long form above is for one that also stops what the page would do.
@@ -306,8 +322,8 @@ alone. The long form above is for one that also stops what the page would do.
 | `".currentTarget.value"` | `.currentTarget.value`, without quotes |
 | `prevent-default`, `stop-propagation` | beside the command, which then stands under `:assert` |
 | `on:click`, `on:change` and the others built in | `:onclick`, `:onchange`, and the fields written out |
-| `<tonk-display entity={author} model=person view=label>` | a premise, `(?author :person/label {:html ?label})`, and `?label` in the tree |
-| `<tonk-display model=todo>`, every instance | `(?todo :todo/ui {:html ?row})` and `... (distinct ?row)`. Name the subject, not `_`, where the row has a handler that sends it |
+| `<tonk-display entity={author} model=person view=label>` | a premise, `(?author :person-view/label {:html ?label})`, and `?label` in the tree |
+| `<tonk-display model=todo>`, every instance | `(?todo :todo-view/ui {:html ?row})` and `... (distinct ?row)`. Name the subject, not `_`, where the row has a handler that sends it |
 
 ## What has no counterpart, or means something else
 
@@ -315,9 +331,13 @@ alone. The long form above is for one that also stops what the page would do.
   into a field `as: entity` is refused. Take the entity from the view's
   premises and put the handler on the row that has it. Where only text can
   come, the field is `text`, and who answers the command makes the entity.
-- **A rule needs no command.** One without was refused. It now fires whenever its
-  premises change. One that writes what it reads, a counter without its command,
+- **A rule needs no command.** One without was refused. It now writes every
+  match again whenever something under a name it reads changes, and so puts back
+  what a person changed by hand ([dialog #2128](https://github.com/dialog-db/dialog-db/issues/2128)).
+  Give it a command where a person starts it. One that writes what it reads, a counter without its command,
   is warned of where it is checked and does not run.
+- **A cell of a notebook asks and does not write**, as before. Its query is a
+  `(select …)`. The fence `dialog-yaml` becomes `clojure`.
 - **A view is one element.** A template with several, or with words alone, gets
   one around it: `[:div …]`, `[:span …]`.
 - **No `<style>`, `<script>` or `<link>` in a view.**

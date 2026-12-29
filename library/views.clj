@@ -71,7 +71,7 @@
   (?view = [:div [:p {:data-agent-handoff-status ""} ?status] ... (distinct ?controls)]))
 
 ; Why this space cannot be shared. YAML 578.
-(concept :share-blocked-view/ui :the xyz.tonk.share-blocked.view/ui :as {:html any})
+(concept :share-blocked-view/ui :the xyz.tonk.share.blocked.view/ui :as {:html any})
 
 (view/html (?this :share-blocked-view/ui ?view)
   (?this :tonk/share-blocked {:detail ?detail})
@@ -212,13 +212,13 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
   (?view = [:tonk-display {:entity ?this :model ?concept}]))
 
 ; The pages the routes name. YAML 2027, 2074, 2111, 2140, 2174.
-(concept :space-route-view/ui :the xyz.tonk.space-route.view/ui :as {:html any})
+(concept :space-route-view/ui :the xyz.tonk.space.route.view/ui :as {:html any})
 
 (view/html (?this :space-route-view/ui ?view)
   (?this :space/route {:replica ?replica :repo ?repo :branch ?branch})
   (?view = [:tonk-display {:with [?branch "@" ?repo] :entity ?replica :model :xyz.tonk/space}]))
 
-(concept :workspace-shell-view/ui :the xyz.tonk.workspace-shell.view/ui :as {:html any})
+(concept :workspace-shell-view/ui :the xyz.tonk.workspace.shell.view/ui :as {:html any})
 
 (view/html (?this :workspace-shell-view/ui ?view)
   (?this :workspace/shell {:replica ?replica :repo ?repo :branch ?branch})
@@ -227,19 +227,19 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
              [:div {:class "display-view-slot"}
                [:tonk-display {:entity ?replica :model :xyz.tonk/space :with [?branch "@" ?repo]}]]]))
 
-(concept :directory-route-view/ui :the xyz.tonk.directory-route.view/ui :as {:html any})
+(concept :directory-route-view/ui :the xyz.tonk.directory.route.view/ui :as {:html any})
 
 (view/html (?this :directory-route-view/ui ?view)
   (?this :directory/route {:model ?model :repo ?repo :branch ?branch})
   (?view = [:tonk-display {:with [?branch "@" ?repo] :model ?model}]))
 
-(concept :artifact-route-view/ui :the xyz.tonk.artifact-route.view/ui :as {:html any})
+(concept :artifact-route-view/ui :the xyz.tonk.artifact.route.view/ui :as {:html any})
 
 (view/html (?this :artifact-route-view/ui ?view)
   (?this :artifact/route {:entity ?entity :model ?model :repo ?repo :branch ?branch})
   (?view = [:tonk-display {:with [?branch "@" ?repo] :entity ?entity :model ?model}]))
 
-(concept :adhoc-route-view/ui :the xyz.tonk.adhoc-route.view/ui :as {:html any})
+(concept :adhoc-route-view/ui :the xyz.tonk.adhoc.route.view/ui :as {:html any})
 
 (view/html (?this :adhoc-route-view/ui ?view)
   (?this :adhoc/route {:entity ?entity :model ?model :view ?facet :repo ?repo :branch ?branch})
@@ -269,7 +269,7 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
   (?this :member/account {:name ?name})
   (?view = [:span ?name]))
 
-(concept :library-component-view/label :the xyz.tonk.library-component.view/label :as {:html any})
+(concept :library-component-view/label :the xyz.tonk.library.component.view/label :as {:html any})
 
 (view/html (?this :library-component-view/label ?view)
   (?this :library/component {:name ?name})
@@ -282,7 +282,7 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
   (?view = [:span ?status]))
 
 ; The tasks console. tasks.yaml 32.
-(concept :tasks-console-view/ui :the xyz.tonk.tasks-console.view/ui :as {:html any})
+(concept :tasks-console-view/ui :the xyz.tonk.tasks.console.view/ui :as {:html any})
 
 (view/html (?this :tasks-console-view/ui ?view)
   (?this :tasks/console {:repo ?repo :branch ?branch})
