@@ -1,6 +1,6 @@
 use super::Pipelined;
 use super::all::{AttributeQueryAll, Placed, Placement};
-use super::ends::ends;
+use super::ends::{Ends, ends};
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -625,6 +625,11 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
+    /// See [`AttributeQueryAll::reads_one_attribute`].
+    pub(crate) fn reads_one_attribute(&self) -> bool {
+        self.query.reads_one_attribute()
+    }
+
     /// This query with `is` for the value it reads.
     pub(crate) fn with_value(self, is: Term<Any>) -> Self {
         Self {
@@ -861,7 +866,10 @@ impl AttributeQueryOnly {
                 // The rows of a cell lie together where the scan holds the
                 // entity, or the attribute and no part of its values. A
                 // range of attributes that holds one alone is such a scan.
-                let windowed = if entity_known || (!value_known && !ranged) {
+                let windowed = entity_known
+                    || (!value_known && !ranged && (attribute_known || resolved.reads_one_attribute()));
+
+                if windowed {
                     let scan = AttributeQueryAll::lookup(
                         resolved.the().clone(),
                         resolved.of().clone(),
@@ -869,23 +877,13 @@ impl AttributeQueryOnly {
                         resolved.cause().clone(),
                     )
                     .with_layer(resolved.layer().clone());
-                    let input = Selector::<Constrained>::try_from(&scan);
-                    if entity_known || attribute_known {
-                        Some((scan, input?))
-                    } else {
-                        input
-                            .ok()
-                            .filter(Selector::spans_one_attribute)
-                            .map(|input| (scan, input))
-                    }
-                } else {
-                    None
-                };
-
-                if let Some((scan, input)) = windowed {
+                    let input: Selector<Constrained> = (&scan).try_into()?;
                     // Sliding window path.
                     let electing = selector.reading(&resolved, &base);
-                    let mut ends = ends(env, &input, partial).await;
+                    let mut asked = Ends::default();
+                    if input.spans_one_attribute() {
+                        asked = ends(env, input.clone(), partial).await;
+                    }
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row
@@ -904,15 +902,15 @@ impl AttributeQueryOnly {
                             input,
                             ranking.as_ref(),
                         ));
-                        while let Some(extension) = selection.during(ends.beside(layered.next())).await {
+                        while let Some(extension) = selection.during(asked.beside(layered.next())).await {
                             yield extension?;
                         }
                     } else {
                         let pinned = scan.pinned_layer();
                         let opening = Provider::<Select<'_>>::execute(env, input);
-                        let mut stream = selection.during(ends.beside(opening)).await?;
+                        let mut stream = selection.during(asked.beside(opening)).await?;
                         let mut window: Option<FactView> = None;
-                        while let Some(fact) = selection.during(ends.beside(stream.next())).await {
+                        while let Some(fact) = selection.during(asked.beside(stream.next())).await {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };

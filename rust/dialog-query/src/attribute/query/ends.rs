@@ -22,50 +22,54 @@ use futures_util::future::LocalBoxFuture as Reading;
 
 use crate::corpus::{Constrained, Selector};
 
-/// The read of the two ends, where there is one.
-pub(super) struct Ends<'a> {
-    reading: Option<Reading<'a, ()>>,
+/// The read of the two ends, where there is one. A pointer, for every scan
+/// holds it and few have one.
+#[derive(Default)]
+pub(super) struct Ends<'a>(Option<Box<Beside<'a>>>);
+
+struct Beside<'a> {
+    reading: Reading<'a, ()>,
     /// Whether it set out: the scan waited once.
     under_way: bool,
 }
 
-/// Asks ahead for the range of `input`, where that is a range of one
-/// attribute over every entity and a block that is not held is fetched: for
-/// all of it, or for its two ends where the scan is `partial`. The ends are
-/// not asked for until the scan waits ([`Ends::beside`]).
-pub(super) async fn ends<'a, Env>(
+/// Asks ahead for the range of `input`, one attribute over every entity
+/// ([`Selector::spans_one_attribute`]), where a block that is not held is
+/// fetched: for all of it, or for its two ends where the scan is `partial`.
+/// The ends are not asked for until the scan waits ([`Ends::beside`]).
+///
+/// Boxed, so that a scan of anything else, which never asks, holds none of
+/// its state.
+pub(super) fn ends<'a, Env>(
     env: &'a Env,
-    input: &Selector<Constrained>,
+    input: Selector<Constrained>,
     partial: bool,
-) -> Ends<'a>
+) -> Reading<'a, Ends<'a>>
 where
     Env: crate::Scope<'a>,
 {
-    let mut ends = Ends {
-        reading: None,
-        under_way: false,
-    };
-    if !input.spans_one_attribute() {
-        return ends;
-    }
-    let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
-    let Some(likelihood) = outlook.likelihood else {
-        return ends;
-    };
-    let selector = input.clone();
-    if partial {
-        ends.reading = Some(Box::pin(async move {
-            // An error is met again by the scan, which reports it.
-            let _ = Provider::<Estimate>::execute(env, selector).await;
-        }));
-    } else {
+    Box::pin(async move {
+        let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
+        let Some(likelihood) = outlook.likelihood else {
+            return Ends::default();
+        };
+        if partial {
+            let reading = Box::pin(async move {
+                // An error is met again by the scan, which reports it.
+                let _ = Provider::<Estimate>::execute(env, input).await;
+            });
+            return Ends(Some(Box::new(Beside {
+                reading,
+                under_way: false,
+            })));
+        }
         let request = PreloadRequest {
-            selector,
+            selector: input,
             likelihood,
         };
         Provider::<Preload>::execute(env, request).await;
-    }
-    ends
+        Ends::default()
+    })
 }
 
 impl Ends<'_> {
@@ -83,12 +87,12 @@ impl Ends<'_> {
             let step = Pin::new(&mut scan).poll(context);
             // Driven once more when the scan goes on, for what arrived
             // beside its own block is to be taken in as well.
-            if (step.is_pending() || self.under_way)
-                && let Some(reading) = &mut self.reading
+            if let Some(beside) = &mut self.0
+                && (step.is_pending() || beside.under_way)
             {
-                self.under_way = true;
-                if reading.as_mut().poll(context).is_ready() {
-                    self.reading = None;
+                beside.under_way = true;
+                if beside.reading.as_mut().poll(context).is_ready() {
+                    self.0 = None;
                 }
             }
             step

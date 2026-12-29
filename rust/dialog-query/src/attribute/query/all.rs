@@ -2,7 +2,7 @@ use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
 use crate::attribute::query::Pipelined;
-use crate::attribute::query::ends::ends;
+use crate::attribute::query::ends::{Ends, ends};
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -414,6 +414,17 @@ impl AttributeQueryAll {
     /// is marked [`ranged`](Self::ranged) for.
     pub(crate) fn is_ranged(&self) -> bool {
         self.ranged
+    }
+
+    /// Whether the attribute is a variable whose range holds one attribute, as
+    /// a read gives it that writes out the key of a collection's entry: the
+    /// scan [`Selector::spans_one_attribute`] is asked of.
+    pub(crate) fn reads_one_attribute(&self) -> bool {
+        let kind = self.the.kind();
+        kind.as_ref()
+            .and_then(Kind::refinement)
+            .and_then(|refinement| refinement.interval.as_ref())
+            .is_some_and(|within| within.lower.is_some() && within.lower == within.upper)
     }
 
     /// Return a copy with the `the`/`of` variable terms carrying
@@ -1026,7 +1037,10 @@ impl AttributeQueryAll {
                 }
                 let input = selector.selecting(&resolved, &base)?;
                 let reading = selector.reading(&resolved, &base);
-                let mut ends = ends(env, &input, partial).await;
+                let mut asked = Ends::default();
+                if input.spans_one_attribute() {
+                    asked = ends(env, input.clone(), partial).await;
+                }
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
@@ -1037,14 +1051,14 @@ impl AttributeQueryAll {
                 // its.
                 if resolved.binds_layer() {
                     let mut layered = Box::pin(reading.extend_layered(env, &base, input));
-                    while let Some(extension) = selection.during(ends.beside(layered.next())).await {
+                    while let Some(extension) = selection.during(asked.beside(layered.next())).await {
                         yield extension?;
                     }
                 } else {
                     let pinned = resolved.pinned_layer();
                     let opening = Provider::<Select<'_>>::execute(env, input);
-                    let mut stream = selection.during(ends.beside(opening)).await?;
-                    while let Some(fact) = selection.during(ends.beside(stream.next())).await {
+                    let mut stream = selection.during(asked.beside(opening)).await?;
+                    while let Some(fact) = selection.during(asked.beside(stream.next())).await {
                         if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }
