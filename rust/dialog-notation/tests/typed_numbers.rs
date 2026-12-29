@@ -224,25 +224,56 @@ fn it_is_one_rule_in_the_own_name_and_in_the_primitive_form() -> Result<()> {
     Ok(())
 }
 
-/// Inside a record or a collection a number is written bare, in both forms:
-/// one written with its type is no data there, whatever the member takes.
+/// Each entry of a collection is a fact, so a typed number is held to what the
+/// collection keeps as the bare number is, and what is taken is read back.
 #[dialog_common::test]
-fn it_takes_no_typed_number_inside_a_record_or_a_collection() -> Result<()> {
+async fn it_holds_an_entry_of_a_collection_as_the_bare_number_is() -> Result<()> {
+    let mut wrong = Vec::new();
+    for kind in KINDS {
+        let claims = claims(&format!("{{text {kind}}}")).replace("xyz.c/v", "xyz.c.v");
+        for (typed, bare) in NUMBERS {
+            let taken = takes(kind, bare)?;
+            for form in ["assert", "deduce", "induce"] {
+                for value in [typed, bare] {
+                    let [write, _] = writes(form, &format!(r#"{{"a" {value}}}"#));
+                    let refused = refusals(&format!("{claims} {write}"))?;
+                    if refused.is_empty() != taken {
+                        wrong.push(format!("{kind}: {write}: {refused:?}"));
+                    } else if taken && value == typed {
+                        let mut notebook = Notebook::open().await?;
+                        notebook.submit(&format!("{claims} {write}")).await?;
+                        notebook.submit("(assert (c:1 :c/on true))").await?;
+                        let ask = r#"(select (c:1 :c/v {"a" ?x}))"#;
+                        let read = notebook.submit(ask).await?.0;
+                        let row = read.first().map(|row| {
+                            row.trim_start_matches(r#"(c:1 :c/v {"a" "#)
+                                .trim_end_matches("})")
+                                .parse::<f64>()
+                        });
+                        if read.len() != 1 || row != Some(bare.parse::<f64>()) {
+                            wrong.push(format!("{kind}: {write}: read {read:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Inside a record or a list a number is written bare, in both forms: one
+/// written with its type is no data there, whatever the member takes.
+#[dialog_common::test]
+fn it_takes_no_typed_number_inside_a_record_or_a_list() -> Result<()> {
     for (kind, value) in [
         ("{:n natural}", "{:n VALUE}"),
         ("{:n any}", "{:n VALUE}"),
-        ("{text float}", r#"{"a" VALUE}"#),
         ("any", "[VALUE 2]"),
     ] {
         for form in ["assert", "deduce", "induce"] {
             for write in writes(form, value) {
-                // A collection's claim names the domain its entries are under.
-                let of_kind = |text: &str| match kind.starts_with("{text") {
-                    true => text.replace("xyz.c/v", "xyz.c.v"),
-                    false => text.to_string(),
-                };
-                let claims = of_kind(&claims(kind));
-                let write = of_kind(&write);
+                let claims = claims(kind);
                 let bare = write.replace("VALUE", "1");
                 let refused = refusals(&format!("{claims} {bare}"))?;
                 assert_eq!(refused, [], "{kind}: {bare}");
