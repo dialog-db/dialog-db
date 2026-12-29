@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A whole number past 64 bits is picked by `max` and `min` as any other
 
-For [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
+[#2317](https://github.com/dialog-db/dialog-db/pull/2317), for [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
 
 Where several rows of a group hold values that rank alike, a fold keeps the one
 with the smaller DAG-CBOR encoding. DAG-CBOR has no integer past 64 bits, and a
