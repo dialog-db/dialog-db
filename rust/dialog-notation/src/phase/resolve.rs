@@ -5042,9 +5042,10 @@ pub(crate) fn read_as_disjoint_types(
             root.insert(this, is);
         }
     }
-    // The listings written on each value, which no case may be in all of,
-    // and the first read of it in the order the reads are written in, not
-    // the premises.
+    // The listings each value is read by, written on the read or said by the
+    // concept it is read through, which no case may be in all of, and the
+    // first read of it in the order the reads are written in, not the
+    // premises.
     let mut listed: std::collections::BTreeMap<String, Vec<(Syntax, String, Type, usize)>> =
         Default::default();
     for (at, premise) in premises.iter().enumerate() {
@@ -5054,7 +5055,12 @@ pub(crate) fn read_as_disjoint_types(
             let Some((_, _, value)) = fact_parts(&member.form) else {
                 continue;
             };
-            for (name, kind) in listings(&value) {
+            // One that may be missing matches where every read of it is.
+            let said = claimed(std::slice::from_ref(member), relations, Claim::value);
+            let said = said.into_iter().filter_map(|(name, kind, optional)| {
+                (!optional && matches!(kind, Type::Enum(_))).then_some((name, kind))
+            });
+            for (name, kind) in listings(&value).into_iter().chain(said) {
                 let read = (member.form.clone(), format!("?{name}"), kind, at);
                 listed.entry(find(&root, &name)).or_default().push(read);
             }
