@@ -213,6 +213,47 @@ async fn it_sees_the_number_two_reads_meet_in_through_the_claim() -> Result<()> 
     Ok(())
 }
 
+/// A rule that reads the relation it writes, a round after another, compares as
+/// one that does not: the integer 3 of the subject before, itself written for a
+/// 3.5, meets a stored 3 and 3.0, and no 3.5.
+#[dialog_common::test]
+async fn it_meets_by_value_in_every_round_of_a_loop() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(concept :b/next :the fm.b/next :as entity) \
+             (assert (b:0 :b/any 3.5 :b/two 3.5 :b/next b:1)) \
+             (assert (b:1 :b/any 3 :b/next b:2)) (assert (b:2 :b/any 3.0 :b/next b:3)) \
+             (assert (b:3 :b/any 3.5 :b/two 3 :b/next b:4)) (assert (b:4 :b/any 3))",
+        )
+        .await?;
+    let body = [
+        "(?a :o/n* ?n)".to_string(),
+        "(?a :b/next ?b)".into(),
+        "(?b :b/any ?n)".into(),
+    ];
+    for (at, order) in orders(&body).into_iter().enumerate() {
+        let order = order.join(" ").replace(":o/n*", &format!(":o/n{at}*"));
+        notebook
+            .submit(&format!(
+                "(concept :o/n{at} :the fm.o/n{at} :as integer)
+                 (rule (deduce (?b :o/n{at}* ?n)) (?b :b/any ?n) (?b :b/two ?n))
+                 (rule (deduce (?b :o/n{at}* ?n)) {order})"
+            ))
+            .await?;
+        let asked = format!("(select (?b :o/n{at}* ?n))");
+        let mut rows = notebook.submit(&asked).await?.0;
+        rows.sort();
+        assert_eq!(
+            rows,
+            [0, 1, 2].map(|b| format!("(b:{b} :o/n{at}* 3)")),
+            "{order}"
+        );
+    }
+    Ok(())
+}
+
 /// What is no number is never written into a claim of one, and a number is
 /// written as the claim sees it, however many premises give the variable, one
 /// of them under `unless`, by a rule and by an effect, as a value and as a
