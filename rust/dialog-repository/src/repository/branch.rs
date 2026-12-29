@@ -203,6 +203,8 @@ mod first_entry_rule_tests;
 #[cfg(test)]
 mod first_fact_tests;
 #[cfg(test)]
+mod first_pull_tests;
+#[cfg(test)]
 mod format_tests;
 #[cfg(test)]
 mod handles_tests;
@@ -448,6 +450,9 @@ pub struct Branch {
     /// What makes a write show in the head and in the memory layers at
     /// once. See [`Shown`].
     shown: Shown,
+    /// The tree a live query of this handle walked whole, from nothing. See
+    /// [`Walked`](subscription::Walked).
+    walked: subscription::Walked,
     /// Shared plan cache for the deductive rules resolved on this branch,
     /// keyed by content-addressed `(rule, adornment)`. Handed to each
     /// per-query `ConceptRules` assembly so a re-assembled rule set reuses
@@ -805,6 +810,11 @@ impl Branch {
     /// What a write is shown under, and a poll takes its state under.
     pub(crate) fn shown(&self) -> &Shown {
         &self.shown
+    }
+
+    /// The tree a live query walked whole, from nothing.
+    pub(crate) fn walked(&self) -> &subscription::Walked {
+        &self.walked
     }
 
     /// Returns the current revision of this branch, or `None` if the branch
