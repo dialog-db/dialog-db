@@ -71,24 +71,35 @@ fn premise(the: &str, kind: &str, is: Json) -> Json {
 /// What [`descriptor`] says, but that `z/a` is concluded for `kind`'s reason,
 /// as the definition a peer could store and no author compiles. `None` for a
 /// kind that compiles.
-fn uncompiled(kind: &str, heads: usize) -> Option<NamedDefinition> {
+fn uncompiled(kind: &str, heads: usize) -> Result<Option<(Entity, Value)>> {
     // The head's own value, a text, is no layer to conclude it in.
     let (layer, concluded) = match kind {
         "ill-typed" => ("_", "(integer ?1)"),
         "channel-conclusion" => ("channel:", "(text ?1)"),
         "placed" => ("?1", "(text ?1)"),
-        _ => return None,
+        _ => return Ok(None),
     };
     let second = |the: &str| match heads {
         1 => String::new(),
         _ => format!("(_ dialog/claim-one {{:the :{the} :of ?0 :is (text ?2)}})"),
     };
-    Some(named(&format!(
-        "(deduce {{:when #{{(_ dialog/claim-one {{:the :x/a :of ?0 :is (text ?1)}}) {}}}
+    let written = value(&format!(
+        "(deduce {{:version \"1\" :when #{{(_ dialog/claim-one {{:the :x/a :of ?0 :is (text ?1)}}) {}}}
                   :assert #{{({layer} dialog/claim-one {{:the :z/a :of ?0 :is {concluded}}}) {}}}}})",
         second("x/b"),
         second("z/b"),
-    )))
+    ));
+    let entity = format!("deduce:1:{}", written.reference()).parse()?;
+    Ok(Some((entity, written)))
+}
+
+/// The reason a rule planted for `kind` is set aside. A definition does not
+/// conclude into a channel at all, so one that says it does is none.
+fn reason(kind: &'static str) -> &'static str {
+    match kind {
+        "channel-conclusion" => "undecodable",
+        kind => kind,
+    }
 }
 
 /// The first `heads` of `z/a` and `z/b`, from `x/a` and `x/b`.
@@ -181,10 +192,9 @@ async fn plant_set_aside<S: PeerSpace>(
         plant_body(branch, session, &raw, body, heads).await?;
         return Ok(raw);
     }
-    if let Some(definition) = uncompiled(kind, heads) {
-        let (entity, body) = (definition.entity(), definition.value());
-        plant_body(branch, session, entity, body.clone(), heads).await?;
-        return Ok(entity.clone());
+    if let Some((entity, body)) = uncompiled(kind, heads)? {
+        plant_body(branch, session, &entity, body, heads).await?;
+        return Ok(entity);
     }
     let untyped = |the: &str| json!({ "the": the });
     match kind {
@@ -333,7 +343,7 @@ async fn identity_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
                 if kind == "typed-recursion" && head == "z/b" {
                     assert_eq!(answers, vec![(alice.clone(), "two".to_string())], "{name}");
                     assert!(left_out.is_empty(), "{name}: {left_out:?}");
-                } else if left_out != [(rule.clone(), kind)] {
+                } else if left_out != [(rule.clone(), reason(kind))] {
                     wrong.push(format!("{name}: a read of {head} reports {left_out:?}"));
                 }
             }
@@ -344,7 +354,7 @@ async fn identity_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
                     .iter()
                     .map(|(of, why)| (of.clone(), why.split(':').next().unwrap_or_default()))
                     .collect();
-                if named != [(rule.clone(), kind)] {
+                if named != [(rule.clone(), reason(kind))] {
                     wrong.push(format!("{name}: errors of {of:?} are {errors:?}"));
                 }
             }
@@ -409,7 +419,7 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     assert!(compile(body).is_err(), "it is refused where it is made");
     // It has no canonical form, so a peer that stored it wrote it so itself.
     let tied = NamedDefinition::of(&value(
-        "(deduce {:when #{(_ dialog/claim-one {:the :x/n :of ?0 :is (natural ?1)})
+        "(deduce {:version \"1\" :when #{(_ dialog/claim-one {:the :x/n :of ?0 :is (natural ?1)})
                           (?1 dialog/= 1.5)}
                   :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (natural ?1)})}})",
     ))?;

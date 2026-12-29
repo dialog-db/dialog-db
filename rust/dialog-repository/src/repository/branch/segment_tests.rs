@@ -1293,7 +1293,7 @@ async fn it_answers_a_number_held_as_two_types_as_a_full_read_does() -> Result<(
     number_claim(&branch, &operator, "message:a", Value::UnsignedInt(160)).await?;
     number_claim(&branch, &operator, "message:b", Value::UnsignedInt(161)).await?;
     number_claim(&branch, &operator, "message:b", Value::Float(161.0)).await?;
-    for kind in [None, Some("number:"), Some("float:")] {
+    for kind in [None, Some("float:")] {
         let all = number_rows(&branch, &operator, number_rule(kind, &[])?).await?;
         let ranged = number_rows(
             &branch,

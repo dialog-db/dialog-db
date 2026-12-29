@@ -833,6 +833,10 @@ fn it_refuses_a_constant_naming_nothing_in_every_slot_a_premise_is_read_by() {
                     let expected = if which == takes && slot.name == "cause" {
                         // No definition reads a claim by its cause.
                         matches!(&said, Err(TypeError::NoDefinition { .. }))
+                    } else if which == takes && negated && read.to_string().contains("optional") {
+                        // An `unless` of a field that may be missing beside
+                        // another says no set of facts.
+                        matches!(&said, Err(TypeError::NoDefinition { .. }))
                     } else if which == takes {
                         said.is_ok()
                     } else if kind == "assert!" && slot.name == "the" {

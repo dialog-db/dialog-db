@@ -19,10 +19,10 @@ use crate::helpers::{Order, test_repo};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-/// The types a rule's body and its head may give a number.
-const TYPES: [Option<&str>; 8] = [
+/// The types a rule's body and its head may give a number. `number:` has no
+/// word in a definition, so a rule that says it is refused as it is compiled.
+const TYPES: [Option<&str>; 7] = [
     None,
-    Some("number:"),
     Some("natural:"),
     Some("integer:"),
     Some("float:"),
@@ -332,7 +332,7 @@ async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
             ("decimal:", "float:"),
         ]
     );
-    for body in ["number:", "decimal:"] {
+    for body in ["decimal:", "decimal:2"] {
         let relation = format!("concluded{}", rules.len());
         let rule = derive_from_attribute(&relation, body, "natural:8")?;
         rules.push((relation, Some(body), Some("natural:8"), rule));
@@ -361,6 +361,12 @@ async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
         Ok(())
     })
     .await?;
+    for (body, head) in [(Some("number:"), None), (None, Some("number:"))] {
+        assert!(
+            derive("concluded", body, head).is_none(),
+            "{body:?} {head:?}"
+        );
+    }
     let mut wrong = Vec::new();
     for (relation, body, head, _) in &rules {
         let found = rows(&branch, &env, (relation, *head), None).await?;

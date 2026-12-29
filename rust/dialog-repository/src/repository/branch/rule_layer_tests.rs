@@ -521,10 +521,10 @@ async fn derived<S: PeerSpace>(
 
 /// A rule whose two layer slots are bound to one variable nothing else
 /// reads pairs a `ping` and a `pong` held in one layer, and not one held
-/// in the primary with one held in `session:`. No definition says a layer
-/// that nothing else reads, so the rule is refused where it is stored, and
-/// runs only laid over a read. The premises it runs, laid as a rule of their
-/// own, derive what the rule read back from its body derives.
+/// in the primary with one held in `session:`. The premises the compiled
+/// rule runs, laid over the stack as a rule of their own, derive what
+/// the rule read back from its body derives: nothing runs that is not
+/// stored.
 async fn one_layer_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -550,19 +550,12 @@ async fn one_layer_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
 
-    let refused = pinged_in_one_layer()?.compile();
-    assert!(
-        matches!(&refused, Err(TypeError::NoDefinition { why, .. })
-            if why.to_string().contains("binds no variable to the layer")),
-        "{refused:?}"
-    );
-    let rule = pinged_in_one_layer()?.compile_unstored()?;
+    let rule = pinged_in_one_layer()?.compile()?;
     let running = DeductiveRule::unstored(
         rule.conclusion().clone(),
         rule.analysis().premises().cloned().collect(),
     )?;
-    let stored = DeductiveRule::read_unstored(&rule.encode())
-        .ok_or_else(|| anyhow::anyhow!("a body this release reads"))?;
+    let stored = DeductiveRule::restore(&rule.stored()).map_err(anyhow::Error::msg)?;
     let mut expected = vec![together, primary];
     expected.sort();
     assert_eq!(

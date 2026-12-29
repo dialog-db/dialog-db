@@ -1929,7 +1929,7 @@ async fn control_rename_scenario<S: PeerSpace>(
                 .collect();
             assert!(
                 matches!(reported.as_slice(), [(rule, Value::String(reason))]
-                    if *rule == marked && reason.contains("in a channel")),
+                    if *rule == marked && reason.contains("control: is no layer")),
                 "format 3 {format_3}: {attribute} reports the set-aside rule alone: {reported:?}"
             );
         }

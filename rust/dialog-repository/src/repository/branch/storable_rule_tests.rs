@@ -343,6 +343,7 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
     assert_eq!(
         refused,
         [
+            "v0.4.0 flag_from_ranked_state",
             "v0.4.0 reach_from_contact",
             "main-f8f2655 text-into-integer"
         ],
