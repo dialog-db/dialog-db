@@ -999,9 +999,11 @@ fn nameless(side: &Term<Any>, subject: bool) -> Result<Vec<u8>, TypeError> {
 /// - So do the members of a set, and what is inside them.
 /// - The sides of an equality share a key where only their variables tell them
 ///   apart. In a spelling that is [exact](Keyed::Exactly) the shape holds the
-///   sides of any equality in no order, so there each side that can be told
-///   from the other is keyed by what it is. The identity spells such an
-///   equality in one order ([`oriented`]), and `this` and `is` tell its sides.
+///   sides of any equality in no order. So there the sides of one that holds
+///   two variables, of which one is typed, say, are each keyed by what they
+///   are, and one that holds a single variable has the shared key. The identity
+///   spells such an equality in one order ([`oriented`]), and `this` and `is`
+///   tell its sides.
 ///
 /// `it_reads_two_premises_alike_only_where_they_are_one` holds every kind of
 /// premise to it.
@@ -1027,18 +1029,21 @@ fn premise_atom(
         class_slots(&mut slots, classes);
     }
     if let Some((this, is)) = sides(premise) {
-        if interchangeable(premise, subject)? {
+        let exact = keyed == Keyed::Exactly;
+        // An equality of one variable has nothing to confuse it with. It keeps
+        // the shared key: the names of folds are stored, and were made with it.
+        let lone = slots.windows(2).all(|two| two[0].1 == two[1].1);
+        if interchangeable(premise, subject)? || (exact && lone) {
             for (key, _) in &mut slots {
                 *key = "side".to_string();
             }
-            slots.sort();
-        } else if keyed == Keyed::Exactly {
+        } else if exact {
             for (key, _) in &mut slots {
                 let side = if key == "this" { this } else { is };
                 *key = format!("side {:?}", nameless(side, subject)?);
             }
-            slots.sort();
         }
+        slots.sort();
     }
     together.premise(premise, classes, &mut slots)?;
     Ok(Atom { shape, slots })

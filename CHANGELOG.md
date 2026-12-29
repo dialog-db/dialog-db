@@ -286,12 +286,12 @@ What this changes for you:
   over two minutes, and the time follows its length.
 - A rule is refused as too symmetrical only where telling its variables apart takes more
   than about four million steps. They are counted from the parts of the rule, so a rule is
-  refused in every writing or in none. No rule of a few hundred premises is known to be
-  refused that was taken before; the first are regular networks made for the purpose, of
-  some 580 premises. A rule of 35 premises over 15 variables in which every two meet once
-  was refused and is taken. `TypeError::Unlabellable { bound }` now holds the steps, and its
-  message says so, and what to change: give one of the variables that look alike a premise
-  the others do not have, or split the rule in two.
+  refused in every writing or in none. The rules refused now that were taken before are
+  built from finite geometries and random networks for the purpose, of 133 premises and
+  more; no written one is known. A rule of 35 premises over 15 variables in which every
+  two meet once was refused and is taken. `TypeError::Unlabellable { bound }` now holds
+  the steps, and its message says so, and what to change: give one of the variables that
+  look alike a premise the others do not have, or split the rule in two.
 - A rule in which variables could trade places may have another identity than an
   unreleased build of 0.6 gave it: one that reads two things of a document by one
   relation, say, and asks the same of both. Of 22,712 rules the tests of the notation
@@ -337,10 +337,13 @@ before a release stores either.
 - **A rule of alike parts** (#2249) may have another identity than an unreleased build of
   0.6 stored it under. Nothing is rewritten: the stored rule goes on answering, and the
   same document evaluated again stores a second rule beside it, with the same answers:
-  retract the first. One kind stops answering: a rule that counts, lists or sums over
-  such a body is stored under a name made from the body, and a replica takes it under no
-  other. It is set aside and reported, and the document has to be evaluated again. 0.5.0
-  stored no such name, and its rules move with every other, by `Branch::upgrade_rules`.
+  retract the first. A rule of 0.5.0 moves with every other, by `Branch::upgrade_rules`.
+- **A count, a set or a list of such a rule** that an unreleased build of 0.6 stored is
+  under a name made from its body, and a replica takes it under no other. Where variables
+  of the body could trade places that name may move too, and so may one whose body says
+  that two variables are equal, one of them typed and the other not. It is then set aside
+  and reported, and answers nothing until its text is evaluated again. 0.5.0 stored
+  nothing under such a name.
 - Nothing stored is rewritten. A rule stored with a plain variable there, a
   peer's too, runs and answers as before. It is refused only when its text is
   submitted again. The marked text is another rule, so uninstall the first.
