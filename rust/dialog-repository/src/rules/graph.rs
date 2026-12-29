@@ -26,7 +26,8 @@
 //! rule derives concludes, [`may_be_refused`] says so. So it does of a
 //! cycle that makes a value deeper each time round
 //! ([`ProgramAnalysis::deepening`]), as one of its rules builds a map or a
-//! list. It draws every read
+//! list, and of one a rule of which asks of it what its rows do not keep
+//! ([`RuleNames::asks`]). It draws every read
 //! by which the program analysis or an evaluation goes from a rule to
 //! another, with every type a rule or a concept it reads gives, and may
 //! draw more: it counts rules that wait, that are set aside, and that the
@@ -726,13 +727,14 @@ impl<'g> Program<'g> {
     }
 
     /// Whether a rule concluding one of `names`, which hold every rule of a
-    /// cycle through them alone, puts a value in a map or a list: a cycle
-    /// that makes one deeper has such a rule.
-    fn builds(&self, names: &HashSet<&'g str>) -> bool {
+    /// cycle through them alone, puts a value in a map or a list, as one rule
+    /// of a cycle that makes one deeper does, or asks what the rows of a cycle
+    /// do not keep.
+    fn builds_or_asks(&self, names: &HashSet<&'g str>) -> bool {
         let mut names = names.iter();
         names.any(|name| {
             self.listed(|held| held.from.get(*name))
-                .any(RuleNames::builds)
+                .any(|rule| rule.builds() || rule.asks())
         })
     }
 
@@ -791,7 +793,9 @@ impl<'g> Program<'g> {
 pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     match recurring(held, own) {
         Recurring::Unknown => true,
-        Recurring::On(program, names) => program.types_twice(&names) || program.builds(&names),
+        Recurring::On(program, names) => {
+            program.types_twice(&names) || program.builds_or_asks(&names)
+        }
     }
 }
 

@@ -76,7 +76,8 @@ needs, named in `Infeasible::NeedsAll`). Cost is deliberately *not* part of eith
 Analysis infers the rule-wide `TypeEnv` once. Planning (`Planner::with_types`) projects it onto a
 working copy of the premises per `plan(scope)` call: attribute value kinds are stamped, a `Maybe`
 whose variable is proven present demotes to a plain scan, and concept parameter terms record what the
-rule proved at the boundary. Projection is positive-polarity only.
+rule proved at the boundary. A read under `unless` is given the types of the premises outside, and
+gives none.
 
 ### Structural optionality
 
@@ -133,11 +134,11 @@ set-widening reading of optionality: in a relational language, the demanding pre
 of presence. `Coalesce` remains the explicit opt-in for defaults, and orders strictly after its source
 so a default can never shadow a present value.
 
-**Negation participates in typing not at all.** Negated premises neither contribute their demands to
+**Negation takes types and gives none.** Negated premises do not contribute their demands to
 inference (else "unless the nickname is banned" would silently strengthen to "must have a nickname,
-and it must not be banned") nor receive the positive narrowing (a negated subquery is a hypothetical,
-typed in its own context). The second direction is a judgment call with arguments both ways, recorded
-with its alternatives in [`polarity-and-negation.md`](./polarity-and-negation.md).
+and it must not be banned"). They do receive the positive narrowing: a read elects among the values of
+its type, so without it a premise and its `unless` could both hold for one row. See
+[`polarity-and-negation.md`](./polarity-and-negation.md).
 
 **Checked kinds: filter at the data boundary, error at the contract boundary.** Attribute values are
 dynamically typed in the store (one attribute may hold several value types across facts), so a typed

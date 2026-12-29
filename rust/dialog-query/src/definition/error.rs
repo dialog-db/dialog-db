@@ -377,7 +377,7 @@ pub enum Unsayable {
     )]
     WholeQuotient,
     /// What an effect fires on that is no relation.
-    #[error("it fires on {0}, which is no relation")]
+    #[error("its `:on` names {0}, which is no relation")]
     Trigger(String),
 }
 
