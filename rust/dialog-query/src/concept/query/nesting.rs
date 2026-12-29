@@ -337,15 +337,20 @@ impl<'a> Descent<'a> {
     /// a subscription's, whose cycles are carried from poll to poll, or one of
     /// an environment that remembers nothing.
     pub(crate) fn keeping(self) -> Self {
-        let shared = Self::shared(self.0);
+        let shared = Self::shared(self.shared);
         lock(&shared).settled.get_or_insert_default();
-        Descent(Some(shared))
+        Descent {
+            shared: Some(shared),
+            unsplit: self.unsplit,
+        }
     }
 
     /// Whether the rows of each cycle read on this are kept
     /// ([`keeping`](Self::keeping)).
     pub(crate) fn keeps(&self) -> bool {
-        self.0.as_ref().is_some_and(|it| lock(it).settled.is_some())
+        self.shared
+            .as_ref()
+            .is_some_and(|it| lock(it).settled.is_some())
     }
 
     /// What `reading` read of `concept`, on a cycle of rules, by `analysis`,
@@ -356,7 +361,7 @@ impl<'a> Descent<'a> {
         analysis: &Arc<ProgramAnalysis>,
         reading: &Exiting,
     ) -> Option<Arc<Exit>> {
-        let state = lock(self.0.as_ref()?);
+        let state = lock(self.shared.as_ref()?);
         let mut kept = state.settled.as_ref()?.iter();
         let found = kept.find(|exit| exit.answers(concept, analysis, reading));
         found.cloned()
@@ -365,7 +370,7 @@ impl<'a> Descent<'a> {
     /// Keeps `exit` for [`settled`](Self::settled), where a read asked for
     /// that.
     pub(crate) fn settle(&self, exit: &Arc<Exit>) {
-        let Some(shared) = &self.0 else { return };
+        let Some(shared) = &self.shared else { return };
         if let Some(settled) = &mut lock(shared).settled {
             Exit::keep(settled, exit.clone());
         }
