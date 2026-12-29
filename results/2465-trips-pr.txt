@@ -1,0 +1,582 @@
+11	even	ERR Fact decode failed during commit: Reserved attribute (the dialog. namespace is reserved): dialog.n.h.k2sjxahgxzm3argxlv2ehft7ou/max: Reserved attribute (the dia
+11	first	ERR Fact decode failed during commit: Reserved attribute (the dialog. namespace is reserved): dialog.n.h.k2sjxahgxzm3argxlv2ehft7ou/max: Reserved attribute (the dia
+11	last	ERR Fact decode failed during commit: Reserved attribute (the dialog. namespace is reserved): dialog.n.h.k2sjxahgxzm3argxlv2ehft7ou/max: Reserved attribute (the dia
+22	even	all	0 rows	3	7	257432
+22	even	all, alone	0 rows	3	7	257432
+22	even	one	0 rows	3	4	219968
+22	first	all	0 rows	3	8	363328
+22	first	all, alone	0 rows	3	8	363328
+22	first	one	0 rows	3	4	266360
+22	last	all	0 rows	2	3	96088
+22	last	all, alone	0 rows	2	3	96088
+22	last	one	0 rows	2	3	96088
+44	even	all	0 rows	3	5	315044
+44	even	all, alone	0 rows	3	5	315044
+44	even	one	0 rows	3	4	227004
+44	first	all	0 rows	3	7	461372
+44	first	all, alone	0 rows	3	7	461372
+44	first	one	0 rows	3	4	194340
+44	last	all	0 rows	3	4	258532
+44	last	all, alone	0 rows	3	4	258532
+44	last	one	0 rows	3	4	212908
+55	even	all	0 rows	4	5	261992
+55	even	all, alone	0 rows	4	5	261992
+55	even	one	0 rows	3	5	326296
+55	first	all	0 rows	3	4	107892
+55	first	all, alone	0 rows	3	4	107892
+55	first	one	0 rows	3	4	114676
+55	last	all	0 rows	5	7	384408
+55	last	all, alone	0 rows	5	7	384408
+55	last	one	0 rows	3	4	186288
+66	even	all	0 rows	5	9	313888
+66	even	all, alone	0 rows	5	9	313888
+66	even	one	0 rows	3	5	261392
+66	first	all	0 rows	3	4	107892
+66	first	all, alone	0 rows	3	4	107892
+66	first	one	0 rows	3	4	114676
+66	last	all	0 rows	5	13	360544
+66	last	all, alone	0 rows	5	13	360544
+66	last	one	0 rows	3	4	125912
+77	even	all	0 rows	5	9	220504
+77	even	all, alone	0 rows	5	9	220504
+77	even	one	0 rows	3	5	201152
+77	first	all	0 rows	4	5	110656
+77	first	all, alone	0 rows	4	5	110656
+77	first	one	0 rows	3	5	117536
+77	last	all	0 rows	5	11	456464
+77	last	all, alone	0 rows	5	11	456464
+77	last	one	0 rows	3	4	180944
+88	even	all	0 rows	5	9	226440
+88	even	all, alone	0 rows	5	9	226440
+88	even	one	0 rows	3	5	195304
+88	first	all	0 rows	3	4	108052
+88	first	all, alone	0 rows	3	4	108052
+88	first	one	0 rows	3	4	114780
+88	last	all	0 rows	5	11	375696
+88	last	all, alone	0 rows	5	11	375696
+88	last	one	0 rows	3	4	138360
+99	even	all	0 rows	5	7	330528
+99	even	all, alone	0 rows	5	7	330528
+99	even	one	0 rows	3	5	202184
+99	first	all	0 rows	4	5	105792
+99	first	all, alone	0 rows	4	5	105792
+99	first	one	0 rows	3	5	112520
+99	last	all	0 rows	5	11	490672
+99	last	all, alone	0 rows	5	11	490672
+99	last	one	0 rows	3	4	119776
+110	even	all	0 rows	5	7	235648
+110	even	all, alone	0 rows	5	7	235648
+110	even	one	0 rows	3	5	175032
+110	first	all	0 rows	3	4	107828
+110	first	all, alone	0 rows	3	4	107828
+110	first	one	0 rows	3	4	114660
+110	last	all	0 rows	5	10	507888
+110	last	all, alone	0 rows	5	10	507888
+110	last	one	0 rows	3	4	201416
+121	even	all	0 rows	5	7	270184
+121	even	all, alone	0 rows	5	7	270184
+121	even	one	0 rows	3	5	249328
+121	first	all	0 rows	5	7	110904
+121	first	all, alone	0 rows	5	7	110904
+121	first	one	0 rows	3	5	114632
+121	last	all	0 rows	5	11	503264
+121	last	all, alone	0 rows	5	11	503264
+121	last	one	0 rows	3	4	116328
+132	even	all	0 rows	4	5	256356
+132	even	all, alone	0 rows	4	5	256356
+132	even	one	0 rows	3	5	260708
+132	first	all	0 rows	3	4	107948
+132	first	all, alone	0 rows	3	4	107948
+132	first	one	0 rows	3	4	114676
+132	last	all	0 rows	5	8	424424
+132	last	all, alone	0 rows	5	8	424424
+132	last	one	0 rows	3	4	198480
+143	even	all	800 rows	5	9	437464
+143	even	all, alone	800 rows	5	9	437464
+143	even	one	1 rows	3	4	270072
+143	first	all	50 rows	6	13	689824
+143	first	all, alone	50 rows	6	13	689824
+143	first	one	1 rows	3	4	300824
+143	last	all	50 rows	3	7	490252
+143	last	all, alone	50 rows	3	7	490252
+143	last	one	1 rows	3	4	371948
+154	even	all	0 rows	3	4	196520
+154	even	all, alone	0 rows	3	4	196520
+154	even	one	0 rows	3	4	196520
+154	first	all	0 rows	4	7	344552
+154	first	all, alone	0 rows	4	7	344552
+154	first	one	0 rows	4	7	344552
+154	last	all	0 rows	3	5	69868
+154	last	all, alone	0 rows	3	5	69868
+154	last	one	0 rows	3	5	69868
+165	even	all	1 rows	6	8	375880
+165	even	all, alone	1 rows	6	8	375880
+165	even	one	0 rows	4	7	331560
+165	first	all	1 rows	5	6	343048
+165	first	all, alone	1 rows	5	6	343048
+165	first	one	0 rows	3	5	318232
+165	last	all	0 rows	5	10	372176
+165	last	all, alone	0 rows	5	10	372176
+165	last	one	0 rows	4	9	330344
+176	even	all	1 rows	5	6	441184
+176	even	all, alone	1 rows	5	6	441184
+176	even	one	0 rows	3	5	334160
+176	first	all	1 rows	4	5	347584
+176	first	all, alone	1 rows	4	5	347584
+176	first	one	0 rows	3	5	379880
+176	last	all	0 rows	5	7	597520
+176	last	all, alone	0 rows	5	7	597520
+176	last	one	0 rows	4	6	486328
+187	even	all	0 rows	4	8	196136
+187	even	all, alone	0 rows	4	8	196136
+187	even	one	0 rows	4	8	196136
+187	first	all	0 rows	4	13	331080
+187	first	all, alone	0 rows	4	13	331080
+187	first	one	0 rows	4	13	331080
+187	last	all	0 rows	2	3	124436
+187	last	all, alone	0 rows	2	3	124436
+187	last	one	0 rows	2	3	124436
+198	even	all	1 rows	5	6	388576
+198	even	all, alone	1 rows	5	6	388576
+198	even	one	0 rows	3	5	281184
+198	first	all	1 rows	4	5	295728
+198	first	all, alone	1 rows	4	5	295728
+198	first	one	0 rows	3	5	328024
+198	last	all	0 rows	5	9	550376
+198	last	all, alone	0 rows	5	9	550376
+198	last	one	0 rows	4	8	431696
+209	even	all	1 rows	6	7	504440
+209	even	all, alone	1 rows	6	7	504440
+209	even	one	0 rows	4	6	397048
+209	first	all	1 rows	4	5	347640
+209	first	all, alone	1 rows	4	5	347640
+209	first	one	0 rows	3	5	379936
+209	last	all	0 rows	5	11	486240
+209	last	all, alone	0 rows	5	11	486240
+209	last	one	0 rows	4	10	419520
+220	even	all	0 rows	4	5	245112
+220	even	all, alone	0 rows	4	5	245112
+220	even	one	0 rows	4	5	245112
+220	first	all	0 rows	4	9	387808
+220	first	all, alone	0 rows	4	9	387808
+220	first	one	0 rows	4	9	387808
+220	last	all	0 rows	3	5	129052
+220	last	all, alone	0 rows	3	5	129052
+220	last	one	0 rows	3	5	129052
+231	even	all	1 rows	5	6	406736
+231	even	all, alone	1 rows	5	6	406736
+231	even	one	0 rows	3	5	348544
+231	first	all	1 rows	4	5	347640
+231	first	all, alone	1 rows	4	5	347640
+231	first	one	0 rows	3	5	379936
+231	last	all	0 rows	5	8	461384
+231	last	all, alone	0 rows	5	8	461384
+231	last	one	0 rows	4	7	375216
+242	even	all	0 rows	3	4	206960
+242	even	all, alone	0 rows	3	4	206960
+242	even	one	0 rows	3	4	206960
+242	first	all	0 rows	4	8	394920
+242	first	all, alone	0 rows	4	8	394920
+242	first	one	0 rows	4	8	394920
+242	last	all	0 rows	3	4	287616
+242	last	all, alone	0 rows	3	4	287616
+242	last	one	0 rows	3	4	287616
+253	even	all	1 rows	6	9	503276
+253	even	all, alone	1 rows	6	9	503276
+253	even	one	0 rows	5	8	400212
+253	first	all	0 rows	4	12	452324
+253	first	all, alone	0 rows	4	12	452324
+253	first	one	0 rows	4	12	452324
+253	last	all	1 rows	4	5	380904
+253	last	all, alone	1 rows	4	5	380904
+253	last	one	0 rows	4	5	345152
+264	even	all	0 rows	4	9	241776
+264	even	all, alone	0 rows	4	9	241776
+264	even	one	0 rows	4	9	241776
+264	first	all	0 rows	4	13	370328
+264	first	all, alone	0 rows	4	13	370328
+264	first	one	0 rows	4	13	370328
+264	last	all	0 rows	3	4	287664
+264	last	all, alone	0 rows	3	4	287664
+264	last	one	0 rows	3	4	287664
+275	even	all	1 rows	5	6	294488
+275	even	all, alone	1 rows	5	6	294488
+275	even	one	0 rows	4	5	263464
+275	first	all	0 rows	5	8	367456
+275	first	all, alone	0 rows	5	8	367456
+275	first	one	0 rows	4	7	344944
+275	last	all	1 rows	5	6	378208
+275	last	all, alone	1 rows	5	6	378208
+275	last	one	0 rows	4	5	308232
+286	even	all	0 rows	4	6	266432
+286	even	all, alone	0 rows	4	6	266432
+286	even	one	0 rows	4	6	266432
+286	first	all	0 rows	4	11	394544
+286	first	all, alone	0 rows	4	11	394544
+286	first	one	0 rows	4	11	394544
+286	last	all	0 rows	3	4	287800
+286	last	all, alone	0 rows	3	4	287800
+286	last	one	0 rows	3	4	287800
+297	even	all	1 rows	5	6	430672
+297	even	all, alone	1 rows	5	6	430672
+297	even	one	0 rows	4	5	327480
+297	first	all	0 rows	5	8	466856
+297	first	all, alone	0 rows	5	8	466856
+297	first	one	0 rows	4	7	377832
+297	last	all	1 rows	4	5	380968
+297	last	all, alone	1 rows	4	5	380968
+297	last	one	0 rows	4	5	345216
+308	even	all	0 rows	3	4	206336
+308	even	all, alone	0 rows	3	4	206336
+308	even	one	0 rows	3	4	206336
+308	first	all	0 rows	4	7	344064
+308	first	all, alone	0 rows	4	7	344064
+308	first	one	0 rows	4	7	344064
+308	last	all	0 rows	2	3	169916
+308	last	all, alone	0 rows	2	3	169916
+308	last	one	0 rows	2	3	169916
+319	even	all	1 rows	6	7	282792
+319	even	all, alone	1 rows	6	7	282792
+319	even	one	0 rows	5	6	194776
+319	first	all	0 rows	5	8	483640
+319	first	all, alone	0 rows	5	8	483640
+319	first	one	0 rows	4	7	351368
+319	last	all	1 rows	4	5	313916
+319	last	all, alone	1 rows	4	5	313916
+319	last	one	0 rows	3	4	231860
+330	even	all	0 rows	4	8	182776
+330	even	all, alone	0 rows	4	8	182776
+330	even	one	0 rows	4	8	182776
+330	first	all	0 rows	4	13	331152
+330	first	all, alone	0 rows	4	13	331152
+330	first	one	0 rows	4	13	331152
+330	last	all	0 rows	2	3	58428
+330	last	all, alone	0 rows	2	3	58428
+330	last	one	0 rows	2	3	58428
+341	even	all	1 rows	6	8	350440
+341	even	all, alone	1 rows	6	8	350440
+341	even	one	0 rows	5	7	214512
+341	first	all	0 rows	5	11	451968
+341	first	all, alone	0 rows	5	11	451968
+341	first	one	0 rows	4	10	370968
+341	last	all	1 rows	4	5	313972
+341	last	all, alone	1 rows	4	5	313972
+341	last	one	0 rows	3	4	231884
+352	even	all	0 rows	4	5	232328
+352	even	all, alone	0 rows	4	5	232328
+352	even	one	0 rows	4	5	232328
+352	first	all	0 rows	4	9	387872
+352	first	all, alone	0 rows	4	9	387872
+352	first	one	0 rows	4	9	387872
+352	last	all	0 rows	2	3	173636
+352	last	all, alone	0 rows	2	3	173636
+352	last	one	0 rows	2	3	173636
+374	even	all	0 rows	5	9	393216
+374	even	all, alone	0 rows	5	9	393216
+374	even	one	0 rows	3	4	260696
+374	first	all	0 rows	4	13	649384
+374	first	all, alone	0 rows	4	13	649384
+374	first	one	0 rows	3	4	340240
+374	last	all	0 rows	3	6	512832
+374	last	all, alone	0 rows	3	6	512832
+374	last	one	0 rows	3	4	409440
+385	even	all	1 rows	3	5	296432
+385	even	all, alone	1 rows	3	5	296432
+385	even	one	0 rows	3	4	231752
+385	first	all	1 rows	3	14	394364
+385	first	all, alone	1 rows	3	14	394364
+385	first	one	0 rows	3	4	223548
+385	last	all	1 rows	3	4	278688
+385	last	all, alone	1 rows	3	4	278688
+385	last	one	0 rows	3	4	305352
+396	even	all	1 rows	3	10	379700
+396	even	all, alone	1 rows	3	10	379700
+396	even	one	0 rows	3	4	291124
+396	first	all	1 rows	3	10	432964
+396	first	all, alone	1 rows	3	10	432964
+396	first	one	0 rows	3	4	348876
+396	last	all	1 rows	3	5	440164
+396	last	all, alone	1 rows	3	5	440164
+396	last	one	0 rows	3	4	357068
+407	even	all	1 rows	3	8	426588
+407	even	all, alone	1 rows	3	8	426588
+407	even	one	0 rows	3	4	281508
+407	first	all	1 rows	3	12	413752
+407	first	all, alone	1 rows	3	12	413752
+407	first	one	0 rows	3	4	108648
+407	last	all	1 rows	3	5	440132
+407	last	all, alone	1 rows	3	5	440132
+407	last	one	0 rows	3	4	358908
+418	even	all	0 rows	3	7	378140
+418	even	all, alone	0 rows	3	7	378140
+418	even	one	0 rows	3	4	281524
+418	first	all	0 rows	3	11	317288
+418	first	all, alone	0 rows	3	11	317288
+418	first	one	0 rows	3	4	108656
+418	last	all	0 rows	3	4	384420
+418	last	all, alone	0 rows	3	4	384420
+418	last	one	0 rows	3	4	358916
+440	even	all	0 rows	3	5	300208
+440	even	all, alone	0 rows	3	5	300208
+440	even	one	0 rows	3	4	341048
+440	first	all	0 rows	3	7	409984
+440	first	all, alone	0 rows	3	7	409984
+440	first	one	0 rows	3	4	343080
+440	last	all	0 rows	2	3	186092
+440	last	all, alone	0 rows	2	3	186092
+440	last	one	0 rows	3	4	314564
+451	even	all	0 rows	3	7	228836
+451	even	all, alone	0 rows	3	7	228836
+451	even	one	0 rows	3	4	249156
+451	first	all	0 rows	3	13	420372
+451	first	all, alone	0 rows	3	13	420372
+451	first	one	0 rows	3	4	267796
+451	last	all	0 rows	2	3	186156
+451	last	all, alone	0 rows	2	3	186156
+451	last	one	0 rows	3	4	314628
+462	even	all	800 rows	5	10	421876
+462	even	all, alone	800 rows	5	10	421876
+462	even	one	1 rows	3	4	128740
+462	first	all	50 rows	3	9	383452
+462	first	all, alone	50 rows	3	9	383452
+462	first	one	1 rows	3	4	155300
+462	last	all	50 rows	4	10	418940
+462	last	all, alone	50 rows	4	10	418940
+462	last	one	1 rows	3	4	150964
+473	even	ERR Fact decode failed during commit: Reserved attribute (the dialog. namespace is reserved): dialog.n.h.4gkgehm2cfceoonssckt4iouma/max: Reserved attribute (the dia
+473	first	ERR Fact decode failed during commit: Reserved attribute (the dialog. namespace is reserved): dialog.n.h.4gkgehm2cfceoonssckt4iouma/max: Reserved attribute (the dia
+473	last	ERR Fact decode failed during commit: Reserved attribute (the dialog. namespace is reserved): dialog.n.h.4gkgehm2cfceoonssckt4iouma/max: Reserved attribute (the dia
+517	even	all	0 rows	4	7	277128
+517	even	all, alone	0 rows	4	7	277128
+517	even	one	0 rows	3	5	264776
+517	first	all	0 rows	4	12	356396
+517	first	all, alone	0 rows	4	12	356396
+517	first	one	0 rows	3	4	250532
+517	last	all	0 rows	2	3	125480
+517	last	all, alone	0 rows	2	3	125480
+517	last	one	0 rows	3	4	236232
+528	even	all	0 rows	5	10	647000
+528	even	all, alone	0 rows	5	10	647000
+528	even	one	0 rows	3	4	244072
+528	first	all	0 rows	5	19	634492
+528	first	all, alone	0 rows	5	19	634492
+528	first	one	0 rows	3	4	228556
+528	last	all	0 rows	3	8	543208
+528	last	all, alone	0 rows	3	8	543208
+528	last	one	0 rows	3	4	315672
+539	even	all	1 rows	5	10	647048
+539	even	all, alone	1 rows	5	10	647048
+539	even	one	0 rows	3	4	244120
+539	first	all	1 rows	5	19	634548
+539	first	all, alone	1 rows	5	19	634548
+539	first	one	0 rows	3	4	228612
+539	last	all	1 rows	3	8	543256
+539	last	all, alone	1 rows	3	8	543256
+539	last	one	0 rows	3	4	315720
+550	even	all	0 rows	5	16	698428
+550	even	all, alone	0 rows	5	16	698428
+550	even	one	0 rows	3	4	279212
+550	first	all	0 rows	5	14	633900
+550	first	all, alone	0 rows	5	14	633900
+550	first	one	0 rows	3	4	355668
+550	last	all	0 rows	4	8	571948
+550	last	all, alone	0 rows	4	8	571948
+550	last	one	0 rows	3	4	324868
+561	even	all	799 rows	5	15	597088
+561	even	all, alone	799 rows	5	15	597088
+561	even	one	1 rows	3	4	201864
+561	first	all	49 rows	5	13	647628
+561	first	all, alone	49 rows	5	13	647628
+561	first	one	1 rows	3	4	369628
+561	last	all	49 rows	4	7	580876
+561	last	all, alone	49 rows	4	7	580876
+561	last	one	1 rows	3	4	362852
+572	even	all	0 rows	5	15	597120
+572	even	all, alone	0 rows	5	15	597120
+572	even	one	0 rows	3	4	201896
+572	first	all	0 rows	5	13	647660
+572	first	all, alone	0 rows	5	13	647660
+572	first	one	0 rows	3	4	369660
+572	last	all	0 rows	4	7	580908
+572	last	all, alone	0 rows	4	7	580908
+572	last	one	0 rows	3	4	362884
+583	even	all	0 rows	5	16	698428
+583	even	all, alone	0 rows	5	16	698428
+583	even	one	0 rows	3	4	279212
+583	first	all	0 rows	5	14	633900
+583	first	all, alone	0 rows	5	14	633900
+583	first	one	0 rows	3	4	355668
+583	last	all	0 rows	4	8	571940
+583	last	all, alone	0 rows	4	8	571940
+583	last	one	0 rows	3	4	324860
+594	even	all	1 rows	5	14	697716
+594	even	all, alone	1 rows	5	14	697716
+594	even	one	0 rows	3	4	233124
+594	first	all	1 rows	7	16	634416
+594	first	all, alone	1 rows	7	16	634416
+594	first	one	0 rows	3	4	162920
+594	last	all	1 rows	4	8	571916
+594	last	all, alone	1 rows	4	8	571916
+594	last	one	0 rows	3	4	326716
+605	even	all	800 rows	5	14	697740
+605	even	all, alone	800 rows	5	14	697740
+605	even	one	1 rows	3	4	233148
+605	first	all	50 rows	7	16	634440
+605	first	all, alone	50 rows	7	16	634440
+605	first	one	1 rows	3	4	162944
+605	last	all	50 rows	4	8	571932
+605	last	all, alone	50 rows	4	8	571932
+605	last	one	1 rows	3	4	326732
+616	even	all	1 rows	5	14	600080
+616	even	all, alone	1 rows	5	14	600080
+616	even	one	0 rows	3	4	171152
+616	first	all	1 rows	6	16	631608
+616	first	all, alone	1 rows	6	16	631608
+616	first	one	0 rows	3	4	110360
+616	last	all	1 rows	4	8	543192
+616	last	all, alone	1 rows	4	8	543192
+616	last	one	0 rows	3	4	200784
+627	even	all	800 rows	5	15	597128
+627	even	all, alone	800 rows	5	15	597128
+627	even	one	1 rows	3	4	201904
+627	first	all	50 rows	5	13	647660
+627	first	all, alone	50 rows	5	13	647660
+627	first	one	1 rows	3	4	369660
+627	last	all	50 rows	4	7	580916
+627	last	all, alone	50 rows	4	7	580916
+627	last	one	1 rows	3	4	362892
+638	even	all	800 rows	6	15	600808
+638	even	all, alone	800 rows	6	15	600808
+638	even	one	1 rows	3	4	171176
+638	first	all	50 rows	6	16	631632
+638	first	all, alone	50 rows	6	16	631632
+638	first	one	1 rows	3	4	110384
+638	last	all	50 rows	4	8	543216
+638	last	all, alone	50 rows	4	8	543216
+638	last	one	1 rows	3	4	200808
+649	even	all	0 rows	3	6	157916
+649	even	all, alone	0 rows	3	6	157916
+649	even	one	0 rows	3	4	166524
+649	first	all	0 rows	3	9	374428
+649	first	all, alone	0 rows	3	9	374428
+649	first	one	0 rows	3	4	216684
+649	last	all	0 rows	2	3	59900
+649	last	all, alone	0 rows	2	3	59900
+649	last	one	0 rows	3	4	161780
+660	even	all	0 rows	7	17	796148
+660	even	all, alone	0 rows	7	17	796148
+660	even	one	0 rows	3	4	168676
+660	first	all	0 rows	6	15	659980
+660	first	all, alone	0 rows	6	15	659980
+660	first	one	0 rows	3	4	165308
+660	last	all	0 rows	3	11	439228
+660	last	all, alone	0 rows	3	11	439228
+660	last	one	0 rows	3	4	246300
+671	even	all	0 rows	3	7	277516
+671	even	all, alone	0 rows	3	7	277516
+671	even	one	0 rows	3	4	229972
+671	first	all	0 rows	3	11	372092
+671	first	all, alone	0 rows	3	11	372092
+671	first	one	0 rows	3	4	156916
+671	last	all	0 rows	2	3	267100
+671	last	all, alone	0 rows	2	3	267100
+671	last	one	0 rows	3	4	397556
+682	even	all	0 rows	5	16	565992
+682	even	all, alone	0 rows	5	16	565992
+682	even	one	0 rows	3	4	183072
+682	first	all	0 rows	5	15	657076
+682	first	all, alone	0 rows	5	15	657076
+682	first	one	0 rows	3	4	254492
+682	last	all	0 rows	3	12	448140
+682	last	all, alone	0 rows	3	12	448140
+682	last	one	0 rows	3	4	216972
+693	even	all	0 rows	4	15	541040
+693	even	all, alone	0 rows	4	15	541040
+693	even	one	0 rows	3	4	193296
+693	first	all	0 rows	6	20	675344
+693	first	all, alone	0 rows	6	20	675344
+693	first	one	0 rows	3	4	141480
+693	last	all	0 rows	3	12	451484
+693	last	all, alone	0 rows	3	12	451484
+693	last	one	0 rows	3	4	254196
+715	even	all	1 rows	5	16	623020
+715	even	all, alone	1 rows	5	16	623020
+715	even	one	0 rows	3	4	189916
+715	first	all	1 rows	6	13	712844
+715	first	all, alone	1 rows	6	13	712844
+715	first	one	0 rows	3	4	264188
+715	last	all	1 rows	3	9	413868
+715	last	all, alone	1 rows	3	9	413868
+715	last	one	0 rows	3	4	217484
+726	even	all	0 rows	3	5	270772
+726	even	all, alone	0 rows	3	5	270772
+726	even	one	0 rows	3	5	284428
+726	first	all	0 rows	3	8	389616
+726	first	all, alone	0 rows	3	8	389616
+726	first	one	0 rows	3	4	192280
+726	last	all	0 rows	2	3	240188
+726	last	all, alone	0 rows	2	3	240188
+726	last	one	0 rows	3	4	285852
+737	even	all	0 rows	5	11	575736
+737	even	all, alone	0 rows	5	11	575736
+737	even	one	0 rows	3	4	126360
+737	first	all	0 rows	6	15	666128
+737	first	all, alone	0 rows	6	15	666128
+737	first	one	0 rows	3	4	132032
+737	last	all	0 rows	3	8	519640
+737	last	all, alone	0 rows	3	8	519640
+737	last	one	0 rows	3	4	300256
+748	even	all	0 rows	3	7	360124
+748	even	all, alone	0 rows	3	7	360124
+748	even	one	0 rows	3	4	335268
+748	first	all	0 rows	3	12	491988
+748	first	all, alone	0 rows	3	12	491988
+748	first	one	0 rows	3	4	283796
+748	last	all	0 rows	2	3	266004
+748	last	all, alone	0 rows	2	3	266004
+748	last	one	0 rows	3	4	396460
+759	even	all	0 rows	5	15	597080
+759	even	all, alone	0 rows	5	15	597080
+759	even	one	0 rows	3	4	224264
+759	first	all	0 rows	5	15	657196
+759	first	all, alone	0 rows	5	15	657196
+759	first	one	0 rows	3	4	254612
+759	last	all	0 rows	3	9	393256
+759	last	all, alone	0 rows	3	9	393256
+759	last	one	0 rows	3	4	176752
+770	even	all	0 rows	5	8	595880
+770	even	all, alone	0 rows	5	8	595880
+770	even	one	0 rows	3	4	335776
+770	first	all	0 rows	5	18	618980
+770	first	all, alone	0 rows	5	18	618980
+770	first	one	0 rows	3	4	223612
+770	last	all	0 rows	3	11	463132
+770	last	all, alone	0 rows	3	11	463132
+770	last	one	0 rows	3	4	273420
+792	even	all	0 rows	3	9	285084
+792	even	all, alone	0 rows	3	9	285084
+792	even	one	0 rows	3	4	250508
+792	first	all	0 rows	3	11	338644
+792	first	all, alone	0 rows	3	11	338644
+792	first	one	0 rows	3	4	116716
+792	last	all	0 rows	2	3	266924
+792	last	all, alone	0 rows	2	3	266924
+792	last	one	0 rows	3	4	397380
+803	even	all	0 rows	3	7	366792
+803	even	all, alone	0 rows	3	7	366792
+803	even	one	0 rows	3	4	244296
+803	first	all	0 rows	3	14	495292
+803	first	all, alone	0 rows	3	14	495292
+803	first	one	0 rows	3	4	312660
+803	last	all	0 rows	3	4	83648
+803	last	all, alone	0 rows	3	4	83648
+803	last	one	0 rows	3	4	51232
+814	even	all	0 rows	4	9	552544
+814	even	all, alone	0 rows	4	9	552544
+814	even	one	0 rows	3	4	224072
+814	first	all	0 rows	7	16	674564
+814	first	all, alone	0 rows	7	16	674564
+814	first	one	0 rows	3	4	223276
+814	last	all	0 rows	3	11	427660
+814	last	all, alone	0 rows	3	11	427660
+814	last	one	0 rows	3	5	122388

@@ -1,0 +1,14 @@
+diff --git a/rust/dialog-repository/src/repository/branch/missed_cycle_tests.rs b/rust/dialog-repository/src/repository/branch/missed_cycle_tests.rs
+index e3fa9a07f..27f8e827e 100644
+--- a/rust/dialog-repository/src/repository/branch/missed_cycle_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/missed_cycle_tests.rs
+@@ -645,6 +645,9 @@ async fn overlapping_cycles_read_in_two_orders<S: PeerSpace>(
+         )
+         .await?;
+         let (set, after, quarantined) = read_in_turn(&branch, session, "r", order).await?;
++        let said = |id: &Entity| if *id == r { "r" } else if *id == negating().unwrap().this() { "p" } else { "other" };
++        println!("BOTH {name} reads {order:?}: set aside {:?}, p and r answer {:?}, quarantined {:?}", set.iter().map(said).collect::<Vec<_>>(), after.iter().map(Vec::len).collect::<Vec<_>>(), quarantined.iter().map(said).collect::<Vec<_>>());
++        if std::env::var("BOTH").is_ok() { continue }
+         assert_eq!(
+             set,
+             vec![r.clone()],

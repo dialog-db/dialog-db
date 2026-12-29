@@ -858,6 +858,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-html"
+version = "0.5.0"
+dependencies = [
+ "dialog-corpus",
+ "dialog-notation",
+ "js-sys",
+ "thiserror 2.0.18",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "dialog-identity"
 version = "0.5.0"
 dependencies = [
@@ -2832,11 +2844,19 @@ name = "review-repo"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "dialog-capability",
+ "dialog-common",
  "dialog-corpus",
+ "dialog-credentials",
+ "dialog-effects",
+ "dialog-html",
  "dialog-notation",
  "dialog-peer",
  "dialog-query",
+ "dialog-remote-fs",
  "dialog-repository",
+ "dialog-storage",
+ "dialog-varsig",
  "futures-util",
  "serde_json",
  "tokio",

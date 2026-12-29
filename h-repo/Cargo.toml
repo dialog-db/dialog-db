@@ -9,6 +9,14 @@ dialog-repository = { path = "/home/user/pr/rust/dialog-repository", features = 
 dialog-peer = { path = "/home/user/pr/rust/dialog-peer", features = ["helpers"] }
 dialog-notation = { path = "/home/user/pr/rust/dialog-notation" }
 dialog-corpus = { path = "/home/user/pr/rust/dialog-corpus" }
+dialog-html = { path = "/home/user/pr/rust/dialog-html" }
+dialog-remote-fs = { path = "/home/user/pr/rust/dialog-remote-fs" }
+dialog-storage = { path = "/home/user/pr/rust/dialog-storage" }
+dialog-credentials = { path = "/home/user/pr/rust/dialog-credentials" }
+dialog-effects = { path = "/home/user/pr/rust/dialog-effects" }
+dialog-common = { path = "/home/user/pr/rust/dialog-common", features = ["helpers"] }
+dialog-capability = { path = "/home/user/pr/rust/dialog-capability" }
+dialog-varsig = { path = "/home/user/pr/rust/dialog-varsig" }
 futures-util = "0.3"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

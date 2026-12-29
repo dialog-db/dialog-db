@@ -125,3 +125,14 @@ At 8fa8865224bff65d08926a4512d725f83f0133d5, against integration at 8cbc6ac71.
 - `2404-two-names.patch`: `review_two_names_*` stores both pairs on one branch. Run `cargo test -p dialog-repository --lib review_two -- --nocapture` with `TWO_OTHER` and `TWO_HERE` set to `results/two-base.txt` and `results/two-pr.txt`.
 - `results/2404d-*`: what it and the earlier programs printed.
 - `results/2433-trial-suite.txt`: the branch and stack tests with `2433-every-commit.patch`, stopped before the end.
+
+### For the review of #2465
+
+At 7e7eaf6aa4da51faec3d0851fe5a6318946e7676, against integration at 373981f0d.
+
+- `zz_plans.rs`: the plan of each stored body, `zz_plans < bodies.hex`, on both commits; then `diff`.
+- `h-repo/src/bin/library.rs`: submits tonk's converted library (`wip/port-2085`), one document per file, and prints the bodies it stores: `results/2465-library.hex`.
+- `h-repo/src/bin/trips.rs`: `trips FILE FIRST COUNT STEP` makes facts for each rule, pushes them to a file remote and counts the round trips of a replica that holds nothing. `RENAME=1` or `2` gives the fields other names. For the other commit, build `h-repo` with its paths turned to that worktree. `RUST_MIN_STACK=33554432`.
+- `results/2465-moved.hex`: the bodies whose plan changed, one of each shape. `trips.py PR BASE` compares two outputs; ours are `results/2465-trips*.txt` and `results/2465-ren-*.txt`.
+- `zz_wide.rs`: how long concepts of many fields take to compile and plan.
+- `2465-both-orders.patch`: makes the repository test of two crossing cycles print what both orders give, with `BOTH=1`.
