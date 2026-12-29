@@ -12,6 +12,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, Parameters, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
@@ -73,6 +74,98 @@ fn checks_cells(query: &DynamicAttributeQuery, selector: &Selector<Constrained>)
         && (selector.value().is_some()
             || selector.value_lower().is_some()
             || selector.value_upper().is_some())
+}
+
+/// Marks each read of `steps`, evaluated one after another, whose entities a
+/// later step reads more of (see [`AttributeQueryAll::followed`]): a scan, and
+/// a read of a concept of one attribute, which is a scan of it. So is one
+/// whose value a later step looks up in another relation, where those may be
+/// facts of the same entities. A step under an `unless` reads as it would
+/// outside.
+///
+/// [`AttributeQueryAll::followed`]: crate::attribute::query::AttributeQueryAll
+fn follow(steps: &mut [Plan]) {
+    for at in 1..steps.len() {
+        let (before, after) = steps.split_at_mut(at);
+        let Some(step) = before.last_mut() else {
+            continue;
+        };
+        let (entity, value) = (entity_read(step), value_read(step));
+        let followed = finds_entities(step)
+            && after.iter().any(|step| {
+                entity.is_some() && entity_read(step) == entity
+                    || value.is_some() && value_read(step) == value
+            });
+        if !followed {
+            continue;
+        }
+        match step {
+            Plan::Scan(_, query) => {
+                if let DynamicAttributeQuery::Only(scan) = query.as_mut() {
+                    scan.follow();
+                }
+            }
+            Plan::Concept(header, _) => {
+                header.narrowing = Some(ConceptNarrowing::follow(header.narrowing.as_ref()));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `step` finds entities by a value it looks for, one or a range of
+/// them, in a relation that keeps one value a cell.
+fn finds_entities(step: &Plan) -> bool {
+    let (header, value) = match step {
+        Plan::Scan(header, query) => {
+            let DynamicAttributeQuery::Only(scan) = query.as_ref() else {
+                return false;
+            };
+            if scan.of().is_constant() {
+                return false;
+            }
+            (header, scan.is())
+        }
+        Plan::Concept(header, query) => {
+            let field = query.predicate.attribute_field();
+            let Some(value) = field.and_then(|(field, _)| query.terms.get(field)) else {
+                return false;
+            };
+            if query.terms.get("this").is_some_and(Term::is_constant) {
+                return false;
+            }
+            (header, value)
+        }
+        _ => return false,
+    };
+    let looked_for = header.ranges.is_some()
+        || value.is_bound(&header.env)
+        || value.kind().is_some_and(|kind| kind.refinement().is_some());
+    looked_for && entity_read(step).is_none_or(|entity| !header.env.contains(entity))
+}
+
+/// The variable whose value `step` reads, of one relation.
+fn value_read(step: &Plan) -> Option<&str> {
+    match step {
+        Plan::Scan(_, query) => query.is().name(),
+        Plan::Concept(_, query) => {
+            let (field, _) = query.predicate.attribute_field()?;
+            query.terms.get(field)?.name()
+        }
+        Plan::Negate(_, step) => value_read(step),
+        _ => None,
+    }
+}
+
+/// The variable whose entity `step` reads facts of.
+fn entity_read(step: &Plan) -> Option<&str> {
+    match step {
+        Plan::Scan(_, query) => query.of().name(),
+        Plan::OptionalScan(_, query) => query.query().of().name(),
+        Plan::Concept(_, query) => query.terms.get("this")?.name(),
+        Plan::Negate(_, step) => entity_read(step),
+        _ => None,
+    }
 }
 
 /// Whether `query` reads one number, written in it or bound by `base`.
@@ -213,6 +306,19 @@ pub struct Conjunction {
 }
 
 impl Conjunction {
+    /// This plan, each step of it that makes a value told apart as
+    /// `maker`'s: what a row left out because the value is past a limit is
+    /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
+    /// where a step makes one.
+    ///
+    /// [`LeavesOut`]: crate::unmade::LeavesOut
+    pub fn made_by(mut self, maker: impl Fn() -> Maker) -> Self {
+        for step in self.steps.iter_mut().filter(|step| step.makes()) {
+            step.hold(maker());
+        }
+        self
+    }
+
     /// This plan with the kind of each named value narrowed on its scans:
     /// `bounds` names a scan's value variable and the kind a caller proved
     /// of it. A range reaches the scan through the kind, as in an attribute
@@ -262,6 +368,21 @@ impl Conjunction {
             }
         }
         bounded
+    }
+
+    /// This plan of a concept, its reader reading more of each entity it
+    /// finds: each scan of the concept's own entity is marked so
+    /// ([`ConceptNarrowing::followed`]).
+    pub(crate) fn followed(mut self) -> Self {
+        for step in &mut self.steps {
+            if let Plan::Scan(_, query) = step
+                && let DynamicAttributeQuery::Only(scan) = query.as_mut()
+                && scan.of().name() == Some("this")
+            {
+                scan.follow();
+            }
+        }
+        self
     }
 
     /// This plan of a concept's own rule, which copies its stored facts, with
@@ -440,15 +561,17 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
-        if self.repeats || self.steps.len() > SEGMENT {
-            return self.fold_apart(selection, env, descent);
+        let mut this = self;
+        follow(&mut this.steps);
+        if this.repeats || this.steps.len() > SEGMENT {
+            return this.fold_apart(selection, env, descent);
         }
-        let Some(checks) = self.checks else {
-            return self.steps.into_iter().fold(selection, |selection, plan| {
+        let Some(checks) = this.checks else {
+            return this.steps.into_iter().fold(selection, |selection, plan| {
                 plan.evaluate_boxed_within(selection, env, descent.clone())
             });
         };
-        self.steps
+        this.steps
             .into_iter()
             .enumerate()
             .fold(selection, |selection, (index, plan)| {

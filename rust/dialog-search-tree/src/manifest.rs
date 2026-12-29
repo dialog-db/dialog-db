@@ -364,6 +364,17 @@ impl Manifest {
         self.frame_ceiling_factor as usize * self.max_segment as usize
     }
 
+    /// The most entries a leaf can hold: each weighs its overhead at least,
+    /// and a run of them over the [`frame_ceiling`](Self::frame_ceiling) is
+    /// split. Without a ceiling the coin alone ends a leaf, and one of eight
+    /// times the mean is not met in practice.
+    pub fn leaf_capacity(&self) -> u64 {
+        match self.frame_ceiling() {
+            0 => self.branch_factor().saturating_mul(8),
+            ceiling => (ceiling / self.entry_overhead().max(1)) as u64,
+        }
+    }
+
     /// [`entry_overhead`](Self::entry_overhead) as a weight.
     #[inline]
     pub fn entry_overhead(&self) -> usize {

@@ -112,6 +112,11 @@ pub struct AttributeQueryAll {
     /// decides which rows are read, and which one an election picks, either
     /// way.
     stored: bool,
+    /// Whether the evaluation reads more of each entity this scan finds, as a
+    /// concept's other fields are read. What an entity has lies together, so
+    /// a cell this scan looks up is then best looked up there. Set by the
+    /// conjunction that evaluates the scan, with [`followed`](Self::followed).
+    followed: bool,
 }
 
 /// Whether a comparison filters each row of a scan, and what the interval of
@@ -128,8 +133,8 @@ enum Ranged {
 }
 
 /// A scan as it is read and written: its terms, `in` always, `deduced`
-/// when it is not the plain blank. `ranged` is the planner's, and not
-/// carried.
+/// when it is not the plain blank. `ranged` and `followed` are the planner's,
+/// and not carried.
 #[derive(Serialize)]
 #[serde(rename = "AttributeQueryAll")]
 struct Spelled<'a> {
@@ -186,6 +191,7 @@ impl<'de> Deserialize<'de> for AttributeQueryAll {
             source: read.source,
             ranged: Ranged::No,
             stored: false,
+            followed: false,
         })
     }
 }
@@ -252,6 +258,7 @@ impl AttributeQueryAll {
             source,
             ranged: Ranged::No,
             stored: false,
+            followed: false,
         }
     }
 
@@ -411,6 +418,17 @@ impl AttributeQueryAll {
             stored: true,
             ..self
         }
+    }
+
+    /// Marks this scan as one whose entities the evaluation reads more of.
+    /// See the field of the same name.
+    pub(crate) fn follow(&mut self) {
+        self.followed = true;
+    }
+
+    /// Whether the evaluation reads more of each entity this scan finds.
+    pub(crate) fn is_followed(&self) -> bool {
+        self.followed
     }
 
     /// This scan, marked as one whose interval a comparison of the same rule
@@ -607,6 +625,7 @@ impl AttributeQueryAll {
             source: _,
             ranged: _,
             stored: _,
+            followed: _,
         } = self;
         visit(Slot::new("the", ValueDataType::Symbol, the));
         visit(Slot::new("of", ValueDataType::Entity, of));
@@ -850,6 +869,7 @@ impl AttributeQueryAll {
             source: self.source.clone(),
             ranged: self.ranged,
             stored: self.stored,
+            followed: self.followed,
         }
     }
 

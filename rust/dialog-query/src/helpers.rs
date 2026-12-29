@@ -85,6 +85,7 @@ use ::dialog_query::source::{
     AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled,
     Unsettled, Verdict,
 };
+use ::dialog_query::unmade::{LeavesOut, LeftOut};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
 /// Attribute markers backing the [`Stuff`] concept. Each derives the
@@ -472,6 +473,11 @@ pub struct JoinEnv<'a, Env> {
     memo: Memo,
 }
 
+/// A benchmark reads its rows alone.
+impl<Env> LeavesOut for JoinEnv<'_, Env> {
+    fn leave_out(&self, _row: LeftOut) {}
+}
+
 impl<Env> BodyMemo for JoinEnv<'_, Env> {
     fn memo(&self) -> Option<&Memo> {
         Some(&self.memo)
@@ -633,6 +639,17 @@ where
     }
 }
 
+// The bench env fetches nothing, so there is no read to choose.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Measure> for JoinEnv<'_, Env> {
+    async fn execute(
+        &self,
+        _: dialog_corpus::Measuring,
+    ) -> Result<Option<dialog_corpus::Extent>, DialogCorpusError> {
+        Ok(None)
+    }
+}
+
 // The bench env fetches nothing: all it reads is at hand.
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> {
@@ -646,6 +663,13 @@ impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> 
 impl<Env: ConditionalSync> Provider<dialog_corpus::AtMost> for JoinEnv<'_, Env> {
     async fn execute(&self, _: Selector<Constrained>) -> Option<u64> {
         None
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Fetches> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: ()) -> bool {
+        false
     }
 }
 

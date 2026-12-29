@@ -194,7 +194,7 @@ async fn rounds(
             .context("the replica adopts the head")?;
         let env = match ahead {
             true => env,
-            false => env.on_demand(),
+            false => env.on_demand().await,
         };
         let predicate: ConceptDescriptor = serde_json::from_value(json!({
             "with": { "x": { "the": format!("r{at}/v"), "cardinality": "many" } }

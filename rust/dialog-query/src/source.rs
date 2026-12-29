@@ -169,6 +169,7 @@ pub(crate) mod test {
     use super::*;
     use crate::recall::{BodyMemo, Memo};
     use crate::session::RuleRegistry;
+    use crate::unmade::{LeavesOut, LeftOut};
     use dialog_capability::Provider;
     use dialog_capability::Resume;
     use dialog_corpus::selector::Constrained;
@@ -183,8 +184,8 @@ pub(crate) mod test {
     use dialog_search_tree::nodes;
     use dialog_storage::provider::storage::VolatileSpace;
     use futures_util::StreamExt;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     type Operator = DialogOperator<VolatileSpace, dialog_peer::Session>;
 
@@ -196,9 +197,13 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        /// How often it was asked what a range holds or whether it is held.
+        measured: AtomicUsize,
         selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
+        /// What it was asked to fetch ahead of the reads of it.
+        asked: Mutex<Vec<Selector<Constrained>>>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -228,8 +233,10 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                measured: AtomicUsize::new(0),
                 selects: Arc::default(),
                 at_hand: true,
+                asked: Mutex::new(Vec::new()),
             }
         }
 
@@ -237,6 +244,18 @@ pub(crate) mod test {
         pub fn holding_nothing(mut self) -> Self {
             self.at_hand = false;
             self
+        }
+
+        /// What evaluation asked this env to fetch ahead since it was made,
+        /// in the order it asked.
+        pub fn asked(&self) -> Vec<Selector<Constrained>> {
+            self.asked.lock().expect("a list of what was asked").clone()
+        }
+
+        /// How often evaluation asked this env what a range holds, or
+        /// whether it is held, since it was made.
+        pub fn measured(&self) -> usize {
+            self.measured.load(Ordering::SeqCst)
         }
 
         /// How many facts the selects made through this env have streamed
@@ -257,6 +276,12 @@ pub(crate) mod test {
             self.selects.store(0, Ordering::SeqCst);
             self.streamed.store(0, Ordering::SeqCst);
         }
+    }
+
+    /// A test of the evaluator alone reads its rows: what was left out is
+    /// tested where it is reported.
+    impl LeavesOut for TestEnv<'_> {
+        fn leave_out(&self, _row: LeftOut) {}
     }
 
     impl BodyMemo for TestEnv<'_> {
@@ -357,10 +382,29 @@ pub(crate) mod test {
             &self,
             input: Selector<Constrained>,
         ) -> Result<Option<u64>, DialogCorpusError> {
+            self.measured.fetch_add(1, Ordering::SeqCst);
             self.branch
                 .claims()
                 .select(input)
                 .estimate_perform(self.operator)
+                .await
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Measure> for TestEnv<'_> {
+        async fn execute(
+            &self,
+            input: dialog_corpus::Measuring,
+        ) -> Result<Option<dialog_corpus::Extent>, DialogCorpusError> {
+            self.measured.fetch_add(1, Ordering::SeqCst);
+            if self.at_hand {
+                return Ok(None);
+            }
+            self.branch
+                .claims()
+                .select(input.selector)
+                .extent_perform(input.nodes, self.operator)
                 .await
         }
     }
@@ -370,6 +414,7 @@ pub(crate) mod test {
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
         async fn execute(&self, _: Selector<Constrained>) -> bool {
+            self.measured.fetch_add(1, Ordering::SeqCst);
             self.at_hand
         }
     }
@@ -379,6 +424,13 @@ pub(crate) mod test {
     impl Provider<dialog_corpus::AtMost> for TestEnv<'_> {
         async fn execute(&self, _: Selector<Constrained>) -> Option<u64> {
             None
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Fetches> for TestEnv<'_> {
+        async fn execute(&self, _: ()) -> bool {
+            !self.at_hand
         }
     }
 
@@ -393,7 +445,11 @@ pub(crate) mod test {
     // evaluation stops composing hints after the first.
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::Preload> for TestEnv<'_> {
-        async fn execute(&self, _input: dialog_corpus::PreloadRequest) -> bool {
+        async fn execute(&self, input: dialog_corpus::PreloadRequest) -> bool {
+            self.asked
+                .lock()
+                .expect("a list of what was asked")
+                .push(input.selector);
             false
         }
     }

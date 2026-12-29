@@ -20,7 +20,9 @@
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{AtHand, AtMost, EachAtHand, Estimate, Lookahead, Preload, Select, SelectIn};
+use dialog_corpus::{
+    AtHand, AtMost, EachAtHand, Estimate, Fetches, Lookahead, Measure, Preload, Select, SelectIn,
+};
 use dialog_effects::{archive, blob};
 use dialog_search_tree::nodes;
 
@@ -28,12 +30,14 @@ use crate::recall::BodyMemo;
 use crate::source::{
     AsideEpoch, DerivesRelation, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
+use crate::unmade::LeavesOut;
 
 /// The full provider bundle premise evaluation requires. Blanket
 /// implemented: any environment providing the effects is a `Scope`.
-/// [`BodyMemo`] is the one non-effect: the per-query memo rule heads
+/// Two are no effects: [`BodyMemo`], the per-query memo rule heads
 /// share their body's rows through, which an environment may decline
-/// to keep.
+/// to keep, and [`LeavesOut`], which is told of the rows left out because
+/// a value would be past a limit.
 pub trait Scope<'a>:
     Provider<Select<'a>>
     + Provider<SelectIn<'a>>
@@ -52,10 +56,13 @@ pub trait Scope<'a>:
     + Provider<Preload>
     + Provider<Lookahead>
     + Provider<Estimate>
+    + Provider<Measure>
     + Provider<AtHand>
     + Provider<AtMost>
+    + Provider<Fetches>
     + Provider<EachAtHand>
     + BodyMemo
+    + LeavesOut
     + Holds
     + ConditionalSync
 {
@@ -79,10 +86,13 @@ impl<'a, T> Scope<'a> for T where
         + Provider<Preload>
         + Provider<Lookahead>
         + Provider<Estimate>
+        + Provider<Measure>
         + Provider<AtHand>
         + Provider<AtMost>
+        + Provider<Fetches>
         + Provider<EachAtHand>
         + BodyMemo
+        + LeavesOut
         + Holds
         + ConditionalSync
 {

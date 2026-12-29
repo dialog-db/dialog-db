@@ -1937,7 +1937,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
 
                 let counting = match ahead {
                     true => Counting::new(operator.clone()),
-                    false => Counting::new(operator.clone()).on_demand(),
+                    false => Counting::new(operator.clone()).on_demand().await,
                 };
                 let mut told = vec![claims.as_str(), mine];
                 if doubted {

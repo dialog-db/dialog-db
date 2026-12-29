@@ -85,6 +85,17 @@ impl Disjunction {
         }
     }
 
+    /// This plan of a concept whose reader reads more of each entity it
+    /// finds. See [`Conjunction::followed`].
+    pub(crate) fn followed(self) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Solo(first) => Self::Solo(first.followed()),
+            Self::Duet(first, second) => Self::Duet(first.followed(), second.followed()),
+            Self::Or(rest, last) => Self::Or(Box::new(rest.followed()), last.followed()),
+        }
+    }
+
     /// This disjunction with the value of its first alternative's scan, the
     /// one of the stored facts, read as it is stored. See
     /// [`Conjunction::reading_stored`].
