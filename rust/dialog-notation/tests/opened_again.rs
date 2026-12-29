@@ -42,7 +42,7 @@ struct Space<'a, E> {
 impl<E: Writer> Space<'_, E> {
     /// `text` as an app that has just started reads it.
     async fn check(&self, text: &str) -> Result<Checked> {
-        Ok(check_on(&Analyzer::new()?, self.branch, text, self.env).await?)
+        Ok(check_on(&opened()?, self.branch, text, self.env).await?)
     }
 
     /// Submit `text` as such an app does; the rows it is answered.
@@ -52,7 +52,7 @@ impl<E: Writer> Space<'_, E> {
 
     /// Check `text` against `known` and apply it to `branch`.
     async fn write(&self, known: &Branch, branch: &Branch, text: &str) -> Result<Vec<String>> {
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = opened()?;
         let checked = taken(check_on(&analyzer, known, text, self.env).await?)?;
         let applied = apply(&mut analyzer, branch, &checked, self.env).await?;
         let mut rows = Vec::new();
@@ -84,6 +84,11 @@ impl<E: Writer> Space<'_, E> {
     async fn rules(&self, text: &str) -> Result<Vec<Entity>> {
         Ok(rules(&taken(self.check(text).await?)?))
     }
+}
+
+/// An analyzer that knows nothing but how a view is drawn.
+fn opened() -> Result<Analyzer> {
+    Ok(Analyzer::new()?.with_policies(dialog_html::policies()))
 }
 
 fn taken(checked: Checked) -> Result<Checked> {
@@ -157,6 +162,26 @@ async fn knows_what_it_holds<E: Writer>(space: Space<'_, E>) -> Result<()> {
         space.submit("(select (?t :task/title ?n))").await?,
         [r#"(task:1 :task/title "milk")"#]
     );
+    Ok(())
+}
+
+/// A view of mine, changed since the space was last open: it is drawn as the
+/// text says now, and as it was once the text is changed back.
+async fn draws_a_view_as_changed<E: Writer>(space: Space<'_, E>) -> Result<()> {
+    let page = "(concept :task/page :the app.task/page :as {:html any})";
+    space.submit(&format!("{NAMES} {page}")).await?;
+    space.submit(FACTS).await?;
+    let as_list = "(view/html (?t :task/page [:li ?n]) (?t :task/name ?n))";
+    let as_text = "(view/html (?t :task/page [:p ?n]) (?t :task/name ?n))";
+    let read = "(select (?t :task/page ?page))";
+    for (view, drawn) in [(as_list, "li"), (as_text, "p"), (as_list, "li")] {
+        space.submit(view).await?;
+        let rows = space.submit(read).await?;
+        let [row] = &rows[..] else {
+            bail!("one page: {rows:?}");
+        };
+        assert!(row.contains(&format!("[:{drawn} ")), "{view}: {row}");
+    }
     Ok(())
 }
 
@@ -407,6 +432,11 @@ on_both!(
     holds_two_claims_of_a_name,
     it_holds_two_claims_of_a_name,
     it_holds_two_claims_of_a_name_on_a_filesystem_branch
+);
+on_both!(
+    draws_a_view_as_changed,
+    it_draws_a_view_as_changed,
+    it_draws_a_view_as_changed_on_a_filesystem_branch
 );
 on_both!(
     answers_whatever_a_peer_claims,

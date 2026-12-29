@@ -1087,12 +1087,12 @@ impl Analyzer {
     /// until a host says a document landed, a later one that uses what it
     /// defines is refused, as it would fail on the branch.
     ///
-    /// `apply` calls it. Call it after committing what `stage` staged, and,
-    /// opening a branch that holds a document already, after checking that
-    /// document: nothing here reads the branch, so what is said to be on
-    /// it must be. A document with a refusal in it, checked whole, defines
-    /// nothing, and of one checked form by form the forms refused define
-    /// nothing.
+    /// `apply` calls it. Call it after committing what `stage` staged:
+    /// nothing here reads the branch, so what is said to be on it must be.
+    /// An analyzer that has just opened a branch is told nothing: `check_on`
+    /// reads what the branch holds. A document with a refusal in it, checked
+    /// whole, defines nothing, and of one checked form by form the forms
+    /// refused define nothing.
     ///
     /// Tell it of documents in the order they landed. Told of a retraction
     /// before the definition it retracts, it would hold the definition in
