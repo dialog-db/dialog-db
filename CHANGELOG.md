@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A comparison with a number beside a second value costs no round trip
 
-PR_LINK, for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
+[#2432](https://github.com/dialog-db/dialog-db/pull/2432), for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
 
 A list that shows two values of each thing and keeps those where one of them is
 below or above a constant reads the two values as it does without the
