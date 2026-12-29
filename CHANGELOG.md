@@ -492,6 +492,9 @@ What this changes for you:
   relations joined as before.
 - A relation of one value written twice in it with two values is refused,
   `Error::Refused`, as it could never leave anything out.
+- `(?def :syntax ?form)` answers such an `unless` of a stored rule as the one
+  fact it is, and a pattern there finds it, whatever the order of its relations.
+  The primitive form is `(unless #{fact fact})`.
 
 Why: a fact means the same wherever it is written, and outside `unless` its
 relations are all to hold.
