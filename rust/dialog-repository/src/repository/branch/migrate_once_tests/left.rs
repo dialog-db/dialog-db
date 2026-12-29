@@ -5,6 +5,8 @@ use super::*;
 use crate::repository::branch::undecodable_tests::{claim, next_version, undecodable};
 use crate::repository::secrets::PERSONA;
 use crate::schema::{RootVault, vault};
+use dialog_corpus::Statement as _;
+use futures_util::stream;
 
 /// A match that would write what is there already replaces nothing: it is not
 /// among those said to be left.
@@ -130,7 +132,8 @@ async fn it_migrates_beside_what_does_not_read() -> Result<()> {
     main.refresh(&store.session).await?;
     let body = claim(source_attr().as_str(), text("body"))?;
     let entries = undecodable(&body, b"body", &[0xFF; 4], &next_version(&main)?)?;
-    main.commit_entries(entries).perform(&store.session).await?;
+    let raw = main.commit(stream::empty()).with_entries(entries);
+    raw.perform(&store.session).await?;
     main.refresh(&store.session).await?;
 
     let migrated = store.migrate(&main).await?;

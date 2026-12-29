@@ -122,14 +122,14 @@ async fn it_carries_no_reference_from_under_a_later_value() -> Result<()> {
         terms.insert("out".into(), Term::var("out"));
         let rows = main.select(ConceptQuery { predicate, terms });
         let rows = rows.perform(&store.session).try_vec().await?;
-        let rows = rows.iter().map(|row| Ok(row.get::<Value>("out")?));
-        rows.collect::<Result<Vec<Value>>>()
+        let rows = rows.iter().map(|row| Ok(row.get::<String>("out")?));
+        rows.collect::<Result<Vec<String>>>()
     };
-    assert_eq!(read().await?, [text("mine")], "the later one is read");
+    assert_eq!(read().await?, ["mine"], "the later one is read");
 
     let migrated = store.migrate(&main).await?;
     assert_eq!(migrated.rules.reinstalled.len(), 1, "{migrated:?}");
-    assert_eq!(read().await?, [text("mine")], "and is after the migration");
+    assert_eq!(read().await?, ["mine"], "and is after the migration");
     let after = store.values(&main, "view/over", "id:view").await?;
     assert_eq!(after, before, "nothing is written there");
     Ok(())
