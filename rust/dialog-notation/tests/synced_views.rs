@@ -3056,7 +3056,7 @@ async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
 
 /// What a peer stores as a view of `relation`: `body` under `rule`, and beside
 /// it `form`, if any.
-fn as_view(rule: &str, relation: &str, body: Value, forms: &[Value]) -> Result<Changes> {
+fn zz_as_view(rule: &str, relation: &str, body: Value, forms: &[Value]) -> Result<Changes> {
     let rule: Entity = rule.parse()?;
     let on = dialog_query::rule::statement::on_entity(&relation.parse()?).context("on")?;
     let mut changes = Changes::new();
@@ -3106,10 +3106,16 @@ async fn zz_a_peer_before_the_list() -> Result<()> {
             let false_one = reading(form_of(&checked, item_the)?, list_the)?;
             let changes = match what {
                 "nothing" => Changes::new(),
-                "no rule" => as_view("rule:junk", item_the, Value::Bytes(vec![1]), &[false_one])?,
-                "no rule, no form" => as_view("rule:junk", item_the, Value::Bytes(vec![1]), &[])?,
-                "no body" => as_view("rule:junk", item_the, Value::Bytes(vec![]), &[false_one])?,
-                "a number" => as_view("rule:junk", item_the, Value::UnsignedInt(1), &[false_one])?,
+                "no rule" => {
+                    zz_as_view("rule:junk", item_the, Value::Bytes(vec![1]), &[false_one])?
+                }
+                "no rule, no form" => {
+                    zz_as_view("rule:junk", item_the, Value::Bytes(vec![1]), &[])?
+                }
+                "no body" => zz_as_view("rule:junk", item_the, Value::Bytes(vec![]), &[false_one])?,
+                "a number" => {
+                    zz_as_view("rule:junk", item_the, Value::UnsignedInt(1), &[false_one])?
+                }
                 _ => {
                     let text = format!("(view/html (?i {item} [:p ?t]) (?i :item/title ?t))");
                     let other = author.check(&text).await?;
@@ -3288,7 +3294,7 @@ async fn zz_a_ring_of_many() -> Result<()> {
             let mut changes = Changes::new();
             for of in 0..ring {
                 let form = reading(own.clone(), &name(of + 1))?;
-                let more = as_view(
+                let more = zz_as_view(
                     &format!("rule:j{at}x{of}"),
                     &name(of),
                     Value::Bytes(vec![1]),
