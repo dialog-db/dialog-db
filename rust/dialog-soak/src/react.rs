@@ -11,8 +11,7 @@
 //! - **counted**: how many titles that document has. The two that change
 //!   have none before, as a title in place of another leaves the count;
 //! - **hub**: as linked, where [`HUB`] documents link to the one that
-//!   changed. Those are more than a commit looks up one by one, so it reads
-//!   the relation whole after all.
+//!   changed, each of which the commit looks up.
 //!
 //! The replica adopts the head, commits once, and pulls one title. Then two
 //! commits are measured, each on its own:

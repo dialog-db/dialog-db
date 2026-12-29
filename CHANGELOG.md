@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit reads what a change reaches, however many documents link to it
+
+For [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
+
+An effect that fires on what a rule derives is read where a change can have
+moved it. Where more than 64 documents were reached through one changed fact,
+or more than 256 in all, the commit read every row of the relation instead. It
+now reads the documents that are reached, however many they are. A relation is
+still read whole where more than 256 entities themselves changed, or where
+what moved cannot be told.
+
+What this changes for you:
+
+- In a space of 2,000 documents, 100 of which link to one, the first commit
+  after a pull of that one's title takes 4 round trips instead of 8, and 3
+  instead of 13 with the titles in three layers.
+- A commit whose effect stands on a linked document takes a round trip less:
+  who links to the document is asked for beside what the document held.
+- Which effects fire, and on what, is as before. Nothing stored or synced
+  changes its form.
+- `dialog_query::concept::query::affected::affected_by_premise` no longer
+  takes how many entities one fact may reach.
+
+Why: the limit was to save a scan that a read of the whole relation would
+follow, but the whole relation costs at least as many trips, and less
+computing only where most of the documents are linked.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).

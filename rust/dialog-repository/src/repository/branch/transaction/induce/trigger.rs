@@ -30,8 +30,9 @@
 //!
 //! - the round brings or takes a rule, or dates one anew;
 //! - a rule on the way to the trigger reads itself, by a cycle;
-//! - more than [`MOST`] entities changed or are reached, or more than
-//!   [`JOINED`] through one changed fact;
+//! - more than [`MOST`] entities changed. How many they reach does not
+//!   matter: a relation holds as many rows as are reached or more, so reading
+//!   it whole fetches no less;
 //! - a fold lies beneath the trigger, in a rule another rule reads;
 //! - the discovery bounds nothing
 //!   ([`affected_by_premise`]), as for a rule that reads a layer it names
@@ -68,7 +69,7 @@ use dialog_query::{
     Any, Environment, EvaluationError, InductiveRule, Match, Negation, Planner, Premise,
     Proposition, Term,
 };
-use futures_util::future::{Either, join, select, try_join, try_join_all};
+use futures_util::future::{Either, join, select, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use super::{Emits, SOURCE, emit_matches, evaluation, planning};
@@ -660,7 +661,7 @@ impl Trigger {
 
     /// The entities each premise reading the trigger can have moved at,
     /// going from `before` to `view` by `stimulus`; `None` where that cannot
-    /// be told, or is told of too many, and the relation is read whole.
+    /// be told, or too many changed, and the relation is read whole.
     ///
     /// It asks for nothing but what the firing reads at those entities: the
     /// rules the premise reaches, and, for a rule that reads other entities
@@ -710,33 +711,46 @@ impl Trigger {
             if changed.len() > MOST {
                 return Ok(None);
             }
-            // A write says nothing of the value it replaces, and one claim
-            // of a cell moving can change which of the others is read. The
-            // entity's own rows are read again whatever its cells held; a
-            // row of another is found through what they held.
-            if reads.joins() {
-                let cells: BTreeSet<(Entity, Relation)> = asserted
-                    .iter()
-                    .chain(&retracted)
-                    .map(|fact| (fact.of.clone(), fact.the.clone()))
-                    .collect();
-                let cells: Vec<_> = cells.into_iter().collect();
-                let (now, then) = try_join(claims(view, &cells), claims(before, &cells)).await?;
-                asserted.extend(now);
-                retracted.extend(then);
-            }
             // Who links to a document takes a lookup for each that may. They
             // are asked for ahead of one another, so somebody has to drive
             // them: both states share what they ask for ahead.
-            let reached =
-                affected_by_premise(&premise, &asserted, &retracted, JOINED, view, || {
-                    Some(before)
-                });
-            let at = view.drive(reached).await?;
-            match at {
-                Some(at) if at.len() <= MOST => moved.insert(read.at, at),
-                _ => return Ok(None),
+            let reached = async |asserted: &[Fact], retracted: &[Fact]| {
+                let at = affected_by_premise(&premise, asserted, retracted, view, || Some(before));
+                view.drive(at).await
             };
+            // A write says nothing of the value it replaces, and one claim
+            // of a cell moving can change which of the others is read. The
+            // entity's own rows are read again whatever its cells held; a
+            // row of another is found through what they held. What the round
+            // says itself is looked up beside them, as which documents link
+            // to one that changed does not wait for what it held.
+            let cells: BTreeSet<(Entity, Relation)> = match reads.joins() {
+                true => asserted
+                    .iter()
+                    .chain(&retracted)
+                    .map(|fact| (fact.of.clone(), fact.the.clone()))
+                    .collect(),
+                false => BTreeSet::new(),
+            };
+            let cells: Vec<_> = cells.into_iter().collect();
+            let (at, mut now, mut then) = try_join3(
+                reached(&asserted, &retracted),
+                claims(view, &cells),
+                claims(before, &cells),
+            )
+            .await?;
+            let Some(mut at) = at else {
+                return Ok(None);
+            };
+            now.retain(|fact| !asserted.contains(fact));
+            then.retain(|fact| !retracted.contains(fact));
+            if !now.is_empty() || !then.is_empty() {
+                let Some(more) = reached(&now, &then).await? else {
+                    return Ok(None);
+                };
+                at.extend(more);
+            }
+            moved.insert(read.at, at);
         }
         Ok(Some(Moved(moved)))
     }
@@ -900,14 +914,11 @@ pub(super) async fn fire_lifted<'a>(
     emit_matches(rule, transient_head, matches, view, emits).await
 }
 
-/// How many entities changed, and how many they reach, a derived trigger is
-/// read at one by one. Past it the relation is read whole.
+/// How many entities may change for a derived trigger to be read where they
+/// reach. Past it the relation is read whole: each is a lookup of its own, and
+/// a bulk write on a replica that holds little would compute far longer over
+/// them than over the relation.
 const MOST: usize = 256;
-
-/// How many entities one changed fact may reach through what others hold.
-/// They are found by a scan, which the whole read then comes after: it is cut
-/// short before it costs more than it can save.
-const JOINED: usize = 64;
 
 /// The entities each premise reading the trigger can have moved at, by its
 /// place among the premises.
@@ -1084,12 +1095,12 @@ pub(super) async fn still_holds(
     } = acted;
     // Any one read whose entity the effect names says where to look: under a
     // blank, the same match may hold by another entity. An effect that names
-    // none, or acted at too many to ask for one by one, is read whole.
+    // none is read whole.
     let named = |read: &&Read| read.of.is_constant() || read.of.name().is_some_and(is_said);
     let at = trigger.reads.iter().filter(named).find_map(|read| {
         let of = matches.iter().map(|matched| read.of(matched));
         let of: BTreeSet<Entity> = of.collect::<Option<_>>()?;
-        (of.len() <= MOST).then_some((read, of))
+        Some((read, of))
     });
     let within = at.as_ref().map(|(read, of)| (*read, of));
     let now = match matches_at(rule, trigger.premises.clone(), within, view).await {

@@ -338,6 +338,69 @@ async fn it_fires_where_a_derived_trigger_moved_as_if_read_whole() -> Result<()>
     Ok(())
 }
 
+/// Many documents link to one, which gets a new title: the effect fires at each
+/// of them, and the labels are not read whole, however many they are. Past 256
+/// what it logged there is: its guard reads that, and so many entities changed
+/// in the round that wrote them.
+#[dialog_common::test]
+async fn it_fires_at_every_document_linked_to_a_hub_without_reading_the_rest() -> Result<()> {
+    for (linked, whole) in [(200, 0), (300, 1)] {
+        fires_at_a_hub(linked, whole).await?;
+    }
+    Ok(())
+}
+
+/// The effect fires at `linked` documents, and `whole` firings read a relation
+/// whole.
+async fn fires_at_a_hub(linked: usize, whole: usize) -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let branch = declared(&operator, &peer).await?;
+    let when = json!([
+        read("doc/link", "this", "to"),
+        read("doc/title", "to", "is")
+    ]);
+    let title = |is: &str| -> Result<Changes> {
+        let (the, is) = ("doc/title".parse()?, Value::String(is.into()));
+        let mut changes = Changes::new();
+        changes.associate(the, "doc:hub".parse()?, is, Cardinality::One);
+        Ok(changes)
+    };
+    let mut links = title("before")?;
+    for at in 0..linked {
+        let hub = Value::Entity("doc:hub".parse()?);
+        let of = format!("doc:{at}").parse()?;
+        links.associate("doc/link".parse()?, of, hub, Cardinality::One);
+    }
+    branch
+        .transaction()
+        .assert(derives("doc/label", when, None, None)?)
+        .assert(effect(Shape::Join, Beside::Nothing)?)
+        .assert(links)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+
+    let _ = oracle::take_full_firings();
+    stack.assert(title("after")?).perform(&operator).await?;
+    assert_eq!(oracle::take_full_firings(), whole, "{linked} linked");
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("seen".into(), Term::Constant(Value::String("after".into())));
+    let seen = json!({ "the": "log/seen", "as": "text:", "cardinality": "many" });
+    let predicate = serde_json::from_value(json!({ "with": { "seen": seen } }))?;
+    let fired: Vec<ConceptConclusion> = stack
+        .query()
+        .select(ConceptQuery { predicate, terms })
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(fired.len(), linked);
+    Ok(())
+}
+
 /// `the` of `of` read as an integer, bound to `is`.
 fn integer(the: &str, of: &str, is: &str) -> Json {
     let mut read = read(the, of, is);
