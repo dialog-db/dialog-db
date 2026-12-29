@@ -18,8 +18,8 @@ use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    AtHand, AtMost, Estimate, Likelihood, Measure, Measuring, Preload, PreloadRequest, Select,
-    Selector, Value,
+    AtHand, AtMost, Estimate, Extent, Likelihood, Measure, Measuring, Preload, PreloadRequest,
+    Select, Selector, Value,
 };
 use futures_util::future::{self, join_all, ready, try_join, try_join_all};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
@@ -68,6 +68,14 @@ const MERGE_FETCHING_BALANCE: usize = 256;
 /// comparison leaves out. An estimate of a range by value says a few times what
 /// is in it.
 const LOOPED_RANGE: u64 = 4 * 1024;
+
+/// A relation of no more leaves than this is asked for whole where a merge
+/// reads it: so many blocks asked for together come sooner than some that wait
+/// for the others.
+const FEW_LEAVES: u64 = 16;
+
+/// How many leaves of one relation are asked for together at most.
+const TOGETHER: u64 = 64;
 
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
@@ -1193,6 +1201,18 @@ impl Conjunction {
                 }
                 future::pending().await
             };
+            let fetching = async {
+                let brought = async {
+                    if merged.is_none() {
+                        self.bring_few(row, env).await;
+                    }
+                    future::pending::<()>().await
+                };
+                match future::select(pin!(fetching), pin!(brought)).await {
+                    future::Either::Left((ended, _)) => ended,
+                    future::Either::Right(((), fetching)) => fetching.await,
+                }
+            };
             // Where the rules are still asked for, the index is asked beside
             // the estimates, and nothing waits for the rules alone.
             let told = async {
@@ -1308,6 +1328,43 @@ impl Conjunction {
         }
     }
 
+    /// Asks for what a merge of this plan reads where that is all of a few
+    /// leaves, as soon as the index over them is read ([`Measure`]) and says
+    /// that a merge is what it comes to. An estimate asks for the leaves at the
+    /// edges alone, and those between would come a round trip after them.
+    async fn bring_few<'a, Env>(&self, row: &Match, env: &'a Env)
+    where
+        Env: crate::Scope<'a>,
+    {
+        let mut whole = Vec::new();
+        for step in self.steps.iter().filter(|step| !is_computed(step)) {
+            let relation = merged_scan_of(step).and_then(|scan| scan.resolved_selector(row).ok());
+            match relation {
+                Some(relation) if !is_narrowed(&relation) => whole.push(relation),
+                _ => return,
+            }
+        }
+        let measuring = whole.iter().map(async |relation| {
+            let selector = relation.clone();
+            let asked = Measuring { selector, nodes: 0 };
+            let measured = Provider::<Measure>::execute(env, asked).await;
+            measured.ok().flatten()
+        });
+        let measured = join_all(measuring).await;
+        let entries = |extent: &Option<Extent>| extent.map_or(0, |extent| extent.entries);
+        let fewest = measured.iter().map(entries).min().unwrap_or(0);
+        let few = measured.iter().all(|extent| {
+            extent.is_some_and(|extent| {
+                extent.leaves <= FEW_LEAVES
+                    && extent.entries <= fewest.saturating_mul(MERGE_COST_BALANCE as u64)
+            })
+        });
+        if !few {
+            return;
+        }
+        ask_for(whole, env).await;
+    }
+
     /// Whether to read whole, as `merged` does, what this plan reads a
     /// compared range of, by the index over them alone ([`Measure`]). `None`
     /// where that does not say it: nothing can be fetched, a rule may derive
@@ -1323,21 +1380,16 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let first = self.first_scan()?;
-        let range = first.resolved_selector(row).ok()?;
+        let ranged = first.resolved_selector(row).ok()?;
         let mut whole = Vec::new();
         for step in merged.steps.iter().filter(|step| !is_computed(step)) {
             let relation = merged_scan_of(step)?.resolved_selector(row).ok()?;
-            let narrowed = relation.entity().is_some()
-                || relation.value().is_some()
-                || relation.value_prefix().is_some()
-                || relation.value_lower().is_some()
-                || relation.value_upper().is_some();
-            if narrowed {
+            if is_narrowed(&relation) {
                 return None;
             }
             whole.push(relation);
         }
-        if whole.first() == Some(&range) {
+        if whole.first() == Some(&ranged) {
             return None;
         }
         let measure = async |selector: Selector<Constrained>| {
@@ -1347,27 +1399,66 @@ impl Conjunction {
                 .ok()
                 .flatten()
         };
-        let (derived, range, whole) = future::join3(
+        let held = Provider::<AtHand>::execute(env, ranged.clone()).await;
+        // Where the range's own facts will be counted they are asked for as
+        // soon as it is measured, beside what measures the relations.
+        let spanned = async {
+            let spanned = measure(ranged.clone()).await;
+            let counted = |extent: Extent| {
+                extent.entries > LOOPED_RANGE
+                    && (FEW_LEAVES + 1..=TOGETHER).contains(&extent.leaves)
+            };
+            if !held && spanned.is_some_and(counted) {
+                ask_for(vec![ranged.clone()], env).await;
+            }
+            spanned
+        };
+        let (derived, spanned, measured) = future::join3(
             self.may_be_derived(true, env),
-            measure(range),
-            join_all(whole.into_iter().map(&measure)),
+            spanned,
+            join_all(whole.iter().cloned().map(&measure)),
         )
         .await;
         if derived != Ok(false) {
             return None;
         }
-        let range = range?.entries;
-        let mut widest = 0;
-        for relation in whole {
-            widest = widest.max(relation?.entries);
+        let mut range = spanned?.entries;
+        let (mut widest, mut leaves) = (0, 0);
+        for relation in measured {
+            let relation = relation?;
+            widest = widest.max(relation.entries);
+            leaves = relation.leaves.max(leaves);
         }
+        let within = |balance: usize| widest <= range.saturating_mul(balance as u64);
+        if !within(MERGE_NUMBER_BALANCE) {
+            return Some(false);
+        }
+        // All of a few leaves is one round trip from here, where the leaves of
+        // the range and then those of its cells are two.
+        if leaves <= FEW_LEAVES && !(held && self.probes_at_hand(&first, row, env).await) {
+            ask_for(whole, env).await;
+            return Some(true);
+        }
+        // The index counts what the range spans, the facts of other relations
+        // with the same values too. So the range's own are counted, up to as
+        // many as are looked up at once. The loop reads them first; a merge
+        // does without them, and asks for its own leaves together for it.
+        if range > LOOPED_RANGE {
+            let found = rows_of(ranged, READ_ON as u64, env).await?;
+            if found <= READ_ON as u64 {
+                range = found;
+            } else if !held && leaves <= TOGETHER {
+                ask_for(whole, env).await;
+                return Some(true);
+            }
+        }
+        let within = |balance: usize| widest <= range.saturating_mul(balance as u64);
         // A range as large as the relation leaves nothing out, however small
         // both are.
         if range >= widest {
             return Some(true);
         }
-        let within = |balance: usize| widest <= range.saturating_mul(balance as u64);
-        if range <= LOOPED_RANGE || !within(MERGE_NUMBER_BALANCE) {
+        if range <= LOOPED_RANGE {
             return Some(false);
         }
         Some(within(MERGE_COST_BALANCE) || !self.probes_at_hand(&first, row, env).await)
@@ -1933,6 +2024,45 @@ impl Begun<'_> {
 /// How many rows are read on for while a plan is chosen: enough to be through
 /// the leaf a scan begins on, and so to ask for the next ones.
 const READ_ON: usize = 1024;
+
+/// Asks for all that `relations` read, side by side.
+async fn ask_for<'a, Env>(relations: Vec<Selector<Constrained>>, env: &'a Env)
+where
+    Env: crate::Scope<'a>,
+{
+    for selector in relations {
+        let request = PreloadRequest {
+            selector,
+            likelihood: Likelihood::Needed,
+        };
+        Provider::<Preload>::execute(env, request).await;
+    }
+}
+
+/// How many facts `selector` finds, `most` and one more at most. `None` where
+/// reading them fails: the plan that is chosen meets the error again.
+async fn rows_of<'a, Env>(selector: Selector<Constrained>, most: u64, env: &'a Env) -> Option<u64>
+where
+    Env: crate::Scope<'a>,
+{
+    let rows = Provider::<Select>::execute(env, selector).await.ok()?;
+    let mut rows = rows.take(most as usize + 1);
+    let mut found = 0;
+    while let Some(row) = rows.next().await {
+        row.ok()?;
+        found += 1;
+    }
+    Some(found)
+}
+
+/// Whether `relation` asks for less than every fact of its relation.
+fn is_narrowed(relation: &Selector<Constrained>) -> bool {
+    relation.entity().is_some()
+        || relation.value().is_some()
+        || relation.value_prefix().is_some()
+        || relation.value_lower().is_some()
+        || relation.value_upper().is_some()
+}
 
 /// Reads `rows` for the blocks they lie on, up to an error after the first of
 /// them, and says how many there were. An error in place of the first is the

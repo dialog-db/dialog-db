@@ -725,6 +725,81 @@ async fn a_comparison_beside_a_second_value_waits_for_no_more_than_the_values() 
     Ok(())
 }
 
+/// A comparison that few things pass is read by the values whatever else the
+/// database holds. Other relations move where the nodes of the index begin and
+/// end, and nothing more is read for it.
+#[tokio::test(start_paused = true)]
+async fn a_comparison_few_pass_reads_little_whatever_else_is_held() -> Result<()> {
+    const CARDS: usize = 6_000;
+    let _alone = simulation::counting().await;
+    let both = "(?p :v/a ?a) (?p :v/b ?b)";
+    for others in [&[][..], &["eg.v/c"], &["eg.v/c", "eg.v/d"]] {
+        let site = site_of(Seed::new(1_698), CLAIMS, 1, |own, _| {
+            for number in 0..CARDS {
+                for the in ["eg.v/a", "eg.v/b"].iter().chain(others) {
+                    let is = Value::UnsignedInt(number as u128);
+                    let (layer, the) = (layer(0)?, the.parse()?);
+                    own.associate_in(layer, the, entity(number)?, is, Cardinality::One);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        let whole = cold(&site, false, &format!("(select {both})"), CARDS).await?;
+        for passing in [30, 60, 200] {
+            let asked = format!("(select {both} (?a < {passing}))");
+            let few = cold(&site, false, &asked, passing).await?;
+            assert!(
+                few.trips <= whole.trips && 2 * few.blocks < whole.blocks,
+                "{passing} beside {others:?}: {few:?} for {whole:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `:m/card` is what a rule gathers of two values of a thing.
+const GATHERED: &str = "
+(concept :m/size :the eg.m/size :as natural)
+(concept :m/sort :the eg.m/sort :as natural)
+(concept :m/card :the eg.m/card :as {:size natural :sort natural})
+(rule (deduce (?p :m/card {:size ?a :sort ?b})) (?p :m/size ?a) (?p :m/sort ?b))
+";
+
+/// Where the values lie on a few leaves, all of them are asked for once the
+/// index is read, however it is cut: the leaves at the edges first and then
+/// those between would be a round trip more.
+#[tokio::test(start_paused = true)]
+async fn values_of_a_few_leaves_are_asked_for_together() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for things in (1_000..1_500).step_by(100) {
+        let size = |number: usize| number * 7_919 % 5_000;
+        let site = site_of(Seed::new(1_699), GATHERED, 1, |own, _| {
+            for number in 0..things {
+                for (the, is) in [("eg.m/size", size(number)), ("eg.m/sort", number % 977)] {
+                    let is = Value::UnsignedInt(is as u128);
+                    let (layer, the) = (layer(0)?, the.parse()?);
+                    own.associate_in(layer, the, entity(number)?, is, Cardinality::One);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        let few = (0..things).filter(|number| size(*number) < 1_000).count();
+        for (asked, rows) in [
+            ("(select (?p :m/card {:size ?a :sort ?b}))", things),
+            ("(select (?p :m/card {:size ?a :sort ?b}) (?a < 1000))", few),
+            ("(select (?p :m/size ?a) (?p :m/sort ?b) (?a < 1000))", few),
+        ] {
+            for ahead in [false, true] {
+                let cost = cold(&site, ahead, asked, rows).await?;
+                assert!(cost.trips <= 2, "{things} {ahead} {asked}: {cost:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A value that nothing holds is known to be missing once the leaf it would
 /// be in is read, however the relation would be read for one that is there.
 #[tokio::test(start_paused = true)]
