@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule that adds to a number it reads gets a warning
 
-PRLINK, for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
+[#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
 
 A rule can count by hand: it reads a number, adds 1 and asserts the result. Where
 a stored fact has it run, each device that fact reaches adds for itself. So one
