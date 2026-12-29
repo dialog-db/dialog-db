@@ -107,11 +107,16 @@ async fn past<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result
             stacked!(branch, &operator, note("doc:60")?);
             let stack = branch.stack().perform(&operator).await?;
             let rows = seen(&stack, &operator, None).await?;
-            let mut expected: Vec<String> = docs.iter().map(|of| row(of, "a")).collect();
-            if added.contains(&docs[0]) {
-                expected.push(row(docs[0], "b"));
+            // What the same writes come to on a branch that lacked nothing.
+            let whole = holding(&repo, &operator, &format!("{case}-whole"), &minted).await?;
+            for of in &added {
+                stacked!(whole, &operator, write(OTHER, "doc/title", of, "b")?);
             }
-            expected.sort();
+            stacked!(whole, &operator, done(&docs)?);
+            let expected = fired(&whole, &operator).await?;
+            assert_eq!(expected.len(), docs.len(), "{case}: each fires");
+            let newer = expected.contains(&row(docs[0], "b"));
+            assert_eq!(newer, added.contains(&docs[0]), "{case}: the write is seen");
             assert_eq!(rows, expected, "{case}: it fired, and saw what was added");
             let taken = fired(&branch, &operator).await?;
             assert_eq!(taken.len(), expected.len(), "{case}");
