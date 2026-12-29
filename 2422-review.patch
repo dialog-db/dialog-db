@@ -1,0 +1,422 @@
+diff --git a/rust/dialog-repository/src/repository/branch/cold_retract_tests.rs b/rust/dialog-repository/src/repository/branch/cold_retract_tests.rs
+index 4a4f3c4c..081a277e 100644
+--- a/rust/dialog-repository/src/repository/branch/cold_retract_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/cold_retract_tests.rs
+@@ -287,3 +287,133 @@ async fn an_effect_retracts_the_last_value_in_the_trips_its_fact_takes() -> Resu
+     }
+     Ok(())
+ }
++
++/// A branch on a replica that held none of its tree when it pulled it, and
++/// the env the pull was counted in. The branch holds `effect`, if any.
++async fn cold_with(
++    effects: Vec<dialog_query::DeductiveRule>,
++) -> Result<(Branch, Counting<Peer<VolatileSpace, Session>>)> {
++    let (session, peer) = test_session_with_peer().await;
++    let seed = Seed::new(1955);
++    let _entropy: entropy::Seeded = seed.entropy();
++    let (operator, profile) = seed.session_with_peer().await;
++    let repository = profile
++        .space(seed.name("retracted"))
++        .create()
++        .with_credential(seed.signer("space").await?)
++        .perform(&operator)
++        .await?;
++    let location = Location::new(Directory::Temp, unique_name("retracted"));
++    let site = FileSystem::open(&location).await?;
++    repository
++        .did()
++        .credential()
++        .key("self")
++        .save(dialog_credentials::Credential::Signer(
++            repository.credential().clone(),
++        ))
++        .perform(&site)
++        .await?;
++    let address = SiteAddress::Fs(FsAddress::new(location));
++    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
++    let upstream = repository.branch("main").open().perform(&operator).await?;
++    let served = remote.branch("main").open().perform(&operator).await?;
++    upstream.set_upstream(served).perform(&operator).await?;
++    for name in ["older", "newer"] {
++        let mut tags = Changes::new();
++        for at in 0..ENTITIES {
++            tags.associate(
++                "item/tag".parse()?,
++                format!("id:{at}").parse()?,
++                tag(name, at),
++                Cardinality::Many,
++            );
++        }
++        upstream
++            .transaction()
++            .integrate(tags)
++            .commit()
++            .publish()
++            .perform(&operator)
++            .await?;
++    }
++    for effect in effects {
++        let commit = upstream.transaction().assert(effect).commit();
++        commit.publish().perform(&operator).await?;
++    }
++    upstream.push().perform(&operator).await?.context("push")?;
++
++    peer.access()
++        .save(
++            repository
++                .access()
++                .claim(&repository)
++                .delegate(peer.did())
++                .perform(&operator)
++                .await?,
++        )
++        .perform(&session)
++        .await?;
++    let replica = peer
++        .space(unique_name("replica"))
++        .open()
++        .perform(&session)
++        .await?;
++    let origin = connect("origin", address, repository.did(), &session).await?;
++    let branch = replica.branch("main").open().perform(&session).await?;
++    let tracked = origin.branch("main").open().perform(&session).await?;
++    branch.set_upstream(tracked).perform(&session).await?;
++    let env = Counting::new(session);
++    branch
++        .pull(Download::MinimalRanges)
++        .perform(&env)
++        .await?
++        .context("the replica adopts the head")?;
++    Ok((branch, env))
++}
++
++
++/// Review of #2422: the round trips an uninstall waits for on a cold replica,
++/// `beside` other rules deriving the relation, for the same concept, for a
++/// concept of their own, or half each.
++#[dialog_common::test]
++async fn review_uninstall_trips() -> Result<()> {
++    use dialog_corpus::Statement as _;
++    use dialog_query::DeductiveRule;
++    use dialog_query::rule::statement::index_attrs;
++    let rule = |at: usize, own: bool| -> Result<DeductiveRule> {
++        let mut with = json!({"salary": {"the": "org/salary", "as": "natural:"}});
++        let mut when = vec![json!({"assert": {"with": {"n": {"the": format!("org/bonus{at}"), "as": "natural:"}}},
++            "where": {"this": {"?": {"name": "this"}}, "n": {"?": {"name": "salary"}}}})];
++        if own {
++            with["more"] = json!({"the": format!("org/more{at}"), "as": "natural:"});
++            when.push(json!({"assert": {"with": {"n": {"the": format!("org/other{at}"), "as": "natural:"}}},
++                "where": {"this": {"?": {"name": "this"}}, "n": {"?": {"name": "more"}}}}));
++        }
++        Ok(serde_json::from_value(json!({"deduce": {"with": with}, "when": when}))?)
++    };
++    for beside in [0usize, 1, 5, 30, 200] {
++        for share in ["same", "own", "half"] {
++            if beside == 0 && share != "same" { continue; }
++            let mut said = Vec::new();
++            for order in Order::ALL {
++                let mut rules = vec![rule(0, false)?];
++                for at in 1..=beside { rules.push(rule(at, share == "own" || share == "half" && at % 2 == 0)?); }
++                let (branch, env) = cold_with(rules).await?;
++                let target = rule(0, false)?;
++                let mut facts = Changes::new();
++                target.assert(&mut facts);
++                let mut transaction = branch.transaction();
++                for (of, the, change) in facts.iter() {
++                    if index_attrs().contains(the) { transaction = transaction.retract(dialog_query::rule::statement::RuleFact { the: the.clone(), of: of.clone(), is: change.value().clone() }); }
++                }
++                env.reset();
++                let commit = transaction.commit().publish();
++                let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
++                said.push(match done { Ok(_) => { let (blocks, bytes) = env.fetched_blocks(); format!("{} trips {} fetches {blocks} blocks {bytes} bytes", rounds.len(), env.count("Hydrate")) }, Err(error) => format!("ERROR {error}") });
++            }
++            println!("beside {beside} {share}: {said:?}");
++        }
++    }
++    Ok(())
++}
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/migration.rs b/rust/dialog-repository/src/repository/branch/transaction/migration.rs
+index 5fe2ac64..0fd79f36 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/migration.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/migration.rs
+@@ -1063,3 +1063,279 @@ async fn a_respelled_rule_shares_its_body() -> Result<()> {
+ }
+ 
+ mod convergence;
++
++/// Review of #2422: a rule stored with some of its facts, held against the
++/// same rule stored with all of them.
++mod review {
++    use super::*;
++    use dialog_corpus::{Changes, Statement as _};
++    use std::collections::{BTreeMap, BTreeSet};
++
++    #[derive(Clone)]
++    enum Rule { Deductive(DeductiveRule), Inductive(InductiveRule) }
++
++    impl Rule {
++        fn this(&self) -> Entity { match self { Rule::Deductive(it) => it.this(), Rule::Inductive(it) => it.this() } }
++        /// Its facts under `of`, those `keep` keeps.
++        fn facts(&self, of: &Entity, keep: &dyn Fn(&str) -> bool) -> Vec<AttributeStatement> {
++            let mut facts = Changes::new();
++            match self { Rule::Deductive(it) => it.assert(&mut facts), Rule::Inductive(it) => it.assert(&mut facts) }
++            facts.iter().filter(|(_, the, _)| keep(the.as_str().trim_start_matches("dialog.rule/")))
++                .map(|(_, the, change)| statement(the.as_str(), of, change.value().clone())).collect()
++        }
++    }
++
++    struct World { operator: Operator, rule: Rule, own: Entity, elsewhere: Entity, others: Vec<Rule>, strays: Vec<Entity> }
++
++    impl World {
++        async fn run(&self, branch: &Branch, retract: bool) -> Result<()> {
++            let mut transaction = branch.transaction();
++            transaction = match (&self.rule, retract) {
++                (Rule::Deductive(it), false) => transaction.assert(it), (Rule::Deductive(it), true) => transaction.retract(it),
++                (Rule::Inductive(it), false) => transaction.assert(it), (Rule::Inductive(it), true) => transaction.retract(it),
++            };
++            transaction.commit().publish().perform(&self.operator).await?;
++            branch.refresh(&self.operator).await?;
++            Ok(())
++        }
++
++        /// What `branch` answers and holds, said without what a stripped rule lacks.
++        async fn state(&self, branch: &Branch, step: usize) -> Result<String> {
++            let operator = &self.operator;
++            let who: Entity = format!("id:who{step}").parse()?;
++            commit(branch, operator, unsigned("org/bonus", &who, 500, Cardinality::Many)).await?;
++            commit(branch, operator, unsigned("org/award", &who, 700, Cardinality::Many)).await?;
++            commit(branch, operator, statement("doc/title", &who, Value::String("t".into()))).await?;
++            let salary = salary(branch, operator, &who, "many").await?;
++            let tags = stored(branch, operator, "derived/tag", &who).await?.len();
++            let mut said = format!("salary {salary:?} tags {tags}");
++            for (name, at) in [("own", &self.own), ("elsewhere", &self.elsewhere)] {
++                let bodies = stored(branch, operator, "dialog.rule/source", at).await?.len();
++                let mut index = 0;
++                for the in index_attrs() { index += stored(branch, operator, the.as_str(), at).await?.len(); }
++                said += &format!(" {name}[{bodies} {}]", if index > 0 { "indexed" } else { "bare" });
++            }
++            for other in &self.others {
++                let mut lost = Vec::new();
++                for fact in other.facts(&other.this(), &|_| true) {
++                    if !stored(branch, operator, &fact.the.to_string(), &fact.of).await?.contains(&fact.is) { lost.push(fact.the.to_string()); }
++                }
++                said += &format!(" other{}", if lost.is_empty() { " whole".to_string() } else { format!(" LOST {lost:?}") });
++            }
++            for stray in &self.strays {
++                said += &format!(" stray {}", stored(branch, operator, "dialog.rule/source", stray).await?.len());
++            }
++            Ok(said)
++        }
++
++        async fn moved(&self, branch: &Branch) -> Result<String> {
++            let first = upgrade(branch, &self.operator).await?;
++            let head = branch.revision();
++            let again = upgrade(branch, &self.operator).await?;
++            let still = again.reinstalled.is_empty() && again.rewritten.is_empty() && again.uninstalled.is_empty() && branch.revision() == head;
++            let mut undecodable: Vec<String> = first.undecodable.iter().map(ToString::to_string).collect();
++            undecodable.sort();
++            let own = first.reinstalled.iter().filter(|(_, to)| *to == self.own).count();
++            Ok(format!("upgrade: moved {own}/{} withdrawn {} undecodable {undecodable:?} again {}", first.reinstalled.len(), first.uninstalled.len(), if still { "nothing" } else { "CHANGED" }))
++        }
++
++        async fn sync(&self, a: &Branch, b: &Branch) -> Result<()> {
++            for _ in 0..8 {
++                let one = a.pull(crate::Download::MinimalRanges).from(b).perform(&self.operator).await?;
++                let other = b.pull(crate::Download::MinimalRanges).from(a).perform(&self.operator).await?;
++                a.refresh(&self.operator).await?;
++                b.refresh(&self.operator).await?;
++                if one.is_none() && other.is_none() { return Ok(()); }
++            }
++            anyhow::bail!("no fixed point")
++        }
++    }
++
++    #[dialog_common::test]
++    async fn review_matrix() -> Result<()> {
++        let (operator, profile) = test_session_with_peer().await;
++        let repo = test_repo(&operator, &profile).await;
++        let kept: [(&str, &str); 11] = [
++            ("deductive", ""), ("deductive", "conclusion"), ("deductive", "derives"), ("deductive", "reads"), ("deductive", "conclusion reads"),
++            ("deductive", "source"), ("deductive", "conclusion derives"), ("deductive", "conclusion source"),
++            ("inductive", ""), ("inductive", "induces"), ("inductive", "on"),
++        ];
++        let mut full: BTreeMap<String, Vec<String>> = BTreeMap::new();
++        let mut differing: BTreeMap<String, Vec<String>> = BTreeMap::new();
++        let mut inforce = Vec::new();
++        let (mut run, mut same) = (0, 0);
++        for (kind, lacks) in kept {
++            let name = if kind == "deductive" { "salary_from_bonus" } else { "tagger" };
++            let rule = match kind {
++                "deductive" => Rule::Deductive(DeductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?),
++                _ => Rule::Inductive(InductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?),
++            };
++            let (own, elsewhere) = (rule.this(), stored_by_main(name));
++            // Another rule of the relation, for another concept and for the same.
++            let wide: DeductiveRule = serde_json::from_value(json!({"deduce": {"with": {"salary": {"the": "org/salary", "as": "natural:"}, "award": {"the": "org/prize", "as": "natural:"}}},
++                "when": [{"assert": {"with": {"n": {"the": "org/award", "as": "natural:"}}}, "where": {"this": {"?": {"name": "this"}}, "n": {"?": {"name": "salary"}}}},
++                         {"assert": "==", "where": {"this": {"?": {"name": "award"}}, "is": {"?": {"name": "salary"}}}}]}))?;
++            for places in ["own", "elsewhere", "both"] {
++                for beside in ["none", "other", "stray", "mixed", "bytes"] {
++                    for script in ["uninstall", "uninstall elsewhere", "retract", "upgrade", "sync", "race"] {
++                        if script == "uninstall elsewhere" && places == "own" { continue; }
++                        let key = format!("{kind}|{places}|{beside}|{script}");
++                        let mut world = World { operator: operator.clone(), rule: rule.clone(), own: own.clone(), elsewhere: elsewhere.clone(), others: vec![], strays: vec![] };
++                        run += 1;
++                        let a = repo.branch(format!("a{run}")).open().perform(&operator).await?;
++                        let b = repo.branch(format!("b{run}")).open().perform(&operator).await?;
++                        let keep = |the: &str| !lacks.split(' ').any(|it| it == the);
++                        let mut facts = Vec::new();
++                        if places != "elsewhere" { facts.extend(rule.facts(&own, &keep)); }
++                        if places != "own" { facts.extend(rule.facts(&elsewhere, &keep)); }
++                        if beside != "none" { let other = Rule::Deductive(wide.clone()); facts.extend(other.facts(&other.this(), &|_| true)); world.others.push(other); }
++                        if beside == "stray" {
++                            let stray: Entity = "rule:stray".parse()?;
++                            facts.extend(rule.facts(&stray, &|the| the != "source"));
++                            facts.push(statement("dialog.rule/source", &stray, Value::Bytes(b"no rule".to_vec())));
++                            world.strays.push(stray);
++                        }
++                        let at = if places == "own" { &own } else { &elsewhere };
++                        if beside == "mixed" { facts.push(statement("dialog.rule/source", at, Value::Bytes(wide.encode()))); }
++                        if beside == "bytes" { facts.push(statement("dialog.rule/source", at, Value::Bytes(b"no rule".to_vec()))); }
++                        commit(&b, &operator, statement("doc/note", &"id:b".parse()?, Value::String("b".into()))).await?;
++                        install(&a, &operator, facts).await?;
++                        let mut log = Vec::new();
++                        let gone = |log: &Vec<String>| log.last().is_some_and(|it: &String| it.contains("500") || it.contains("tags 1"));
++                        let result: Result<()> = async {
++                            log.push(world.state(&a, 0).await?);
++                            match script {
++                                "uninstall" | "uninstall elsewhere" | "retract" => {
++                                    match script { "uninstall" => uninstall(&a, &operator, &own).await?, "retract" => world.run(&a, true).await?, _ => uninstall(&a, &operator, &elsewhere).await? }
++                                    log.push(world.state(&a, 1).await?);
++                                    log.push(world.moved(&a).await?);
++                                    log.push(world.state(&a, 2).await?);
++                                    if gone(&log) { inforce.push(format!("{key} lacks [{lacks}]")); }
++                                    world.run(&a, false).await?;
++                                    log.push(world.state(&a, 3).await?);
++                                    uninstall(&a, &operator, &own).await?;
++                                    log.push(world.moved(&a).await?);
++                                    log.push(world.state(&a, 4).await?);
++                                    if gone(&log) { inforce.push(format!("{key} lacks [{lacks}] second time")); }
++                                }
++                                "upgrade" => {
++                                    log.push(world.moved(&a).await?);
++                                    log.push(world.state(&a, 1).await?);
++                                    uninstall(&a, &operator, &own).await?;
++                                    log.push(world.moved(&a).await?);
++                                    log.push(world.state(&a, 2).await?);
++                                    if gone(&log) { inforce.push(format!("{key} lacks [{lacks}]")); }
++                                }
++                                _ => {
++                                    world.sync(&a, &b).await?;
++                                    let from = if places == "elsewhere" { &elsewhere } else { &own };
++                                    uninstall(&a, &operator, from).await?;
++                                    if script == "race" { log.push(world.moved(&b).await?); }
++                                    world.sync(&a, &b).await?;
++                                    log.push(world.state(&a, 1).await?);
++                                    log.push(world.state(&b, 1).await?);
++                                    world.sync(&a, &b).await?;
++                                    log.push(world.moved(&a).await?);
++                                    world.sync(&a, &b).await?;
++                                    log.push(world.moved(&b).await?);
++                                    log.push(world.state(&a, 2).await?);
++                                    log.push(world.state(&b, 2).await?);
++                                    if gone(&log) { inforce.push(format!("{key} lacks [{lacks}]")); }
++                                    uninstall(&b, &operator, &own).await?;
++                                    log.push(world.moved(&b).await?);
++                                    world.sync(&a, &b).await?;
++                                    log.push(world.state(&a, 3).await?);
++                                    log.push(world.state(&b, 3).await?);
++                                    if gone(&log) { inforce.push(format!("{key} lacks [{lacks}] after an uninstall on the other")); }
++                                }
++                            }
++                            Ok(())
++                        }.await;
++                        if let Err(error) = result { log.push(format!("ERROR {error:#}")); }
++                        if log.iter().any(|it| it.contains("LOST") || it.contains("ERROR") || it.contains("CHANGED")) { println!("BAD {key} lacks [{lacks}]\n   {}", log.join("\n   ")); }
++                        if lacks.is_empty() { full.insert(key, log); continue; }
++                        let whole = &full[&key];
++                        match *whole == log {
++                            true => same += 1,
++                            false => {
++                                let at = whole.iter().zip(&log).position(|(one, other)| one != other).unwrap_or(whole.len().min(log.len()));
++                                differing.entry(format!("{kind} lacks [{lacks}]")).or_default().push(format!("{key} at {at}\n      whole: {}\n      here:  {}", whole.get(at).map_or("-", |it| it), log.get(at).map_or("-", |it| it)));
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        println!("{run} runs; {same} as the whole rule");
++        for (what, list) in &differing { println!("== {what}: {} differ", list.len()); for it in list { println!("   {it}"); } }
++        println!("== still in force after an uninstall and an upgrade: {}", inforce.len());
++        for it in inforce.iter().collect::<BTreeSet<_>>() { println!("   {it}"); }
++        Ok(())
++    }
++
++    /// A rule of two relations that holds any part of what it is found by, as
++    /// it arrived or as a commit here left it.
++    #[dialog_common::test]
++    async fn review_partial() -> Result<()> {
++        let (operator, profile) = test_session_with_peer().await;
++        let repo = test_repo(&operator, &profile).await;
++        let two = |from: &str, other: &str| -> Result<DeductiveRule> { Ok(serde_json::from_value(json!({"deduce": {"with": {"salary": {"the": "org/salary", "as": "natural:"}, other: {"the": format!("org/{other}"), "as": "natural:"}}},
++            "when": [{"assert": {"with": {"n": {"the": from, "as": "natural:"}}}, "where": {"this": {"?": {"name": "this"}}, "n": {"?": {"name": "salary"}}}},
++                     {"assert": "==", "where": {"this": {"?": {"name": other}}, "is": {"?": {"name": "salary"}}}}]}))?) };
++        let (rule, beside) = (two("org/bonus", "prize")?, two("org/award", "medal")?);
++        let (own, elsewhere): (Entity, Entity) = (rule.this(), "rule:elsewhere".parse()?);
++        let mut run = 0;
++        let mut table: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
++        for lost in 0..8u8 {
++            for place in ["own", "elsewhere", "both"] {
++                for how in ["arrived", "retracted here"] {
++                    for script in ["uninstall", "upgrade, uninstall", "retract"] {
++                        run += 1;
++                        let branch = repo.branch(format!("p{run}")).open().perform(&operator).await?;
++                        let world = World { operator: operator.clone(), rule: Rule::Deductive(rule.clone()), own: own.clone(), elsewhere: elsewhere.clone(), others: vec![Rule::Deductive(beside.clone())], strays: vec![] };
++                        let mut kept = Rule::Deductive(beside.clone()).facts(&beside.this(), &|_| true);
++                        kept.push(statement("dialog.rule/source", &"rule:broken".parse()?, Value::Bytes(b"no rule".to_vec())));
++                        let mut gone = Vec::new();
++                        for (at, of) in [("own", &own), ("elsewhere", &elsewhere)] {
++                            if place != "both" && place != at { continue; }
++                            let mut bit = 0;
++                            for fact in world.rule.facts(of, &|_| true) {
++                                let the = fact.the.to_string();
++                                if the.ends_with("/conclusion") || the.ends_with("/derives") {
++                                    bit += 1;
++                                    if lost >> (bit - 1) & 1 == 1 { gone.push(fact); continue; }
++                                }
++                                kept.push(fact);
++                            }
++                            assert_eq!(bit, 3);
++                        }
++                        if how == "arrived" { install(&branch, &operator, kept).await?; } else {
++                            install(&branch, &operator, kept.iter().chain(&gone).cloned().collect()).await?;
++                            for fact in gone {
++                                let fact = RuleFact { the: fact.the.to_string().parse()?, of: fact.of.clone(), is: fact.is.clone() };
++                                branch.transaction().retract(fact).commit().publish().perform(&operator).await?;
++                                branch.refresh(&operator).await?;
++                            }
++                        }
++                        let before = world.state(&branch, 0).await?;
++                        let mut said = format!("{before}");
++                        if script == "upgrade, uninstall" { said += &format!("; {}; {}", world.moved(&branch).await?, world.state(&branch, 1).await?); }
++                        match script { "retract" => world.run(&branch, true).await?, _ => {
++                            uninstall(&branch, &operator, &elsewhere).await?;
++                            uninstall(&branch, &operator, &own).await?;
++                        } }
++                        said += &format!("; then {}; {}", world.moved(&branch).await?, world.state(&branch, 2).await?);
++                        let names = ["1", "2", "3"].iter().enumerate().filter(|(at, _)| lost >> at & 1 == 1).map(|(_, it)| *it).collect::<Vec<_>>().join("+");
++                        let last = said.rsplit("; ").next().unwrap_or("").to_string();
++                        let verdict = if last.contains("500") || last.contains("indexed") { "COMES BACK" } else { "gone" };
++                        table.entry(format!("lost [{names}] {place} {how} {script}")).or_default().insert(format!("{verdict}: {said}"));
++                    }
++                }
++            }
++        }
++        let first = Rule::Deductive(rule.clone()).facts(&own, &|the| the == "conclusion" || the == "derives");
++        for (at, fact) in first.iter().enumerate() { println!("fact {}: {} {:?}", at + 1, fact.the, fact.is); }
++        for (key, said) in table { for it in said { println!("{key} => {it}"); } }
++        Ok(())
++    }
++}

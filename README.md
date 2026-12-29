@@ -45,3 +45,25 @@ For #2417 at feaf58cdb: `shortcut-2417.patch` holds the short answer of
 `may_leave_missing` against the schema's wherever it is taken, and compares the two
 over fields and terms: `cargo test -p dialog-query --lib -- --nocapture review_every`,
 then the whole library's tests.
+
+# For the review of #2422
+
+At 184bee0eba9ae3a68665984d97d60ff5bda5a04a, against its merge base
+f8a9a608719996699b3aebf2384d43d194901cc4. In a worktree at either commit:
+
+    git apply 2422-review.patch
+    cargo test -j3 -p dialog-repository --lib \
+      --config "profile.dev.package.dialog-repository.opt-level=0" \
+      review_ -- --nocapture
+
+- `review_matrix`: a deduction and an effect stored without one or two of their
+  facts, under their own entity, another or both, with other rules, copies and
+  bytes that are no rule beside; uninstalled, retracted, installed again, moved,
+  synced and raced. Prints where it differs from the whole rule.
+- `review_partial`: a deduction of two relations with every part of its three
+  index facts, as it arrived or as a commit here left it.
+- `review_uninstall_trips`: the round trips of an uninstall on a cold replica.
+- `2422-by-body.patch`: a trial that finds a copy by its body. Only a trial.
+
+`results/2422-*` hold what they printed. Give each worktree its own target
+directory: with one between two, cargo may hand back the other's binary.

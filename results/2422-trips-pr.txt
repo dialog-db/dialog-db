@@ -1,0 +1,20 @@
+
+running 1 test
+beside 0 same: ["4 trips 8 fetches 4 blocks 365576 bytes", "4 trips 8 fetches 4 blocks 365576 bytes", "4 trips 8 fetches 4 blocks 365576 bytes", "4 trips 8 fetches 4 blocks 365576 bytes"]
+beside 1 same: ["4 trips 8 fetches 4 blocks 370400 bytes", "4 trips 8 fetches 4 blocks 370400 bytes", "4 trips 8 fetches 4 blocks 370400 bytes", "4 trips 8 fetches 4 blocks 370400 bytes"]
+beside 1 own: ["4 trips 8 fetches 4 blocks 371984 bytes", "4 trips 8 fetches 4 blocks 371984 bytes", "4 trips 8 fetches 4 blocks 371984 bytes", "4 trips 8 fetches 4 blocks 371984 bytes"]
+beside 1 half: ["4 trips 8 fetches 4 blocks 370400 bytes", "4 trips 8 fetches 4 blocks 370400 bytes", "4 trips 8 fetches 4 blocks 370400 bytes", "4 trips 8 fetches 4 blocks 370400 bytes"]
+beside 5 same: ["4 trips 8 fetches 4 blocks 389288 bytes", "4 trips 8 fetches 4 blocks 389288 bytes", "4 trips 8 fetches 4 blocks 389288 bytes", "4 trips 8 fetches 4 blocks 389288 bytes"]
+beside 5 own: ["6 trips 10 fetches 6 blocks 481128 bytes", "6 trips 10 fetches 6 blocks 481128 bytes", "6 trips 10 fetches 6 blocks 481128 bytes", "6 trips 10 fetches 6 blocks 481128 bytes"]
+beside 5 half: ["4 trips 8 fetches 4 blocks 392752 bytes", "4 trips 8 fetches 4 blocks 392752 bytes", "4 trips 8 fetches 4 blocks 392752 bytes", "4 trips 8 fetches 4 blocks 392752 bytes"]
+beside 30 same: ["6 trips 11 fetches 7 blocks 571884 bytes", "6 trips 11 fetches 7 blocks 571884 bytes", "6 trips 11 fetches 7 blocks 571884 bytes", "6 trips 11 fetches 7 blocks 571884 bytes"]
+beside 30 own: ["6 trips 12 fetches 6 blocks 300084 bytes", "6 trips 12 fetches 6 blocks 300084 bytes", "6 trips 12 fetches 6 blocks 300084 bytes", "6 trips 12 fetches 6 blocks 300084 bytes"]
+beside 30 half: ["5 trips 10 fetches 6 blocks 505192 bytes", "5 trips 10 fetches 6 blocks 505192 bytes", "5 trips 10 fetches 6 blocks 505192 bytes", "5 trips 10 fetches 6 blocks 505192 bytes"]
+test repository::branch::cold_retract_tests::review_uninstall_trips has been running for over 60 seconds
+beside 200 same: ["7 trips 83 fetches 9 blocks 595028 bytes", "7 trips 83 fetches 9 blocks 595028 bytes", "7 trips 83 fetches 9 blocks 595028 bytes", "7 trips 83 fetches 9 blocks 595028 bytes"]
+beside 200 own: ["7 trips 125 fetches 10 blocks 763768 bytes", "7 trips 125 fetches 10 blocks 763768 bytes", "7 trips 125 fetches 10 blocks 763768 bytes", "7 trips 125 fetches 10 blocks 763768 bytes"]
+beside 200 half: ["7 trips 86 fetches 11 blocks 585528 bytes", "7 trips 86 fetches 11 blocks 585528 bytes", "7 trips 86 fetches 11 blocks 585528 bytes", "7 trips 86 fetches 11 blocks 585528 bytes"]
+test repository::branch::cold_retract_tests::review_uninstall_trips ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3084 filtered out; finished in 168.22s
+

@@ -1,0 +1,15 @@
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/withdraw.rs b/rust/dialog-repository/src/repository/branch/transaction/withdraw.rs
+index 2fe535c9..3950972f 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/withdraw.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/withdraw.rs
+@@ -227,7 +227,9 @@ async fn places(
+     rule: &Decoded,
+ ) -> Result<Vec<Entity>, CommitError> {
+     let identity = rule.identity();
+-    let probes = concludes(rule);
++    let mut probes = concludes(rule);
++    probes.retain(|(the, _)| *the != derives_attr());
++    probes.push((SOURCE.clone(), Value::Bytes(rule.encode())));
+     let found = try_join_all(
+         probes
+             .into_iter()

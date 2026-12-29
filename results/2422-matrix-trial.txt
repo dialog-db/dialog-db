@@ -1,0 +1,1189 @@
+
+running 1 test
+test repository::branch::transaction::migration::review::review_matrix has been running for over 60 seconds
+935 runs; 427 as the whole rule
+== deductive lacks [conclusion derives]: 57 differ
+   deductive|own|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|elsewhere|mixed|retract at 1
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 bare] other whole
+   deductive|elsewhere|bytes|retract at 1
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 bare] other whole
+   deductive|both|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|uninstall elsewhere at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+== deductive lacks [conclusion source]: 85 differ
+   deductive|own|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|elsewhere|none|uninstall at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|uninstall elsewhere at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|retract at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|upgrade at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|sync at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|race at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|other|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|stray|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|mixed|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|both|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|uninstall elsewhere at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+== deductive lacks [derives]: 56 differ
+   deductive|own|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   deductive|own|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   deductive|elsewhere|mixed|retract at 1
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 bare] other whole
+   deductive|both|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|uninstall elsewhere at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   deductive|both|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   deductive|both|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   deductive|both|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   deductive|both|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+== deductive lacks [source]: 85 differ
+   deductive|own|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 bare]
+   deductive|own|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole
+   deductive|own|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 bare] other whole stray 1
+   deductive|own|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|own|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   deductive|elsewhere|none|uninstall at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|uninstall elsewhere at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|retract at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|upgrade at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|sync at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|none|race at 0
+      whole: salary [] tags 0 own[0 bare] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 bare] elsewhere[0 indexed]
+   deductive|elsewhere|other|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|other|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole
+   deductive|elsewhere|stray|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|stray|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 bare] elsewhere[0 indexed] other whole stray 1
+   deductive|elsewhere|mixed|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|mixed|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|uninstall at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|uninstall elsewhere at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|retract at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|upgrade at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|sync at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|elsewhere|bytes|race at 0
+      whole: salary [700] tags 0 own[0 bare] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 bare] elsewhere[1 indexed] other whole
+   deductive|both|none|uninstall at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|uninstall elsewhere at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|retract at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|upgrade at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|sync at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|none|race at 0
+      whole: salary [500] tags 0 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[0 indexed] elsewhere[0 indexed]
+   deductive|both|other|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|other|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole
+   deductive|both|stray|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|stray|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[0 indexed] other whole stray 1
+   deductive|both|mixed|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|mixed|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|uninstall at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|uninstall elsewhere at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|retract at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|upgrade at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|sync at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+   deductive|both|bytes|race at 0
+      whole: salary [500, 700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[0 indexed] elsewhere[1 indexed] other whole
+== inductive lacks [on]: 55 differ
+   inductive|own|none|uninstall at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   inductive|own|none|retract at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   inductive|own|none|upgrade at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   inductive|own|none|sync at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   inductive|own|none|race at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[0 bare]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[0 bare]
+   inductive|own|other|uninstall at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   inductive|own|other|retract at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   inductive|own|other|upgrade at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   inductive|own|other|sync at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   inductive|own|other|race at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole
+   inductive|own|stray|uninstall at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   inductive|own|stray|retract at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   inductive|own|stray|upgrade at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   inductive|own|stray|sync at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   inductive|own|stray|race at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[0 bare] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[0 bare] other whole stray 1
+   inductive|own|mixed|uninstall at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|mixed|retract at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|mixed|upgrade at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|mixed|sync at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|mixed|race at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|bytes|uninstall at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|bytes|retract at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|bytes|upgrade at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|bytes|sync at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|own|bytes|race at 0
+      whole: salary [700] tags 1 own[2 indexed] elsewhere[0 bare] other whole
+      here:  salary [700] tags 0 own[2 indexed] elsewhere[0 bare] other whole
+   inductive|both|none|uninstall at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   inductive|both|none|uninstall elsewhere at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   inductive|both|none|retract at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   inductive|both|none|upgrade at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   inductive|both|none|sync at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   inductive|both|none|race at 0
+      whole: salary [] tags 1 own[1 indexed] elsewhere[1 indexed]
+      here:  salary [] tags 0 own[1 indexed] elsewhere[1 indexed]
+   inductive|both|other|uninstall at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   inductive|both|other|uninstall elsewhere at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   inductive|both|other|retract at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   inductive|both|other|upgrade at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   inductive|both|other|sync at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   inductive|both|other|race at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole
+   inductive|both|stray|uninstall at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   inductive|both|stray|uninstall elsewhere at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   inductive|both|stray|retract at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   inductive|both|stray|upgrade at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   inductive|both|stray|sync at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   inductive|both|stray|race at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[1 indexed] other whole stray 1
+   inductive|both|mixed|uninstall at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|mixed|uninstall elsewhere at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|mixed|retract at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|mixed|upgrade at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|mixed|sync at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|mixed|race at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|bytes|uninstall at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|bytes|uninstall elsewhere at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|bytes|retract at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|bytes|upgrade at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|bytes|sync at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+   inductive|both|bytes|race at 0
+      whole: salary [700] tags 1 own[1 indexed] elsewhere[2 indexed] other whole
+      here:  salary [700] tags 0 own[1 indexed] elsewhere[2 indexed] other whole
+== still in force after an uninstall and an upgrade: 160
+   deductive|both|bytes|race lacks []
+   deductive|both|bytes|race lacks [conclusion reads]
+   deductive|both|bytes|race lacks [conclusion]
+   deductive|both|bytes|race lacks [derives]
+   deductive|both|bytes|race lacks [reads]
+   deductive|both|bytes|uninstall elsewhere lacks []
+   deductive|both|bytes|uninstall elsewhere lacks [conclusion reads]
+   deductive|both|bytes|uninstall elsewhere lacks [conclusion]
+   deductive|both|bytes|uninstall elsewhere lacks [reads]
+   deductive|both|mixed|race lacks []
+   deductive|both|mixed|race lacks [conclusion reads]
+   deductive|both|mixed|race lacks [conclusion]
+   deductive|both|mixed|race lacks [derives]
+   deductive|both|mixed|race lacks [reads]
+   deductive|both|mixed|uninstall elsewhere lacks []
+   deductive|both|mixed|uninstall elsewhere lacks [conclusion reads]
+   deductive|both|mixed|uninstall elsewhere lacks [conclusion]
+   deductive|both|mixed|uninstall elsewhere lacks [reads]
+   deductive|both|none|race lacks []
+   deductive|both|none|race lacks [conclusion reads]
+   deductive|both|none|race lacks [conclusion]
+   deductive|both|none|race lacks [derives]
+   deductive|both|none|race lacks [reads]
+   deductive|both|none|uninstall elsewhere lacks []
+   deductive|both|none|uninstall elsewhere lacks [conclusion reads]
+   deductive|both|none|uninstall elsewhere lacks [conclusion]
+   deductive|both|none|uninstall elsewhere lacks [reads]
+   deductive|both|other|race lacks []
+   deductive|both|other|race lacks [conclusion reads]
+   deductive|both|other|race lacks [conclusion]
+   deductive|both|other|race lacks [derives]
+   deductive|both|other|race lacks [reads]
+   deductive|both|other|uninstall elsewhere lacks []
+   deductive|both|other|uninstall elsewhere lacks [conclusion reads]
+   deductive|both|other|uninstall elsewhere lacks [conclusion]
+   deductive|both|other|uninstall elsewhere lacks [reads]
+   deductive|both|stray|race lacks []
+   deductive|both|stray|race lacks [conclusion reads]
+   deductive|both|stray|race lacks [conclusion]
+   deductive|both|stray|race lacks [derives]
+   deductive|both|stray|race lacks [reads]
+   deductive|both|stray|uninstall elsewhere lacks []
+   deductive|both|stray|uninstall elsewhere lacks [conclusion reads]
+   deductive|both|stray|uninstall elsewhere lacks [conclusion]
+   deductive|both|stray|uninstall elsewhere lacks [reads]
+   deductive|elsewhere|bytes|race lacks []
+   deductive|elsewhere|bytes|race lacks [conclusion derives]
+   deductive|elsewhere|bytes|race lacks [conclusion reads]
+   deductive|elsewhere|bytes|race lacks [conclusion]
+   deductive|elsewhere|bytes|race lacks [derives]
+   deductive|elsewhere|bytes|race lacks [reads]
+   deductive|elsewhere|bytes|uninstall lacks []
+   deductive|elsewhere|bytes|uninstall lacks [conclusion derives]
+   deductive|elsewhere|bytes|uninstall lacks [conclusion reads]
+   deductive|elsewhere|bytes|uninstall lacks [conclusion]
+   deductive|elsewhere|bytes|uninstall lacks [derives]
+   deductive|elsewhere|bytes|uninstall lacks [reads]
+   deductive|elsewhere|mixed|race lacks []
+   deductive|elsewhere|mixed|race lacks [conclusion derives]
+   deductive|elsewhere|mixed|race lacks [conclusion reads]
+   deductive|elsewhere|mixed|race lacks [conclusion]
+   deductive|elsewhere|mixed|race lacks [derives]
+   deductive|elsewhere|mixed|race lacks [reads]
+   deductive|elsewhere|mixed|uninstall lacks []
+   deductive|elsewhere|mixed|uninstall lacks [conclusion derives]
+   deductive|elsewhere|mixed|uninstall lacks [conclusion reads]
+   deductive|elsewhere|mixed|uninstall lacks [conclusion]
+   deductive|elsewhere|mixed|uninstall lacks [derives]
+   deductive|elsewhere|mixed|uninstall lacks [reads]
+   deductive|elsewhere|none|race lacks []
+   deductive|elsewhere|none|race lacks [conclusion derives]
+   deductive|elsewhere|none|race lacks [conclusion reads]
+   deductive|elsewhere|none|race lacks [conclusion]
+   deductive|elsewhere|none|race lacks [derives]
+   deductive|elsewhere|none|race lacks [reads]
+   deductive|elsewhere|none|uninstall lacks []
+   deductive|elsewhere|none|uninstall lacks [conclusion derives]
+   deductive|elsewhere|none|uninstall lacks [conclusion reads]
+   deductive|elsewhere|none|uninstall lacks [conclusion]
+   deductive|elsewhere|none|uninstall lacks [derives]
+   deductive|elsewhere|none|uninstall lacks [reads]
+   deductive|elsewhere|other|race lacks []
+   deductive|elsewhere|other|race lacks [conclusion derives]
+   deductive|elsewhere|other|race lacks [conclusion reads]
+   deductive|elsewhere|other|race lacks [conclusion]
+   deductive|elsewhere|other|race lacks [derives]
+   deductive|elsewhere|other|race lacks [reads]
+   deductive|elsewhere|other|uninstall lacks []
+   deductive|elsewhere|other|uninstall lacks [conclusion derives]
+   deductive|elsewhere|other|uninstall lacks [conclusion reads]
+   deductive|elsewhere|other|uninstall lacks [conclusion]
+   deductive|elsewhere|other|uninstall lacks [derives]
+   deductive|elsewhere|other|uninstall lacks [reads]
+   deductive|elsewhere|stray|race lacks []
+   deductive|elsewhere|stray|race lacks [conclusion derives]
+   deductive|elsewhere|stray|race lacks [conclusion reads]
+   deductive|elsewhere|stray|race lacks [conclusion]
+   deductive|elsewhere|stray|race lacks [derives]
+   deductive|elsewhere|stray|race lacks [reads]
+   deductive|elsewhere|stray|uninstall lacks []
+   deductive|elsewhere|stray|uninstall lacks [conclusion derives]
+   deductive|elsewhere|stray|uninstall lacks [conclusion reads]
+   deductive|elsewhere|stray|uninstall lacks [conclusion]
+   deductive|elsewhere|stray|uninstall lacks [derives]
+   deductive|elsewhere|stray|uninstall lacks [reads]
+   inductive|both|bytes|race lacks []
+   inductive|both|bytes|race lacks [induces]
+   inductive|both|bytes|race lacks [on]
+   inductive|both|bytes|uninstall elsewhere lacks []
+   inductive|both|bytes|uninstall elsewhere lacks [induces]
+   inductive|both|mixed|race lacks []
+   inductive|both|mixed|race lacks [induces]
+   inductive|both|mixed|race lacks [on]
+   inductive|both|mixed|uninstall elsewhere lacks []
+   inductive|both|mixed|uninstall elsewhere lacks [induces]
+   inductive|both|none|race lacks []
+   inductive|both|none|race lacks [induces]
+   inductive|both|none|race lacks [on]
+   inductive|both|none|uninstall elsewhere lacks []
+   inductive|both|none|uninstall elsewhere lacks [induces]
+   inductive|both|other|race lacks []
+   inductive|both|other|race lacks [induces]
+   inductive|both|other|race lacks [on]
+   inductive|both|other|uninstall elsewhere lacks []
+   inductive|both|other|uninstall elsewhere lacks [induces]
+   inductive|both|stray|race lacks []
+   inductive|both|stray|race lacks [induces]
+   inductive|both|stray|race lacks [on]
+   inductive|both|stray|uninstall elsewhere lacks []
+   inductive|both|stray|uninstall elsewhere lacks [induces]
+   inductive|elsewhere|bytes|race lacks []
+   inductive|elsewhere|bytes|race lacks [induces]
+   inductive|elsewhere|bytes|race lacks [on]
+   inductive|elsewhere|bytes|uninstall lacks []
+   inductive|elsewhere|bytes|uninstall lacks [induces]
+   inductive|elsewhere|bytes|uninstall lacks [on]
+   inductive|elsewhere|mixed|race lacks []
+   inductive|elsewhere|mixed|race lacks [induces]
+   inductive|elsewhere|mixed|race lacks [on]
+   inductive|elsewhere|mixed|uninstall lacks []
+   inductive|elsewhere|mixed|uninstall lacks [induces]
+   inductive|elsewhere|mixed|uninstall lacks [on]
+   inductive|elsewhere|none|race lacks []
+   inductive|elsewhere|none|race lacks [induces]
+   inductive|elsewhere|none|race lacks [on]
+   inductive|elsewhere|none|uninstall lacks []
+   inductive|elsewhere|none|uninstall lacks [induces]
+   inductive|elsewhere|none|uninstall lacks [on]
+   inductive|elsewhere|other|race lacks []
+   inductive|elsewhere|other|race lacks [induces]
+   inductive|elsewhere|other|race lacks [on]
+   inductive|elsewhere|other|uninstall lacks []
+   inductive|elsewhere|other|uninstall lacks [induces]
+   inductive|elsewhere|other|uninstall lacks [on]
+   inductive|elsewhere|stray|race lacks []
+   inductive|elsewhere|stray|race lacks [induces]
+   inductive|elsewhere|stray|race lacks [on]
+   inductive|elsewhere|stray|uninstall lacks []
+   inductive|elsewhere|stray|uninstall lacks [induces]
+   inductive|elsewhere|stray|uninstall lacks [on]
+test repository::branch::transaction::migration::review::review_matrix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3084 filtered out; finished in 88.77s
+
+exit 0
