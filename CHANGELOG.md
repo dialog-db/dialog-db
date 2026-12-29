@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### In a loop of rules, a head that names a type concludes that type alone
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
+
+A rule that writes `p/a` as an `integer:` from a read of `p/c` that names no
+type hands on the integers of `p/c`. Where `p/c` is in turn made of `p/a`, it
+handed on the texts as well.
+
+What this changes for you:
+
+- A read of such a relation no longer answers values that the rule's head
+  cannot conclude. A live query does not either.
+- It takes rules that lead back to themselves, a head that names a type, and a
+  read of the loop that names none. A rule in the notation names the type at the
+  read, and answers as before.
+
+Why: a premise is read as the type that the whole rule gives its variable, and
+one that reads the loop itself was read as it was written.
+
+Compatibility and migration: nothing stored changes. A stored rule of this kind,
+your own or a peer's, answers right from the upgrade on, without being written
+again. 0.5.0 answers it with the values too many.
+
 ### A value stored where a rule counts gets a warning
 
 [#2369](https://github.com/dialog-db/dialog-db/pull/2369), for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
