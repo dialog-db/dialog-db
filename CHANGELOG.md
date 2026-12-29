@@ -29,15 +29,17 @@ What this changes for you:
 
 - On a replica that holds nothing yet, 16,000 of 20,000 things that pass such a
   filter take 4 or 5 round trips where they took 42 (0.5.1 took 5).
-- A filter that few things pass is still read by its range. It sends up to two
-  requests more, beside the others.
+- Such a filter may ask for more blocks than before, in fewer round trips: 316
+  requests for 221 in one case, with blocks fetched ahead.
+- A filter that few things pass is still read by its range.
 - Two separate reads with such a filter are read as before.
 - Which answers a query gives does not change. Rows may come in another order.
 
 Why: 0.5.1 read every filter this way, and a list with a loose filter opened
 much slower than there.
 
-Compatibility and migration: nothing stored changes, and no API does.
+Compatibility and migration: nothing stored changes, and no API does. A replica
+of either release reads what the other stores.
 
 ### In a loop of rules, a head that names a type concludes that type alone
 

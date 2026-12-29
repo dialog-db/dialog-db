@@ -20,7 +20,7 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
 };
-use futures_util::future::{self, join_all, try_join, try_join_all};
+use futures_util::future::{self, join_all, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
 use std::ptr;
@@ -55,11 +55,13 @@ const MERGE_NUMBER_BALANCE: usize = 20;
 /// times the faster.
 const MERGE_FETCHING_BALANCE: usize = 256;
 
-/// The estimate up to which a range by value is looked up by its rows, unless
-/// it is most of the relation. 1,024 entities are looked up at once, and an
-/// estimate says a few times what is in the range: it counts the facts of
-/// other relations that hold the same values.
-const LOOKED_UP: u64 = 4 * 1024;
+/// How many rows are looked up at once. A range that holds no more is read as
+/// a range whatever is estimated of it.
+pub(crate) const LOOKED_UP: usize = 1024;
+
+/// A range is kept, and the plan without it not taken. See
+/// [`Conjunction::ranges_widely`].
+struct Kept;
 
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
@@ -645,6 +647,10 @@ impl Conjunction {
     /// Rows found by their value come in no order of their entity, so every
     /// other field is looked up for each of them, so many at a time and each
     /// time a round trip. The merge reads the fields side by side.
+    ///
+    /// The estimate of a range counts the facts of other relations that hold
+    /// the same values, so it alone does not say that rows are many: they are
+    /// counted, up to [`LOOKED_UP`].
     pub(crate) async fn ranges_widely<'a, Env>(
         &self,
         whole: &Self,
@@ -659,38 +665,52 @@ impl Conjunction {
         if self.steps.len() < 2 || merged.is_none_or(|by| base.value_of(&by).is_some()) {
             return false;
         }
-        let scans = |plan: &Self, ranged: bool| -> Vec<_> {
+        let scans = |plan: &Self, ranged: bool| -> Result<Vec<_>, Kept> {
             let scans = plan.steps.iter().filter_map(|step| match step {
                 Plan::Scan(_, query) => Some(query),
                 _ => None,
             });
             scans
                 .filter(|query| !ranged || query.is_ranged())
-                .map(|query| query.resolved_selector(base))
+                .map(|query| query.resolved_selector(base).map_err(|_| Kept))
                 .collect()
         };
-        let sizes = async |selectors: Vec<Result<Selector<Constrained>, EvaluationError>>| {
-            let sizes = selectors.into_iter().map(async |selector| {
-                let estimate = Provider::<Estimate>::execute(env, selector.ok()?);
-                estimate.await.ok().flatten()
-            });
-            join_all(sizes)
-                .await
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-        };
-        let (ranged, whole) =
-            future::join(sizes(scans(self, true)), sizes(scans(whole, false))).await;
-        // Where a size is not known the range is kept.
-        let (Some(ranged), Some(whole)) = (ranged, whole) else {
+        let (Ok(ranged), Ok(all)) = (scans(self, true), scans(whole, false)) else {
             return false;
         };
-        let Some(range) = ranged.into_iter().min() else {
-            return false;
+        let size = async |selector: &Selector<Constrained>| {
+            let estimate = Provider::<Estimate>::execute(env, selector.clone());
+            estimate.await.ok().flatten().ok_or(Kept)
         };
-        let widest = whole.into_iter().max().unwrap_or(u64::MAX);
-        let within = |balance: usize| widest <= range.saturating_mul(balance as u64);
-        within(MERGE_COST_BALANCE) || (range > LOOKED_UP && within(MERGE_NUMBER_BALANCE))
+        let compared = async {
+            let (ranged, all) = try_join(
+                try_join_all(ranged.iter().map(&size)),
+                try_join_all(all.iter().map(&size)),
+            )
+            .await?;
+            let range = ranged.into_iter().min().ok_or(Kept)?;
+            let widest = all.into_iter().max().ok_or(Kept)?;
+            let near = widest <= range.saturating_mul(MERGE_NUMBER_BALANCE as u64);
+            near.then_some(()).ok_or(Kept)
+        };
+        // The whole plan is of use only where it merges.
+        let merges = async {
+            let merges = whole.scans_balanced_for(base, env).await;
+            merges.then_some(()).ok_or(Kept)
+        };
+        let many = try_join_all(ranged.iter().map(async |selector| {
+            let rows = Provider::<Select>::execute(env, selector.clone()).await;
+            let mut rows = rows.map_err(|_| Kept)?.take(LOOKED_UP + 1);
+            let mut found = 0;
+            while let Some(row) = rows.next().await {
+                row.map_err(|_| Kept)?;
+                found += 1;
+            }
+            (found > LOOKED_UP).then_some(()).ok_or(Kept)
+        }));
+        // Asked side by side, and the first that says no ends the question. An
+        // error does too: the read of the range meets it again and reports it.
+        try_join3(compared, merges, many).await.is_ok()
     }
 
     /// Whether what the loop would look up for the first rows of `narrow`,

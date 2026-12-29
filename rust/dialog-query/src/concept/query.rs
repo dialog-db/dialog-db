@@ -37,7 +37,7 @@ use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
 use crate::matching;
 use crate::pattern::{self, Pattern};
-use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
+use crate::planner::{Conjunction, Disjunction, LOOKED_UP, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
@@ -648,9 +648,6 @@ enum Alternative {
     /// The rows of the stored scan, or of a rule evaluated in scope.
     Rows(Vec<Match>),
 }
-
-/// How many rows a range is read ahead of the choice to read it.
-const BEGUN_ROWS: usize = 1024;
 
 impl ConceptQuery {
     /// This application with each constant conformed to the type its
@@ -1564,7 +1561,7 @@ impl ConceptQuery {
             let wide = {
                 let mut asked = Box::pin(ranged.ranges_widely(&whole, &asking, env));
                 loop {
-                    if found.len() >= BEGUN_ROWS {
+                    if found.len() >= LOOKED_UP {
                         break asked.await;
                     }
                     match select(begun.next(), &mut asked).await {
