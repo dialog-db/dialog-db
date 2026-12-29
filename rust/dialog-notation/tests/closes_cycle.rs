@@ -59,7 +59,7 @@ async fn it_refuses_a_loop_through_unless() -> Result<()> {
 async fn it_refuses_a_loop_through_one_value_read_at_a_constant() -> Result<()> {
     let claims = |done: &str| {
         format!(
-            "(claim ({done} boolean) :demo.t/done)\n\
+            "(concept {done} :the demo.t/done :as boolean)\n\
              (concept :t/drop :the demo.t/drop :as boolean)\n\
              (concept :t/over :the demo.t/over :as boolean)\n\
              (assert (t:1 {name} true))\n(assert (t:2 :t/drop true))",
@@ -176,7 +176,7 @@ async fn answering(claim: &str, rules: &str, asked: &str) -> Result<usize> {
 /// to hold several values, the depth of every node answers, and is its own.
 #[dialog_common::test]
 async fn it_answers_a_depth_once_claimed_to_hold_several_as_the_error_says() -> Result<()> {
-    let claim = |depth: &str| format!("(claim ({depth} natural) :app.t/depth)");
+    let claim = |depth: &str| format!("(concept {depth} :the app.t/depth :as natural)");
     let rules = |depth: &str| {
         format!(
             "(rule (deduce (?t {depth} 0)) (?t :t/top true))\n\
