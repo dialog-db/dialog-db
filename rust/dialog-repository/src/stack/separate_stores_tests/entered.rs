@@ -231,6 +231,46 @@ async fn waits_for_none<S: PeerSpace>(replicas: Vec<Apart<S>>, download: Downloa
     Ok(())
 }
 
+/// Many facts a pull brought wake an effect at the first save, which looks each
+/// one up by its entity. Those places lie all over the tree, and the save waits
+/// one round trip for them, not one for each block.
+async fn looks_up_together<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, b) = pair(replicas);
+    let mut changes = Changes::new();
+    effect()?.assert(&mut changes);
+    a.commit(changes).await?;
+    for at in 0..5 {
+        a.commit(filler(at * 1000, &AROUND)?).await?;
+    }
+    a.sync(Download::MinimalRanges).await?;
+    // It holds little: no rule ran here over what there is.
+    b.brings(Download::MinimalRanges).await?;
+    b.save(false, text("doc/note", "doc:b", "here")?).await?;
+    b.save(false, text("doc/note", "doc:b", "there")?).await?;
+    let mut done = Changes::new();
+    for id in 5000..5400 {
+        let of = format!("{}:{id}", ["aa", "cm", "lo", "zz"][id % 4]);
+        let is = Value::String("a".into());
+        done.associate(DONE.parse()?, of.parse()?, is, Cardinality::Many);
+    }
+    a.raw(done).await?;
+    a.raw(text("doc/title", "zz:5003", "t")?).await?;
+    a.raw(filler(5000, &AROUND)?).await?;
+    a.sync(Download::MinimalRanges).await?;
+    b.brings(Download::QueriedRanges).await?;
+    HeldCaches::of(&b.operator).clear();
+    let env = Counting::new(b.operator.clone());
+    let note = text("doc/note", "doc:b", "next")?;
+    let primary = b.stack.primary();
+    let save = primary.transaction().assert(note).commit().publish();
+    let (saved, rounds) = env.rounds(Order::Together, save.perform(&env)).await;
+    saved?;
+    assert_eq!(rounds.len(), 1, "{rounds:?}");
+    assert!(rounds[0] > 1, "they lie apart: {rounds:?}");
+    assert_eq!(b.acted().await?, ["zz:5003"], "the one with a title");
+    Ok(())
+}
+
 /// An effect installed while what a pull brought is not held yet runs over it
 /// too once it comes: for this replica those facts arrive after the effect.
 async fn installed_meanwhile<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
@@ -635,6 +675,9 @@ on_both! {
     waits_for_none(Download::QueriedRanges) =>
         it_fires_at_the_first_save_after_a_pull_on_a_volatile_replica,
         it_fires_at_the_first_save_after_a_pull_on_a_filesystem_replica;
+    looks_up_together() =>
+        it_looks_up_what_a_pull_brought_together_on_a_volatile_replica,
+        it_looks_up_what_a_pull_brought_together_on_a_filesystem_replica;
     waits_for_none(Download::MinimalRanges) =>
         it_waits_for_no_pulled_fact_on_a_volatile_replica,
         it_waits_for_no_pulled_fact_on_a_filesystem_replica;

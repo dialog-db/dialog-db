@@ -118,6 +118,7 @@ use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
+use crate::repository::fetch::alongside;
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
@@ -539,7 +540,18 @@ where
         dated,
         stand,
     } = {
-        let mut arrivals = arrivals(view, reads, changes, env).await?;
+        // Where the rules are read, what comes after them is asked for too.
+        let next = async || {
+            if !reads.syncing {
+                join(
+                    lag::landing(view, changes, env),
+                    lag::commands_marked(view, env),
+                )
+                .await;
+            }
+        };
+        let arrivals = Box::pin(alongside(arrivals(view, reads, changes, env), next));
+        let mut arrivals = arrivals.await?;
         upgraded(view, reads, changes, &mut arrivals, env).await?;
         arrivals
     };
@@ -1586,6 +1598,15 @@ where
                     leaves: left.get(&entity).map(|(_, leaves)| leaves),
                     acted: Vec::new(),
                 };
+                // What arrived was looked for by its attribute, and a body reads
+                // it by its entity, one row after the other: where the rows
+                // lie is asked for at once, beside the first firing.
+                let places = async || {
+                    if round == 1 && !given.syncing && !arrived.is_empty() {
+                        let arrived = stimulus.placed(arrived);
+                        lag::places(&dispatch.view, arrived, &assert_rows, env).await;
+                    }
+                };
                 let fired = match (full, &trigger) {
                     (true, None) if round == 1 && apart.contains(&entity) => {
                         let mut alone = composite.clone();
@@ -1636,13 +1657,16 @@ where
                         .await
                     }
                     (false, None) => {
-                        fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await
+                        let fired = &mut emits;
+                        let fired = fire_seeded(&rule, transient_head, &assert_rows, &view, fired);
+                        Box::pin(alongside(fired, places)).await
                     }
                     // A guard alone woke it, and is seen to below.
                     (false, Some(_)) if !wakes => Ok(()),
                     (false, Some(trigger)) => {
                         let rows = trigger.rows(stimulus);
-                        fire_seeded(&rule, transient_head, &rows, &view, &mut emits).await
+                        let fired = fire_seeded(&rule, transient_head, &rows, &view, &mut emits);
+                        Box::pin(alongside(fired, places)).await
                     }
                 };
                 or_later!('rounds, fired, entity, postponable);

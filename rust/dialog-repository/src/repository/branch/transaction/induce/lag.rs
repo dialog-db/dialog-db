@@ -1971,7 +1971,7 @@ fn beyond<'r>(
     beyond
 }
 
-/// How many cells [`landing`] reads ahead.
+/// How many cells [`landing`] and [`places`] read ahead.
 const LANDING: usize = 64;
 
 /// Read where the facts `changes` writes into the primary at the head of
@@ -1982,13 +1982,59 @@ const LANDING: usize = 64;
 /// It only reads ahead. The commit makes the same reads, and answers for one
 /// that fails.
 pub(super) async fn landing<Env: RuleEnv>(view: &View<'_>, changes: &Changes, env: &Env) {
+    let cells: BTreeSet<_> = changes.iter().map(|(of, the, _)| (of, the)).collect();
+    cells_ahead(view, cells.into_iter().take(LANDING), env).await;
+}
+
+/// Read where those of `rows` lie that `arrived` in the primary, all at once:
+/// a rule that fires on them reads each by its entity. Where they are many, some
+/// spread evenly over them, which finds the leaves that hold most of them.
+pub(super) async fn places<Env: RuleEnv>(
+    view: &View<'_>,
+    arrived: impl Iterator<Item = (&Entity, &Instruction)>,
+    rows: &[Fact],
+    env: &Env,
+) {
+    let attributes: BTreeSet<_> = rows.iter().map(|row| &row.the).collect();
+    let arrived = arrived.filter(|(layer, _)| **layer == memory_layer());
+    let arrived = arrived.filter_map(|(_, row)| row.asserted());
+    let cells: BTreeSet<_> = arrived
+        .filter(|fact| attributes.contains(&fact.the))
+        .map(|fact| (&fact.of, &fact.the))
+        .collect();
+    let apart = cells.len().div_ceil(LANDING).max(1);
+    cells_ahead(view, cells.into_iter().step_by(apart), env).await;
+}
+
+/// Read which concepts `view` marks as commands: what a dispatch asks for once
+/// it knows which attributes the rules watch. They are a small range near the
+/// triggers in the attribute index, and asked for after them they take a round
+/// trip of their own. It only reads ahead.
+pub(super) async fn commands_marked<Env: RuleEnv>(view: &View<'_>, env: &Env) {
+    if let (Some(branch), Some(head)) = (view.branch(), view.revision()) {
+        let store = erased(env);
+        let _ = indexed(
+            &branch.archive(),
+            &head.tree,
+            &transient_attr(),
+            None,
+            store,
+        )
+        .await;
+    }
+}
+
+/// Read `cells` of the primary at the head of `view`, together.
+async fn cells_ahead<'a, Env: RuleEnv>(
+    view: &View<'_>,
+    cells: impl Iterator<Item = (&'a Entity, &'a Relation)>,
+    env: &Env,
+) {
     let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
         return;
     };
     let archive = &ArchiveScope::new(branch.subject());
     let store = erased(env);
-    let cells: BTreeSet<_> = changes.iter().map(|(of, the, _)| (of, the)).collect();
-    let cells = cells.into_iter().take(LANDING);
     join_all(cells.map(|(of, the)| on_entity(archive, &head.tree, the, of, store))).await;
 }
 
