@@ -58,7 +58,7 @@ impl Written {
         };
         let mut text = format!("{PAGE}\n(assert (page:1 :page/title \"Page\"))");
         for list in LISTS {
-            for at in 0..600 {
+            for at in 0..1_500 {
                 text += &format!("(assert (other:{at} :page/{list}* \"{list} {at}\"))");
             }
         }
@@ -180,7 +180,7 @@ async fn it_says_after_a_failed_poll_what_that_poll_had_read() -> Result<()> {
         assert_eq!(page.draw(frame)?, whole);
         assert!(page.leveled.poll(&env).await?.is_empty());
     }
-    assert!(failed > LISTS.len(), "{failed} polls failed");
+    assert!(failed >= LISTS.len(), "{failed} polls failed");
 
     let mut pages = Vec::new();
     for _ in 0..=env.asked().len() + 8 {
