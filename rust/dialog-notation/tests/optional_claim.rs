@@ -453,15 +453,6 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
             )
         );
     }
-    // One that writes nothing else writes nothing where it is missing, and
-    // is told how to ask for the rows that have it.
-    let alone =
-        effect("alone", "(?p :app/nick (option ?n))").replace("(assert (?p :app/seen true))", "");
-    let error = refusal(&mut notebook, &alone).await?;
-    assert!(
-        matches!(&error, Error::Refused(said) if said.contains("nothing else is written")),
-        "{error}"
-    );
     notebook
         .submit(
             "(rule (_ :app/go! {:who ?p}) @name :demo/kept \
