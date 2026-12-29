@@ -20,7 +20,7 @@ use crate::pattern::{
     Binding, Bindings, Order, as_written, burn, exhausted, fill_in, matches_in, parts, rest,
     rest_of, row_key,
 };
-use crate::phase::claim::{Field, Type, bare};
+use crate::phase::claim::{Field, Type, bare, is_open, says};
 use crate::phase::primitive::Selector;
 use crate::phase::resolve::firing;
 use crate::phase::{apply, keyword, listing, member, option, typed_number, wrapped, written_type};
@@ -276,7 +276,7 @@ fn open(pattern: &Syntax) -> bool {
     match pattern {
         Syntax::Map(entries) => entries
             .iter()
-            .any(|(key, value)| super::is_open(key, value) || open(value)),
+            .any(|(key, value)| is_open(key, value) || open(value)),
         Syntax::Tuple(items) => items.iter().any(open),
         _ => false,
     }
@@ -547,7 +547,7 @@ fn like(given: &Syntax, pattern: &Syntax, kind: Option<&Type>) -> Syntax {
     }
     if let Some((word, _)) = written_type(pattern)
         && matches!(given, Syntax::Variable(_) | Syntax::Blank)
-        && kind.is_some_and(|kind| super::says(kind, word))
+        && kind.is_some_and(|kind| says(kind, word))
         && let Syntax::Application(operator, _) = pattern
     {
         return Syntax::Application(

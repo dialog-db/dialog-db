@@ -13,13 +13,15 @@ use std::pin::pin;
 use anyhow::Result;
 use dialog_common::time::{Duration, sleep};
 use dialog_corpus::{
-    Cardinality, Change, Changes, Entity, Relation, Statement as _, Update as _, Value,
+    Cardinality, Change, Changes, Composite, Entity, MAX_DEPTH, Relation, Statement as _,
+    Update as _, Value,
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::unmade::ValueLimit;
 use dialog_query::{AttributeQuery, DeductiveRule, Premise, Proposition, Term};
 use futures_util::future::{Either, select};
 use serde_json::json;
@@ -31,7 +33,7 @@ use crate::placement::{
     branch_revision_attr, branch_rules_attr, branch_tree_attr, revision_entity, tree_value,
 };
 use crate::repository::caches::HeldCaches;
-use crate::{LayerDeclaration, LayerType, Revision, TreeReference};
+use crate::{Entry, LayerDeclaration, LayerType, Revision, TreeReference};
 
 type Site<S> = (Peer<S, Session>, Peer<S>);
 
@@ -252,6 +254,107 @@ async fn it_follows_the_rules_of_a_layer_it_reads_no_fact_in() -> Result<()> {
 async fn it_follows_the_rules_of_a_layer_it_reads_no_fact_in_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     every(&filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A rule that leaves a row out, for a value past a limit, is reported while
+/// its layer holds it: where it arrives in a layer the query reads no fact
+/// in, where a fact arrives beside it, where it leaves, and where it comes
+/// back, a poll and a fresh read answer the same rows and say the same.
+#[dialog_common::test]
+async fn it_says_what_a_rule_of_another_layer_leaves_out_while_it_is_there() -> Result<()> {
+    let (env, peer) = &test_session_with_peer().await;
+    let repo = test_repo(env, peer).await;
+    let concept = |the: &str| json!({ "with": { "v": { "the": the, "in": "memory:notes" } } });
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let lists: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": concept("doc/r"),
+        "when": [
+            {
+                "assert": concept("doc/base"),
+                "where": { "this": var("this"), "v": var("n") }
+            },
+            {
+                "assert": "==",
+                "where": { "this": var("v"), "is": { "match": { "list": [var("n")] } } }
+            }
+        ]
+    }))?;
+    let lists = lists.compile()?;
+    let left = Entry::RowsLeftOut {
+        rule: Some(lists.this()),
+        limit: ValueLimit::Depth,
+    };
+    let mut rules = Changes::new();
+    lists.assert(&mut rules);
+    let mut deep = Value::String("core".into());
+    for _ in 0..MAX_DEPTH {
+        deep = Value::Composite(Composite::list([deep])?);
+    }
+    let mut base = fact("doc/base")?;
+    base.associate(
+        "doc/base".parse()?,
+        "doc:2".parse()?,
+        deep,
+        Cardinality::One,
+    );
+
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut trees = Vec::new();
+    for changes in [
+        base,
+        rules.clone(),
+        fact("doc/other")?,
+        withdrawn(&rules),
+        fact("doc/more")?,
+        rules,
+    ] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    for layer in [&notes, &other] {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let declared = branch.transaction().assert(declaration);
+        declared.commit().publish().perform(env).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let mut subscription = stack.subscription(derived(Some(&notes))?);
+    subscription.poll(env).await?;
+    assert_eq!(subscription.report().entries(), []);
+
+    let (mut from, mut note) = (None, None);
+    for (to, held, changed, when) in [
+        (&trees[1], true, true, "the rule arrived"),
+        (&trees[2], true, false, "a fact arrived beside it"),
+        (&trees[3], false, true, "the rule left"),
+        (&trees[4], false, false, "a fact arrived after it"),
+        (&trees[5], true, true, "the rule came back"),
+    ] {
+        let mut pointer = moved(&other, from, to);
+        if changed {
+            pointer = with_note(pointer, &other, note, to);
+            note = Some(to);
+        }
+        arrive(&branch, env, pointer).await?;
+        branch.refresh(env).await?;
+        let mut fresh = stack.subscription(derived(Some(&notes))?);
+        fresh.poll(env).await?;
+        let said: Vec<Entry> = held.then(|| left.clone()).into_iter().collect();
+        assert_eq!(fresh.report().entries(), said, "{when}: afresh");
+        assert_eq!(fresh.results().len(), usize::from(held), "{when}: afresh");
+        for poll in ["first", "second"] {
+            subscription.poll(env).await?;
+            assert_eq!(subscription.report().entries(), said, "{when}, {poll}");
+            assert_eq!(subscription.results(), fresh.results(), "{when}, {poll}");
+        }
+        from = Some(to);
+    }
+    Ok(())
 }
 
 /// Whichever block of the layer's trees does not read as the rule arrives,
