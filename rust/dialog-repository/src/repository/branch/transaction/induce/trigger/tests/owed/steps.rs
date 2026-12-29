@@ -406,7 +406,7 @@ async fn end_at<S: PeerSpace>(
     let name = format!(
         "{by:?}-{}-{many}-{at}-{}",
         layer.replace(':', "-"),
-        only.map_or(9, |only| only)
+        only.unwrap_or(9)
     );
     let branch = reading(repo, operator, &name, layer).await?;
     let mut fires = Vec::new();
