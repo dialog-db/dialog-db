@@ -95,7 +95,11 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
         (&["(?p :a/t ?t)", "(?h = {:a ?t})"], &["x:1", "x:2", "x:3"]),
         (&["(?p :a/t ?t)", "(?h = [?t])"], &["x:1", "x:2", "x:3"]),
         (
-            &["(?p :a/t ?t)", "(?p :a/n (option ?w))", "(?h = {:a ?w})"],
+            &[
+                "(?p :a/t ?t)",
+                "(?p :a/n (option ?w))",
+                "(?h = {:a (option ?w)})",
+            ],
             &["x:1", "x:2", "x:3"],
         ),
         // It is the record it says and no more.

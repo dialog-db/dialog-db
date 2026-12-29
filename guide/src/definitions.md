@@ -54,7 +54,7 @@ The third concept is of a **command**, which nothing in the concept shows. A com
 
 The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
-The **second rule** writes, and does the work. When a toggle arrives for an item, it reads whether the item is done, and asserts the opposite.
+The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.
 
@@ -143,7 +143,7 @@ A rule that writes expands to an `induce`. A rule that deduces and a `view/html`
    :on     _})
 ```
 
-`:on` is what the rule waits for: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
+`:on` is a set of relations: of those the premises read, the ones whose new facts have Dialog check the premises again. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -285,6 +285,20 @@ Writing follows the same rule. A rule or a macro that may have nothing to write 
 
 A record may have members that are missing, and the same rule holds for them. Declared `(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
 
+A record that a rule writes says it too. The same goes for a command that a rule sends:
+
+```clj
+(concept :grocery/print :the demo.grocery/print :as {:name text :quantity (option natural)})
+
+(rule (_ :grocery/order! {:item ?item})
+  (?item :grocery/name ?name :grocery/quantity (option ?n))
+  (assert (:grocery/print! {:name ?name :quantity (option ?n)})))
+```
+
+The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.
+
+A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
+
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
 ## The primitive forms
@@ -342,7 +356,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes what a rule waits for, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
+**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes `:on`, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
 
 </div>
 

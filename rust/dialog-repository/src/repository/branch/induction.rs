@@ -19,6 +19,10 @@
 //! layer is of the rest of its rules: it names the trees whose rules ran. When
 //! those go away too, it says at which mark they last ran beside.
 //!
+//! An effect may meet a layer that does not read though its own layer does,
+//! the primary among them. The commit lands without that firing, and the
+//! effect is left behind by its name, as those of an away layer are.
+//!
 //! A commit moves the head first and the mark after it. Another writer of the
 //! replica that commits between the two, or the next one after a process that
 //! ended there, finds a mark behind a head whose rules did run. So a commit
@@ -44,6 +48,7 @@ use dialog_common::ConditionalSync;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 
+use dialog_common::Blake3Hash;
 use dialog_corpus::Entity;
 use dialog_corpus::history::Edition;
 use dialog_effects::memory::{Publish, Resolve};
@@ -57,6 +62,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 use super::reference::BranchReference;
+use crate::placement::memory_layer;
 use crate::{Cell, CommitError, PublishError, PullError, ResolveError, Revision, TreeReference};
 
 /// What is owed at each mark a writer may leave the branch at.
@@ -167,6 +173,11 @@ pub(crate) struct Behind {
     /// Where every rule of it not named here stands: with the others where
     /// there is none. A layer that does not read holds rules nobody can name.
     pub(crate) rest: Option<Stand>,
+    /// Those named as behind that lost a fact they are found by, where whether
+    /// they hold another did not read here: they wait until that is known, and
+    /// are gone where they hold none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) leaving: BTreeSet<Entity>,
 }
 
 /// Rules that last ran at one mark.
@@ -174,6 +185,44 @@ pub(crate) struct Behind {
 pub(crate) struct Mark {
     pub(crate) rules: BTreeSet<Entity>,
     pub(crate) stand: Stand,
+    /// The rules among them an upgrade moved after that mark, and the
+    /// entities they left. They had met what stood there, under those, so
+    /// their own rows since install nothing.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) moved: BTreeSet<Entity>,
+    /// What a read of theirs asked for and no store answered, where they wait
+    /// for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lacks: Option<Box<Lack>>,
+}
+
+/// What a rule waits for that no store answered.
+///
+/// It is kept so that a commit tells from the local store alone whether the
+/// rule can run, and asks no remote for it: a sync does, beside its pull.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Lack {
+    /// What was not held when a read of the rule asked for it.
+    pub(crate) blocks: Vec<Missing>,
+    /// What the rule reads, as the rule indexes name it: a commit that touches
+    /// none of it leaves the rule waiting as it is.
+    pub(crate) reads: BTreeSet<Entity>,
+    /// Whether the last commit touched some of it, and the rule could not run
+    /// there. A commit reads through the rules it withdraws, and what it takes
+    /// back still arrives in it, so the rule is tried once more in the next.
+    #[serde(default)]
+    pub(crate) again: bool,
+}
+
+/// A block a layer names that was not held here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Missing {
+    /// The layer whose tree names it.
+    pub(crate) layer: Entity,
+    pub(crate) block: Blake3Hash,
+    /// Whether it is a value too large for its row, or else a block of the
+    /// tree.
+    pub(crate) value: bool,
 }
 
 /// A mark some rules last ran at, and what they were owed then.
@@ -191,18 +240,52 @@ impl Behind {
             marks: Vec::new(),
             level: BTreeSet::new(),
             rest: None,
+            leaving: BTreeSet::new(),
         }
     }
 
     /// Add `rules`, which stand at `stand`.
     pub(crate) fn mark(&mut self, rules: BTreeSet<Entity>, stand: Stand) {
+        self.mark_moved(rules, stand, BTreeSet::new(), None);
+    }
+
+    /// Add `rules`, which stand at `stand` and of which an upgrade moved
+    /// `moved` since ([`Mark::moved`]), and which wait for what they lack
+    /// ([`Mark::lacks`]).
+    pub(crate) fn mark_moved(
+        &mut self,
+        rules: BTreeSet<Entity>,
+        stand: Stand,
+        moved: BTreeSet<Entity>,
+        lacks: Option<Box<Lack>>,
+    ) {
         if rules.is_empty() {
             return;
         }
-        match self.marks.iter_mut().find(|mark| mark.stand == stand) {
-            Some(mark) => mark.rules.extend(rules),
-            None => self.marks.push(Mark { rules, stand }),
+        let alike = |mark: &&mut Mark| mark.stand == stand && mark.lacks == lacks;
+        match self.marks.iter_mut().find(alike) {
+            Some(mark) => {
+                mark.rules.extend(rules);
+                mark.moved.extend(moved);
+            }
+            None => self.marks.push(Mark {
+                rules,
+                stand,
+                moved,
+                lacks,
+            }),
         }
+    }
+
+    /// Forget where `rules` stood.
+    fn forget(&mut self, rules: &BTreeSet<Entity>) {
+        self.level.retain(|rule| !rules.contains(rule));
+        self.leaving.retain(|rule| !rules.contains(rule));
+        for mark in &mut self.marks {
+            mark.rules.retain(|rule| !rules.contains(rule));
+            mark.moved.retain(|rule| !rules.contains(rule));
+        }
+        self.marks.retain(|mark| !mark.rules.is_empty());
     }
 
     /// Take the rules that stand at `now`, where the others do, as level with
@@ -226,6 +309,32 @@ impl Behind {
             Some(_) => self.mark(level, now.clone()),
         }
         self
+    }
+
+    /// The rules named as behind, which a commit that leaves them there does
+    /// not run.
+    pub(crate) fn asleep(&self) -> Asleep {
+        let rules = self
+            .marks
+            .iter()
+            .flat_map(|mark| mark.rules.iter().cloned());
+        Asleep {
+            layer: self.layer.clone(),
+            rules: Some(rules.collect()),
+        }
+    }
+
+    /// Put `rule` alone at `stand`, wherever it stood.
+    fn postpone(
+        &mut self,
+        rule: Entity,
+        stand: Stand,
+        moved: BTreeSet<Entity>,
+        lacks: Option<Box<Lack>>,
+    ) {
+        let rules = BTreeSet::from([rule]);
+        self.forget(&rules);
+        self.mark_moved(rules, stand, moved, lacks);
     }
 
     /// Whether `rule` is named.
@@ -379,6 +488,10 @@ pub(crate) struct Outstanding {
     pub(crate) moved: Vec<(BTreeSet<Entity>, Vec<Owing>)>,
     /// The rules the commit installed itself, which stand with the others.
     pub(crate) installed: BTreeSet<Entity>,
+    /// The rules the commit withdrew, by the layer that held them: they are owed
+    /// nothing any more ([`restart`](Self::restart)), here and in the commit it
+    /// follows in a batch.
+    pub(crate) withdrawn: Vec<(Entity, BTreeSet<Entity>)>,
     /// Whether what the commit writes or what arrived before it touched a
     /// rule, or it goes on from a head named ahead of the mark
     /// ([`OwedCell::goes_on`]): any other leaves nothing that could fire
@@ -417,6 +530,115 @@ impl Outstanding {
     pub(crate) fn asleep(&self) -> Vec<Asleep> {
         let asleep = self.behind.iter().filter_map(|it| it.asleep.clone());
         asleep.collect()
+    }
+
+    /// Forget what `rules` of `layer` were left owed: they start anew.
+    pub(crate) fn restart(&mut self, layer: &Entity, rules: &BTreeSet<Entity>) {
+        let keep = |rule: &Entity| !rules.contains(rule);
+        for (late, _) in &mut self.moved {
+            late.retain(keep);
+        }
+        for lagging in self
+            .behind
+            .iter_mut()
+            .filter(|it| it.behind.layer == *layer)
+        {
+            for (ran, _) in &mut lagging.ran {
+                ran.retain(keep);
+            }
+            lagging.ran.retain(|(ran, _)| !ran.is_empty());
+            lagging.behind.forget(rules);
+            if let Some(Asleep {
+                rules: Some(asleep),
+                ..
+            }) = &mut lagging.asleep
+            {
+                asleep.retain(keep);
+            }
+        }
+    }
+
+    /// Forget what the rules of `withdrawn` were left owed.
+    pub(crate) fn withdraw(&mut self, withdrawn: Vec<(Entity, BTreeSet<Entity>)>) {
+        for (layer, rules) in &withdrawn {
+            self.restart(layer, rules);
+        }
+        self.withdrawn.extend(withdrawn);
+    }
+
+    /// The rules of the primary named as behind that may have left
+    /// ([`Behind::leaving`]).
+    pub(crate) fn leaving(&self) -> BTreeSet<Entity> {
+        let own = memory_layer();
+        let own = self.behind.iter().filter(|it| it.behind.layer == own);
+        own.flat_map(|it| it.behind.leaving.iter().cloned())
+            .collect()
+    }
+
+    /// Say of `rule` of the primary, named as behind, whether it may have left
+    /// ([`Behind::leaving`]).
+    pub(crate) fn may_leave(&mut self, rule: &Entity, may: bool) {
+        let own = memory_layer();
+        let own = self.behind.iter_mut().filter(|it| it.behind.layer == own);
+        for lagging in own {
+            match may {
+                true => lagging.behind.leaving.insert(rule.clone()),
+                false => lagging.behind.leaving.remove(rule),
+            };
+        }
+    }
+
+    /// The mark of the primary's that names `rule`, one that did not run.
+    pub(crate) fn mark_of(&self, rule: &Entity) -> Option<&Mark> {
+        let own = memory_layer();
+        let own = self.behind.iter().filter(|it| it.behind.layer == own);
+        let mut marks = own.flat_map(|it| &it.behind.marks);
+        marks.find(|mark| mark.rules.contains(rule))
+    }
+
+    /// Leave `rule` of `layer`, whose firing met a layer that does not read,
+    /// at `stand`, where it stood before the commit, with what an upgrade
+    /// `moved` since ([`Mark::moved`]) and what it `lacks` ([`Mark::lacks`]).
+    pub(crate) fn postpone(
+        &mut self,
+        layer: &Entity,
+        rule: &Entity,
+        stand: &Stand,
+        moved: &BTreeSet<Entity>,
+        lacks: &Option<Box<Lack>>,
+    ) {
+        if *layer == memory_layer() {
+            // Where it stands now tells what it is owed of every layer.
+            for (late, _) in &mut self.moved {
+                late.remove(rule);
+            }
+        }
+        let at = match self.behind.iter().position(|it| it.behind.layer == *layer) {
+            Some(at) => at,
+            None => {
+                self.behind.push(Lagging {
+                    behind: Behind::level(layer.clone()),
+                    ran: Vec::new(),
+                    asleep: None,
+                });
+                self.behind.len() - 1
+            }
+        };
+        let lagging = &mut self.behind[at];
+        for (rules, _) in &mut lagging.ran {
+            rules.remove(rule);
+        }
+        lagging.ran.retain(|(rules, _)| !rules.is_empty());
+        lagging
+            .behind
+            .postpone(rule.clone(), stand.clone(), moved.clone(), lacks.clone());
+        let asleep = lagging.asleep.get_or_insert_with(|| Asleep {
+            layer: layer.clone(),
+            rules: Some(BTreeSet::new()),
+        });
+        if let Some(rules) = &mut asleep.rules {
+            rules.insert(rule.clone());
+        }
     }
 
     /// What is owed once the commit left the branch at `tip`, and each layer

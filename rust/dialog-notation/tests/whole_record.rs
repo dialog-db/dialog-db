@@ -127,6 +127,18 @@ async fn misfit(program: &str) -> Result<Box<Mistyped>> {
     }
 }
 
+/// What the refusal of `program` says, whose record holds a value that may be
+/// missing and does not say so.
+async fn unmarked(program: &str) -> Result<String> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let error = notebook.submit(program).await.expect_err(program);
+    match error.downcast::<Error>() {
+        Ok(Error::WritesUnmarked(omitted)) => Ok(omitted.to_string()),
+        other => panic!("{program}: {other:?}"),
+    }
+}
+
 /// The parts of a message in backquotes, what it says to write.
 fn quoted(message: &str) -> Vec<&str> {
     message.split('`').skip(1).step_by(2).collect()
@@ -359,23 +371,52 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
     let read = "(?x :in/t ?a) (?x :in/n (option ?b))";
     let mut said = std::collections::BTreeSet::new();
     for program in [
-        format!("(rule (deduce (?x :out/both* {{:a ?a :b ?b}})) {read})"),
-        format!("(rule (deduce (?x :out/both* ?v)) {read} (?v = {{:a ?a :b ?b}}))"),
-        format!("(rule (deduce (?x :out/both* ?v)) ({{:a ?a :b ?b}} = ?v) {read})"),
-        format!("(induce {{:when #{{{read}}} :assert #{{(?x :out/both* {{:a ?a :b ?b}})}}}})"),
-        "(rule (deduce (?x :out/both* {:a ?a :b ?b})) (?x :in/t ?a) (?x :in/n (option ?c)) (?b = ?c))"
+        format!("(rule (deduce (?x :out/both* {{:a ?a :b (option ?b)}})) {read})"),
+        format!("(rule (deduce (?x :out/both* ?v)) {read} (?v = {{:a ?a :b (option ?b)}}))"),
+        format!("(rule (deduce (?x :out/both* ?v)) ({{:a ?a :b (option ?b)}} = ?v) {read})"),
+        format!("(induce {{:when #{{{read}}} :assert #{{(?x :out/both* {{:a ?a :b (option ?b)}})}}}})"),
+        "(rule (deduce (?x :out/both* {:a ?a :b (option ?b)})) (?x :in/t ?a) (?x :in/n (option ?c)) (?b = ?c))"
             .to_string(),
     ] {
-        let whole = misfit(&program).await?.whole.expect("a record is written");
-        assert!(quoted(&whole).contains(&":b (option natural)"), "{whole}");
-        said.insert(whole.clone());
+        // The member as one that always has a value, which `out/both` needs.
+        let plain = program.replace(":b (option ?b)", ":b ?b");
+        // Written whole as `?v`, the claim refuses it before the mark is asked.
+        if plain.contains("?v") {
+            let whole = misfit(&plain).await?.whole.expect("a record is written");
+            assert!(quoted(&whole).contains(&"(natural ?b)"), "{whole}");
+        } else {
+            let unmarked = unmarked(&plain).await?;
+            assert_eq!(
+                quoted(&unmarked)[1..],
+                ["(natural ?b)", "(option natural)", ":b (option ?b)"],
+                "{unmarked}"
+            );
+        }
+        // An effect's member marked so is refused as it is written.
+        if program.starts_with("(induce") {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            let error = notebook.submit(&program).await.expect_err(&program);
+            assert!(
+                matches!(
+                    error.downcast_ref::<Error>(),
+                    Some(Error::WritesOptional(member, ..)) if member == ":b (option ?b)"
+                ),
+                "{error:#}"
+            );
+        } else {
+            let whole = misfit(&program).await?.whole.expect("a record is written");
+            for remedy in [":b (option natural)", "(natural ?b)"] {
+                assert!(quoted(&whole).contains(&remedy), "{whole}");
+            }
+            said.insert(whole);
+        }
         // The claim typed so, the premise beside it, and the read without
         // `option`, which the claim read lets.
         let taken = program.replace("out/both*", "out/may*");
         assert_eq!(concluded(&taken, "out/may*").await?.len(), 2, "{taken}");
         let premise = "(natural ?b)";
-        assert!(quoted(&whole).contains(&premise), "{whole}");
-        let taken = program.replace("(?x :in/t ?a)", &format!("(?x :in/t ?a) {premise}"));
+        let taken = plain.replace("(?x :in/t ?a)", &format!("(?x :in/t ?a) {premise}"));
         assert_eq!(
             concluded(&taken, "out/both*").await?,
             ["(c:1 :out/both* {:a \"t\" :b 1})"],
@@ -488,7 +529,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     );
     // The source of one may be missing still.
     let whole = misfit(
-        "(rule (deduce (?t :out/both* {:a ?a :b ?b})) (?t :in/t ?a) (?t :in/n (option ?b))
+        "(rule (deduce (?t :out/both* {:a ?a :b (option ?b)})) (?t :in/t ?a) (?t :in/n (option ?b))
            ({:source ?b :fallback 0} coalesce ?c))",
     )
     .await?

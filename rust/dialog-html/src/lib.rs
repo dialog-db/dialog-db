@@ -368,7 +368,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .attributes
             .iter()
             .map(|(name, attribute)| {
-                let value = match attribute {
+                let value = match attribute.shown() {
+                    _ if lacks(attribute, holes) => None,
                     Attribute::Text(text) => Some(text.clone()),
                     Attribute::Value(Syntax::Constant(Value::Boolean(on))) => boolean(name, *on),
                     Attribute::Value(value) => Some(constant(value)),
@@ -379,6 +380,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                     },
                     Attribute::Parts(parts) => Some(pieces(name, parts)),
                     Attribute::Present => boolean(name, true),
+                    // What `shown` never gives.
+                    Attribute::Option(..) => None,
                 };
                 (name.clone(), value)
             })
@@ -387,6 +390,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .events
             .iter()
             .zip(ids)
+            // A handler that needs what is missing is not bound.
+            .filter(|(event, _)| there(&event.needs, holes))
             .map(|(event, id)| {
                 let reads = event
                     .fields
@@ -405,13 +410,28 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                     kind: event.kind.clone(),
                     binding: *id,
                     reads,
-                    posts: event.command.is_some(),
+                    posts: event.command.is_some() && there(&event.sends, holes),
                     prevent_default: event.prevent_default,
                     stop_propagation: event.stop_propagation,
                 })
             })
             .collect::<Result<_, HtmlError>>()?,
     })
+}
+
+/// Whether each of `needs` has a value in `holes`.
+fn there(needs: &[String], holes: &Holes) -> bool {
+    needs
+        .iter()
+        .all(|field| matches!(holes.get(field), Some(Some(_))))
+}
+
+/// Whether `attribute` is `(option …)` and lacks a value it needs.
+fn lacks(attribute: &Attribute, holes: &Holes) -> bool {
+    match attribute {
+        Attribute::Option(needs, shown) => !there(needs, holes) || lacks(shown, holes),
+        _ => false,
+    }
 }
 
 impl<H: HtmlHost> HtmlMount<H> {
@@ -643,7 +663,15 @@ impl<H: HtmlHost> HtmlMount<H> {
         let event = element_at(&repeat.markup, at)
             .and_then(|element| element.events.get(*index))
             .ok_or_else(|| stale.clone())?;
-        let Some(name) = &event.command else {
+        // Bound before what it needs was taken back.
+        if !there(&event.needs, &row.holes) {
+            return Err(stale);
+        }
+        let Some(name) = event
+            .command
+            .as_ref()
+            .filter(|_| there(&event.sends, &row.holes))
+        else {
             return Err(Refused::Silent(fired.binding));
         };
         let reads = event
