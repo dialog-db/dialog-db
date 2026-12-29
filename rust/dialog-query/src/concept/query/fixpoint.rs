@@ -3321,15 +3321,7 @@ where
     // reducing rule *with* an in-component occurrence never reaches
     // evaluation: that occurrence is an aggregating edge inside its
     // own component, rejected by [`ProgramAnalysis::check`].)
-    let mut seeds = Vec::new();
-    for member in members.values() {
-        for split in &member.rules {
-            if split.occurrences.is_empty() {
-                let plan = split.reading(split.rule.plan(&Environment::new()));
-                seeds.push((member, split, plan));
-            }
-        }
-    }
+    let seeds = seeds(&members);
     if seeds.len() > 1 {
         let bodies = seeds.iter().map(|(.., plan)| plan.clone()).collect();
         Box::pin(ask_first(bodies, env)).await?;
@@ -3364,6 +3356,37 @@ where
     let entries = analysis.entries_on(on);
     settle(&root_entity, members, entries, table, env, descent).await?;
     Ok(table.found(root))
+}
+
+/// The rules of `members` that read nothing of the recursion, each with the
+/// plan it is evaluated by.
+fn seeds(members: &HashMap<Entity, Member>) -> Vec<(&Member, &SplitRule, Conjunction)> {
+    let mut seeds = Vec::new();
+    for member in members.values() {
+        for split in &member.rules {
+            if split.occurrences.is_empty() {
+                let plan = split.reading(split.rule.plan(&Environment::new()));
+                seeds.push((member, split, plan));
+            }
+        }
+    }
+    seeds
+}
+
+/// Asks for what the evaluation of the cycle `on` reads first, where it waits
+/// for something else before it.
+pub(super) async fn ask_ahead<'a, Env>(
+    root: &ConceptDescriptor,
+    analysis: &ProgramAnalysis,
+    on: usize,
+    env: &'a Env,
+) -> Result<(), EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let members = discover(root, analysis, on, env).await?;
+    let bodies = seeds(&members).into_iter().map(|(.., plan)| plan).collect();
+    ask_first(bodies, env).await
 }
 
 /// Run the recursion through `members` from what `table` has staged, the

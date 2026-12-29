@@ -63,10 +63,10 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Holding, LayerId, Lookahead, Preload, PreloadRequest, Selector, encode_value_owned,
+    Holding, LayerId, Likelihood, Lookahead, Preload, PreloadRequest, Selector, encode_value_owned,
 };
 use exit::{Exit, Exiting};
-use futures_util::future::{Either, try_join};
+use futures_util::future::{Either, try_join, try_join_all};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -1496,22 +1496,50 @@ impl ConceptQuery {
                 false => continuation.clone(),
             });
         let root = &self.predicate;
-        let mut table = Vec::new();
-        for on in cycles {
-            let mut rows = match &continuation {
-                Some(continuation) => {
-                    Box::pin(continuation.rows(root, analysis, on, env, descent)).await?
-                }
-                None => {
-                    Box::pin(fixpoint::evaluate_within(root, analysis, on, env, descent)).await?
-                }
-            };
-            if part {
-                rows.retain(|answer| {
-                    entry_named(answer).is_some_and(|key| analysis.yields(root, key, on))
-                });
+        let ahead = match cycles.len() {
+            0 | 1 => None,
+            _ => {
+                let outlook = Provider::<Lookahead>::execute(env, Holding::default());
+                outlook.await.likelihood
             }
-            table.extend(rows);
+        };
+        if ahead == Some(Likelihood::Needed) {
+            // The first reads of all of them at once. They are evaluated in
+            // turn: how far a premise looks ahead here is by how much of what
+            // the others hold it has read, and those of several cycles would
+            // hold one another back.
+            for on in &cycles {
+                Box::pin(fixpoint::ask_ahead(root, analysis, *on, env)).await?;
+            }
+        }
+        let continuation = &continuation;
+        let yielded = cycles.into_iter().map(|on| {
+            Box::pin(async move {
+                let mut rows = match continuation {
+                    Some(continuation) => {
+                        Box::pin(continuation.rows(root, analysis, on, env, descent)).await?
+                    }
+                    None => {
+                        Box::pin(fixpoint::evaluate_within(root, analysis, on, env, descent))
+                            .await?
+                    }
+                };
+                if part {
+                    rows.retain(|answer| {
+                        entry_named(answer).is_some_and(|key| analysis.yields(root, key, on))
+                    });
+                }
+                Ok::<_, EvaluationError>(rows)
+            })
+        });
+        // Read in turn, over a tree this replica holds in part, one would wait
+        // for the round trips of those before it.
+        if ahead == Some(Likelihood::Likely) {
+            return Ok(try_join_all(yielded).await?.concat());
+        }
+        let mut table = Vec::new();
+        for rows in yielded {
+            table.extend(rows.await?);
         }
         Ok(table)
     }
