@@ -66,15 +66,12 @@ use crate::analyze::Analyzer;
 use crate::check::check;
 use crate::claimed;
 use crate::compile::{Step, compiled_with};
-use crate::pattern::{REST, bounded, replaced};
-use crate::phase::claim::{Claim, Field, Type, bare};
+use crate::pattern::{bounded, replaced};
+use crate::phase::claim::{Claim, Type, bare, untyped};
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::{Definition, Fact, Premise, Selector as Pick, The};
 use crate::phase::resolve::firing;
-use crate::phase::{
-    self, Core, Kind, apply, is_data, keyword, listing, member, option, typed_number, wrapped,
-    written_type,
-};
+use crate::phase::{self, Core, Kind, apply, is_data, keyword, member, wrapped, written_type};
 use crate::primitive::TYPED;
 use crate::supplied::{asked, html, parts};
 use crate::syntax::Syntax;
@@ -746,7 +743,7 @@ fn gathers(body: &[u8]) -> bool {
 }
 
 /// The rule or the effect whose body is stored under `of`.
-fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
+pub(crate) fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
     match InductiveRule::read(body) {
         Ok(rule) if rule.stored_as(of) => {
             let induce = rule.descriptor().induce;
@@ -813,71 +810,10 @@ fn line(claim: &Claim) -> Option<Syntax> {
     crate::parse(&claim.line()).ok()?.pop()
 }
 
-/// Whether an entry of a record is `... _`, which lets the others be.
-fn is_open(key: &Syntax, value: &Syntax) -> bool {
-    matches!((key, value), (Syntax::Reference(key), Syntax::Blank) if key == REST)
-}
-
-/// Whether a claim of the type `kind` says what the type word `word` says.
-fn says(kind: &Type, word: &str) -> bool {
-    kind.word() == Some(word)
-        || match kind {
-            Type::Any => word == "any",
-            Type::Keyword | Type::Enum(_) => word == "keyword",
-            _ => false,
-        }
-}
-
-/// `is` with each type its claim, of the type `kind`, says already left out:
-/// `(text ?n)` of a `text` is `?n`.
-fn untyped(is: &Syntax, kind: &Type) -> Syntax {
-    if let Some(inner) = option(is) {
-        return apply("option", vec![untyped(inner, kind)]);
-    }
-    if let Some((cases, inner)) = listing(is) {
-        let claimed = |case: &&str| matches!(kind, Type::Enum(known) if known.iter().any(|known| known == case));
-        return match kind {
-            Type::Enum(known) if known.len() == cases.len() && cases.iter().all(claimed) => {
-                inner.clone()
-            }
-            _ => is.clone(),
-        };
-    }
-    if let Some((word, inner)) = written_type(is).or_else(|| typed_number(is))
-        && says(kind, word)
-    {
-        return inner.clone();
-    }
-    match (is, kind) {
-        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => Syntax::Map(
-            (entries.iter())
-                .map(|(key, value)| (key.clone(), untyped(value, kind)))
-                .collect(),
-        ),
-        (Syntax::Map(entries), Type::Record(fields)) if !crate::select::is_set(is) => Syntax::Map(
-            entries
-                .iter()
-                // A record in a fact is open, said or not.
-                .filter(|(key, value)| !is_open(key, value))
-                .map(|(key, value)| {
-                    let field =
-                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
-                    let value = match field {
-                        Some((_, Field { kind, .. })) => untyped(value, kind),
-                        None => value.clone(),
-                    };
-                    (key.clone(), value)
-                })
-                .collect(),
-        ),
-        _ => is.clone(),
-    }
-}
-
 /// `shown` with each of its terms as a text can say it: a value of several
 /// parts written out, a layer without its type, and the variables the engine
 /// numbers, `?~0`, named `?0`.
-fn tidy(mut shown: Definition) -> Definition {
+pub(crate) fn tidy(mut shown: Definition) -> Definition {
     let named = parts(&shown.form());
     let given = (named.iter())
         .filter_map(|name| {

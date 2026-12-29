@@ -63,6 +63,8 @@ pub mod statement;
 pub mod types;
 /// What the layer two optional reads share may be.
 pub mod unsettled;
+/// What a rule says that its author all but certainly did not mean.
+pub mod warning;
 /// When trait and tuple implementations.
 pub mod when;
 /// A rule's head: a set of writes.

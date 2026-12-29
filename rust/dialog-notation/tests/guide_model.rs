@@ -340,6 +340,28 @@ async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
         run(&mut notebook, left).await?,
         [r#"(shop:bakery :shop/name "Bakery" :shop/left 2)"#]
     );
+    // A number typed where the rule counts: stored, with a warning.
+    let typed = "(assert (shop:bakery :shop/left 9))";
+    let (_, said) = notebook.submit(typed).await?;
+    let taken = "(retract (shop:bakery :shop/left 9))";
+    assert!(
+        matches!(said.as_slice(), [one] if one.message.contains(taken)
+            && one.message.contains("The two compete, and the newest is read")),
+        "{said:?}"
+    );
+    for (then, count) in [
+        ("", 9),
+        (
+            r#"(assert (item:5 :grocery/name "Croissants" :grocery/shop shop:bakery))"#,
+            3,
+        ),
+        ("(retract (item:5 :grocery/shop shop:bakery))", 9),
+        (taken, 2),
+    ] {
+        run(&mut notebook, then).await?;
+        let expected = format!(r#"(shop:bakery :shop/name "Bakery" :shop/left {count})"#);
+        assert_eq!(run(&mut notebook, left).await?, [expected], "{then}");
+    }
     Ok(())
 }
 

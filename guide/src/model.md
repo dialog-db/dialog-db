@@ -311,6 +311,20 @@ When he remembers flour, one stored fact moves three derived ones: the flour's l
 (shop:bakery :shop/name "Bakery" :shop/left 2)
 ```
 
+A number can also be typed where a rule counts. Dialog stores it, with a warning that the two compete:
+
+```clj
+(assert (shop:bakery :shop/left 9))
+```
+
+A read gives the newest of the two, so the bakery has 9 left until its count changes. With one more item on the list it has 3. Take that item off, and it has 9 again, not 2: the count's newer fact is gone, and the typed one is still there. The warning shows how to take it back:
+
+```clj
+(retract (shop:bakery :shop/left 9))
+```
+
+Sometimes the typed number is the right one. For a list Bob kept on paper last year he may know only how many items it had. There is nothing to count, so nothing competes.
+
 ## What Bob has
 
 The whole data model is eight concepts and three rules:
