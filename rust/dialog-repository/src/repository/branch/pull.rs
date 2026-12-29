@@ -957,22 +957,12 @@ async fn reconcile<'a, Env: ResolveEnv>(
             let mut doubted = None;
             if doubts.is_none()
                 && current.tree != upstream_revision.tree
-                && let ((Some(theirs), _), held) = try_join(
-                    try_join(
+                && let (Some(theirs), _) = while_asking(
+                    &mut recorded,
+                    Box::pin(try_join(
                         twin::context_of(&upstream_revision, whose, &upstream_tree, store),
                         async { Ok(local_index.manifest(&store).await?) },
-                    ),
-                    // Whether our tree holds that head, or our head only says
-                    // so, on the word of a peer it took the claim over from.
-                    async {
-                        match recorded.as_mut() {
-                            Some(recorded) => {
-                                Pin::new(&mut *recorded).await;
-                                Pin::new(recorded).take_output().unwrap_or(Ok(false))
-                            }
-                            None => Ok(true),
-                        }
-                    },
+                    )),
                 )
                 .await?
             {
@@ -989,7 +979,20 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
                     checked: branch.based().checked(),
                 };
-                doubted = Box::pin(twins.twins(branch, store, env)).await?;
+                // Whether our tree holds that head, or our head only says so,
+                // on the word of a peer it took the claim over from.
+                let held = async {
+                    match recorded.as_mut() {
+                        Some(recorded) => {
+                            Pin::new(&mut *recorded).await;
+                            Pin::new(recorded).take_output().unwrap_or(Ok(false))
+                        }
+                        None => Ok(true),
+                    }
+                };
+                let asked = join(Box::pin(twins.twins(branch, store, env)), held).await;
+                let held = asked.1?;
+                doubted = asked.0?;
                 let given_up = doubted
                     .as_ref()
                     .is_some_and(|doubted| doubted.ours.is_some());
@@ -1933,15 +1936,23 @@ async fn both_observe(
     let beside = Box::pin(head_observes(
         theirs, &our, contexts, records, subject, &store,
     ));
-    let mut both = Box::pin(join(asked, beside));
+    let both = Box::pin(join(asked, beside));
+    while_asking(recorded, both).await.0
+}
+
+/// What `work` answers, with `recorded` asked for beside it and not waited
+/// for.
+async fn while_asking<W: Future + Unpin>(
+    recorded: &mut Option<MaybeDone<Recorded<'_>>>,
+    mut work: W,
+) -> W::Output {
     poll_fn(|task| {
         if let Some(recorded) = recorded.as_mut() {
             let _ = Pin::new(recorded).poll(task);
         }
-        both.as_mut().poll(task)
+        Pin::new(&mut work).poll(task)
     })
     .await
-    .0
 }
 
 /// Whether our tree holds the record of a head, while it is asked for.
