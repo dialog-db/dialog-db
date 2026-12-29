@@ -63,7 +63,7 @@
 //! 0.3.0 to 0.5.0 read a number through `float:32` or `float:64`, which a
 //! Rust `f32` and `f64` declared, and hashed that name. This release reads
 //! both as `float:`, so a definition it holds does not say which it was.
-//! [`SizedFloats`] says so, for [`attribute_uri_v1_of`] and
+//! [`EarlierReads`] says so, for [`attribute_uri_v1_of`] and
 //! [`concept_identity_v1_of`]: the identity 0.5.0 gave a concept with an
 //! `f64` field is found with that field's relation named as
 //! [`SizedFloat::Double`], and not without.
@@ -232,12 +232,12 @@ pub fn concept_identity_v0(concept: &ConceptDescriptor) -> Entity {
 /// hashes the relation alone and its cardinality where it hashed the
 /// pick (see [`AttributeDescriptor::reference`]).
 pub fn attribute_reference_v1(attribute: &AttributeDescriptor) -> Reference {
-    referenced_v1(attribute, &SizedFloats::default())
+    referenced_v1(attribute, &EarlierReads::default())
 }
 
 /// [`attribute_reference_v1`] of an attribute read through the sized float
 /// `floats` names for its relation, if it names one.
-fn referenced_v1(attribute: &AttributeDescriptor, floats: &SizedFloats) -> Reference {
+fn referenced_v1(attribute: &AttributeDescriptor, floats: &EarlierReads) -> Reference {
     let pick: &[u8] = match attribute.cardinality() {
         Cardinality::One => b"last:",
         Cardinality::Many => b"all:",
@@ -268,58 +268,67 @@ fn referenced_v1(attribute: &AttributeDescriptor, floats: &SizedFloats) -> Refer
 /// what 0.3.0, 0.4.0 and 0.5.0 named it. `the:` followed by its
 /// [generation 1 reference](attribute_reference_v1) in base58.
 pub fn attribute_uri_v1(attribute: &AttributeDescriptor) -> String {
-    attribute_uri_v1_of(attribute, &SizedFloats::default())
+    attribute_uri_v1_of(attribute, &EarlierReads::default())
 }
 
 /// [`attribute_uri_v1`] of an attribute read through the sized float
 /// `floats` names for its relation, if it names one.
-pub fn attribute_uri_v1_of(attribute: &AttributeDescriptor, floats: &SizedFloats) -> String {
+pub fn attribute_uri_v1_of(attribute: &AttributeDescriptor, floats: &EarlierReads) -> String {
     format!(
         "the:{}",
         referenced_v1(attribute, floats).as_bytes().to_base58()
     )
 }
 
-/// The relations a definition of 0.3.0 to 0.5.0 read through a sized float,
-/// each with which: what a definition this release holds does not say (see
-/// the [module documentation](self)).
+/// How a definition of 0.3.0 to 0.5.0 read a relation or a keyed collection
+/// where a definition this release holds does not say it: through a sized
+/// float (see the [module documentation](self)), or a collection under a pick.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SizedFloats(BTreeMap<String, SizedFloat>);
+pub struct EarlierReads {
+    floats: BTreeMap<String, SizedFloat>,
+    picks: BTreeMap<String, Selective>,
+}
 
-impl SizedFloats {
+impl EarlierReads {
     /// These, and `relation`, such as `product/price`, read through `sized`.
     pub fn with(mut self, relation: impl Into<String>, sized: SizedFloat) -> Self {
-        self.0.insert(relation.into(), sized);
+        self.floats.insert(relation.into(), sized);
         self
     }
 
-    /// The sized floats the head of a stored rule's body reads through: none
-    /// where the bytes are no dag-cbor map.
+    /// Those of the head of a stored rule's body: none where the bytes are no
+    /// dag-cbor map.
     pub fn of_head(body: &[u8]) -> Self {
-        let mut floats = Self::default();
-        if let Ok(Ipld::Map(body)) = serde_ipld_dagcbor::from_slice(body) {
-            for (key, part) in &body {
-                if !["when", "unless"].contains(&key.as_str()) {
-                    floats.gather(part);
+        let mut reads = Self::default();
+        if let Ok(Ipld::Map(mut body)) = serde_ipld_dagcbor::from_slice(body) {
+            for (key, part) in rule_of(&mut body) {
+                if is_head(key) {
+                    reads.gather(part);
                 }
             }
         }
-        floats
+        reads
     }
 
     /// Those of every attribute `node` holds, at any depth.
     fn gather(&mut self, node: &Ipld) {
         match node {
             Ipld::Map(map) => {
-                if let (Some(Ipld::String(kind)), Some(the)) = (map.get("as"), map.get("the"))
-                    && let Some(sized) = SizedFloat::named(kind)
-                {
-                    let the = match the {
-                        Ipld::List(relations) => relations.first(),
-                        the => Some(the),
-                    };
-                    if let Some(Ipld::String(the)) = the {
-                        self.0.insert(the.clone(), sized);
+                let named = match map.get("the") {
+                    Some(Ipld::List(listed)) => listed.first(),
+                    the => the,
+                };
+                if let Some(named) = named.and_then(Named::of) {
+                    if let Named::Collection(collection) = &named
+                        && let Some(pick) = collection_pick(map)
+                        && let Ok(aggregate) = pick.parse::<Selective>()
+                    {
+                        self.picks.insert(collection.clone(), aggregate);
+                    }
+                    if let Some(Ipld::String(kind)) = map.get("as")
+                        && let Some(sized) = SizedFloat::named(kind)
+                    {
+                        self.floats.insert(named.shown(), sized);
                     }
                 }
                 map.values().for_each(|part| self.gather(part));
@@ -331,7 +340,7 @@ impl SizedFloats {
 
     /// The entity that named the type `attribute`, of `kind` now, had.
     fn uri(&self, attribute: &AttributeDescriptor, kind: ValueDataType) -> Cow<'static, str> {
-        match self.0.get(&attribute.the().to_string()) {
+        match self.floats.get(&attribute.the().to_string()) {
             Some(sized) if kind == ValueDataType::Float => sized.uri().into(),
             _ => kind.uri(),
         }
@@ -374,14 +383,15 @@ pub fn holds_single_float(body: &[u8]) -> bool {
 /// enters as the attribute those releases read under that pick. Field
 /// names and descriptions are not part of it.
 pub fn concept_reference_v1(concept: &ConceptDescriptor) -> Reference {
-    concept_referenced_v1(concept, &SizedFloats::default())
+    concept_referenced_v1(concept, &EarlierReads::default())
 }
 
 /// [`concept_reference_v1`] of a concept whose fields read the relations
 /// `floats` names through a sized float.
-fn concept_referenced_v1(concept: &ConceptDescriptor, floats: &SizedFloats) -> Reference {
+fn concept_referenced_v1(concept: &ConceptDescriptor, floats: &EarlierReads) -> Reference {
     let entries = concept.with().iter().map(|(_name, field)| {
-        let attribute = match field.pick() {
+        let the = field.the().to_string();
+        let attribute = match field.pick().or(floats.picks.get(&the).copied()) {
             Some(aggregate) => picked_referenced_v1(field.descriptor(), aggregate, floats),
             None => referenced_v1(field.descriptor(), floats),
         };
@@ -414,7 +424,7 @@ pub fn picked_attribute_reference_v1(
     attribute: &AttributeDescriptor,
     aggregate: Selective,
 ) -> Reference {
-    picked_referenced_v1(attribute, aggregate, &SizedFloats::default())
+    picked_referenced_v1(attribute, aggregate, &EarlierReads::default())
 }
 
 /// [`picked_attribute_reference_v1`] of an attribute read through the sized
@@ -422,7 +432,7 @@ pub fn picked_attribute_reference_v1(
 fn picked_referenced_v1(
     attribute: &AttributeDescriptor,
     aggregate: Selective,
-    floats: &SizedFloats,
+    floats: &EarlierReads,
 ) -> Reference {
     let pick = match aggregate {
         Selective::Last => return referenced_v1(attribute, floats),
@@ -470,12 +480,12 @@ pub fn picked_attribute_uri_v1(attribute: &AttributeDescriptor, aggregate: Selec
 /// named it. `concept:` followed by its
 /// [generation 1 reference](concept_reference_v1) in base58.
 pub fn concept_identity_v1(concept: &ConceptDescriptor) -> Entity {
-    concept_identity_v1_of(concept, &SizedFloats::default())
+    concept_identity_v1_of(concept, &EarlierReads::default())
 }
 
 /// [`concept_identity_v1`] of a concept whose fields read the relations
 /// `floats` names through a sized float.
-pub fn concept_identity_v1_of(concept: &ConceptDescriptor, floats: &SizedFloats) -> Entity {
+pub fn concept_identity_v1_of(concept: &ConceptDescriptor, floats: &EarlierReads) -> Entity {
     identity::entity("concept:", concept_referenced_v1(concept, floats))
 }
 
@@ -580,9 +590,11 @@ pub fn rule_identity_v2<'a>(rule: impl Into<AnyRule<'a>>) -> Entity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unmapped {
     /// The attribute was read under a pick no release this one migrates
-    /// from defined.
+    /// from defined, or a keyed collection was read under one that ranks
+    /// what a key holds (`max`, `min`, `top`, or a list of values), which a
+    /// collection is no longer read under.
     Pick {
-        /// The relation read.
+        /// The relation read, or the collection: `list.item/[symbol]`.
         the: String,
         /// The pick it was read under.
         pick: String,
@@ -590,18 +602,44 @@ pub enum Unmapped {
     /// The attribute read a chain of relations, the first holding a
     /// candidate winning.
     Chain {
-        /// The relations read, best first.
+        /// The relations read, best first. A keyed collection among them is
+        /// named as in [`Pick`](Self::Pick).
         relations: Vec<String>,
+    },
+    /// The head names its layer by a variable no premise binds: 0.3.0 to
+    /// 0.5.0 stored the premises with their variables renamed and the layer's
+    /// not, so which of them it was is lost.
+    Layer {
+        /// The variable, as its author wrote it.
+        variable: String,
     },
 }
 
+/// What was read, or lost, and what to write in its place.
 impl Display for Unmapped {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         match self {
-            Unmapped::Pick { the, pick } => write!(f, "{the} is read under `{pick}`"),
-            Unmapped::Chain { relations } => {
-                write!(f, "a chain of relations: {}", relations.join(", "))
-            }
+            Unmapped::Pick { the, pick } if pick == "max" || pick == "min" => write!(
+                f,
+                "`{the}` is read under `{pick}`, and a collection has no pick: read every entry, \
+                 and write `({pick} ?v)` in the head for one of them all"
+            ),
+            Unmapped::Pick { the, pick } => write!(
+                f,
+                "`{the}` is read under `{pick}`, which nothing is now: read every value, give \
+                 each a rank, and write `(max ?rank)` in the head"
+            ),
+            Unmapped::Chain { relations } => write!(
+                f,
+                "`{}` are read as one, the first that has a value: write a rule for each, a \
+                 later one `unless` an earlier has a value",
+                relations.join("`, `")
+            ),
+            Unmapped::Layer { variable } => write!(
+                f,
+                "the head names its layer by `?{variable}`, and which premise binds that was \
+                 not stored: write the rule again as it was, where a premise binds it"
+            ),
         }
     }
 }
@@ -615,7 +653,8 @@ pub enum Rewritten {
     /// stood for, `last` by one and `all` by many, and a ranked pick by
     /// cardinality many and the aggregate of its name.
     Rewritten(Vec<u8>),
-    /// The body reads some attribute in a way no cardinality reproduces.
+    /// The body reads some attribute in a way no field does, or its head
+    /// names a layer whose variable was not stored whole.
     /// It is left as it is, and stays inert.
     Unmapped(Vec<Unmapped>),
 }
@@ -626,15 +665,25 @@ pub enum Rewritten {
 /// cardinality many, and each under `max`, `min` or `top` (or listed
 /// with no pick, which read as `top`) under cardinality many with the
 /// aggregate of the pick's name, a `top`'s listing kept in the order it
-/// had, best first. An attribute over a chain of relations has no such
-/// spelling, and the body is reported rather than rewritten with
-/// another meaning.
+/// had, best first. A keyed collection is rewritten as a relation is, except
+/// that no field picks over one: a head, which concludes every value whatever
+/// it picks, loses the pick, and a premise has no such spelling. Nor has an
+/// attribute over a chain of relations. Such a body is reported rather than
+/// rewritten with another meaning.
 /// `Err` when the bytes are not dag-cbor.
 pub fn rewrite_body(bytes: &[u8]) -> Result<Rewritten, String> {
     let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)
         .map_err(|error| format!("dag-cbor decode failed: {error}"))?;
     let mut unmapped = Vec::new();
-    let changed = rewrite(&mut body, &mut unmapped);
+    let mut changed = false;
+    if let Ipld::Map(body) = &mut body {
+        for (key, part) in rule_of(body) {
+            changed |= rewrite(part, is_head(key), &mut unmapped);
+        }
+    }
+    if let Ipld::Map(body) = &mut body {
+        unmapped.extend(unbound_layers(rule_of(body)));
+    }
     if !unmapped.is_empty() {
         return Ok(Rewritten::Unmapped(unmapped));
     }
@@ -646,21 +695,88 @@ pub fn rewrite_body(bytes: &[u8]) -> Result<Rewritten, String> {
         .map_err(|error| format!("dag-cbor encode failed: {error}"))
 }
 
-/// Rewrite every attribute `node` holds, at any depth. Whether anything
-/// changed.
-fn rewrite(node: &mut Ipld, unmapped: &mut Vec<Unmapped>) -> bool {
+/// The rule a stored body holds: under `rule` beside its `format`, or the body
+/// itself, as before 0.3.0.
+fn rule_of(body: &mut BTreeMap<String, Ipld>) -> &mut BTreeMap<String, Ipld> {
+    if !matches!(body.get("rule"), Some(Ipld::Map(_))) {
+        return body;
+    }
+    match body.get_mut("rule") {
+        Some(Ipld::Map(rule)) => rule,
+        _ => unreachable!("matched above"),
+    }
+}
+
+/// The variables the head of `rule` names a layer by that no premise names.
+fn unbound_layers(rule: &BTreeMap<String, Ipld>) -> Vec<Unmapped> {
+    fn variable(term: &Ipld) -> Option<&String> {
+        let Ipld::Map(term) = term else { return None };
+        match term.get("?") {
+            Some(Ipld::Map(variable)) => match variable.get("name") {
+                Some(Ipld::String(name)) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn named<'a>(node: &'a Ipld, names: &mut Vec<&'a String>) {
+        names.extend(variable(node));
+        match node {
+            // A field of the concept a premise reads: the variable it names
+            // its layer by is the concept's own, bound under `where`.
+            Ipld::Map(map) if is_attribute(map) && !map.contains_key("of") => {}
+            Ipld::Map(map) => map.values().for_each(|part| named(part, names)),
+            Ipld::List(parts) => parts.iter().for_each(|part| named(part, names)),
+            _ => {}
+        }
+    }
+    fn layers<'a>(node: &'a Ipld, names: &mut Vec<&'a String>) {
+        match node {
+            Ipld::Map(map) if is_attribute(map) => {
+                names.extend(map.get("in").and_then(variable));
+            }
+            Ipld::Map(map) => map.values().for_each(|part| layers(part, names)),
+            Ipld::List(parts) => parts.iter().for_each(|part| layers(part, names)),
+            _ => {}
+        }
+    }
+    let (mut bound, mut asked) = (Vec::new(), Vec::new());
+    for (key, part) in rule {
+        if is_head(key) {
+            layers(part, &mut asked);
+        } else {
+            named(part, &mut bound);
+        }
+    }
+    asked.sort();
+    asked.dedup();
+    let lost = asked.into_iter().filter(|name| !bound.contains(name));
+    lost.map(|variable| Unmapped::Layer {
+        variable: variable.clone(),
+    })
+    .collect()
+}
+
+/// Whether what a rule holds under `key` is its head, and no premise.
+fn is_head(key: &str) -> bool {
+    !["when", "unless"].contains(&key)
+}
+
+/// Rewrite every attribute `node` holds, at any depth, a rule's `head` or its
+/// premises. Whether anything changed.
+fn rewrite(node: &mut Ipld, head: bool, unmapped: &mut Vec<Unmapped>) -> bool {
     match node {
         Ipld::Map(map) => {
-            let mut changed = is_attribute(map) && rewrite_attribute(map, unmapped);
+            let mut changed = is_attribute(map) && rewrite_attribute(map, head, unmapped);
             for value in map.values_mut() {
-                changed |= rewrite(value, unmapped);
+                changed |= rewrite(value, head, unmapped);
             }
             changed
         }
         Ipld::List(list) => {
             let mut changed = false;
             for value in list.iter_mut() {
-                changed |= rewrite(value, unmapped);
+                changed |= rewrite(value, head, unmapped);
             }
             changed
         }
@@ -668,42 +784,65 @@ fn rewrite(node: &mut Ipld, unmapped: &mut Vec<Unmapped>) -> bool {
     }
 }
 
-/// Whether `map` is an attribute's wire form: it names its relation, or
-/// relations, under `the` as text.
+/// Whether `map` is an attribute's wire form: it names what it reads, or
+/// several, under `the`.
 fn is_attribute(map: &BTreeMap<String, Ipld>) -> bool {
     match map.get("the") {
-        Some(Ipld::String(_)) => true,
-        Some(Ipld::List(relations)) => {
-            !relations.is_empty()
-                && relations
-                    .iter()
-                    .all(|relation| matches!(relation, Ipld::String(_)))
+        Some(Ipld::List(listed)) => {
+            !listed.is_empty() && listed.iter().all(|the| Named::of(the).is_some())
         }
-        _ => false,
+        Some(the) => Named::of(the).is_some(),
+        None => false,
     }
 }
 
-/// Rewrite one attribute's wire form to the cardinality its pick stood
-/// for, or note why it has none. Whether it changed.
-fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapped>) -> bool {
-    let text = |value: Option<&Ipld>| match value {
-        Some(Ipld::String(text)) => Some(text.trim_end_matches(':').to_string()),
-        _ => None,
-    };
-    let relations: Vec<String> = match map.get("the") {
-        Some(Ipld::String(the)) => vec![the.clone()],
-        Some(Ipld::List(list)) => list
-            .iter()
-            .filter_map(|relation| match relation {
-                Ipld::String(relation) => Some(relation.clone()),
+/// What an attribute's wire form names under `the`, or as one of several.
+enum Named {
+    /// A relation, `list.item/title`.
+    Relation(String),
+    /// Every entry of a keyed collection, `{ domain, keyed }`, as a message
+    /// names it: `list.item/[symbol]`.
+    Collection(String),
+}
+
+impl Named {
+    fn of(the: &Ipld) -> Option<Named> {
+        match the {
+            Ipld::String(relation) => Some(Named::Relation(relation.clone())),
+            Ipld::Map(collection) => match (collection.get("domain"), collection.get("keyed")) {
+                (Some(Ipld::String(domain)), Some(Ipld::String(keyed))) => {
+                    let key = match keyed.as_str() {
+                        "sequence" => "position",
+                        _ => "symbol",
+                    };
+                    Some(Named::Collection(format!("{domain}/[{key}]")))
+                }
                 _ => None,
-            })
-            .collect(),
-        _ => return false,
-    };
-    let spelled = map.get("pick").or_else(|| map.get("select")).cloned();
-    // A `top` could carry its ranking in the pick: `{"top:": [..]}`.
-    let (pick, ranking) = match &spelled {
+            },
+            _ => None,
+        }
+    }
+
+    fn shown(self) -> String {
+        match self {
+            Named::Relation(name) | Named::Collection(name) => name,
+        }
+    }
+}
+
+/// The name a wire form's `value` holds, without the colon 0.2.0 to 0.5.0 end
+/// one with.
+fn name_of(value: Option<&Ipld>) -> Option<String> {
+    match value {
+        Some(Ipld::String(name)) => Some(name.trim_end_matches(':').to_string()),
+        _ => None,
+    }
+}
+
+/// The pick an attribute's wire form spells, and the ranking a `top` could
+/// carry in it, `{"top:": [..]}`.
+fn spelled_pick(map: &BTreeMap<String, Ipld>) -> (Option<String>, Option<Vec<Ipld>>) {
+    match map.get("pick").or_else(|| map.get("select")) {
         Some(Ipld::Map(entry)) if entry.len() == 1 => {
             let (name, ranking) = entry.iter().next().expect("one entry");
             let ranking = match ranking {
@@ -712,12 +851,56 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
             };
             (Some(name.trim_end_matches(':').to_string()), ranking)
         }
-        other => (text(other.as_ref()), None),
-    };
+        other => (name_of(other), None),
+    }
+}
+
+/// The pick `map`, which names a keyed collection, ranks with: `None` where
+/// its cardinality says how it reads.
+fn collection_pick(map: &BTreeMap<String, Ipld>) -> Option<String> {
     let listed = matches!(map.get("as"), Some(Ipld::List(values)) if !values.is_empty());
-    let many = text(map.get("cardinality")).as_deref() == Some("many");
+    let many = name_of(map.get("cardinality")).as_deref() == Some("many");
+    match spelled_pick(map).0 {
+        None if listed => Some("top".to_string()),
+        Some(pick) if ["top", "max", "min"].contains(&pick.as_str()) => Some(pick),
+        // Read newest and written adding.
+        Some(pick) if pick == "last" && many => Some(pick),
+        _ => None,
+    }
+}
+
+/// Rewrite one attribute's wire form to the cardinality its pick stood
+/// for, or note why it has none. Whether it changed.
+fn rewrite_attribute(
+    map: &mut BTreeMap<String, Ipld>,
+    head: bool,
+    unmapped: &mut Vec<Unmapped>,
+) -> bool {
+    let named: Vec<Named> = match map.get("the") {
+        Some(Ipld::List(list)) => list.iter().filter_map(Named::of).collect(),
+        Some(the) => Named::of(the).into_iter().collect(),
+        None => return false,
+    };
+    let collection = matches!(named.as_slice(), [Named::Collection(_)]);
+    let relations: Vec<String> = named.into_iter().map(Named::shown).collect();
+    let (pick, ranking) = spelled_pick(map);
+    let listed = matches!(map.get("as"), Some(Ipld::List(values)) if !values.is_empty());
+    let many = name_of(map.get("cardinality")).as_deref() == Some("many");
     if relations.len() > 1 {
         unmapped.push(Unmapped::Chain { relations });
+        return false;
+    }
+    // An entry of a collection is read by its cardinality alone. A head
+    // concludes every value whatever it picks, so it is carried without the
+    // pick; a premise under a pick that ranks has no spelling.
+    let ranked = collection.then(|| collection_pick(map)).flatten();
+    if let Some(pick) = &ranked
+        && !head
+    {
+        unmapped.push(Unmapped::Pick {
+            the: relations.into_iter().next().unwrap_or_default(),
+            pick: pick.clone(),
+        });
         return false;
     }
     // A single relation listed reads as the relation.
@@ -732,6 +915,7 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
         changed = true;
     }
     let (cardinality, picked) = match pick.as_deref() {
+        _ if ranked.is_some() => (Some("many"), None),
         // A listed domain with no pick was read under `top`.
         None if listed => (None, Some("top")),
         // `cardinality` alone is how this release spells it.
@@ -757,7 +941,7 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
     };
     // A `top` that carried its ranking in the pick lists it under `as`,
     // best first as it was.
-    if picked == Some("top")
+    if (picked == Some("top") || ranked.is_some())
         && let Some(ranking) = ranking
     {
         map.insert("as".to_string(), Ipld::List(ranking));
@@ -773,6 +957,9 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
     }
     true
 }
+
+#[cfg(test)]
+mod stored_forms_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1092,7 +1279,7 @@ mod tests {
             serde_json::from_value(json!({ "with": { "price": price, "label": label } }))?;
         let tagged: ConceptDescriptor =
             serde_json::from_value(json!({ "with": { "price": price, "tag": tag } }))?;
-        let plain = SizedFloats::default();
+        let plain = EarlierReads::default();
         let single = plain.clone().with("product/price", SizedFloat::Single);
         let double = plain.clone().with("product/price", SizedFloat::Double);
         for (floats, expected) in [

@@ -381,7 +381,7 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
     for (rule, why) in [
         (
             stored_by_release("reach_from_contact"),
-            "a chain of relations: user/email, user/phone",
+            "`user/email`, `user/phone` are read as one, the first that has a value",
         ),
         (ranked, "it holds no rule this release can store"),
     ] {

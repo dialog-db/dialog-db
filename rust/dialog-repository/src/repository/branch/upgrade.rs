@@ -201,7 +201,7 @@ use dialog_query::attribute::The;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::definition::{Lowered, NamedDefinition};
 use dialog_query::migration::{
-    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1,
+    EarlierReads, Rewritten, Unmapped, concept_identity_v0, concept_identity_v1,
     concept_identity_v1_of, holds_single_float, rewrite_body,
 };
 use dialog_query::rule::body::BodyError;
@@ -248,10 +248,11 @@ pub struct RulesUpgraded {
     /// tuple. They are left as they are, and every other rule is upgraded.
     pub undecodable: Vec<Entity>,
     /// Rule entities an earlier release stored whose body reads some
-    /// attribute in a way no cardinality reproduces: under `max`, `min`
-    /// or `top`, or over a chain of relations. Each is left as it is,
-    /// inert, with what keeps it from being rewritten. A ranked read is
-    /// now a rule folding with that aggregator, for the author to write.
+    /// attribute in a way no field does now: over a chain of relations, or
+    /// a keyed collection under `max`, `min` or `top`. So is one whose head
+    /// names its layer by a variable, which 0.5.0 did not store whole. Each is
+    /// left as it is, inert, with what keeps it from being rewritten and what
+    /// to write in its place.
     pub unmapped: Vec<(Entity, Vec<Unmapped>)>,
     /// Rule entities whose body named an earlier release's loopback,
     /// `control:`, or a `control:<name>`, as a layer, in a head or a
@@ -857,7 +858,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut transaction = batch.transaction().restating();
     // What the upgrade withdraws past the gate, as machinery.
     let mut withdrawn: Vec<Instruction> = Vec::new();
-    let mut conclusions: Vec<(ConceptDescriptor, SizedFloats, ConceptDescriptor)> = Vec::new();
+    let mut conclusions: Vec<(ConceptDescriptor, EarlierReads, ConceptDescriptor)> = Vec::new();
     // What each concept a rule concludes was called, and those whose rule is
     // converted by this run.
     let mut concepts: Vec<(Entity, Entity)> = Vec::new();
@@ -1045,8 +1046,8 @@ pub(super) async fn convert<Env: MigrateEnv>(
         let mut marked = None;
         if let Some(concept) = rule.conclusion() {
             let floats = match &stored.is {
-                Value::Bytes(bytes) => SizedFloats::of_head(bytes),
-                _ => SizedFloats::default(),
+                Value::Bytes(bytes) => EarlierReads::of_head(bytes),
+                _ => EarlierReads::default(),
             };
             let current = marked_as(&rule).unwrap_or_else(|| concept.clone());
             marked = Some(current.this());
