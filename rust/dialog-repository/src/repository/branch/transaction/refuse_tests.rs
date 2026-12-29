@@ -26,7 +26,6 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
-use std::collections::BTreeSet;
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -561,55 +560,68 @@ async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
     Ok(())
 }
 
+/// Every two of fifteen points in exactly one triple.
+const TRIPLES: [[usize; 3]; 35] = [
+    [0, 1, 8],
+    [0, 2, 4],
+    [0, 3, 6],
+    [0, 5, 11],
+    [0, 7, 10],
+    [0, 9, 12],
+    [0, 13, 14],
+    [1, 2, 7],
+    [1, 3, 11],
+    [1, 4, 12],
+    [1, 5, 14],
+    [1, 6, 9],
+    [1, 10, 13],
+    [2, 3, 12],
+    [2, 5, 6],
+    [2, 8, 11],
+    [2, 9, 13],
+    [2, 10, 14],
+    [3, 4, 10],
+    [3, 5, 8],
+    [3, 7, 13],
+    [3, 9, 14],
+    [4, 5, 13],
+    [4, 6, 7],
+    [4, 8, 14],
+    [4, 9, 11],
+    [5, 7, 12],
+    [5, 9, 10],
+    [6, 8, 13],
+    [6, 10, 11],
+    [6, 12, 14],
+    [7, 8, 9],
+    [7, 11, 14],
+    [8, 10, 12],
+    [11, 12, 13],
+];
+
 /// A body too symmetric to name canonically: `out/n(this) := n` from
-/// `g/root(this) = n` beside two directed graphs of 40 variables each,
-/// three edges out and three in of every variable, drawn apart so that
-/// neither has a symmetry. Telling its variables apart takes more
-/// spellings than the canonical labelling tries (#1219).
+/// `g/root(this) = n` beside fifteen variables, every two of them read
+/// together by exactly one premise ([`TRIPLES`]). They look alike until three
+/// are told apart, and few renamings keep the body, so there are more ways to
+/// number them than the canonical labelling compares (#1219).
 fn too_symmetric() -> Result<Vec<u8>> {
-    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut next = |bound: usize| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % bound as u64) as usize
-    };
-    let premise = |the: &str, field: &str, this: String, value: String| {
+    let var = |name: String| json!({ "?": { "name": name } });
+    let mut when = vec![json!({
+        "assert": { "with": { "n": { "the": "g/root", "as": "entity:" } } },
+        "where": { "this": var("this".into()), "n": var("n".into()) }
+    })];
+    let field = json!({ "the": "g/point", "as": "entity:" });
+    when.extend(TRIPLES.iter().map(|[a, b, c]| {
         json!({
-            "assert": { "with": { field: { "the": the, "as": "entity:" } } },
+            "assert": { "with": { "a": field, "b": field, "c": field } },
             "where": {
-                "this": { "?": { "name": this } },
-                field: { "?": { "name": value } }
+                "this": { "?": {} },
+                "a": var(format!("p{a}")),
+                "b": var(format!("p{b}")),
+                "c": var(format!("p{c}"))
             }
         })
-    };
-    let mut when = vec![premise("g/root", "n", "this".into(), "n".into())];
-    for graph in ["b", "c"] {
-        let mut edges = BTreeSet::new();
-        let mut drawn = 0;
-        while drawn < 3 {
-            let mut image: Vec<usize> = (0..40).collect();
-            for at in (1..image.len()).rev() {
-                image.swap(at, next(at + 1));
-            }
-            let fresh = image
-                .iter()
-                .enumerate()
-                .all(|(from, &to)| from != to && !edges.contains(&(from, to)));
-            if fresh {
-                edges.extend(image.into_iter().enumerate());
-                drawn += 1;
-            }
-        }
-        for (from, to) in edges {
-            when.push(premise(
-                "g/e",
-                "to",
-                format!("{graph}{from}"),
-                format!("{graph}{to}"),
-            ));
-        }
-    }
+    }));
     Ok(serde_ipld_dagcbor::to_vec(&json!({
         "format": TERMS_FORMAT,
         "rule": {
