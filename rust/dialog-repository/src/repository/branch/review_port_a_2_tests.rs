@@ -37,9 +37,9 @@ use crate::CommitError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
+use crate::rules::error::set_aside_attr;
 
 use super::rule_layer_tests::rule_facts;
-use super::second_body_tests::errors;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -472,7 +472,8 @@ async fn unheld_layers_scenario<S: PeerSpace>(
                 .perform(operator)
                 .await;
             branch.refresh(operator).await?;
-            let said = errors(&branch, operator, &rule.this()).await?;
+            let reports = Selector::new().the(set_aside_attr()).of(rule.this());
+            let said = branch.overlay().scan(&reports);
             let bodies: Vec<Fact> = branch
                 .claims()
                 .select(Selector::new().the("mail/body".parse()?))
@@ -494,7 +495,8 @@ async fn unheld_layers_scenario<S: PeerSpace>(
                 assert!(done.is_ok(), "{case}: {done:?}");
                 assert!(!stored.is_empty(), "{case}: the rule is installed");
                 assert!(
-                    said.len() == 1 && said[0].contains("does not hold"),
+                    matches!(&said[..], [Fact { is: Value::String(why), .. }]
+                        if why.contains("does not hold")),
                     "{case}: {said:?}"
                 );
             }
