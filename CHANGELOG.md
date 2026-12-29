@@ -11907,8 +11907,8 @@ variable that is `4` found different rows was a surprise in every form.
 
 - **Facts** are as they were.
 - **A rule that 0.5 stored** keeps its identity. What a number in it finds
-  goes by the type the field declares, and two answers change on upgrade:
-  - `4` under a whole type finds a stored `4.3` too, as in 0.5.
+  goes by the type the field declares: `4` under a whole type finds a stored
+  `4.3` too, as in 0.5. Two answers change on upgrade:
   - `4` under `float` finds a stored `4` and `4.0`. In 0.5 it found a `4.3`
     and a `4.999` as well. A rule with such a `4` under `unless` therefore
     concludes for those now.
