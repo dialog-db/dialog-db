@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A pattern under `unless` in a rule is refused with what to write instead
+
+For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
+
+A rule takes no value apart under `unless`, `(unless (?item :grocery/shop {:name "Corner"}))`.
+It was refused in the engine's words, which named no premise of the author's.
+
+What this changes for you:
+
+- The refusal is `Error::NegatedPattern`, code `negated-pattern`, at the fact
+  under `unless`. It says to name the value first, `(?shop = {:name "Corner"})
+  (unless (?item :grocery/shop ?shop))`, or, where the pattern has a `_` or a
+  variable of its own, to ask for it in a rule of its own.
+- In the Rust API it is `TypeError::NegatedPattern`, where it was
+  `TypeError::TypeInference`.
+
+Why: a rule that writes needs an `unless` for what it writes, and that can be a
+record or a list.
+
 ### A whole number past 64 bits is picked by `max` and `min` as any other
 
 [#2317](https://github.com/dialog-db/dialog-db/pull/2317), for [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
@@ -33,25 +52,6 @@ What this changes for you:
   it failed. Only those that read a revision are remembered.
 
 Why: one number a peer wrote must not fail a read.
-
-### A pattern under `unless` in a rule is refused with what to write instead
-
-For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
-
-A rule takes no value apart under `unless`, `(unless (?item :grocery/shop {:name "Corner"}))`.
-It was refused in the engine's words, which named no premise of the author's.
-
-What this changes for you:
-
-- The refusal is `Error::NegatedPattern`, code `negated-pattern`, at the fact
-  under `unless`. It says to name the value first, `(?shop = {:name "Corner"})
-  (unless (?item :grocery/shop ?shop))`, or, where the pattern has a `_` or a
-  variable of its own, to ask for it in a rule of its own.
-- In the Rust API it is `TypeError::NegatedPattern`, where it was
-  `TypeError::TypeInference`.
-
-Why: a rule that writes needs an `unless` for what it writes, and that can be a
-record or a list.
 
 ### Breaking: an effect has to end the match it acts on
 
