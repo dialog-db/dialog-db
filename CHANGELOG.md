@@ -14,6 +14,94 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a page marks what may be missing, `(option ?note)` or `(option [:b ?note])`
+
+For [#2309](https://github.com/dialog-db/dialog-db/issues/2309).
+
+A condition reads a value that may be missing with `(option ?note)`, and the
+markup of a view now says with the same mark what to leave out without it:
+
+```clj
+(view/html (?item :grocery/line [:li ?name (option [:b ?note])])
+  (?item :grocery/name ?name)
+  (?item :grocery/note (option ?note)))
+```
+
+What this changes for you:
+
+- A plain `?note` in markup, in an attribute or in what a handler sends is
+  refused where a condition may find nothing for it: `ShapeError::Unmarked`,
+  which names the variable and what to write. Before, `[:b ?note]` was left out
+  by itself, and text, an attribute and a sent field were each empty. Write
+  `(option [:b ?note])` for the first, and `(option ?note)` for the others.
+- `(option ?note)` leaves out the value alone: `[:b (option ?note)]` is
+  `<b></b>`, `{:title (option ?note)}` has no `title`, and
+  `(:item/set! {:item ?i :note (option ?note)})` sends no `:note`.
+- `(option FORM)` leaves out the form where a plain variable in it has no value.
+  It goes around an element, an attribute's parts, `{:title (option ["by " ?who])}`,
+  a row of a list, `... (distinct (option [:li ?name ?note]))`, and a handler,
+  `{:onclick (option (:item/need! {:item ?i :note ?note}))}`, which may so send a
+  field its command requires. A mark inside another speaks for its own part.
+- A page's own element cannot be marked, `ShapeError::Outermost`: it stands in
+  nothing it could be left out of. Where there is no page without the value, add a
+  premise that needs it, `(text ?note)`, and `?note` stands plainly.
+- A view with an element of this kind, placed in another view, keeps its row
+  where the value is missing. The row was lost.
+- In the Rust API, `view::markup::Attribute` has a variant `Option`, and
+  `Attribute::shown` gives what is in it.
+
+Why: what a page does without a value was decided by where the variable stood,
+an element left out here and an empty attribute there, and nothing in the view
+said so. The mark says it, as it does in a condition, a record and a head.
+
+#### Compatibility and migration
+
+- A stored view is stored as written, so one with a plain `?note` in its markup is
+  no longer drawn by a program that only synced it: it is answered whole, with a
+  warning, until its author writes it again with the mark. The rule it is stored
+  as still answers.
+- A view respelled with `(option [:b ?note])` is stored as the same rule as before,
+  and its form is kept beside the rule as it is now written. One that marks text, an
+  attribute or a handler is stored as other rules than before.
+- Facts are not touched.
+
+### A concept that may have no value says so on every device
+
+[#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+`(concept :shop/note :the app.shop/note :as (option text))` says that a shop may
+have no note. The database kept the concept without the `option`. So a program
+that knew the name from the database alone was let read it plainly,
+`(?shop :shop/note ?note)`, and shops with no note were left out in silence.
+
+What this changes for you:
+
+- A program that takes such a name from the database is refused the plain read,
+  as its author's is, and told to write `(option ?note)`: `Error::ReadUnmarked`.
+- It may also write `(option ?note)` under that name, which was refused.
+- A database may hold one name with `option` and without: from a build before
+  this one, or from a peer. The two are one concept, and `option` counts.
+  Uninstall the one that says `option` to go back to a value that is always there.
+- A document that declares the name itself is read by what it says, as before.
+  Only that document is. A program that declared the name as `text` in an
+  earlier one, and then takes a peer's `(option text)` from the database, is
+  refused its plain read from then on.
+
+#### Compatibility and migration
+
+- A concept typed `(option …)` is stored as another entity than before: its
+  `"type"` is `{"option" "text"}`, where it was `"text"`. No other concept's
+  entity changes, and no fact, rule or view does.
+- Nothing is rewritten. The author's program stores the new declaration the next
+  time its document is applied, beside the old one. Until then other programs
+  read the name as they did.
+- A build before this one sets the new declaration aside and says so. It knows
+  the name only where the old one is stored too, or where its own document
+  declares it.
+
+Why: a plain variable never leaves a row out in silence. That held in the
+author's program, and has to hold in every other.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
@@ -909,6 +997,43 @@ What this changes for you:
 
 Why: a collection with no `*` holds one value for each key.
 
+### A chain of effects that only Dialog answers ends
+
+[#2215](https://github.com/dialog-db/dialog-db/pull/2215), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
+
+A rule may answer the answer to a command with another command. One that
+answered `dialog.node.fetched/node` with another `dialog.node.fetch/node` never
+ended: a host whose loop is `while effect.remaining()` went on for ever and sent
+a request at every step, for a rule a peer wrote. So did a rule that invokes a
+command nobody claims for each `dialog.command/unhandled`, with no request, and
+one that commits at each step and asks for the root that makes.
+
+What this changes for you:
+
+- Within one chain, a fetch of a node the chain has fetched before, found or
+  not, is not performed, and neither is a probe of one it has probed and not
+  fetched since. The command fails with the reason: it gets a
+  `dialog.command/failed` row, and `EffectReport::failed` names it. Where a
+  command of an earlier step was told that already, only the report names it.
+- Commands that ask for one node in the same step are all answered, as before,
+  now by one read, which sends the requests of one. A command invoked anew
+  begins a chain that remembers nothing.
+- A chain in which no provider of the host's claims a command is `MAX_STEPS`
+  steps at most, 1,024. Rules may invoke `MAX_COMMANDS` commands in a chain,
+  4,096, that no provider of the host's claims, the first to ask for each node
+  not counted. The commands left are in `EffectReport::failed`, and nothing is
+  written for them.
+- So a rule that goes over a tree from node to node, a step for each, is cut
+  short after 1,024 of them. Ask for all the children of a node together: that
+  takes a step for each level, whatever the tree holds. The report names the
+  command that was left and, in its reason, the relations it was invoked with:
+  look for the rule whose head writes them.
+- A host's own providers are not bounded: give a loop over `remaining` that
+  runs any a bound of its own, on the commands (`Effect::commands`), as the
+  examples do now.
+
+Why: no rule a peer can write may loop.
+
 ### An import takes back what an export wrote, and says what it leaves out
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
@@ -958,6 +1083,29 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### A scan costs less for the rows whose value is in their entry
+
+[#2286](https://github.com/dialog-db/dialog-db/pull/2286).
+
+A scan fetches the long values, which are in blocks of their own, for up to 16
+entries ahead of the row that is due. It made a future of every row for that,
+and an allocation, though most rows have nothing to fetch. It now does so for
+the rows it fetches for alone.
+
+What this changes for you:
+
+- A read of many short values takes fewer instructions: 11% fewer over a range
+  of numbers of several types, 4% fewer over a whole relation. It asks the
+  allocator for 38 to 87% fewer bytes. A lookup of one fact takes 2% fewer
+  instructions and 7% fewer bytes.
+- The rows, their order and the round trips are the same.
+
+Why: a scan with nothing to fetch paid for each row as if there were.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and an embedder runs nothing.
+
 ### A join with a derived relation reads on while it waits for the rules
 
 [#2206](https://github.com/dialog-db/dialog-db/pull/2206), for [#2032](https://github.com/dialog-db/dialog-db/issues/2032).
@@ -997,6 +1145,28 @@ What this changes for you:
 - `dialog_corpus::base58btc` is what reads and writes them.
 
 Why: an export is a backup, and it held what no import could read.
+
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. None of the documents measured waits longer.
+- A write by a name that is looked up takes one round trip less too. A document
+  that only reads by such names waits and asks as before.
+- Over a stack of three layers a document makes a few requests more, beside the
+  others.
+
+Why: on a cold replica each round trip is a wait for the network.
 
 ### A constant that several claims of one name hold is refused with advice that works
 
@@ -3396,6 +3566,69 @@ leaves its meaning open.
   refused when it is submitted again: write it with numbers, and retract the
   stored one. Nothing reports such a rule yet, one a peer wrote included.
 
+### Breaking: a row left out because its value would be too large or too deep is reported
+
+[#1994](https://github.com/dialog-db/dialog-db/pull/1994), for
+[#1746](https://github.com/dialog-db/dialog-db/issues/1746).
+
+A text or a composite that a rule or a query makes is of no more than 32 MiB,
+and nests no more than 128 composites deep. The row that would hold a larger or
+deeper one is left out. Nothing said so, and a missing row looked like one that
+nothing derives. Now the report of the read says it: which rule would have made
+the value, or that the query itself would have, and which of the two limits it
+met.
+
+What this changes for you:
+
+- `Report::entries` has `Entry::RowsLeftOut { rule, limit }`, once for each rule
+  and limit however many rows are missing. `rule` is `None` where the query's
+  own premises or fold would have made the value. It names neither the value
+  nor the thing it is of. A standing fold says it in the new
+  `FoldSubscription::leaves_out`.
+- Saying so costs a read nothing it waits for. Whether every other premise takes
+  the row is asked of what the replica holds, once the last row is given, and
+  what it does not hold is not reported.
+- A subscription says it too, and no poll evaluates anything whole for it. A
+  rule is reported until each thing it left a row out of has been derived again
+  without it. Where a poll cannot tell which thing that is (a rule read through
+  another thing, a group, a cycle, a rule that writes about several things, or
+  more than 256 of them), it is reported until the query is next evaluated
+  whole. **Do not take the report for live as the rows are**: a fact of a
+  premise that the query never came to ask, since it left the row out first,
+  wakes no poll, and the line comes, or goes, once the thing is derived again.
+- The notation warns of it beside the answer, as it does of a rule left out.
+- No read fails for it, a select no more than a subscription: the value may be a
+  peer's, and the other rows are answered. A rule or a query that gathers values
+  with `list` or `distinct` did fail, with `EvaluationError::Reduce`, where one
+  of them already nested 128 deep. Now the group that holds it is left out and
+  reported.
+- A commit does not fail for it either. A rule that fires in the commit, or a
+  rule it reads, and that would make such a value is reported under
+  `dialog.rule/set-aside` in `session:`, and in the report the commit is given
+  (`Transaction::reporting`). What else it derives lands.
+- A map, a list or a set that is past a limit as it is written, whatever its
+  variables are bound to, is refused where the rule or the query is made, with
+  `TypeError::Outgrown`. It was accepted, and answered nothing.
+- A program can ask what a read left out for a limit. A query cannot:
+  `dialog.rule/error` says what holds of a rule whatever is read, and this
+  depends on the facts a read meets.
+- `Reduce::fold` and `Reduce::fold_rows` take a `&mut LimitsMet`, which says
+  which limits the groups left out met, and so do `Fold::fold_groups` and
+  `Fold::realize_group`. The last gives `None` for a group left out.
+  `Reduce::evaluate` is removed: use `fold`. An environment of your own that
+  evaluates queries implements `unmade::LeavesOut`.
+
+Why: a row that is missing without a word cannot be told from one that was never
+derived, and which peer's fact did it could not be found out.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and every rule keeps its identity.
+- A stored rule that writes a value past a limit whatever its variables are
+  bound to answered nothing. It no longer compiles, so it is quarantined and
+  reported under `dialog.rule/invalid`.
+- A replica on an older release reads what this one writes as before.
+
 ### A record whose only member is `:of` is stored as that record
 
 [#1916](https://github.com/dialog-db/dialog-db/pull/1916), for [#1865](https://github.com/dialog-db/dialog-db/issues/1865).
@@ -5059,69 +5292,6 @@ and its answers depend on what had arrived.
   hold the earlier form of a reader beside the new one: both answer, and
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
-
-### Breaking: a row left out because its value would be too large or too deep is reported
-
-[#1994](https://github.com/dialog-db/dialog-db/pull/1994), for
-[#1746](https://github.com/dialog-db/dialog-db/issues/1746).
-
-A text or a composite that a rule or a query makes is of no more than 32 MiB,
-and nests no more than 128 composites deep. The row that would hold a larger or
-deeper one is left out. Nothing said so, and a missing row looked like one that
-nothing derives. Now the report of the read says it: which rule would have made
-the value, or that the query itself would have, and which of the two limits it
-met.
-
-What this changes for you:
-
-- `Report::entries` has `Entry::RowsLeftOut { rule, limit }`, once for each rule
-  and limit however many rows are missing. `rule` is `None` where the query's
-  own premises or fold would have made the value. It names neither the value
-  nor the thing it is of. A standing fold says it in the new
-  `FoldSubscription::leaves_out`.
-- Saying so costs a read nothing it waits for. Whether every other premise takes
-  the row is asked of what the replica holds, once the last row is given, and
-  what it does not hold is not reported.
-- A subscription says it too, and no poll evaluates anything whole for it. A
-  rule is reported until each thing it left a row out of has been derived again
-  without it. Where a poll cannot tell which thing that is (a rule read through
-  another thing, a group, a cycle, a rule that writes about several things, or
-  more than 256 of them), it is reported until the query is next evaluated
-  whole. **Do not take the report for live as the rows are**: a fact of a
-  premise that the query never came to ask, since it left the row out first,
-  wakes no poll, and the line comes, or goes, once the thing is derived again.
-- The notation warns of it beside the answer, as it does of a rule left out.
-- No read fails for it, a select no more than a subscription: the value may be a
-  peer's, and the other rows are answered. A rule or a query that gathers values
-  with `list` or `distinct` did fail, with `EvaluationError::Reduce`, where one
-  of them already nested 128 deep. Now the group that holds it is left out and
-  reported.
-- A commit does not fail for it either. A rule that fires in the commit, or a
-  rule it reads, and that would make such a value is reported under
-  `dialog.rule/set-aside` in `session:`, and in the report the commit is given
-  (`Transaction::reporting`). What else it derives lands.
-- A map, a list or a set that is past a limit as it is written, whatever its
-  variables are bound to, is refused where the rule or the query is made, with
-  `TypeError::Outgrown`. It was accepted, and answered nothing.
-- A program can ask what a read left out for a limit. A query cannot:
-  `dialog.rule/error` says what holds of a rule whatever is read, and this
-  depends on the facts a read meets.
-- `Reduce::fold` and `Reduce::fold_rows` take a `&mut LimitsMet`, which says
-  which limits the groups left out met, and so do `Fold::fold_groups` and
-  `Fold::realize_group`. The last gives `None` for a group left out.
-  `Reduce::evaluate` is removed: use `fold`. An environment of your own that
-  evaluates queries implements `unmade::LeavesOut`.
-
-Why: a row that is missing without a word cannot be told from one that was never
-derived, and which peer's fact did it could not be found out.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten, and every rule keeps its identity.
-- A stored rule that writes a value past a limit whatever its variables are
-  bound to answered nothing. It no longer compiles, so it is quarantined and
-  reported under `dialog.rule/invalid`.
-- A replica on an older release reads what this one writes as before.
 
 ### A host tells an analyzer every document a branch holds, whoever wrote them
 
