@@ -329,29 +329,30 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
 }
 
 /// A recursion takes every row of the relation it starts from, so it asks for
-/// all its leaves together, and answers in no more trips than a select of the
-/// same facts without a rule. That one waits for its first leaf alone, as its
-/// reader may stop there.
+/// all its leaves together: a select of one entity, or of one value, of what
+/// it derives answers in no more trips than one of the whole relation. That
+/// one's own scan is begun beside it, and brings the leaves it starts from.
+/// Read as any other scan is, first one leaf and then the others, the two
+/// waited for a trip more.
 #[tokio::test(start_paused = true)]
-async fn it_waits_no_longer_for_a_recursion_than_for_its_facts() -> Result<()> {
+async fn it_waits_no_longer_for_one_entity_of_a_recursion_than_for_all() -> Result<()> {
     let _alone = simulation::counting().await;
-    let texts = ["(select (?p :n/e ?v))"];
+    let texts = [
+        "(select (?p :n/e ?v))",
+        "(select (id:0001 :n/e ?v))",
+        r#"(select (?p :n/e "b"))"#,
+    ];
     let rule = r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a"))"#;
     for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
-        let facts = costs("", &texts, layers, ahead).await?.remove(0);
-        let recursion = costs(rule, &texts, layers, ahead).await?.remove(0);
+        let costs = costs(rule, &texts, layers, ahead).await?;
+        let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
         // Seen with `--nocapture`.
-        println!(
-            "{layers} layers, ahead {ahead}: {} trips, {} without a rule",
-            recursion.trips, facts.trips
-        );
-        assert!(facts.answers.concat().len() > 600);
-        assert_ne!(recursion.answers, facts.answers, "the rule answers");
+        println!("{layers} layers, ahead {ahead}: {trips:?} trips");
+        assert!(costs[0].answers.concat().len() > 600);
+        assert!(!costs[2].answers.concat().is_empty(), "the rule answers");
         assert!(
-            recursion.trips <= facts.trips,
-            "{layers} layers, ahead {ahead}: {} trips, {} without a rule",
-            recursion.trips,
-            facts.trips
+            trips.iter().all(|one| *one <= trips[0]),
+            "{layers} layers, ahead {ahead}: {trips:?} trips"
         );
     }
     Ok(())
@@ -366,7 +367,7 @@ async fn it_takes_no_place_from_a_query_under_way() -> Result<()> {
     let rules = r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a")) (rule (deduce (?p :a/e "b")) (?p :a/e "a"))"#;
     let (one, other) = ("(select (?p :n/e ?v))", "(select (?p :a/e ?v))");
     let runs: [&[&str]; 2] = [&[one, other], &[other, one]];
-    for (ahead, before) in [(false, [[5, 4], [4, 5]]), (true, [[4, 5], [4, 5]])] {
+    for (ahead, before) in [(false, [[4, 5], [4, 5]]), (true, [[4, 5], [4, 5]])] {
         // So many that the two want more blocks at once than the site carries.
         let costs = costs_together(8000, rules, &runs, 1, ahead).await?;
         let trips: Vec<_> = costs.iter().map(|cost| cost.trips.clone()).collect();

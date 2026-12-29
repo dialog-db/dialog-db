@@ -24,9 +24,11 @@ answers, and now says so.
 
 What this changes for you:
 
-- A rule that leads back to its own relation answers a round trip or two sooner
-  on a replica that does not hold the relation's blocks. It asks for the same
-  blocks. Where another query, a commit, a pull or a push of the session is
+- A read of what a rule that leads back to its own relation derives answers a
+  round trip or two sooner on a replica that does not hold the relation's
+  blocks. It asks for the same blocks. A read of a whole relation that one such
+  rule reads alone takes as long as before: its own scan already brings them.
+  Where another query, a commit, a pull or a push of the session is
   under way it reads as before, so that none of them waits longer for it.
 - `Selector::taken_whole` says that a reader takes every row, and
   `PersistentTree::whole` and `Reading::whole` say so of a tree and a read. Two
