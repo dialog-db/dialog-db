@@ -155,14 +155,20 @@ fn stored(checked: &Checked, relation: &str) -> Result<Entity> {
 
 /// The form the view `checked` stores is written as beside its rule.
 fn form(checked: &Checked) -> Result<Value> {
-    checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Shaped(shaped) => shaped.source.clone(),
-            _ => None,
-        })
-        .context("the form of the view")
+    let mut forms = checked.steps().iter().filter_map(|step| match step {
+        Step::Shaped(shaped) => shaped.source.clone(),
+        _ => None,
+    });
+    forms.next().context("the form of the view")
+}
+
+/// The form the view of `relation` that `checked` stores is written as.
+fn form_of(checked: &Checked, relation: &str) -> Result<Value> {
+    let mut forms = checked.steps().iter().filter_map(|step| match step {
+        Step::Shaped(shaped) if shaped.name == relation => shaped.source.clone(),
+        _ => None,
+    });
+    forms.next().context("the form of the view")
 }
 
 /// The fact that `rule` is written as `is`, which no document may write: a
@@ -1167,6 +1173,193 @@ async fn it_draws_a_view_beside_a_form_that_reads_far_too_much() -> Result<()> {
     arrive(&branch, &env, changes).await?;
     let (rows, drawn, said) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
     assert_eq!((rows.len(), drawn, said), (1, true, vec![]));
+    Ok(())
+}
+
+/// Two relations whose names come in one order, and in the other.
+const NAMED: &str = r#"
+(concept :a/part :the app.a/part :as {:html any})
+(concept :z/whole :the app.z/whole :as {:html any})
+"#;
+
+/// A program over `branch` that knows [`NAMED`] too.
+async fn naming<'a, E: Writer>(branch: &'a Branch, env: &'a E) -> Result<Program<'a, E>> {
+    let mut program = Program::open(branch, env).await?;
+    program.write(NAMED).await?;
+    Ok(program)
+}
+
+/// A list and the item it shows, under the relations `item` and `list`.
+fn views(item: &str, list: &str) -> String {
+    format!(
+        "(view/html (?i {item} [:li ?t]) (?i :item/title ?t))
+         (view/html (?l {list} [:ul ... (distinct ?row)])
+           (?l :list/name _) (?i :item/list ?l) (?i {item} {{:html ?row}}))"
+    )
+}
+
+/// `form` with what it says it reads replaced by `relation`.
+fn reading(form: Value, relation: &str) -> Result<Value> {
+    let Value::Composite(own) = form else {
+        bail!("a form is a map");
+    };
+    let reads = Value::String("reads".into());
+    let other = Composite::set([Value::String(relation.into())])?;
+    let entries = own.entries().map(|(key, value)| match key == reads {
+        true => (key, Value::Composite(other.clone())),
+        false => (key, value),
+    });
+    Ok(Value::Composite(Composite::map(entries)?))
+}
+
+/// A second form a peer writes beside the rule of a view, the author's own but
+/// for what it says it reads, leaves every view drawn, whichever of the two
+/// relations is named first.
+#[dialog_common::test]
+async fn it_draws_a_view_whatever_a_form_beside_one_it_reads_says() -> Result<()> {
+    for ((item, item_the), (list, list_the)) in [
+        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
+        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = naming(&branch, &env).await?;
+        author.write(FACTS).await?;
+        let views = author.write(&views(item, list)).await?;
+        let select = format!("(select (l:1 {list} {{:html ?html}}))");
+        let before = naming(&branch, &env).await?.ask(&select).await?;
+        assert!(before.1 && before.2.is_empty(), "{before:?}");
+
+        let mut changes = Changes::new();
+        // Beside the item one that says it reads the list, and beside the list
+        // one that says it reads itself.
+        for (of, read) in [(item_the, list_the), (list_the, list_the)] {
+            let false_one = reading(form_of(&views, of)?, read)?;
+            beside(&stored(&views, of)?, &false_one)?.assert(&mut changes);
+        }
+        arrive(&branch, &env, changes).await?;
+        let after = naming(&branch, &env).await?.ask(&select).await?;
+        assert_eq!(after, before, "{item} in {list}");
+    }
+    Ok(())
+}
+
+/// A view whose rule the replica set aside, its body replaced, shows what a
+/// read of it answers, nothing, and the page is told why. A body a peer writes
+/// beside the rule's own takes nothing away.
+#[dialog_common::test]
+async fn it_draws_no_view_whose_rule_is_set_aside() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = naming(&branch, &env).await?;
+    author.write(FACTS).await?;
+    let views = author
+        .write("(view/html (?i :a/part [:li ?t]) (?i :item/title ?t))")
+        .await?;
+    let rule = stored(&views, "app.a/part")?;
+    let body = Selector::new().the(source_attr()).of(rule.clone());
+    let read = branch.claims().select(body).perform(&env).await?;
+    let mut read = std::pin::pin!(read);
+    let body = read.try_next().await?.context("a body")?.to_owned()?.is;
+    let of = |is: Value| Meta {
+        the: source_attr(),
+        of: rule.clone(),
+        is,
+    };
+    let page = "(select (i:1 :a/part {:html ?html}))";
+    let whole = "(select (i:1 :a/part ?v) (i:1 :item/title _))";
+    let before = naming(&branch, &env).await?.ask(page).await?;
+    assert!(before.1 && before.0.len() == 1, "{before:?}");
+
+    let mut changes = Changes::new();
+    of(Value::Bytes(vec![1, 2, 3])).assert(&mut changes);
+    arrive(&branch, &env, changes).await?;
+    let reader = naming(&branch, &env).await?;
+    assert_eq!(reader.ask(page).await?, before);
+    assert_eq!(reader.ask(whole).await?.0.len(), 1);
+
+    let mut changes = Changes::new();
+    of(body).retract(&mut changes);
+    arrive(&branch, &env, changes).await?;
+    let reader = naming(&branch, &env).await?;
+    assert_eq!(reader.ask(whole).await?.0, Vec::<String>::new());
+    let (rows, drawn, said) = reader.ask(page).await?;
+    assert_eq!((rows, drawn), (vec![], false), "{said:?}");
+    let [said] = said.as_slice() else {
+        panic!("one warning: {said:?}");
+    };
+    assert!(
+        said.starts_with("the view the branch holds of app.a/part is not drawn: ")
+            && said.contains("its rule was set aside"),
+        "{said}"
+    );
+    Ok(())
+}
+
+/// A second view of an item that a peer stores places the list, whose view
+/// places the item. The replica sets the later rule aside, since it closes the
+/// circle, and a page draws what a read answers: both views as they were.
+#[dialog_common::test]
+async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
+    for ((item, item_the), list) in [
+        ((":a/part", "app.a/part"), ":z/whole"),
+        ((":z/whole", "app.z/whole"), ":a/part"),
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = naming(&branch, &env).await?;
+        author.write(FACTS).await?;
+        author.write(&views(item, list)).await?;
+        let selects = [
+            format!("(select (l:1 {list} {{:html ?html}}))"),
+            format!("(select (i:1 {item} {{:html ?html}}))"),
+        ];
+        let whole = [
+            format!("(select (l:1 {list} ?v) (l:1 :list/name _))"),
+            format!("(select (i:1 {item} ?v) (i:1 :item/title _))"),
+        ];
+        let reader = naming(&branch, &env).await?;
+        let mut before = Vec::new();
+        for (drawn, whole) in selects.iter().zip(&whole) {
+            let shown = reader.ask(drawn).await?;
+            assert!(shown.1 && shown.2.is_empty(), "{shown:?}");
+            before.push((shown.0, reader.ask(whole).await?.0));
+        }
+
+        // The peer writes it on a branch of its own, and only the rule and its
+        // form arrive here.
+        let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
+        let mut other = naming(&elsewhere, &env).await?;
+        other.write(&views(item, list)).await?;
+        let second = other
+            .check(&format!(
+                "(view/html (?i {item} [:p ?row]) (?i :item/list ?l) (?l {list} {{:html ?row}}))"
+            ))
+            .await?;
+        let rule = second.steps().iter().find_map(|step| match step {
+            Step::Shaped(shaped) if shaped.name == item_the => shaped.rule(),
+            _ => None,
+        });
+        let rule = rule.context("the rule of the view")?;
+        let mut changes = Changes::new();
+        rule.assert(&mut changes);
+        beside(&rule.this(), &form_of(&second, item_the)?)?.assert(&mut changes);
+        arrive(&branch, &env, changes).await?;
+
+        let reader = naming(&branch, &env).await?;
+        for ((drawn, whole), before) in selects.iter().zip(&whole).zip(&before) {
+            assert_eq!(reader.ask(whole).await?.0, before.1, "{whole}");
+            let (rows, is_drawn, said) = reader.ask(drawn).await?;
+            assert_eq!((&rows, is_drawn), (&before.0, true), "{drawn}: {said:?}");
+            assert!(
+                said.iter().any(|said| said.contains("it reads itself")),
+                "{said:?}"
+            );
+        }
+    }
     Ok(())
 }
 
