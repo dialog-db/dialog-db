@@ -511,3 +511,68 @@ async fn it_refuses_an_uninstall_inside_an_effect() -> Result<()> {
     );
     Ok(())
 }
+
+/// A typed head keeps the values of its type alone, in a loop as out of one.
+#[tokio::test]
+async fn zz_typed_head_in_a_loop() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    const ERR: &str = "(concept :rule/error :the dialog.rule/error :as any) (select (?r :rule/error* ?why))";
+    const NAMES: &str = "(concept :p/a :the demo.p/a :as any) (concept :p/b :the demo.p/b :as any) (concept :p/c :the demo.p/c :as any)
+        (concept :n/a :the demo.p/a :as integer) (concept :s/a :the demo.p/a :as text) (concept :s/c :the demo.p/c :as text)";
+    let programs: [(&str, &[&str]); 6] = [
+        ("apart", &["(rule (deduce (?x :n/a* ?v)) (?x :p/c* ?v))"]),
+        ("loop of two, head integer", &["(rule (deduce (?x :p/c* ?v)) (?x :p/a* ?v))", "(rule (deduce (?x :n/a* ?v)) (?x :p/c* ?v))"]),
+        ("the same, other order", &["(rule (deduce (?x :n/a* ?v)) (?x :p/c* ?v))", "(rule (deduce (?x :p/c* ?v)) (?x :p/a* ?v))"]),
+        ("loop of two, head text", &["(rule (deduce (?x :p/c* ?v)) (?x :p/a* ?v))", "(rule (deduce (?x :s/a* ?v)) (?x :p/c* ?v))"]),
+        ("loop of two, read as text", &["(rule (deduce (?x :p/c* ?v)) (?x :p/a* ?v))", "(rule (deduce (?x :p/a* ?v)) (?x :s/c* ?v))"]),
+        ("loop, head and read text", &["(rule (deduce (?x :s/c* ?v)) (?x :p/b* ?v))", "(rule (deduce (?x :p/b* ?v)) (?x :s/c* ?v))"]),
+    ];
+    for (at, (told, rules)) in programs.iter().enumerate() {
+        let branch = repo.branch(format!("loop-{at}").as_str()).open().perform(&operator).await?;
+        let desk = Desk { branch: &branch, env: &operator };
+        desk.apply(NAMES).await?;
+        desk.apply("(assert (item:1 :p/a* -1)) (assert (item:1 :p/a* \"a\")) (assert (item:1 :p/b* -2)) (assert (item:1 :p/b* \"b\")) (assert (item:1 :p/c* -3)) (assert (item:1 :p/c* \"c\"))").await?;
+        for rule in *rules {
+            let saved = desk.apply(rule).await.map(|_| ());
+            println!("ZL {told} | {rule} | {}", saved.map_or_else(|e| format!("{e:.300}"), |()| "saved".into()));
+        }
+        for name in ["p/a", "p/b", "p/c"] {
+            println!("ZL {told} | {name}: {:?}", desk.rows(&format!("(select (?x :{name}* ?v))")).await.map_err(|e| format!("{e:.200}")));
+        }
+        println!("ZL {told} | said {:?}", desk.rows(ERR).await.map_err(|e| format!("{e:.200}")));
+    }
+    // The same rules, built as descriptors.
+    let field = |the: &str, as_: Option<&str>| {
+        let mut field = serde_json::json!({ "the": the, "cardinality": "many" });
+        if let Some(as_) = as_ { field["as"] = serde_json::json!(as_); }
+        field
+    };
+    let int = Some("integer:");
+    let programs = [
+        ("apart", vec![(("demo.p/a", int), "demo.p/c")]),
+        ("loop, head integer", vec![(("demo.p/c", None), "demo.p/a"), (("demo.p/a", int), "demo.p/c")]),
+        ("loop, head text", vec![(("demo.p/c", None), "demo.p/a"), (("demo.p/a", Some("text:")), "demo.p/c")]),
+    ];
+    for (at, (told, rules)) in programs.into_iter().enumerate() {
+        let branch = repo.branch(format!("built-{at}").as_str()).open().perform(&operator).await?;
+        let desk = Desk { branch: &branch, env: &operator };
+        desk.apply(NAMES).await?;
+        desk.apply("(assert (item:1 :p/a* -1)) (assert (item:1 :p/a* \"a\")) (assert (item:1 :p/c* -3)) (assert (item:1 :p/c* \"c\"))").await?;
+        for ((to, to_as), from) in rules {
+            let rule: dialog_query::rule::DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": [{ "attribute": field(to, to_as), "of": { "?": { "name": "this" } }, "is": { "?": { "name": "v" } } }],
+                "when": [{ "assert": { "the": { "symbol:": from }, "cardinality": "many" },
+                    "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "v" } } } }]
+            }))?;
+            let rule = rule.compile()?;
+            let saved = branch.transaction().assert(rule).commit().publish().perform(&operator).await;
+            println!("ZL built {told} | {to}:{to_as:?} <- {from} | {:?}", saved.map(|_| ()).map_err(|e| e.to_string()));
+        }
+        for name in ["p/a", "n/a", "s/a", "p/c"] {
+            println!("ZL built {told} | {name}: {:?}", desk.rows(&format!("(select (?x :{name}* ?v))")).await.map_err(|e| format!("{e:.200}")));
+        }
+        println!("ZL built {told} | said {:?}", desk.rows(ERR).await.map_err(|e| format!("{e:.200}")));
+    }
+    Ok(())
+}
