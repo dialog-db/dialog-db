@@ -22,7 +22,7 @@ const CLAIMS: &str = r#"
 (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (concept :grocery/quantity :the demo.grocery/quantity :as natural)
 (concept :grocery/want :the demo.grocery/want :as natural)
-(concept :grocery/amount :the demo.grocery/amount :as natural)
+(concept :grocery/amount :the demo.grocery/amount :as (virtual natural))
 "#;
 
 const LIST: &str = r#"
@@ -206,7 +206,7 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
 
 const NEW_CLAIMS: &str = r#"
 (concept :grocery/shelf :the demo.grocery/shelf :as text)
-(concept :shop/size :the demo.shop/size :as natural)
+(concept :shop/size :the demo.shop/size :as (virtual natural))
 "#;
 
 const SHELF: &str = r#"

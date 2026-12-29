@@ -209,6 +209,26 @@ where
             .diagnostics
             .push(Diagnostic::warned(None, Vec::new(), message));
     }
+    for (name, at) in &wanted {
+        let Some((marked, plain)) = known.unmarked_too(name) else {
+            continue;
+        };
+        let Ok(stored) = claimed::StoredClaim::of(plain) else {
+            continue;
+        };
+        let message = format!(
+            "two concepts are known of `:{name}`, {marked} and {plain}: only rules would give it a \
+             value by the first, and it takes a stored one by the second, which counts. Where only \
+             rules should, take the second out: (uninstall {this})",
+            marked = marked.line(),
+            plain = plain.line(),
+            this = stored.this,
+        );
+        let path = at.map(|at| Segment::Item(read.form(at)));
+        let mut warning = Diagnostic::warned(None, path.into_iter().collect(), message);
+        warning.span = warning.place(&checked.written);
+        checked.diagnostics.push(warning);
+    }
     for aside in held.set_aside.iter().take(WARNED) {
         // Both read the forms after the reader's were taken out.
         let at = wanted.get(&aside.name).or(relations.get(&aside.name));

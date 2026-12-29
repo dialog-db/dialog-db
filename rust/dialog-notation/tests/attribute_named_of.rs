@@ -66,7 +66,7 @@ const SAID: [&[&str]; 9] = [
     &[
         r#"(concept :a/kind :the xyz.a/on :as text) (concept :a/name :the xyz.a/name :as text)
            (concept :a/said :the xyz.a/said :as text) (concept :a/none :the xyz.a/none :as text)
-           (concept :a/of-all :the xyz.c/on :as natural)
+           (concept :a/of-all :the xyz.c/on :as (virtual natural))
            (rule (deduce (?t :a/said ?v)) (?t :a/kind ?v))
            (rule (deduce (?t :a/none ?n)) (?t :a/name ?n) (unless (?t :a/kind _)))
            (rule (deduce (?t :a/of-all (count ?v))) (?t :a/kind ?v))

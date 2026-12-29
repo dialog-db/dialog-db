@@ -693,9 +693,9 @@ async fn it_takes_one_value_of_an_entry_whose_key_the_subject_determines() -> Re
 /// an aggregate in its place, is named for a plain relation alone.
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Result<()> {
-    const COUNTED: &str = "(concept :k/count :the app.k/count :as integer)
+    const COUNTED: &str = "(concept :k/count :the app.k/count :as (virtual integer))
 (rule (deduce (?p :k/count (count ?t))) (?p :k/n* ?t))";
-    const GATHERED: &str = "(concept :k/all :the app.k/all :as any)
+    const GATHERED: &str = "(concept :k/all :the app.k/all :as (virtual any))
 (concept :k/sets :the app.k.sets :as {text any})
 (rule (deduce (?p :k/all (distinct ?t))) (?p :k/n* ?t))";
     // What is refused, what the message names, and the rule that takes it,

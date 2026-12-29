@@ -5,7 +5,7 @@ use dialog_corpus::{CompositeKind, Entity, Value};
 
 use super::{Aside, StoredClaim};
 use crate::Syntax;
-use crate::phase::claim::{Field, Type};
+use crate::phase::claim::{Field, Type, VIRTUAL, mark};
 use crate::phase::{Claim, apply, keyword};
 
 /// The claim stored as `value`, whose entity is `this`, by the short name
@@ -50,10 +50,8 @@ fn form(name: &str, value: &Value) -> Option<Syntax> {
     let the = the.as_str();
     let the = Syntax::Reference(the.strip_prefix('/').unwrap_or(the).to_string());
     // One around a record or a collection is no claim, which reading it says.
-    let kind = match member(&kind, "option") {
-        Some(kind) => apply("option", vec![kind_of(&kind)?.form()]),
-        None => kind_of(&kind)?.form(),
-    };
+    let (kind, optional, deduced) = marks(kind);
+    let kind = mark(kind_of(&kind)?.form(), optional, deduced);
     let items = vec![keyword(name), keyword("the"), the, keyword("as"), kind];
     Some(apply("concept", items))
 }
@@ -84,18 +82,22 @@ fn kind_of(value: &Value) -> Option<Type> {
             let Value::String(name) = name else {
                 return None;
             };
-            let option = member(&held, "option");
-            let optional = option.is_some();
+            let (held, optional, deduced) = marks(held);
             // A claim's record holds no record: a member's type is a word
             // or a set, and what nests deeper is none.
-            let kind = match option.unwrap_or(held) {
+            let kind = match held {
                 kind @ Value::String(_) => kind_of(&kind)?,
                 Value::Composite(cases) if cases.kind() == CompositeKind::Set => {
                     kind_of(&Value::Composite(cases))?
                 }
                 _ => return None,
             };
-            fields.push((name, Field { kind, optional }));
+            let field = Field {
+                kind,
+                optional,
+                deduced,
+            };
+            fields.push((name, field));
         }
         return Some(Type::Record(fields));
     }
@@ -109,6 +111,19 @@ fn kind_of(value: &Value) -> Option<Type> {
         key,
         value: Box::new(kind_of(&held)?),
     })
+}
+
+/// The type `value` marks, whether it is one there may be no value of, and
+/// whether only rules give it.
+pub(crate) fn marks(value: Value) -> (Value, bool, bool) {
+    let (value, optional) = match member(&value, "option") {
+        Some(value) => (value, true),
+        None => (value, false),
+    };
+    match member(&value, VIRTUAL) {
+        Some(value) => (value, optional, true),
+        None => (value, optional, false),
+    }
 }
 
 /// What the map `value` holds under `key`.

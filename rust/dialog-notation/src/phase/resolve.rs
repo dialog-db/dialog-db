@@ -81,10 +81,10 @@ use dialog_corpus::Value;
 
 use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
-use crate::syntax::Syntax;
+use crate::syntax::{Syntax, WHILE};
 use crate::written::Segment;
 
-use super::claim::{Claim, Field, Relations, Type};
+use super::claim::{Claim, Field, Relations, Type, VIRTUAL};
 use super::compile::key_name;
 use super::core::{Core, Kind, Member};
 use super::primitive::{Definition, Fact, Premise, Selector, The};
@@ -379,7 +379,11 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
     Ok(Resolved {
         primitive,
         uses,
-        warnings: unmet(core, relations),
+        warnings: {
+            let mut warnings = unmet(core, relations);
+            warnings.extend(of_virtual(core, relations));
+            warnings
+        },
     })
 }
 
@@ -545,6 +549,108 @@ fn written_misfits(
     refused
 }
 
+/// The variables of `of`.
+fn variables(of: &Syntax) -> Vec<String> {
+    let mut found = Vec::new();
+    of.variables(&mut found);
+    found
+}
+
+/// The refusal of `form`, which stores a value of `claim`, where only rules
+/// give it one ([`Claim::deduced`]).
+fn virtual_write(claim: &Claim, form: &Syntax) -> Option<Error> {
+    let name = claim.name.trim_end_matches('!');
+    claim
+        .deduced()
+        .then(|| Error::Virtual(form.to_string(), format!(":{name}")))
+}
+
+/// What is to be said of `rule`, a form as written, that deduces what
+/// several facts come to, a count or a set, into a relation that takes a stored value
+/// too: several rules may stand for it, none of which gathers ([`of_virtual`]).
+pub(super) fn gathered(rule: &Syntax, relations: &Relations) -> Option<String> {
+    if rule.applies() != Some(WHILE) {
+        return None;
+    }
+    let (head, premises) = rule.operand()?.items.split_first()?;
+    let (_, name, value) = fact_parts(head)?;
+    // One that reads what it gives builds on what is stored.
+    let builds = |premise: &Syntax| fact_parts(premise).is_some_and(|(_, read, _)| read == name);
+    match super::fold::gathers(&value) && !premises.iter().any(builds) {
+        true => marks(head, name.as_label()?, relations),
+        false => None,
+    }
+}
+
+/// What offers the mark for `:name`, into which `head` gathers, where it takes
+/// a stored value too.
+fn marks(head: &Syntax, name: &str, relations: &Relations) -> Option<String> {
+    let claim = relations.claims(name).iter().find(|claim| {
+        !claim.concept && !claim.deduced() && !claim.in_channel() && claim.layer.is_none()
+    })?;
+    Some(format!(
+        "{head} gathers what it gives from several facts, and `:{name}` takes a stored value too, \
+         which a read may find instead. Where only rules should give it one, its concept can say \
+         so: {}",
+        claim.as_virtual().line()
+    ))
+}
+
+/// What is to be said of `core` where it writes a relation only rules give a
+/// value, or deduces what it gathers into one that takes a stored value too.
+fn of_virtual(core: &Core, relations: &Relations) -> Vec<String> {
+    let named = |form: &Syntax| -> Option<(String, Syntax)> {
+        let (_, name, value) = fact_parts(form)?;
+        Some((name.as_label()?.to_string(), value.clone()))
+    };
+    let mut said = BTreeSet::new();
+    if core.kind != Kind::Deduce {
+        for member in &core.retract {
+            let Some((name, _)) = named(&member.form) else {
+                continue;
+            };
+            if relations.claims(&name).iter().any(Claim::deduced) {
+                said.insert(format!(
+                    "{} takes out a value stored of `:{name}`, which is {VIRTUAL}: what a rule \
+                     gives it stays while the rule's conditions hold, and no read finds the \
+                     stored one",
+                    member.form
+                ));
+            }
+        }
+        return said.into_iter().collect();
+    }
+    let read: Vec<(String, Syntax)> = core
+        .when
+        .iter()
+        .filter_map(|member| named(&member.form))
+        .collect();
+    let gathered: BTreeSet<String> = read
+        .iter()
+        .filter(|(name, value)| {
+            let elects = |word: &&str| super::wrapped(value, word).is_some();
+            super::fold::is_short(name) || super::fold::HEAD_FOLDS.iter().any(elects)
+        })
+        .flat_map(|(_, value)| variables(value))
+        .collect();
+    for member in &core.assert {
+        let Some((name, value)) = named(&member.form) else {
+            continue;
+        };
+        // One that reads what it gives builds on what is stored.
+        if read.iter().any(|(read, _)| *read == name)
+            || !matches!(&value, Syntax::Variable(name)
+                // What a count of none is read as, beside the fold's own value
+                // ([`super::fold`]).
+                if gathered.contains(name) || gathered.contains(&format!("{name}[fold]")))
+        {
+            continue;
+        }
+        said.extend(marks(&member.form, &name, relations));
+    }
+    said.into_iter().collect()
+}
+
 /// `member`, of the `set` of facts `core` writes, resolved, with the use
 /// of the relation it names, where it names one by its claim.
 fn concluded(
@@ -569,12 +675,19 @@ fn concluded(
         // view derives into is refused as a write through its claim is.
         // Its retract is let through: it is how a fact an older
         // release stored under the attribute is taken away.
-        if role == Role::Write
-            && set == "assert"
-            && let super::primitive::The::Attribute(attribute) = &fact.the
-            && let Some(error) = relations.derived_write(attribute, &member.form)
-        {
-            return Err((member.written(&[]), error));
+        if role == Role::Write && set == "assert" {
+            let error = match &fact.the {
+                The::Attribute(attribute) => relations
+                    .derived_write(attribute, &member.form)
+                    .or_else(|| virtual_write(relations.deduced(attribute)?, &member.form)),
+                The::Entry { domain, .. } => relations
+                    .deduced(domain)
+                    .and_then(|claim| virtual_write(claim, &member.form)),
+                The::Variable(_) => None,
+            };
+            if let Some(error) = error {
+                return Err((member.written(&[]), error));
+            }
         }
         return Ok((fact, None));
     }
@@ -3804,6 +3917,19 @@ fn resolved(
             (member.written(&inside), error)
         })?;
     let at_value = || member.written(&value_at);
+    if role == Role::Write
+        && let Some(error) = virtual_write(claim, form)
+    {
+        return Err((member.written(&relation_at), error));
+    }
+    if let Some(name) = claim.virtual_member()
+        && uses(value, name)
+    {
+        return Err((
+            at_value(),
+            Error::VirtualMember(form.to_string(), name.to_string()),
+        ));
+    }
     if role != Role::Read {
         written(form, name, value, claim).map_err(|error| (at_value(), error))?;
     }
@@ -3998,7 +4124,10 @@ fn resolved(
         the,
         of: subject.clone(),
         is,
-        deduced: None,
+        // A stored value of one only rules give a value is none it has. What
+        // is sent is not read so: it is sent, and never deduced.
+        deduced: (role == Role::Read && claim.deduced() && !channel)
+            .then_some(Syntax::Constant(Value::Boolean(true))),
     };
     let used = Use {
         name: keyword(name),
@@ -4051,6 +4180,16 @@ fn through(written: Syntax, kind: &Type) -> Syntax {
     }
 }
 
+/// Whether `value`, of a record, has to do with its member `name`: it names
+/// it, or takes the record whole.
+fn uses(value: &Syntax, name: &str) -> bool {
+    match option(value).unwrap_or(value) {
+        Syntax::Map(entries) => entries.iter().any(|(key, _)| member(key) == Some(name)),
+        Syntax::Blank => false,
+        _ => true,
+    }
+}
+
 /// What a write of `claim` must give: a record names every member not
 /// typed `(option …)`.
 fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(), Error> {
@@ -4058,10 +4197,9 @@ fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(
         return Ok(());
     };
     let named: Vec<&str> = entries.iter().filter_map(|(key, _)| member(key)).collect();
-    if let Some((missing, _)) = members
-        .iter()
-        .find(|(label, field)| !field.optional && !named.contains(&label.as_str()))
-    {
+    if let Some((missing, _)) = members.iter().find(|(label, field)| {
+        !field.optional && !field.deduced && !named.contains(&label.as_str())
+    }) {
         return Err(Error::Refused(format!(
             "{form} writes `:{name}` with no `:{missing}`, and only a member typed `(option …)` \
              may be left out"
@@ -4335,7 +4473,7 @@ fn concluded_type(concluded: &Syntax, value: &Type, bound: &dyn Fn(&str) -> Type
                         None => field.kind.clone(),
                     };
                     let optional = field.optional;
-                    (name.clone(), Field { kind, optional })
+                    (name.clone(), Field::new(kind, optional))
                 })
                 .collect(),
         ),
@@ -5686,10 +5824,7 @@ fn typed_members(
             };
             Some((
                 name.to_string(),
-                Field {
-                    kind,
-                    optional: optional || bound_optional,
-                },
+                Field::new(kind, optional || bound_optional),
             ))
         })
         .collect()

@@ -36,6 +36,7 @@ const CLAIMS: &str = "
 (concept :task/rename :the demo.task/rename :as {:task entity})
 (concept :task/toggle :the demo.task/toggle :as {:task entity :by (option text)})
 (concept :task/word :the demo.task/word :as text)
+(concept :task/size :the demo.task/size :as (virtual natural))
 (concept :look/open :the demo.look/open :as entity)
 (concept :entry/text :the demo.entry/text :as text)
 (concept :list/first :the demo.list/first :as {:rank natural})";
@@ -72,6 +73,9 @@ const DEFINITIONS: &[&str] = &[
     "(rule (deduce (?t :task/card {:title ?x :note (option ?n)})) (?t :task/title ?x) \
      (?t :task/note (option ?n)))",
     "(rule (deduce (?t :task/total (count ?g))) (?t :task/tag* ?g))",
+    "(rule (deduce (?t :task/size (count ?g))) (?t :task/tag* ?g))",
+    "(rule (deduce (?t :task/rank ?n)) (?t :task/size ?n) (unless (?t :task/size 3)))",
+    "(rule (?t :task/size ?n) (?n > 3) (assert (?t :task/note \"big\")))",
     "(rule (deduce (?t :task/groups* (distinct ?g))) (?t :task/tag* ?g))",
     "(rule (deduce (?t :task/best {:rank (max ?r) :title ?x})) (?t :task/next ?o) (?o :task/rank ?r) \
      (?o :task/title ?x))",

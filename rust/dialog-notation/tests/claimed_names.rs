@@ -1515,7 +1515,19 @@ fn it_names_a_claim_by_these_entities() -> Result<()> {
     Ok(())
 }
 
-const ENTITIES: [(&str, &str); 11] = [
+const ENTITIES: [(&str, &str); 14] = [
+    (
+        "(concept :t/k :the xyz.t/k :as (virtual integer))",
+        "concept:ChqHHpdLYoGnoZuYDdrsfuz2p69EvuUjMDv8Lejz8ste",
+    ),
+    (
+        "(concept :t/k :the xyz.t/k :as (option (virtual text)))",
+        "concept:dgi5x8g4BS7TWAbTG6MRiGnwapymTm3YJdk7qc2Wuve",
+    ),
+    (
+        "(concept :t/k :the xyz.t/k :as (virtual {:n natural}))",
+        "concept:5A6grMaRjE9ffnWzNWw9oxq2cRNwEUMak574mNsR5Wrx",
+    ),
     (
         "(concept :t/k :the xyz.t/k :as (option text))",
         "concept:5uuvRmn5SJHvQvtpLXUFBMWozS8QyXc5gyJKnbjVs7gU",

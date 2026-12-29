@@ -25,7 +25,7 @@ const CLAIMED: &str = "
     (concept :z/n :the app.z/n :as integer)
     (concept :z/measure :the app.z/measure :as any)
     (concept :z/on :the app.z/on :as entity)
-    (concept :z/entries :the app.z/entries :as natural)
+    (concept :z/entries :the app.z/entries :as (virtual natural))
     (concept :z/view :the app.z/view :as {:html any})
     (rule (deduce (?p :z/entries (count ?m))) (?p :z/log {?k ?m}))
     (concept :z/top :the app.z/top :as {:n any})

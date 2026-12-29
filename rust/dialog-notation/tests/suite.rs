@@ -547,6 +547,8 @@ mod view;
 mod view_shapes;
 #[path = "views.rs"]
 mod views;
+#[path = "virtual_names.rs"]
+mod virtual_names;
 #[path = "whole_record.rs"]
 mod whole_record;
 #[path = "within.rs"]

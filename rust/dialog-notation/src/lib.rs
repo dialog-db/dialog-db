@@ -510,6 +510,8 @@ impl Error {
                 write: say(&derived.write),
                 ..*derived
             })),
+            Error::Virtual(a, b) => Error::Virtual(say(&a), b),
+            Error::VirtualMember(a, b) => Error::VirtualMember(say(&a), b),
             Error::InvalidRelation(a) => Error::InvalidRelation(a),
             Error::Unlisted(unlisted) => Error::Unlisted(Box::new(Unlisted {
                 write: say(&unlisted.write),
@@ -844,6 +846,26 @@ fn derived(derived: &Derived) -> String {
     format!(
         "{} writes `{}`, which is only derived, and has no place for a fact: {instead}",
         derived.write, derived.relation
+    )
+}
+
+/// What [`Error::Virtual`] says.
+fn virtual_write(write: &str, name: &str) -> String {
+    use phase::claim::VIRTUAL;
+    format!(
+        "{write} stores a value of `{name}`, which is {VIRTUAL}: only a rule gives it one. Write \
+         a rule that deduces it, `(rule (deduce (?this {name} ?value)) conditions…)`, or leave \
+         `{VIRTUAL}` out of its concept to store it"
+    )
+}
+
+/// What [`Error::VirtualMember`] says.
+fn virtual_member(form: &str, member: &str) -> String {
+    use phase::claim::VIRTUAL;
+    format!(
+        "{form} has to do with the member `:{member}`, which is {VIRTUAL}, and that is not \
+         supported yet: give what a rule works out a concept of its own, `(concept :shop/left \
+         :the app.shop/left :as ({VIRTUAL} integer))`"
     )
 }
 
@@ -1310,6 +1332,16 @@ pub enum Error {
     /// later would break documents that relied on it.
     #[error("{}", derived(.0))]
     Derived(Box<Derived>),
+    /// A write of a relation only rules give a value, `(concept :shop/left
+    /// :the app.shop/left :as (virtual integer))`: the write, and the name. A
+    /// read finds what was deduced, so a value stored would be found by none.
+    #[error("{}", virtual_write(.0, .1))]
+    Virtual(String, String),
+    /// A member of a record marked as one only rules give, `{:left (virtual
+    /// integer)}`: the form that declares or uses it, and the member. Such a
+    /// member is to be worked out apart from the record, which is not built.
+    #[error("{}", virtual_member(.0, .1))]
+    VirtualMember(String, String),
     /// Two sites would derive into one relation, the one named, each
     /// said as its form where it is known. What is shown names the sites,
     /// not the relation, which is the notation's own.

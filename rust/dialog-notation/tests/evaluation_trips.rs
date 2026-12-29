@@ -520,6 +520,18 @@ async fn cost_of(
         }
         branch.refresh(&session).await?;
     }
+    evaluated(&session, &branch, analyzer, text, names, layers).await
+}
+
+/// What evaluating `text` costs the replica `branch` is of, by `analyzer`.
+async fn evaluated(
+    session: &Peer<VolatileSpace, dialog_peer::Session>,
+    branch: &Branch,
+    mut analyzer: Analyzer,
+    text: &str,
+    names: Names,
+    layers: usize,
+) -> Result<Cost> {
     simulation::lockstep(true);
     simulation::reset_tally();
     let started = tokio::time::Instant::now();
@@ -527,11 +539,11 @@ async fn cost_of(
     let errors = match layers {
         1 => {
             let checked = match names {
-                Names::Stored => check_on(&analyzer, &branch, text, &session).await?,
-                Names::Told => check(&analyzer, &branch, text, &session).await?,
+                Names::Stored => check_on(&analyzer, branch, text, session).await?,
+                Names::Told => check(&analyzer, branch, text, session).await?,
             };
             assert_eq!(checked.refusals().next(), None);
-            let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
+            let applied = apply(&mut analyzer, branch, &checked, session).await?;
             applied
                 .answers
                 .forms
@@ -540,16 +552,15 @@ async fn cost_of(
                 .count()
         }
         _ => {
-            let stack = branch.stack().perform(&session).await?;
+            let stack = branch.stack().perform(session).await?;
             let checked = match names {
-                Names::Stored => check_on(&analyzer, &stack, text, &session).await?,
-                Names::Told => check(&analyzer, stack.primary(), text, &session).await?,
+                Names::Stored => check_on(&analyzer, &stack, text, session).await?,
+                Names::Told => check(&analyzer, stack.primary(), text, session).await?,
             };
             assert_eq!(checked.refusals().next(), None);
-            let (transaction, _) =
-                stage(stack.transaction(), &analyzer, &checked, &session).await?;
-            transaction.commit().publish().perform(&session).await?;
-            let answers = answer(&stack, &checked, &session).await;
+            let (transaction, _) = stage(stack.transaction(), &analyzer, &checked, session).await?;
+            transaction.commit().publish().perform(session).await?;
+            let answers = answer(&stack, &checked, session).await;
             answers
                 .forms
                 .into_iter()
@@ -1463,6 +1474,45 @@ async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
         );
     }
     assert_eq!(waited[1..], [waited[0]; 2], "{waited:?}");
+    Ok(())
+}
+
+/// A name only rules give a value is read in no more round trips than one
+/// that takes a stored value too, by a program that holds nothing and
+/// knows the name from the space alone.
+#[tokio::test(start_paused = true)]
+async fn it_reads_a_virtual_name_in_no_trip_more() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut dearer = Vec::new();
+    for (layers, ahead) in OVER {
+        for select in [
+            "(select (id:7-3 :k400/left ?n))",
+            "(select (?t :k400/left ?n))",
+            "(select (?t :k400/left ?n) (?t :k7/v ?x))",
+            "(select (id:8-3 :k8/v ?x) (id:7-3 :k400/left (option ?n)))",
+        ] {
+            let mut costs = Vec::new();
+            for kind in ["natural", "(virtual natural)"] {
+                let held = format!(
+                    "(concept :k400/left :the app.k400/left :as {kind})
+                     (rule (deduce (?t :k400/left (count ?x))) (?t :k7/v* ?x))"
+                );
+                let Device {
+                    session, branch, ..
+                } = device(Before::Evaluated, &held, layers, ahead).await?;
+                let analyzer = Analyzer::new()?;
+                costs.push(
+                    evaluated(&session, &branch, analyzer, select, Names::Stored, layers).await?,
+                );
+            }
+            // Seen with `--nocapture`.
+            println!("{layers} layers, ahead {ahead}, {select}: {costs:?}");
+            if costs[1].trips > costs[0].trips {
+                dearer.push((layers, ahead, select, costs[0], costs[1]));
+            }
+        }
+    }
+    assert_eq!(dearer, []);
     Ok(())
 }
 

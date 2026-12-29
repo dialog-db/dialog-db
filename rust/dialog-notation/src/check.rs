@@ -2310,6 +2310,8 @@ mod tests {
             Error::Approves => "approves",
             Error::Unkept(..) => "unkept",
             Error::Derived(_) => "derived",
+            Error::Virtual(..) => "virtual",
+            Error::VirtualMember(..) => "virtual-member",
             Error::InvalidRelation(_) => "invalid-relation",
             Error::Unlisted(_) => "unlisted",
             Error::Builtin(..) => "builtin",

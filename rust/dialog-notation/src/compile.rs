@@ -3793,6 +3793,9 @@ impl Scope {
             (Term::Variable(_) | Term::Blank, Some(kind)) => {
                 self.typed(&field.term, kind, &field.only)?
             }
+            // What a select asks is said again in its answer, so the record
+            // read is a variable's, taken apart beside it.
+            (Term::Struct(_), _) if !self.facts => self.term(&field.term, None)?,
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
             // by default. A record built (`==`, a write, `entity-from`)

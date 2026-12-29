@@ -12,6 +12,7 @@
 //! | a type | as data |
 //! |---|---|
 //! | one a subject may have no value of, `(option text)` | `{"option" "text"}`, around any type but a record or a collection |
+//! | one only rules give, `(virtual integer)` | `{"virtual" "integer"}`, and `{"option" {"virtual" "integer"}}` of one a subject may have no value of |
 //! | a word, `any`, `keyword` | its text, `"integer"` |
 //! | an enum, `[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
@@ -38,11 +39,16 @@
 //! found under a name alone is what the name means. Applying a document that
 //! makes the claim stores whichever is missing.
 //!
-//! Whether a subject may have no value is part of what a claim says, so a claim
-//! with `(option …)` and one without are stored as two. They are one relation of
-//! one type all the same, and a name both are stored under is not left open: a
-//! subject may have no value where either says so, and a read has to say it.
+//! Whether a subject may have no value, and whether only rules give one, are
+//! part of what a claim says, so a claim with a mark and one without are stored
+//! as two. They are one relation of one type all the same, and a name both are
+//! stored under is not left open. A subject may have no value where either says
+//! so, and a read has to say it; only rules give the values where both say so.
 //! What a document claims itself is what the name means there.
+//!
+//! A member of a record may be marked `{"virtual" "integer"}` too. No document
+//! declares, reads or writes one yet, and the other members of a record a later
+//! release stored so are read and written as ever.
 //!
 //! A view needs no claim: where none declares its name, it brings one of its
 //! own, of the relation `concept.todo/page` for `:todo/page`, and that is
@@ -59,14 +65,14 @@ use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Cardinality as Kept, Composite, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
-use crate::phase::claim::{Type, bare};
+use crate::phase::claim::{Type, VIRTUAL, bare};
 use crate::phase::{Claim, keyword};
 use crate::{Error, Syntax};
 
 #[cfg(feature = "repository")]
 mod read;
 #[cfg(feature = "repository")]
-pub(crate) use read::{read, read_of};
+pub(crate) use read::{marks, read, read_of};
 
 /// What texts said of claims that no commit has stored yet: the next commit
 /// takes it along.
@@ -162,11 +168,7 @@ impl Statement for StoredClaim {
 impl StoredClaim {
     /// `claim` as it is stored.
     pub fn of(claim: &Claim) -> Result<StoredClaim, Error> {
-        let kind = data(&claim.value)?;
-        let kind = match claim.optional() {
-            true => map([("option", kind)])?,
-            false => kind,
-        };
+        let kind = marked(data(&claim.value)?, claim.optional(), claim.deduced())?;
         let value = map([("the", symbol(&claim.the)?), ("type", kind)])?;
         Ok(StoredClaim {
             this: entity(&value)?,
@@ -264,6 +266,18 @@ pub(crate) fn kept_under(value: &Value) -> Option<Entity> {
     called(the.strip_prefix('/').unwrap_or(the))
 }
 
+/// `kind`, a type as data, with its marks: `{"option" {"virtual" "integer"}}`.
+pub(crate) fn marked(kind: Value, optional: bool, deduced: bool) -> Result<Value, Error> {
+    let kind = match deduced {
+        true => map([(VIRTUAL, kind)])?,
+        false => kind,
+    };
+    match optional {
+        true => map([("option", kind)]),
+        false => Ok(kind),
+    }
+}
+
 /// `kind` as plain data.
 pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
     let text = |word: &str| Value::String(word.to_string());
@@ -282,11 +296,7 @@ pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
         Type::Record(members) => {
             let mut held = Vec::with_capacity(members.len());
             for (name, field) in members {
-                let kind = data(&field.kind)?;
-                let kind = match field.optional {
-                    true => map([("option", kind)])?,
-                    false => kind,
-                };
+                let kind = marked(data(&field.kind)?, field.optional, field.deduced)?;
                 held.push((text(name), kind));
             }
             map([("record", composite(Composite::map(held))?)])?

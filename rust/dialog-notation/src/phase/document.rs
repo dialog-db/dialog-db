@@ -487,6 +487,13 @@ fn declare_with(
             if let Ok(claim) = &read {
                 relations.claim_here(&claim.name);
             }
+            let read = read.and_then(|claim| match claim.virtual_member() {
+                Some(name) => {
+                    let error = Error::VirtualMember(claim.line(), name.to_string());
+                    Err((Vec::new(), error))
+                }
+                None => Ok(claim),
+            });
             match read {
                 Ok(claim) => match relations.supplants(&claim) {
                     Some(error) => refused.push((at, (Vec::new(), error))),
@@ -1626,7 +1633,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     .cores
                     .insert(at, cores.into_iter().map(Arc::new).collect());
                 let warned = phased.warned.entry(at).or_default();
-                for warning in resolved.iter().flat_map(|resolved| &resolved.warnings) {
+                let said = resolved.iter().flat_map(|resolved| &resolved.warnings);
+                let gathered = resolve::gathered(&written[at], relations);
+                for warning in said.chain(&gathered) {
                     if !warned.contains(warning) {
                         warned.push(warning.clone());
                     }

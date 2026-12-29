@@ -103,6 +103,51 @@ pub struct Field {
     pub kind: Type,
     /// Whether it is typed `(option …)`: a write may leave it out.
     pub optional: bool,
+    /// Whether it is typed `(virtual …)`: only rules give it, which no document
+    /// may ask for yet ([`Claim::virtual_member`]). One a later release stored
+    /// says so.
+    pub deduced: bool,
+}
+
+impl Field {
+    /// A member of the type `kind`, `optional` or not.
+    pub fn new(kind: Type, optional: bool) -> Field {
+        Field {
+            kind,
+            optional,
+            deduced: false,
+        }
+    }
+}
+
+/// The mark of a type whose values only rules give, `(virtual integer)`.
+pub(crate) const VIRTUAL: &str = "virtual";
+
+/// What `written` marks as `(virtual …)`, `None` where it is not. The names of
+/// a record read as the mark's own, `(virtual {:title text})`.
+fn unmarked(written: &Syntax) -> Option<std::borrow::Cow<'_, Syntax>> {
+    use std::borrow::Cow;
+    if written.applies() != Some(VIRTUAL) {
+        return None;
+    }
+    let operand = written.operand()?;
+    match (operand.items.as_slice(), operand.terms.is_empty()) {
+        ([kind], true) => Some(Cow::Borrowed(kind)),
+        ([] | [_], false) => Some(Cow::Owned(super::called_record(operand))),
+        _ => None,
+    }
+}
+
+/// `kind` with its marks, `(option (virtual integer))`.
+pub(crate) fn mark(kind: Syntax, optional: bool, deduced: bool) -> Syntax {
+    let kind = match deduced {
+        true => super::apply(VIRTUAL, vec![kind]),
+        false => kind,
+    };
+    match optional {
+        true => super::apply("option", vec![kind]),
+        false => kind,
+    }
 }
 
 /// How many members, those of its records within records counted, the type
@@ -164,6 +209,34 @@ impl Type {
         self
     }
 
+    /// The type as text, one for one type whatever order its cases are in.
+    fn canonical(&self) -> String {
+        match self {
+            Type::Enum(cases) => {
+                let mut cases = cases.clone();
+                cases.sort();
+                Type::Enum(cases).form().to_string()
+            }
+            Type::Record(members) => {
+                let mut members: Vec<String> = members
+                    .iter()
+                    .map(|(name, field)| {
+                        format!(
+                            "{name} {} {} {}",
+                            field.optional,
+                            field.deduced,
+                            field.kind.canonical()
+                        )
+                    })
+                    .collect();
+                members.sort();
+                format!("{members:?}")
+            }
+            Type::Keyed { key, value } => format!("{{{key} {}}}", value.canonical()),
+            kind => kind.form().to_string(),
+        }
+    }
+
     /// The type as a claim writes it.
     pub fn form(&self) -> Syntax {
         match self {
@@ -181,10 +254,7 @@ impl Type {
                             true => super::keyword(name),
                             false => Syntax::Reference(name.clone()),
                         };
-                        let kind = match field.optional {
-                            true => super::apply("option", vec![field.kind.form()]),
-                            false => field.kind.form(),
-                        };
+                        let kind = mark(field.kind.form(), field.optional, field.deduced);
                         (key, kind)
                     })
                     .collect(),
@@ -263,7 +333,9 @@ impl Type {
                         Some(inner) => (inner, true),
                         None => (kind, false),
                     };
-                    let kind = Type::read(kind)?;
+                    let marked = unmarked(kind);
+                    let deduced = marked.is_some();
+                    let kind = Type::read(marked.as_deref().unwrap_or(kind))?;
                     if matches!(kind, Type::Record(_) | Type::Keyed { .. }) {
                         return Err(Error::Unsupported(format!(
                             "the member `:{name}` typed {}: a member of a record is typed \
@@ -272,7 +344,12 @@ impl Type {
                             kind.form()
                         )));
                     }
-                    members.push((name.to_string(), Field { kind, optional }));
+                    let field = Field {
+                        kind,
+                        optional,
+                        deduced,
+                    };
+                    members.push((name.to_string(), field));
                 }
                 // A record's members have no order: they are one record
                 // in any order written.
@@ -287,6 +364,11 @@ impl Type {
             _ if option(written).is_some() => Err(Error::Refused(format!(
                 "{written}: `(option …)` stands around the whole type a concept gives, `(option \
                  text)`, or around a member's of a record, and inside no other type"
+            ))),
+            _ if written.applies() == Some(VIRTUAL) => Err(Error::Refused(format!(
+                "{written}: `(virtual …)` stands around the whole type a concept gives, once, \
+                 `(virtual integer)`, and inside `option` where there may be no value, `(option \
+                 (virtual integer))`"
             ))),
             Syntax::Reference(word) if word == "any" => Ok(Type::Any),
             Syntax::Reference(word) if word == "keyword" => Ok(Type::Keyword),
@@ -761,7 +843,7 @@ impl Claim {
                         .map(|(name, field)| {
                             let kind = said(&field.kind);
                             let optional = field.optional;
-                            (name.clone(), Field { kind, optional })
+                            (name.clone(), Field::new(kind, optional))
                         })
                         .collect(),
                 ),
@@ -810,10 +892,7 @@ impl Claim {
     /// :the app.todo/title :as text)`, its name with no star, whichever of
     /// its names this is of.
     pub(crate) fn line(&self) -> String {
-        let kind = match self.optional() {
-            true => super::apply("option", vec![self.value.form()]),
-            false => self.value.form(),
-        };
+        let kind = mark(self.value.form(), self.optional(), self.deduced());
         let items = vec![
             super::keyword(bare(&self.name)),
             super::keyword("the"),
@@ -1100,6 +1179,20 @@ impl Claim {
             Some(inner) => (inner.clone(), true),
             None => (value, false),
         };
+        // `(virtual integer)` says that only rules give a value.
+        let (value, deduced) = match unmarked(&value).map(std::borrow::Cow::into_owned) {
+            Some(inner) if inner.applies() == Some("option") => {
+                return Err((
+                    Vec::new(),
+                    Error::Refused(format!(
+                        "({VIRTUAL} {inner}): `option` stands around `{VIRTUAL}`, `(option \
+                         ({VIRTUAL} text))`"
+                    )),
+                ));
+            }
+            Some(inner) => (inner, true),
+            None => (value, false),
+        };
         // A record and a collection are always there: what may be missing
         // is a member of the one, and the other has no entries.
         let parts = |kind: &Type| matches!(kind, Type::Record(_) | Type::Keyed { .. });
@@ -1118,10 +1211,7 @@ impl Claim {
             true => vec![Segment::Item(map_at)],
             false => vec![Segment::Item(map_at), Segment::Value(at)],
         };
-        let as_said = |value: &Type| match may_be_absent {
-            true => super::apply("option", vec![value.form()]),
-            false => value.form(),
-        };
+        let as_said = |value: &Type| mark(value.form(), may_be_absent, deduced);
         let mut the = None;
         let mut cardinality = None;
         let mut layer = None;
@@ -1292,6 +1382,39 @@ impl Claim {
     /// never by a plain `?x` ([`super::optional`]).
     pub fn optional(&self) -> bool {
         self.value_form().is_some_and(|kind| option(kind).is_some())
+    }
+
+    /// Whether only rules give it a value, by `(virtual …)` around the type:
+    /// `(concept :shop/size :the app.shop/size :as (virtual integer))`. No
+    /// document stores one, and a read finds what was deduced, never what was
+    /// stored all the same.
+    pub fn deduced(&self) -> bool {
+        self.value_form()
+            .is_some_and(|kind| option(kind).unwrap_or(kind).applies() == Some(VIRTUAL))
+    }
+
+    /// This claim as one only rules give a value.
+    pub(crate) fn as_virtual(&self) -> Claim {
+        self.marked_as(self.optional(), true)
+    }
+
+    /// This claim marked as `optional` and `deduced` say.
+    fn marked_as(&self, optional: bool, deduced: bool) -> Claim {
+        let mut claim = self.clone();
+        value_mut(&mut claim.form, mark(self.value.form(), optional, deduced));
+        claim.referred = Uncompared::default();
+        claim
+    }
+
+    /// The first member of its record that is typed `(virtual …)`, which no
+    /// document may read, write or declare yet: the member is worked out by
+    /// rules, and kept apart from the record.
+    pub(crate) fn virtual_member(&self) -> Option<&str> {
+        let Type::Record(members) = &self.value else {
+            return None;
+        };
+        let mut marked = members.iter().filter(|(_, field)| field.deduced);
+        marked.next().map(|(name, _)| name.as_str())
     }
 
     /// The type of its value, as the claim writes it.
@@ -1586,7 +1709,7 @@ pub(crate) fn either(one: &Type, other: &Type) -> Type {
                     .map(|((name, field), (_, of))| {
                         let kind = either(&field.kind, &of.kind);
                         let optional = field.optional || of.optional;
-                        (name.clone(), Field { kind, optional })
+                        (name.clone(), Field::new(kind, optional))
                     })
                     .collect(),
             )
@@ -1631,22 +1754,18 @@ fn members_of_either(
     let mut between: BTreeMap<String, Field> = BTreeMap::new();
     for (name, field) in members {
         let field = match others.iter().find(|(other, _)| other == name) {
-            Some((_, beside)) => Field {
-                kind: kind(&field.kind, &beside.kind),
-                optional: field.optional || beside.optional,
-            },
-            None => Field {
-                kind: field.kind.clone(),
-                optional: true,
-            },
+            Some((_, beside)) => Field::new(
+                kind(&field.kind, &beside.kind),
+                field.optional || beside.optional,
+            ),
+            None => Field::new(field.kind.clone(), true),
         };
         between.insert(name.clone(), field);
     }
     for (name, field) in others {
-        between.entry(name.clone()).or_insert_with(|| Field {
-            kind: field.kind.clone(),
-            optional: true,
-        });
+        between
+            .entry(name.clone())
+            .or_insert_with(|| Field::new(field.kind.clone(), true));
     }
     Type::Record(between.into_iter().collect())
 }
@@ -2071,6 +2190,13 @@ pub struct Relations {
     /// a database gave leave open, with those claims as a document writes
     /// them: no claim is found by it while the document is read.
     contested: BTreeMap<String, Vec<String>>,
+    /// The claims of each name two of which say one relation and one type and
+    /// differ in how the type is marked, each two as the one they come to
+    /// ([`settle`](Self::settle)). Derived from [`claims`](Self::claims)
+    /// whenever it changes.
+    settled: BTreeMap<String, Arc<Vec<Claim>>>,
+    /// The names of which a claim marks its type.
+    marked: BTreeSet<String>,
 }
 
 /// What a document already on the branch gives, by what each is found by.
@@ -2439,12 +2565,14 @@ impl Relations {
         let bare = name.strip_suffix('!').unwrap_or(name);
         let sent = format!("{bare}!");
         self.channels.remove(&sent);
+        self.settle(name);
         if self.claims.contains_key(&sent) {
             return;
         }
         let derived: Vec<Claim> = self
-            .claims
+            .settled
             .get(bare)
+            .or_else(|| self.claims.get(bare))
             .into_iter()
             .flat_map(|claims| claims.iter())
             .filter_map(|claim| claim.sent_as(&sent))
@@ -2458,7 +2586,9 @@ impl Relations {
     /// whose claims are those it was derived from and then `added`.
     fn channel_more(&mut self, name: &str, added: &[Claim]) {
         let sent = format!("{name}!");
-        if name.ends_with('!') || self.claims.contains_key(&sent) {
+        let marks = |claim: &Claim| claim.optional() || claim.deduced();
+        let settles = self.marked.contains(name) || added.iter().any(marks);
+        if settles || name.ends_with('!') || self.claims.contains_key(&sent) {
             return self.rechannel_name(name);
         }
         let mut derived = added.iter().filter_map(|claim| claim.sent_as(&sent));
@@ -2808,6 +2938,9 @@ impl Relations {
                 claim.read = read;
             }
         }
+        if otherwise && self.marked.contains(name) {
+            self.settle(name);
+        }
         otherwise
     }
 
@@ -2820,6 +2953,8 @@ impl Relations {
                 claims.iter_mut().for_each(|claim| claim.read = None);
             }
         }
+        let marked: Vec<String> = self.settled.keys().cloned().collect();
+        marked.iter().for_each(|name| self.settle(name));
     }
 
     /// The claims that keep their facts under `attribute`, every short
@@ -2833,7 +2968,10 @@ impl Relations {
             .collect();
         // One that has a name here is found by it.
         for claim in &self.of_relations {
-            if claim.the == attribute && !found.iter().any(|held| alike(&held.value, &claim.value))
+            if claim.the == attribute
+                && !found.iter().any(|held| {
+                    alike(&held.value, &claim.value) && held.deduced() == claim.deduced()
+                })
             {
                 found.push(claim);
             }
@@ -3195,34 +3333,111 @@ impl Relations {
         if self.open(name) {
             return &[];
         }
-        self.claims
+        self.settled
             .get(name)
+            .or_else(|| self.claims.get(name))
             .or_else(|| self.channels.get(name))
             .map(|claims| claims.as_slice())
             .unwrap_or_else(|| approval(name))
     }
 
-    /// The [claims](Self::claims) of `name`, but for each that says a subject
-    /// always has a value where another of the same relation and type says that
-    /// it may have none. The two are one concept, and a read by the first would
-    /// leave out who has none and not say so.
+    /// Whether `claim`, one of [`claims`](Self::claims), is one a database
+    /// gave, or comes of one.
+    fn is_supplied(&self, claim: &Claim) -> bool {
+        self.supplied.iter().any(|of| {
+            of.name == claim.name
+                && of.the == claim.the
+                && of.value.canonical() == claim.value.canonical()
+        })
+    }
+
+    /// Find what the claims of `name` come to where two say one relation of
+    /// one type and mark the type otherwise. They are one concept:
+    ///
+    /// - A subject may have no value where either says so: a read by the other
+    ///   would leave out who has none and not say so.
+    /// - Only rules give a value where both say so: a peer that says it of a
+    ///   name others store values of takes none of them away.
+    ///
+    /// The two go opposite ways, each to what breaks nothing in silence: a
+    /// plain read of what may be missing would lose rows and say nothing,
+    /// while an `assert` that a peer's mark forbids would stop a program that
+    /// works.
     ///
     /// Each stays among those held, since either may be taken back, and a
-    /// document already on the branch may have been read by the first alone
+    /// document already on the branch may have been read by one alone
     /// ([`hide`](Self::hide)).
-    pub(crate) fn settled(&self, name: &str) -> Vec<&Claim> {
-        let claims = self.claims(name);
-        let optional: Vec<&Claim> = match claims.len() {
-            0 | 1 => Vec::new(),
-            _ => claims.iter().filter(|claim| claim.optional()).collect(),
+    fn settle(&mut self, name: &str) {
+        self.settled.remove(name);
+        let marks = |claim: &Claim| claim.optional() || claim.deduced();
+        let Some(claims) = self.claims.get(name) else {
+            self.marked.remove(name);
+            return;
         };
-        let yields = |claim: &Claim| {
-            let mut optional = optional.iter();
-            !claim.concept
-                && !claim.optional()
-                && optional.any(|of| of.the == claim.the && alike(&of.value, &claim.value))
+        if !claims.iter().any(|claim| !claim.concept && marks(claim)) {
+            self.marked.remove(name);
+            return;
+        }
+        self.marked.insert(name.to_string());
+        if claims.len() < 2 {
+            return;
+        }
+        let mut groups: BTreeMap<(&str, String), Vec<&Claim>> = BTreeMap::new();
+        for claim in claims.iter().filter(|claim| !claim.concept) {
+            let of = (claim.the.as_str(), claim.value.canonical());
+            groups.entry(of).or_default().push(claim);
+        }
+        if groups.values().all(|group| group.len() == 1) {
+            return;
+        }
+        let one = |group: Vec<&Claim>| {
+            let optional = group.iter().any(|claim| claim.optional());
+            let deduced = group.iter().all(|claim| claim.deduced());
+            let says = |claim: &&&Claim| claim.optional() == optional && claim.deduced() == deduced;
+            // Of several, the same whichever was told first.
+            let least = |claim: &&&Claim| claim.form.to_string();
+            let held = group.iter().filter(says).min_by_key(least);
+            match (held, group.iter().min_by_key(least)) {
+                (Some(claim), _) => Some((**claim).clone()),
+                (None, first) => first.map(|claim| claim.marked_as(optional, deduced)),
+            }
         };
-        claims.iter().filter(|claim| !yields(claim)).collect()
+        let inferred = claims.iter().filter(|claim| claim.concept).cloned();
+        let settled = groups
+            .into_values()
+            .filter_map(one)
+            .chain(inferred)
+            .collect();
+        self.settled.insert(name.to_string(), Arc::new(settled));
+    }
+
+    /// Of `name`, a claim that says only rules give it values, and the claim of
+    /// the same relation that does not, and so is what the name means.
+    #[cfg(feature = "repository")]
+    pub(crate) fn unmarked_too(&self, name: &str) -> Option<(&Claim, &Claim)> {
+        let marked = self.marked.get(name)?;
+        let claims = self.claims.get(marked)?;
+        claims
+            .iter()
+            .filter(|claim| claim.deduced())
+            .find_map(|one| {
+                let plain = claims.iter().find(|other| {
+                    !other.concept
+                        && !other.deduced()
+                        && other.the == one.the
+                        && other.value.canonical() == one.value.canonical()
+                })?;
+                Some((one, plain))
+            })
+    }
+
+    /// The claim of `attribute` where every one held says that only rules give
+    /// it a value.
+    pub(crate) fn deduced(&self, attribute: &str) -> Option<&Claim> {
+        let kept = self.kept_under(attribute);
+        let mut claims = kept.iter().filter(|claim| !claim.concept);
+        let first = claims.clone().min_by_key(|claim| claim.name.as_str())?;
+        claims.all(|claim| claim.deduced()).then_some(*first)
     }
 
     /// The refusal of a use of `name`, which no claim declares: one
@@ -3342,7 +3557,7 @@ impl Relations {
         {
             return Ok(claim);
         }
-        let claims = self.settled(name);
+        let claims: Vec<&Claim> = self.claims(name).iter().collect();
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }
@@ -3366,8 +3581,7 @@ impl Relations {
             listed.sort();
             listed
         };
-        if retracts && claims.len() > 1 && claims.iter().any(|claim| self.supplied.contains(claim))
-        {
+        if retracts && claims.len() > 1 && claims.iter().any(|claim| self.is_supplied(claim)) {
             return Err((
                 None,
                 Error::Contested(format!(":{name}"), listed(&claims, &Claim::line)),
@@ -3390,7 +3604,7 @@ impl Relations {
                 Error::Unfitting(written, listed(several, &Claim::signature)),
             )),
             (several, _)
-                if several.iter().any(|claim| self.supplied.contains(claim))
+                if several.iter().any(|claim| self.is_supplied(claim))
                     && !told_apart(several, value) =>
             {
                 Err((

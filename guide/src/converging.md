@@ -73,7 +73,7 @@ A read can pick from them by rank. `(max ?n)` in the place of the value takes th
 Bob gives the answer a name, so the rest of the list does not have to know how it is come by:
 
 ```clj
-(concept :grocery/amount :the demo.grocery/amount :as natural)
+(concept :grocery/amount :the demo.grocery/amount :as (virtual natural))
 
 ; How many to buy: the most anyone asked for.
 (rule (deduce (?item :grocery/amount ?most))
@@ -129,11 +129,13 @@ It stays because of the `unless`. The butter's shelf arrives with its name, so o
 Counting is the case to keep away from `assert`. A rule that reads a number, adds one and asserts it does so on each device, and one item is counted twice. A rule that deduces the count reads what is there and stores nothing, so it counts each item once wherever it runs:
 
 ```clj
-(concept :shop/size :the demo.shop/size :as natural)
+(concept :shop/size :the demo.shop/size :as (virtual natural))
 
 (rule (deduce (?shop :shop/size (count ?item)))
   (?item :grocery/shop ?shop))
 ```
+
+`(virtual natural)` keeps the first kind of rule out: only a `deduce` may give `:shop/size` a value, and a rule that asserts it is refused.
 
 ## Choosing, relation by relation
 

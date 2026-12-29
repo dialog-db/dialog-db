@@ -149,7 +149,7 @@ impl Write<'_> {
             let named: Option<Vec<(String, Field)>> = known.as_ref().map(|known| {
                 let any = |(name, field): &(String, Field)| {
                     let (kind, optional) = (Type::Any, field.optional);
-                    (name.clone(), Field { kind, optional })
+                    (name.clone(), Field::new(kind, optional))
                 };
                 known.iter().map(any).collect()
             });
@@ -458,7 +458,7 @@ impl Why {
                     .iter()
                     .all(|record| record.get(name).is_some_and(|said| said.optional));
                 let optional = missed && !inferred;
-                (name.clone(), Field { kind, optional })
+                (name.clone(), Field::new(kind, optional))
             })
             .collect();
         read.by_name(name, declared, Some(&known))

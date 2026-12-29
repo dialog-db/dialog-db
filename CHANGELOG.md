@@ -14,6 +14,47 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept can say that only rules give it a value: `(virtual integer)`
+
+For [#2313](https://github.com/dialog-db/dialog-db/issues/2313).
+
+A count that a rule deduces and somebody also types is a number that is right
+until the next change. Until now both were allowed for every relation, and a
+read gave one or the other. `(concept :shop/left :the demo.shop/left :as (virtual
+natural))` says that only rules give a shop this number.
+
+What this changes for you:
+
+- `assert` of such a relation is refused whatever the value, in a rule and in a
+  button too: `Error::Virtual`, code `virtual`. The message says to deduce it.
+- A read finds what rules deduce and never a stored value, whether an older
+  program stored it or it was there before the mark.
+- `retract` is allowed, with a warning, so that such old values can be cleared.
+- The mark goes around the whole type and inside `option`, `(option (virtual
+  text))`. On one member of a record it is read and refused as not supported
+  yet: `Error::VirtualMember`, code `virtual-member`.
+- Where the database holds one name with the mark and without, a stored value
+  counts, and whoever uses the name is told which concept to uninstall. A
+  document that declares the name itself is read by what it says.
+- A rule that deduces a count, a set, a least or a greatest value into a
+  relation without the mark gets a warning that offers it. It is not refused. A
+  record that holds a count beside other members gets no warning.
+
+#### Compatibility and migration
+
+- The mark is stored with the concept, as `{"virtual" "integer"}` in its
+  `"type"`. A concept without it keeps its entity. No fact, rule or view is
+  rewritten.
+- A rule stored before its relation got the mark runs on. Where it asserts the
+  relation, what it stores is read by no one.
+- A rule that reads such a relation is stored as a read of deduced values, which
+  is another rule than one that reads it without the mark.
+- A build before this one sets a concept with the mark aside and says so, and
+  still stores values of the relation where its own document declares it.
+
+Why: what is counted should not compete with what is typed, and `option`
+already showed that a concept can say such a thing of its values.
+
 ### A concept that may have no value says so on every device
 
 [#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).

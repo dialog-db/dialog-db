@@ -284,12 +284,20 @@ A derived fact can be a condition of another rule. Bob wants to know which shops
 Then a count of those, shop by shop. `(count ?item)` in the fact a rule deduces gathers the `?item`s that meet the conditions into one number. The rest of that fact says what is counted together: here its entity is `?shop`, so there is one count for each shop.
 
 ```clj
-(concept :shop/left :the demo.shop/left :as natural)
+(concept :shop/left :the demo.shop/left :as (virtual natural))
 
 ; How many items a shop still has for us.
 (rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 ```
+
+`(virtual natural)` says that only rules give a shop this number. A count that somebody also types is wrong as soon as the list changes, so writing one is an error:
+
+```clj
+(assert (shop:bakery :shop/left 0))
+```
+
+A `virtual` relation can only be deduced, and a question about it finds what the rules say and nothing else. The mark is a choice. Without it a rule may still deduce the relation, and Bob may write it too.
 
 ```clj
 (select (?shop :shop/name ?name :shop/left ?left))
@@ -325,7 +333,7 @@ The whole data model is eight concepts and three rules:
 (concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
 (concept :grocery/left :the demo.grocery/left :as boolean)
-(concept :shop/left :the demo.shop/left :as natural)
+(concept :shop/left :the demo.shop/left :as (virtual natural))
 
 ; A line of the list.
 (rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
@@ -343,7 +351,7 @@ The whole data model is eight concepts and three rules:
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
-Five relations are written and three are derived, and a reader cannot tell which is which from a question. That is the point of the split. What is stored is only what somebody decided: a name, a shop, that something is in the basket. Everything that follows from those decisions is a rule, so it cannot fall out of step with them.
+Five relations are written and three are derived, and a reader cannot tell which is which from a question. `virtual` in a concept tells the author of the next rule, and Bob put it on the count, the one a typed value would spoil. That is the point of the split. What is stored is only what somebody decided: a name, a shop, that something is in the basket. Everything that follows from those decisions is a rule, so it cannot fall out of step with them.
 
 The concepts and the rules are data as well. Each is stored as facts in the same tree as the groceries (see [Queries](./queries.md#rules) and [Definitions](./definitions.md#bobs-list)), and travels with them when the repository syncs. A text Bob writes tomorrow can say `:grocery/name` without declaring it again, since the name is looked up among the stored concepts.
 
@@ -355,6 +363,7 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 |---|---|
 | `(concept :short/name :the domain/name :as type)` | Gives a relation a short name and says what its value is |
 | `:short/name*` in a fact or a pattern | Every value of the relation, where the plain name means the last |
+| `:as (virtual type)` in a concept | Only rules give the relation a value, and writing one is an error |
 | `(assert FACT)` | Writes a fact, which holds until it is retracted |
 | `(rule (deduce FACT) condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |

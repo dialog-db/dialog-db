@@ -185,6 +185,12 @@ pub(crate) fn redomained_all(tree: Syntax, renamed: &BTreeMap<String, String>) -
         .fold(tree, |tree, (from, to)| redomained(tree, from, to))
 }
 
+/// Whether `value`, given in a head, is what several rows come to, `(count
+/// ?item)`. A record or a list that holds one beside other members is not.
+pub(super) fn gathers(value: &Syntax) -> bool {
+    aggregator(value).is_some() || super::wrapped(value, crate::primitive::DISTINCT).is_some()
+}
+
 /// Whether `name` is the short name of a fold's relation ([`short`]),
 /// `fold-<hash>/count`, which the notation makes and no document may
 /// write.
@@ -395,14 +401,16 @@ fn no_number(
 /// another attribute answers.
 fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
     let shown = |part: Option<&Syntax>| part.map(ToString::to_string).unwrap_or_default();
-    let framed = data::tuple([
+    let mut parts = vec![
         data::text("fold"),
         data::text(word),
         data::text(read.attribute),
         data::text(if read.starred { "*" } else { "" }),
         data::text(shown(read.key)),
         data::text(shown(read.layer)),
-    ])?;
+    ];
+    parts.extend(read.deduced.then(|| data::text(super::claim::VIRTUAL)));
+    let framed = data::tuple(parts)?;
     Ok(format!("{}/{word}", hashed(&framed)))
 }
 
@@ -428,6 +436,10 @@ struct Read<'a> {
     key: Option<&'a Syntax>,
     /// The layer read.
     layer: Option<&'a Syntax>,
+    /// Whether only rules give the relation its values
+    /// ([`Claim::deduced`](super::claim::Claim::deduced)), so that no stored
+    /// one is folded: another fold than one of a claim that does not say so.
+    deduced: bool,
 }
 
 /// The short name a fold's relation is read by: its domain's hash alone,
@@ -836,7 +848,7 @@ fn lift_head(
              `integer`, `natural`, `float`, `text` or `entity`"
         ))));
     }
-    let claims = relations.settled(named);
+    let claims = relations.claims(named);
     let Some(claim) = claims.first() else {
         return Ok(None);
     };
@@ -1379,17 +1391,15 @@ fn folding(
         None => Syntax::Variable("v".into()),
     };
     let read = placed(parsed(&read_text)?, "w", &value_read);
-    let attribute = relations
-        .claims(named)
-        .first()
-        .map(|claim| claim.the.as_str())
-        .unwrap_or(named);
+    let declared = relations.claims(named).first();
+    let attribute = declared.map(|claim| claim.the.as_str()).unwrap_or(named);
     let folded = relation(
         &Read {
             attribute,
             starred: named.ends_with('*'),
             key: key.as_ref(),
             layer: Some(layer),
+            deduced: declared.is_some_and(super::claim::Claim::deduced),
         },
         word,
     )?;

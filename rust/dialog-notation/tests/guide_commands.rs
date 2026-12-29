@@ -23,7 +23,7 @@ const MODEL: &str = r#"
 (concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
 (concept :grocery/left :the demo.grocery/left :as boolean)
-(concept :shop/left :the demo.shop/left :as natural)
+(concept :shop/left :the demo.shop/left :as (virtual natural))
 
 ; A line of the list.
 (rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))

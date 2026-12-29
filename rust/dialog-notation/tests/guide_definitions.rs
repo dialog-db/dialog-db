@@ -107,6 +107,41 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// What the section on what only rules give says: the count is read and not
+/// written, and a member of a record cannot have the mark yet.
+#[dialog_common::test]
+async fn it_counts_into_what_only_rules_give() -> Result<()> {
+    let mut notebook = grocery().await?;
+    let counted = "(concept :grocery/shop :the demo.grocery/shop :as entity)
+        (concept :shop/left :the demo.shop/left :as (virtual natural))
+        (rule (deduce (?shop :shop/left (count ?item))) (?item :grocery/shop ?shop))";
+    notebook.submit(counted).await?;
+    notebook
+        .submit("(assert (item:1 :grocery/shop shop:bakery))")
+        .await?;
+    assert_eq!(
+        notebook.submit("(select (?shop :shop/left ?n))").await?.0,
+        ["(shop:bakery :shop/left 1)"]
+    );
+    for text in [
+        "(assert (shop:bakery :shop/left 3))",
+        "(rule (?item :grocery/shop ?shop) (assert (?shop :shop/left 3)))",
+    ] {
+        let error = refusal(&mut notebook, text).await?;
+        assert!(matches!(error, Error::Virtual(..)), "{text}: {error:?}");
+    }
+    let member =
+        "(concept :shop/card :the demo.shop/card :as {:name text :left (virtual natural)})";
+    let error = refusal(&mut notebook, member).await?;
+    assert!(matches!(error, Error::VirtualMember(..)), "{error:?}");
+    let warned = notebook
+        .submit("(retract (shop:bakery :shop/left 3))")
+        .await?
+        .1;
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    Ok(())
+}
+
 /// Two rules for one form, one that greets and one that notes who was
 /// greeted, are both in force, with one warning.
 #[dialog_common::test]

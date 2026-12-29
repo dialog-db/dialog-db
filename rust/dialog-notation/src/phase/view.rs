@@ -3341,6 +3341,17 @@ fn posted(
             ))));
             continue;
         }
+        // Only a rule gives it a value, so none is sent.
+        if let Some(claim) = relations
+            .claims(command)
+            .iter()
+            .find(|claim| claim.deduced())
+        {
+            let sent = format!(":on{} (:{command} …)", event.kind);
+            let name = claim.name.trim_end_matches('!');
+            refused.push(at(Error::Virtual(sent, format!(":{name}"))));
+            continue;
+        }
         let given: BTreeSet<String> = event
             .fields
             .iter()

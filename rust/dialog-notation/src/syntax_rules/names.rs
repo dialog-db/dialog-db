@@ -42,8 +42,9 @@ use dialog_query::definition::{Claimed, Names};
 
 use super::lower::Read;
 use crate::Error;
+use crate::claimed::{self, marks};
 use crate::pattern::optional::of_syntax;
-use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_shape};
+use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_shape, mark};
 use crate::phase::view::HTML;
 use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE};
@@ -501,10 +502,7 @@ fn claimed(claim: &Claim) -> Result<Claimed, Error> {
     Ok(Claimed {
         the,
         many: claim.cardinality == Cardinality::Many,
-        kind: match claim.optional() {
-            true => map([("option", kind)])?,
-            false => kind,
-        },
+        kind: claimed::marked(kind, claim.optional(), claim.deduced())?,
     })
 }
 
@@ -514,10 +512,8 @@ fn of(name: &str, held: &Claimed) -> Option<Syntax> {
         true => format!("{name}*"),
         false => name.to_string(),
     };
-    let kind = match member(&held.kind, "option") {
-        Some(kind) => phase::apply("option", vec![kind_of(&kind)?.form()]),
-        None => kind_of(&held.kind)?.form(),
-    };
+    let (kind, optional, deduced) = marks(held.kind.clone());
+    let kind = mark(kind_of(&kind)?.form(), optional, deduced);
     let head = Syntax::Application(
         Box::new(phase::keyword(&name)),
         Parameters {
@@ -586,10 +582,13 @@ fn kind_of(value: &Value) -> Option<Type> {
             let Value::String(name) = name else {
                 return None;
             };
-            let option = member(&held, "option");
-            let optional = option.is_some();
-            let kind = flat(&option.unwrap_or(held))?;
-            fields.push((name, Field { kind, optional }));
+            let (held, optional, deduced) = marks(held);
+            let field = Field {
+                kind: flat(&held)?,
+                optional,
+                deduced,
+            };
+            fields.push((name, field));
         }
         return Some(Type::Record(fields));
     }

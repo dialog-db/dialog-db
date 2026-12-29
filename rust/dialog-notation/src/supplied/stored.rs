@@ -541,6 +541,12 @@ impl Claims {
         claims.first().map(|claim| &claim.value)
     }
 
+    /// Whether only rules give the relation called `name` a value.
+    fn is_virtual(&self, name: &str, star: &str) -> bool {
+        let claims = self.analyzer.relations().claims(&format!("{name}{star}"));
+        claims.first().is_some_and(Claim::deduced)
+    }
+
     /// The names a form may call the relation `the` by.
     fn names<'a>(&'a self, the: &'a str) -> impl Iterator<Item = &'a str> {
         let names = self.names.get(the).into_iter().flatten();
@@ -666,9 +672,13 @@ impl Claims {
     /// its relation, its layer said where leaving it out says another. `None`
     /// where an author writes no such fact.
     fn fact(&self, fact: &Fact, role: Role, types: Types) -> Option<Said> {
-        if fact.deduced.is_some() {
-            return None;
-        }
+        // A read of what was deduced alone is what a read of a name only rules
+        // give a value is.
+        let deduced = match &fact.deduced {
+            None => false,
+            Some(Syntax::Constant(Value::Boolean(true))) => true,
+            Some(_) => return None,
+        };
         let (the, is) = match &fact.the {
             The::Attribute(the) => (the, fact.is.clone()),
             The::Entry { domain, key, .. } => {
@@ -701,6 +711,9 @@ impl Claims {
             true => name,
             false => self.names(the).find(typed).unwrap_or(name),
         };
+        if deduced && !self.is_virtual(name, star) {
+            return None;
+        }
         let kind = self.kind(name, star).cloned();
         let is = match (types, &kind) {
             (Types::Claimed, Some(kind)) => untyped(&is, kind),

@@ -64,7 +64,7 @@ const LEFT: &str = r#"
 (rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
-(concept :shop/left :the demo.shop/left :as natural)
+(concept :shop/left :the demo.shop/left :as (virtual natural))
 
 ; How many items a shop still has for us.
 (rule (deduce (?shop :shop/left (count ?item)))
@@ -331,6 +331,8 @@ async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
         run(&mut notebook, left).await?,
         [r#"(shop:bakery :shop/name "Bakery" :shop/left 1)"#]
     );
+    let (error, _) = refusal(&mut notebook, "(assert (shop:bakery :shop/left 0))").await?;
+    assert!(matches!(error, Error::Virtual(..)), "{error:?}");
     run(
         &mut notebook,
         r#"(assert (item:4 :grocery/name "Flour" :grocery/shop shop:bakery))"#,

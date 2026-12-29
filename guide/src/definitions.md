@@ -287,6 +287,26 @@ A record may have members that are missing, and the same rule holds for them. De
 
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
+## What only rules give
+
+A `concept` can say that only rules give a relation its values, by putting `(virtual …)` around its type:
+
+```clj
+(concept :shop/left :the demo.shop/left :as (virtual natural))
+
+; How many items a shop has.
+(rule (deduce (?shop :shop/left (count ?item)))
+  (?item :grocery/shop ?shop))
+```
+
+- **It is not written.** `(assert (shop:bakery :shop/left 3))` is refused, and so is a rule or a button that would store one. The message says to deduce it.
+- **It is read as deduced.** A value that was stored all the same, by an older program or before the concept said `virtual`, is in no answer. `(retract (shop:bakery :shop/left 3))` takes such a value out, with a warning that this does not touch what a rule gives.
+- **It goes inside `option`.** `(option (virtual natural))` is a relation only rules give a value, and a shop may have none.
+
+The mark is stored with the concept, so another device refuses the `assert` too. Two people may say different things of one relation, one with the mark and one without. Then a stored value counts, since the mark of one must not hide what another wrote, and whoever uses the name is told, with the concept to uninstall. A text that declares the concept itself is read by what it says.
+
+A rule that deduces a count, a set or a greatest value gets a warning that offers the mark, where the relation has none. A record with a count beside other members gets no warning. A member of a record cannot have the mark yet: `{:name text :left (virtual natural)}` is refused. Give the count a concept of its own.
+
 ## The primitive forms
 
 Every rule ends as one of two forms, built from facts, formulas and constraints. This is how they are stored, with Dialog's names in full. An author who writes one by hand may leave `dialog/` out:

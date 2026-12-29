@@ -58,15 +58,7 @@ fn record(members: &[(&str, Type)]) -> Type {
     Type::Record(
         members
             .iter()
-            .map(|(name, kind)| {
-                (
-                    name.to_string(),
-                    Field {
-                        kind: kind.clone(),
-                        optional: false,
-                    },
-                )
-            })
+            .map(|(name, kind)| (name.to_string(), Field::new(kind.clone(), false)))
             .collect(),
     )
 }
