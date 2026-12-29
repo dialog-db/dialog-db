@@ -224,15 +224,14 @@ fn installs(changes: &Changes, entity: &Entity) -> bool {
     })
 }
 
-/// Where `rule` may be stored: its entity, and each entity indexed as
-/// concluding what it concludes, by the name its concept has now or had in an
-/// earlier release.
+/// Where `rule` is stored: its entity, and each entity indexed as concluding
+/// what it concludes ([`concludes`]) that holds a body of it.
 async fn places(
     source: &Source,
     env: &Erased<'_>,
     rule: &Decoded,
 ) -> Result<Vec<Entity>, CommitError> {
-    let mut places = vec![rule.identity()];
+    let identity = rule.identity();
     let probes = concludes(rule);
     let found = try_join_all(
         probes
@@ -240,11 +239,28 @@ async fn places(
             .map(|(the, is)| stored(source, env, Selector::new().the(the).is(is))),
     )
     .await?;
+    let mut others: Vec<Entity> = Vec::new();
     for (_, of, _) in found.into_iter().flatten() {
-        if !places.contains(&of) {
-            places.push(of);
+        if of != identity && !others.contains(&of) {
+            others.push(of);
         }
     }
+    // Every rule that derives the relation is among them, so their bodies are
+    // read together, and those that hold another rule are left out.
+    let bodies = try_join_all(others.iter().map(|of| {
+        let bodies = Selector::new().the(SOURCE.clone()).of(of.clone());
+        stored(source, env, bodies)
+    }))
+    .await?;
+    let of_it = |bodies: Vec<(Relation, Entity, Value)>| {
+        bodies.iter().any(|(_, _, is)| {
+            matches!(is, Value::Bytes(bytes)
+                if matches!(Decoded::read(bytes), Read::Rule(held) if held.identity() == identity))
+        })
+    };
+    let mut places = vec![identity.clone()];
+    let held = others.into_iter().zip(bodies);
+    places.extend(held.filter_map(|(of, bodies)| of_it(bodies).then_some(of)));
     Ok(places)
 }
 
@@ -255,15 +271,22 @@ pub(crate) fn installs_by(the: &Relation) -> bool {
 }
 
 /// The index facts, each its relation and its value, that say what `rule`
-/// concludes, by the name its concept has now or had in an earlier release.
+/// concludes: each relation it derives, and the concept it was written
+/// against, by the name that has now or had in an earlier release. A rule may
+/// be stored with either alone: a release before `dialog.rule/derives` wrote
+/// the concept, and one to come may write no more than the relations (#2358).
 /// An entity that holds a body of it and none of these is not found by what
 /// uninstalls the rule.
 pub(crate) fn concludes(rule: &Decoded) -> Vec<(Relation, Value)> {
     let mut facts = Changes::new();
     rule.assert_into(&mut facts);
     let (conclusion, induces) = (conclusion_attr(), induces_attr());
+    let derives = derives_attr();
     let mut probes: Vec<(Relation, Value)> = Vec::new();
     for (_, the, change) in facts.iter() {
+        if *the == derives {
+            probes.push((the.clone(), change.value().clone()));
+        }
         if *the != conclusion && *the != induces {
             continue;
         }
