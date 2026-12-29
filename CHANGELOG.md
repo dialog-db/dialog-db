@@ -7853,6 +7853,10 @@ What this changes for you:
   rule of each write alone is: some were refused for the order they were
   written in, and some were taken of which one half could not be read. An
   effect of two writes is as it was.
+- A rule that ties the number it reads to the one it writes, `?m == ?n`, is
+  asked for a number as one that names it once. Asked for 4, it left out the
+  4.3 it concludes as 4; asked for 4.3, where the number is read as a
+  `natural8`, it gave every 4.
 
 Why: the number was put into the rule's body as one written there, which is
 met by the number stored. What is asked for is the number the rule concludes.

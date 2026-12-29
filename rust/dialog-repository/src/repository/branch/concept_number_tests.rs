@@ -187,7 +187,7 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
                     for (source, names) in TIED {
                         let relation = format!("{source}{at}x{to}");
                         let tied = derive_through(&relation, body, head, names);
-                        held = held.assert(&tied.expect("the rule with no tie is taken"));
+                        held = held.assert(tied.expect("the rule with no tie is taken"));
                     }
                     hold(&format!("{beside}/size"), "item:stored", Value::Float(4.3))?;
                     hold(
