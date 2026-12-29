@@ -36,11 +36,11 @@ Bob's tap is accepted, with a warning:
 no rule reads this command
 ```
 
-The bread is as it was. A command changes nothing. It is a request, and so far nobody is listening.
+The bread is as it was. A command changes nothing. It is a request, and so far no rule has it among its conditions.
 
 ## A rule that writes
 
-A rule listens. The rules of the data model deduce a fact. This one asserts one:
+This rule has the toggle among its conditions. The rules of the data model deduce a fact. This one asserts one:
 
 ```clj
 ; Toggling an item flips whether it is done.
@@ -50,7 +50,7 @@ A rule listens. The rules of the data model deduce a fact. This one asserts one:
   (assert (?item :grocery/done ?flipped)))
 ```
 
-The command is what it waits for, and a condition like the two after it. `(assert …)` says what to write, and it writes as it does on a line of its own: the fact is stored. Read it as: *when a toggle arrives for an item, find the item's line, take the opposite of its `done`, and assert that*.
+The command is a condition like the two after it. It is met while the command is there, which is one turn. `(assert …)` says what to write, and it writes as it does on a line of its own: the fact is stored. Read it as: *while there is a toggle for an item, the opposite of what its line says for `done` is asserted*.
 
 The parts may stand in any order. This is the same rule, and Dialog stores the two as one:
 
@@ -77,7 +77,7 @@ Bob taps again:
 (item:3 :grocery/item {:done true :name "Bread" :shop "Bakery"})
 ```
 
-Follow what happened. The command arrived, and the rule read it, with `?item` as `item:3`. The next condition read the bread's line, which a rule of the [data model](./model.md#a-rule) deduces, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The rule wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
+Follow what happened. The command was there for a turn, and the rule read it, with `?item` as `item:3`. The next condition read the bread's line, which a rule of the [data model](./model.md#a-rule) deduces, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The rule wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
 
 The write is an ordinary stored fact, so everything derived from it follows. The line says `:done true`, the bread is no longer left, and the bakery's count went from two to one.
 
@@ -96,7 +96,7 @@ A tap on an item that is not on the list, `(:grocery/toggle! {:item item:99})`, 
 
 ## Now, and next
 
-Every rule runs while its conditions are met. What differs is what it says about them.
+Every rule is read the same way: what it says holds while its conditions are met. A command is a condition that is met for one turn, so the conditions of a rule that reads one are met for that turn, whichever verb it has. What differs is what the rule says.
 
 `deduce` says what is so now. Its fact is part of what a select reads for as long as the conditions are met. Nothing is stored, so when a condition goes, the fact goes with it.
 
@@ -119,11 +119,36 @@ Which to write is one question: *should the fact go when its conditions go?* The
 
 Written with `assert`, the same rule would store that the eggs are left the first time they are not done, and the fact would still be there after Bob had ticked them. The toggle is the other case. The tap is gone after its turn, and the tick has to stay.
 
+Whoever reads a name does not have to know which verb is behind it. `:grocery/name` is stored for the items Bob wrote, and in [Joining Two Apps](./adapting.md) a rule deduces it for what a dinner needs, a case the list never planned for. Every select and every rule that reads `:grocery/name` takes both alike. That is why the verb is said in the rule that says the fact, and no reader repeats it. Only a rule that retracts the name has to know, since there is nothing stored to take back where it is deduced.
+
+The verb and the command are separate choices. A deduction may have a command among its conditions, and then its fact holds for the turn of the command and is gone with it. Bob uses one to say which taps count, those on something that is on the list:
+
+```clj
+(concept :grocery/tapped :the demo.grocery/tapped :as boolean)
+
+; An item is tapped while there is a toggle for it, and it is on the list.
+(rule (deduce (?item :grocery/tapped true))
+  (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/name _))
+```
+
+Dialog warns of it, since a fact about a command is more often meant to be kept:
+
+```
+(?item :grocery/tapped true) holds only while the command
+(_ :grocery/toggle! {:item ?item}) is there, which is for one turn, and
+nothing is stored. …
+```
+
+The message goes on to give the rule to write where the fact should be stored.
+
+That is what Bob means. During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
+
 No rule is a procedure that some code has to call. Every rule is stored in the repository with the data, and Dialog runs it where the data is.
 
-A rule may read two commands. It runs in the turn that holds both. A command is gone after its turn, so one tap now and the other a moment later run nothing.
+A rule may read two commands. Its conditions are met in a turn that holds both. A command is gone after its turn, so with one tap now and the other a moment later they are never met.
 
-A rule that writes may also read stored relations and no command. It runs when all its conditions are met, whichever fact came last and whoever wrote it. That suits what should be noted down whenever something is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
+A rule that writes may also read stored relations and no command. It writes while all its conditions are met, whichever fact came last and whoever wrote it. That suits a note to keep about what is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
 
 ```clj
 (concept :grocery/last-shop :the demo.grocery/last-shop :as entity)
@@ -136,9 +161,9 @@ A rule that writes may also read stored relations and no command. It runs when a
 
 It makes no difference which came first, the tick or the shop. The `unless` says when there is nothing left to do: once the shop is written down, the conditions are no longer met.
 
-A rule runs while its conditions are met, so one that writes has to end what it acted on, in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` that its own write brings to an end. One that does none of them would write the same thing again at every turn, so the commit fails. [What a rule wrote](#what-a-rule-wrote) shows each.
+A rule runs while its conditions are met, so one that writes has to end what it acted on, in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` that its own write brings to an end. One that does none of them would have its conditions met for good, and write the same thing at every turn, so the commit fails. [What a rule wrote](#what-a-rule-wrote) shows each.
 
-So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions are met again after each flip:
+So "while there is a toggle, flip it" writes one flip for each tap, because the tap ends with its turn. "While `done` has a value, flip it" has no end, because its conditions are met again after each flip:
 
 ```clj
 (rule (?item :grocery/done ?done)
@@ -261,7 +286,7 @@ Neither rule gives Bob what he would like best: the market's aisle, wherever the
 
 The milk is found in 4, in 7 once Bob has moved it, and in the market's aisle again when he takes his choice back.
 
-When a fact should follow others, deduce it. When it should be written once and then belong to whoever changes it, assert it under a guard. When a request arrives, assert on a command.
+When a fact should follow others, deduce it. When it should be written and then belong to whoever changes it, assert it under a guard. When it should be written for a request, assert it with the command among the conditions.
 
 ## Adding an item
 
@@ -398,8 +423,8 @@ So far Bob still invokes them by typing. The next chapter draws the list, and pu
 | Form | What it does |
 |---|---|
 | `(:name! VALUE)` | Invokes a command: a fact that is there for one turn and is not stored |
-| `(rule COMMAND condition… write…)` | When the command arrives, does its writes once for each way the conditions are met. Its parts stand in any order |
-| `(rule FACT condition… write…)` | The same with no command, when every condition is met |
+| `(rule COMMAND condition… write…)` | While the command is there, which is one turn, does its writes for each way the conditions are met. Its parts stand in any order |
+| `(rule FACT condition… write…)` | The same with no command, while every condition is met |
 | `(assert FACT)` in a rule | Writes one fact |
 | `(retract FACT)` in a rule | Takes a fact back. A `_` as its value takes back whatever is there |
 | `(deduce FACT)` in a rule | The fact holds while the conditions are met, and is not stored. Never beside a write |
