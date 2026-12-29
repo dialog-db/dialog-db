@@ -1,0 +1,25 @@
+(concept :g/t :the x.g/t :as {:x natural}) (concept :g/any :the x.g/t :as any) (concept :o/w :the x.o/w :as any) (concept :g/l :the x.g/l :as [:a :b]) (concept :g/la :the x.g/l :as any) (concept :o/l :the x.o/l :as any) (concept :r/f :the dialog.rule/format :as any) (concept :r/d :the dialog.rule/definition :as any) (concept :r/c :the dialog.rule/conclusion :as any)
+(assert (s:1 :g/any* {:x 1})) (assert (s:2 :g/any* {:x "t"})) (assert (s:3 :g/any* 7)) (assert (s:4 :g/any* {:zz 1})) (assert (s:1 :g/la* :a)) (assert (s:2 :g/la* :z))
+(select (?s :o/w* ?v))
+(select (?s :o/l* ?v))
+(rule (deduce (?s :o/w* ?v)) (?s :g/t* ?v))
+(rule (deduce (?s :o/l* ?v)) (?s :g/l* ?v))
+(select (?s :o/w* ?v))
+(select (?s :o/l* ?v))
+
+---
+(concept :g/t :the x.g/t :as {:x natural}) (concept :g/any :the x.g/t :as any) (concept :o/w :the x.o/w :as any) (concept :g/l :the x.g/l :as [:a :b]) (concept :g/la :the x.g/l :as any) (concept :o/l :the x.o/l :as any) (concept :r/f :the dialog.rule/format :as any) (concept :r/d :the dialog.rule/definition :as any) (concept :r/c :the dialog.rule/conclusion :as any)
+(assert (s:1 :g/any* {:x 1})) (assert (s:2 :g/any* {:x "t"})) (assert (s:3 :g/any* 7)) (assert (s:4 :g/any* {:zz 1})) (assert (s:1 :g/la* :a)) (assert (s:2 :g/la* :z))
+other|(concept :g/t :the x.g/t :as any) (concept :o/w :the x.o/w :as any) (concept :g/l :the x.g/l :as any) (concept :o/l :the x.o/l :as any)
+other|(rule (deduce (?s :o/w* ?v)) (?s :g/t* ?v))
+other|(rule (deduce (?s :o/l* ?v)) (?s :g/l* ?v))
+pull
+(select (?s :o/w* ?v))
+(select (?s :o/l* ?v))
+(rule (deduce (?s :o/w* ?v)) (?s :g/t* ?v))
+(rule (deduce (?s :o/l* ?v)) (?s :g/l* ?v))
+(select (?s :o/w* ?v))
+(select (?s :o/l* ?v))
+upgrade
+(select (?s :o/w* ?v))
+(select (?s :o/l* ?v))

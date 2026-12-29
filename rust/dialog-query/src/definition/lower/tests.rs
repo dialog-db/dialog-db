@@ -1671,3 +1671,36 @@ async fn it_lowers_a_coalesce_of_two_types_of_number() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A peer's record type, as deep as a value holds, step by step.
+#[test]
+fn zz_deep_record_type() {
+    let depth: usize = std::env::var("DEEP").unwrap().parse().unwrap();
+    let mut kind = "text".to_string();
+    for _ in 0..depth { kind = format!("{{:z {kind}}}"); }
+    let text = concluding(&format!("(_ dialog/claim-one {{:the :a/b :of ?0 :is ({kind} ?1)}})"), "?1");
+    println!("DEEP {depth} text");
+    let value = value(&text);
+    println!("DEEP {depth} value");
+    let read = Definition::read(&value).expect("reads");
+    println!("DEEP {depth} read");
+    let lowered = read.lower();
+    println!("DEEP {depth} lowered {}", lowered.is_ok());
+    if let Ok(Lowered::Deduce(rule)) = &lowered {
+        println!("DEEP {depth} this {}", rule.this());
+        println!("DEEP {depth} json {:?}", serde_json::to_string(&**rule).map(|j| j.len()).map_err(|e| e.to_string()));
+    }
+    drop(lowered);
+    println!("DEEP {depth} dropped");
+}
+
+#[test]
+fn zz_deep_pattern() {
+    let depth: usize = std::env::var("DEEP").unwrap().parse().unwrap();
+    let mut is = "?1".to_string();
+    for _ in 0..depth { is = format!("{{:z {is}}}"); }
+    let value = value(&concluding(&format!("(_ dialog/claim-one {{:the :a/b :of ?0 :is {is}}})"), "?1"));
+    let read = Definition::read(&value).expect("reads");
+    println!("DEEPP {depth} read");
+    if let Ok(Lowered::Deduce(rule)) = &read.lower() { println!("DEEPP {depth} lowered"); println!("DEEPP {depth} this {}", rule.this()); }
+}

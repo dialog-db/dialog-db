@@ -624,3 +624,11 @@ fn it_names_every_file() -> anyhow::Result<()> {
     );
     Ok(())
 }
+#[path = "zz_whole.rs"]
+mod zz_whole;
+#[path = "zz_newest.rs"]
+mod zz_newest;
+#[path = "zz_peer.rs"]
+mod zz_peer;
+#[path = "zz_run.rs"]
+mod zz_run;
