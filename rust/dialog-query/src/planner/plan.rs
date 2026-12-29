@@ -937,15 +937,18 @@ fn read_under_unless(term: &Term<Any>, declared: Option<Kind>, types: &TypeEnv) 
     if let Some(tied) = types.tied(name) {
         return tied_kind(term, tied);
     }
-    // A row whose variable is absent is met by no read.
-    let outer = types.get(name)?.clone().required();
+    // A row whose variable is absent is met by no read. A range proved
+    // outside is a hint and stays there: the bound of a read under `unless`
+    // is the one it is written with ([`Plan::denying`]).
+    let outer = types.get(name)?.without_interval().required();
     let own = term.kind().or(declared);
-    if let Some(stored) = as_stored(own.as_ref(), &outer) {
-        return Some(stored);
-    }
+    let stored = as_stored(own.as_ref(), &outer);
     let Some(own) = own else {
-        return Some(outer);
+        return stored.or(Some(outer));
     };
+    if let Some(stored) = stored {
+        return Some(stored.bounded_as(&own));
+    }
     let way = own.number_reading();
     if way.is_some() && way != outer.number_reading() {
         return None;
@@ -1657,6 +1660,48 @@ mod tests {
             .with_interval(&Value::UnsignedInt(30), true, true)
             .unwrap();
         assert!(stated::states(&Premise::Assert(read(Some(kind)))));
+    }
+
+    /// A read under `unless` takes the type its variable has outside, and
+    /// neither takes a bound with it nor loses its own: the range a
+    /// comparison outside proves is a hint, and the bound the read is written
+    /// with says which values deny (#1255).
+    #[dialog_common::test]
+    fn it_reads_under_unless_by_the_bound_written_there() {
+        let least = |kind: Kind, bound: u64| {
+            kind.with_interval(&Value::from(bound), true, true)
+                .expect("numbers admit a bound")
+        };
+        let number = || Kind::from(Primitive::NUMBERS);
+        let whole = || Kind::from(ValueType::UnsignedInt);
+        let mut types = TypeEnv::default();
+        let mut reads = |own: Option<Kind>, outer: Kind| {
+            types.insert("age", outer);
+            let term = Term::<Any>::var("age");
+            let term = match own {
+                Some(own) => term.with_kind(own),
+                None => term,
+            };
+            let taken = read_under_unless(&term, None, &types);
+            taken.or_else(|| term.kind())
+        };
+        for outer in [number(), whole()] {
+            let hinted = least(outer.clone(), 30);
+            assert_eq!(
+                reads(None, hinted.clone()).map(|kind| kind.without_interval() == kind),
+                Some(true),
+                "a hint of {hinted} is taken for a bound"
+            );
+            for own in [number(), whole()] {
+                let own = least(own, 5);
+                let read = reads(Some(own.clone()), hinted.clone()).expect("a type");
+                assert_eq!(
+                    read,
+                    read.without_interval().bounded_as(&own),
+                    "{own} under {hinted} is read as {read}"
+                );
+            }
+        }
     }
 
     /// A standalone `Maybe` premise cannot be planned at empty
