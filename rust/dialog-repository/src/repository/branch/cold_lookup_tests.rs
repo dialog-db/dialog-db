@@ -631,6 +631,27 @@ async fn it_retracts_a_number_through_its_type_in_no_more_trips() -> Result<()> 
     Ok(())
 }
 
+/// An effect that writes more cells than are read ahead at once takes the
+/// same round trips each time: which are read first is not left to chance.
+#[dialog_common::test]
+async fn it_writes_many_cells_of_an_effect_in_the_same_trips_each_time() -> Result<()> {
+    const MANY: usize = 200;
+    for act in [Act::RetractStored, Act::Retract(4), Act::Write(5)] {
+        let mut trips = Vec::new();
+        for _ in 0..6 {
+            let order = Order::Together;
+            let rounds = number_trips(Way::Effect, act, MANY, 1, order, REPLICA).await?;
+            trips.push(rounds.len());
+        }
+        let first = trips[0];
+        assert!(
+            trips.iter().all(|each| *each == first),
+            "{act:?}: {trips:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The rows a read holds of layers it reads on while another is waited for
 /// are few where their values are large: 8 MiB in all, a third for each of
 /// three, and one row more a layer. A read that names no layer owns the rows

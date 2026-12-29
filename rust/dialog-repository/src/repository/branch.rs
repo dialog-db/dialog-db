@@ -310,6 +310,8 @@ mod review_port_a_tests;
 #[cfg(test)]
 pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
+mod rival_write_tests;
+#[cfg(test)]
 mod rule_arrival_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
