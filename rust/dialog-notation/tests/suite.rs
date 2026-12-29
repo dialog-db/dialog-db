@@ -20,6 +20,8 @@
 mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
+#[path = "added_on_each_device.rs"]
+mod added_on_each_device;
 #[path = "answer_places.rs"]
 mod answer_places;
 #[path = "answer_shapes.rs"]
@@ -32,6 +34,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_of_a_cycle.rs"]
+mod asked_of_a_cycle;
 #[path = "assert_rule.rs"]
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
@@ -40,6 +44,8 @@ mod attribute_named_of;
 mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
+#[path = "channel_select.rs"]
+mod channel_select;
 #[path = "channel_shorthand.rs"]
 mod channel_shorthand;
 #[path = "chat.rs"]
@@ -64,10 +70,14 @@ mod collection_member;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "competing_values.rs"]
+mod competing_values;
 #[path = "computed_numbers.rs"]
 mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
+#[path = "concepts_of_two_types.rs"]
+mod concepts_of_two_types;
 #[path = "conformance.rs"]
 mod conformance;
 #[path = "core_form.rs"]
@@ -92,8 +102,16 @@ mod deep_keyed_chain;
 mod default_layer;
 #[path = "definition_built.rs"]
 mod definition_built;
+#[path = "definition_forms.rs"]
+mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_lowered.rs"]
+mod definition_lowered;
+#[path = "definition_round.rs"]
+mod definition_round;
+#[path = "definition_syntax.rs"]
+mod definition_syntax;
 #[path = "definition_types.rs"]
 mod definition_types;
 #[path = "derived_age.rs"]
@@ -114,6 +132,8 @@ mod distinct_spread;
 mod effect;
 #[path = "effect_after_pull.rs"]
 mod effect_after_pull;
+#[path = "effect_ends.rs"]
+mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
 #[path = "elected_shapes.rs"]
@@ -224,6 +244,12 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "landed_together.rs"]
+mod landed_together;
+#[path = "landed_words.rs"]
+mod landed_words;
+#[path = "large_picked.rs"]
+mod large_picked;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -292,6 +318,8 @@ mod match_bound;
 mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
+#[path = "missing_in_markup.rs"]
+mod missing_in_markup;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]
@@ -302,8 +330,14 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "negated_patterns.rs"]
+mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_chain.rs"]
+mod node_chain;
+#[path = "node_commands.rs"]
+mod node_commands;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -338,10 +372,14 @@ mod optional_claim;
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
 mod optional_layer_live;
+#[path = "optional_lists.rs"]
+mod optional_lists;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "optional_written.rs"]
+mod optional_written;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
@@ -352,6 +390,8 @@ mod pages;
 mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_fits_its_claim.rs"]
+mod pick_fits_its_claim;
 #[path = "pick_of_one_value.rs"]
 mod pick_of_one_value;
 #[path = "places.rs"]
@@ -372,6 +412,7 @@ mod premise_folds;
 mod premise_layers;
 #[path = "premised.rs"]
 mod premised;
+mod primitive_writes;
 #[path = "query.rs"]
 mod query;
 #[path = "query_word.rs"]
@@ -386,6 +427,8 @@ mod recursive_retraction;
 mod refreshed;
 #[path = "refusal_codes.rs"]
 mod refusal_codes;
+#[path = "refused_reads.rs"]
+mod refused_reads;
 #[path = "relations.rs"]
 mod relations;
 #[path = "required_member.rs"]
@@ -426,6 +469,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_orders.rs"]
+mod select_orders;
 #[path = "select_trips.rs"]
 mod select_trips;
 #[path = "send.rs"]
@@ -520,6 +565,10 @@ mod unless_beyond_floats;
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unless_parts.rs"]
+mod unless_parts;
+#[path = "unless_trips.rs"]
+mod unless_trips;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
 #[path = "view.rs"]

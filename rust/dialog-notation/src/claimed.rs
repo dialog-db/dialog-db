@@ -11,6 +11,7 @@
 //!
 //! | a type | as data |
 //! |---|---|
+//! | one a subject may have no value of, `(option text)` | `{"option" "text"}`, around any type but a record or a collection |
 //! | a word, `any`, `keyword` | its text, `"integer"` |
 //! | an enum, `[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
@@ -37,8 +38,17 @@
 //! found under a name alone is what the name means. Applying a document that
 //! makes the claim stores whichever is missing.
 //!
-//! What a concept declares for itself is stored as no claim: no author
-//! wrote it, and it is worked out again whenever the concept is defined.
+//! Whether a subject may have no value is part of what a claim says, so a claim
+//! with `(option …)` and one without are stored as two. They are one relation of
+//! one type all the same, and a name both are stored under is not left open: a
+//! subject may have no value where either says so, and a read has to say it.
+//! What a document claims itself is what the name means there.
+//!
+//! A view needs no claim: where none declares its name, it brings one of its
+//! own, of the relation `concept.todo/page` for `:todo/page`, and that is
+//! stored too. No author wrote it, but without it a replica that holds the
+//! view could not ask for it by its name. A claim an author writes of the name
+//! later, of the same type, is what the name means from then on.
 
 use std::str::FromStr;
 
@@ -56,7 +66,7 @@ use crate::{Error, Syntax};
 #[cfg(feature = "repository")]
 mod read;
 #[cfg(feature = "repository")]
-pub(crate) use read::read;
+pub(crate) use read::{read, read_of};
 
 /// What texts said of claims that no commit has stored yet: the next commit
 /// takes it along.
@@ -152,7 +162,12 @@ impl Statement for StoredClaim {
 impl StoredClaim {
     /// `claim` as it is stored.
     pub fn of(claim: &Claim) -> Result<StoredClaim, Error> {
-        let value = map([("the", symbol(&claim.the)?), ("type", data(&claim.value)?)])?;
+        let kind = data(&claim.value)?;
+        let kind = match claim.optional() {
+            true => map([("option", kind)])?,
+            false => kind,
+        };
+        let value = map([("the", symbol(&claim.the)?), ("type", kind)])?;
         Ok(StoredClaim {
             this: entity(&value)?,
             name: bare(&claim.name).to_string(),
@@ -191,7 +206,8 @@ pub struct Taken {
 /// What a database holds under a name that is no claim that can be used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetAside {
-    /// The name the document uses, `todo/tag`.
+    /// The name the document uses, `todo/tag`, or the relation it names in the
+    /// primitive form, `app.todo/tag`, or the domain of a collection.
     pub name: String,
     /// The entity a claim stored as this would be, `concept:<reference>`.
     pub this: Entity,
@@ -205,6 +221,9 @@ pub enum Aside {
     /// The value is no claim this release reads.
     #[error("it is no concept this release reads")]
     Unread,
+    /// It is stored under a relation, and claims another.
+    #[error("it claims another relation")]
+    Elsewhere,
 }
 
 impl std::fmt::Display for SetAside {
@@ -232,7 +251,7 @@ pub(crate) fn called(name: &str) -> Option<Entity> {
 
 /// The entity the claim stored as `value` is stored on for its relation:
 /// `app.todo/title:`, or `app.todo.list:` of the domain of a collection.
-fn kept_under(value: &Value) -> Option<Entity> {
+pub(crate) fn kept_under(value: &Value) -> Option<Entity> {
     let Value::Composite(claim) = value else {
         return None;
     };

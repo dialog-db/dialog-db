@@ -1,3 +1,4 @@
+use super::archive::routes::Tracked;
 use super::memory::Cell;
 use crate::rules::SharedRuleCache;
 use crate::{CacheBudget, Ephemeral, RemoteFallback, ResolveError, Revision};
@@ -81,6 +82,7 @@ pub use open::*;
 
 mod merge;
 mod migrate;
+pub(crate) mod missing;
 pub use migrate::*;
 mod pull;
 pub use pull::*;
@@ -118,6 +120,7 @@ use shown::Shown;
 
 pub(crate) mod transaction;
 
+pub(crate) mod repair;
 mod twin;
 pub use transaction::*;
 
@@ -135,6 +138,8 @@ pub use upstream::*;
 ))]
 mod integration_tests;
 
+#[cfg(test)]
+mod absent_field_tests;
 #[cfg(test)]
 mod asked_cycle_tests;
 #[cfg(test)]
@@ -156,7 +161,13 @@ mod cold_report_tests;
 #[cfg(test)]
 mod cold_retract_tests;
 #[cfg(test)]
+mod cold_scan_tests;
+#[cfg(test)]
+mod cold_unless_tests;
+#[cfg(test)]
 mod concept_layer_tests;
+#[cfg(test)]
+mod concept_number_tests;
 #[cfg(test)]
 mod cycle_growth_tests;
 #[cfg(test)]
@@ -165,6 +176,8 @@ mod cycle_pick_tests;
 mod cycle_type_tests;
 #[cfg(test)]
 mod cycle_way_tests;
+#[cfg(test)]
+mod damaged_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
@@ -192,6 +205,8 @@ mod first_fact_tests;
 #[cfg(test)]
 mod format_tests;
 #[cfg(test)]
+mod handles_tests;
+#[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
 mod import_tests;
@@ -212,6 +227,8 @@ mod laid_refusal_tests;
 #[cfg(test)]
 mod last_across_layers_tests;
 #[cfg(test)]
+mod layer_rules_tests;
+#[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
 mod live_recursion_tests;
@@ -221,6 +238,10 @@ mod log_tests;
 mod long_recursion_tests;
 #[cfg(test)]
 mod long_rule_tests;
+#[cfg(test)]
+mod lookup_by_value_tests;
+#[cfg(test)]
+mod malformed_tests;
 #[cfg(test)]
 mod many_negated_tests;
 #[cfg(test)]
@@ -241,6 +262,8 @@ mod optional_field_tests;
 mod optional_layer_tests;
 #[cfg(test)]
 mod other_attribute_tests;
+#[cfg(test)]
+mod outgrown_value_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
@@ -485,8 +508,8 @@ pub struct Branch {
     layer_metadata_cache: LayerMetadataMemo,
     /// Which address answered last, per peer, as the host's connection to
     /// it records it. Filled when the branch resolves its upstreams, and
-    /// shared by every clone, so a remote built from a route fails over
-    /// as the host's connection does rather than starting afresh.
+    /// shared by every handle of the branch, so a remote built from a route
+    /// fails over as the host's connection does rather than starting afresh.
     answers: Answers,
     /// Where the environment this branch was opened through hydrates its
     /// subject's blocks from: the branch registered there when it opened
@@ -618,6 +641,8 @@ pub(crate) struct Writer {
     /// from the issuer alone that such a head is its own writer's doing;
     /// this record can.
     adopted: Mutex<Option<Version>>,
+    /// Where the branch's blocks come from, as any handle last learned it.
+    tracked: Tracked,
 }
 
 impl Writer {
@@ -625,7 +650,14 @@ impl Writer {
         Self {
             lock: AsyncMutex::new(()),
             adopted: Mutex::new(None),
+            tracked: Tracked::default(),
         }
+    }
+
+    /// Where the branch's blocks come from: one record for every handle,
+    /// told by each what its tracking cell is answered.
+    pub(crate) fn tracked(&self) -> &Tracked {
+        &self.tracked
     }
 
     /// The writer of the branch `key` names among `writers`, shared with
@@ -904,11 +936,6 @@ impl Branch {
     /// its subject's blocks from.
     pub(crate) fn routes(&self) -> &crate::Routes {
         &self.routes
-    }
-
-    /// Which address answered last, per peer, as this branch has connected.
-    pub(crate) fn answers(&self) -> &Answers {
-        &self.answers
     }
 
     /// Every upstream, pulled from or pushed to.

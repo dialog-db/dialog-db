@@ -12,6 +12,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
@@ -123,6 +124,19 @@ pub struct Conjunction {
 }
 
 impl Conjunction {
+    /// This plan, each step of it that makes a value told apart as
+    /// `maker`'s: what a row left out because the value is past a limit is
+    /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
+    /// where a step makes one.
+    ///
+    /// [`LeavesOut`]: crate::unmade::LeavesOut
+    pub fn made_by(mut self, maker: impl Fn() -> Maker) -> Self {
+        for step in self.steps.iter_mut().filter(|step| step.makes()) {
+            step.hold(maker());
+        }
+        self
+    }
+
     /// This plan with the kind of each named value narrowed on its scans:
     /// `bounds` names a scan's value variable and the kind a caller proved
     /// of it. A range reaches the scan through the kind, as in an attribute

@@ -172,6 +172,18 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
             Entry::LayerUnread { layer, reason, .. } => LeftOut::Other(format!(
                 "the rules of the layer `{layer}`, which could not be read here: {reason}"
             )),
+            // Which rule, by its entity: its relation is not said.
+            Entry::RowsLeftOut { rule, limit } => LeftOut::Other(match rule {
+                Some(rule) => format!(
+                    "rows of the rule `{rule}`, each for a value {limit}, which no value may be"
+                ),
+                None => format!(
+                    "rows of the read itself, each for a value {limit}, which no value may be"
+                ),
+            }),
+            Entry::PassedOver { of, why } => {
+                LeftOut::Other(format!("the definition `{of}`: {why}"))
+            }
             other => LeftOut::Other(format!("{other:?}")),
         })
         .collect()

@@ -40,13 +40,16 @@ use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::type_system::{Among, Primitive};
 use crate::types::Any;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
 mod read;
+mod source;
 
 use read::read_members;
+pub use source::Source;
 
 /// One narrowing step recorded during inference: `premise`
 /// constrained `variable` to `to` (from `from`, or from nothing on
@@ -57,8 +60,8 @@ use read::read_members;
 pub struct Narrowing {
     /// The variable whose kind changed.
     pub variable: String,
-    /// Display form of the premise that narrowed it.
-    pub premise: String,
+    /// The premise that narrowed it.
+    pub premise: Source,
     /// The kind before this premise; `None` on first contribution.
     pub from: Option<Kind>,
     /// The kind after this premise.
@@ -82,8 +85,8 @@ struct Ties {
 /// does ([`TypeEnv::settle_schemes`]), so what it says does not follow the
 /// order the premises are written in.
 struct Scheme {
-    /// The formula, as the narrowing it causes is explained.
-    premise: String,
+    /// The formula, which the narrowing it causes is explained by.
+    premise: Source,
     /// The types the scheme ranges over.
     bound: Primitive,
     /// The variables the formula is computed of.
@@ -274,7 +277,7 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
     ) -> Result<Self, InferenceError> {
-        Self::infer_requiring(premises, head, &|_| false)
+        Self::infer_requiring(premises, head, &|_| false, false)
     }
 
     /// [`Self::infer_for`] for a head that concludes nothing without the
@@ -282,25 +285,31 @@ impl TypeEnv {
     /// member binds is present where another member requires it, so the
     /// rule concludes from the rows that hold it.
     ///
+    /// With `decimals`, a sized head reads what a read of `decimal:` or
+    /// `number:` binds apart from the body, as it does what a concept read of
+    /// `float:` binds ([`Self::concluded_apart`]).
+    ///
     /// A rule stored before such a head was refused where it is written is
     /// read so (see [`Self::relaxed`]).
     pub(crate) fn infer_requiring(
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
+        decimals: bool,
     ) -> Result<Self, InferenceError> {
-        Self::infer_by(premises, head, required, Slots::AsHeld)
+        Self::infer_by(premises, head, required, decimals, Slots::AsHeld)
             // Two slots of one premise may each conflict, and the refusal
             // says the first visited, so a rule refused is inferred again
             // with each premise's slots by name: one rule is refused with
             // one message in every process. A rule accepted pays nothing.
-            .or_else(|_| Self::infer_by(premises, head, required, Slots::ByName))
+            .or_else(|_| Self::infer_by(premises, head, required, decimals, Slots::ByName))
     }
 
     fn infer_by(
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
+        decimals: bool,
         slots: Slots,
     ) -> Result<Self, InferenceError> {
         let mut ctx = Context::new();
@@ -311,7 +320,7 @@ impl TypeEnv {
         // The first premise to declare each variable optional (a
         // slot whose content type admits `Nothing`) — the lint's
         // evidence of *declared* optionality.
-        let mut widened: Vec<(String, String)> = Vec::new();
+        let mut widened: Vec<(String, Source)> = Vec::new();
         // The formulas over a number type of their operands' own, settled
         // once every premise has contributed (see [`Self::settle_schemes`]).
         let mut schemes: Vec<Scheme> = Vec::new();
@@ -363,7 +372,7 @@ impl TypeEnv {
             // generic schema walk below.
             if let Proposition::Formula(formula) = proposition {
                 Self::infer_formula(&mut ctx, premise, formula, &mut schemes, &missing, slots)?;
-                Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
+                Self::record_narrowings(&mut ctx, premise, &mut current, &mut narrowings);
                 continue;
             }
 
@@ -419,7 +428,7 @@ impl TypeEnv {
                     && Self::set_equal(premise).is_none()
                     && !widened.iter().any(|(name, _)| name == var_name)
                 {
-                    widened.push((var_name.to_string(), premise.to_string()));
+                    widened.push((var_name.to_string(), Source::from(premise)));
                 }
                 let var = ctx.var_for_name(var_name);
                 if Self::reads_facts(proposition)
@@ -485,7 +494,7 @@ impl TypeEnv {
                 }
             }
 
-            Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
+            Self::record_narrowings(&mut ctx, premise, &mut current, &mut narrowings);
         }
 
         // A read of any number gives it as it is stored, so what a formula
@@ -538,7 +547,7 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
-        let mut concluded = Self::concluded_apart(premises, head);
+        let mut concluded = Self::concluded_apart(premises, head, decimals);
         for (field, declared) in head {
             let Some(var) = named.get(field) else {
                 continue;
@@ -601,7 +610,7 @@ impl TypeEnv {
             let narrowed = Self::resolve(&ctx, *var);
             narrowings.push(Narrowing {
                 variable: field.clone(),
-                premise: format!("head field {field}"),
+                premise: Source::Head(field.clone()),
                 from: current.get(field).cloned(),
                 to: narrowed.clone(),
             });
@@ -656,10 +665,10 @@ impl TypeEnv {
             let required_by = narrowings
                 .iter()
                 .find(|step| step.variable == variable && !step.to.is_optional())
-                .map(|step| step.premise.clone());
+                .map(|step| step.premise.to_string());
             dead_optionality.push(DeadOptionality {
                 variable,
-                declared_in,
+                declared_in: declared_in.to_string(),
                 required_by,
             });
         }
@@ -1153,7 +1162,7 @@ impl TypeEnv {
             .collect();
         names.sort_by(|(a, _), (b, _)| a.cmp(b));
         loop {
-            let mut found: HashMap<VarId, (Kind, &str)> = HashMap::new();
+            let mut found: HashMap<VarId, (Kind, &Source)> = HashMap::new();
             let open: HashSet<VarId> = waiting
                 .iter()
                 .filter(|(value, read)| {
@@ -1172,7 +1181,7 @@ impl TypeEnv {
                         // Two that hold nothing in common are refused by
                         // the check of the schemes.
                         Some((met, by)) => (met.meet_values(&kind).unwrap_or(met.clone()), *by),
-                        None => (kind, scheme.premise.as_str()),
+                        None => (kind, &scheme.premise),
                     };
                     found.insert(var, met);
                 }
@@ -1203,7 +1212,7 @@ impl TypeEnv {
                 let to = Self::resolve(ctx, *var);
                 narrowings.push(Narrowing {
                     variable: name.clone(),
-                    premise: premise.to_string(),
+                    premise: premise.clone(),
                     from: current.insert(name.clone(), to.clone()),
                     to,
                 });
@@ -1686,6 +1695,24 @@ impl TypeEnv {
         })
     }
 
+    /// `name`, and the variables the equalities of `premises` tie it to.
+    pub(crate) fn tied_names<'a>(premises: &'a [Premise], name: &'a str) -> HashSet<&'a str> {
+        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
+        let mut names = HashSet::from([name]);
+        while let Some(name) =
+            ties.iter().find_map(
+                |(this, is)| match (names.contains(this), names.contains(is)) {
+                    (true, false) => Some(*is),
+                    (false, true) => Some(*this),
+                    _ => None,
+                },
+            )
+        {
+            names.insert(name);
+        }
+        names
+    }
+
     /// The variables of `head` in a field of a sized number type that the
     /// head reads apart from the body, each with the type
     /// ([`Self::concluded`]): all but two kinds.
@@ -1695,8 +1722,13 @@ impl TypeEnv {
     /// compared with nothing, so the read takes it through the type. In both,
     /// a value the head is asked for is one to look up where it is read.
     /// A concept read of a `float:` field is of neither: it gives none of its
-    /// fractions to a type of whole numbers.
-    fn concluded_apart(premises: &[Premise], head: &[(String, Kind)]) -> BTreeMap<String, Kind> {
+    /// fractions to a type of whole numbers. With `decimals`, nor is a read
+    /// through a number type that holds decimals.
+    fn concluded_apart(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        decimals: bool,
+    ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
         for (field, declared) in head {
             if declared.sized_view().is_none() {
@@ -1713,24 +1745,14 @@ impl TypeEnv {
         if concluded.is_empty() {
             return concluded;
         }
-        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
         let reads = Self::number_reads(premises, &[]);
-        let floats = Self::read_as_floats(premises);
+        let fractional = Self::read_as_fractions(premises, decimals);
         concluded.retain(|field, kind| {
-            let ways = reads.get(field).map(Vec::as_slice).unwrap_or_default();
+            let names = Self::tied_names(premises, field);
+            let ways = || names.iter().filter_map(|name| reads.get(*name)).flatten();
             let own = kind.number_reading();
-            if ways.iter().any(|way| Some(way) == own.as_ref()) {
+            if ways().any(|way| Some(way) == own.as_ref()) {
                 return false;
-            }
-            let mut names = HashSet::from([field.as_str()]);
-            while let Some(name) = ties.iter().find_map(|(this, is)| {
-                match (names.contains(this), names.contains(is)) {
-                    (true, false) => Some(*is),
-                    (false, true) => Some(*this),
-                    _ => None,
-                }
-            }) {
-                names.insert(name);
             }
             let mut mentions = 0;
             let mut read = false;
@@ -1745,42 +1767,75 @@ impl TypeEnv {
                 read |= here > 0
                     && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
             }
-            let sized = ways.iter().any(|way| way.sized_view().is_some());
-            mentions != 1 || !read || sized || floats.contains(field)
+            let sized = ways().any(|way| way.sized_view().is_some());
+            let fraction = names.iter().any(|name| fractional.contains(*name));
+            mentions != 1 || !read || sized || fraction
         });
         concluded
     }
 
-    /// The variables a concept read of `premises` binds through `float:`.
-    fn read_as_floats(premises: &[Premise]) -> HashSet<String> {
+    /// The variables a concept read of `premises` binds through `float:`, or
+    /// with `decimals` one of either kind through a number type that holds
+    /// decimals.
+    fn read_as_fractions(premises: &[Premise], decimals: bool) -> HashSet<String> {
         let float = Primitive::from(ValueType::Float);
-        let mut floats = HashSet::new();
+        let holds_decimals = |kind: &Kind| {
+            let own = kind.primitive_part();
+            decimals
+                && kind.sized_view().is_none()
+                && own.contains(ValueType::Decimal)
+                && Primitive::NUMBERS.union(Primitive::NOTHING).includes(own)
+        };
+        let mut read = HashSet::new();
         for premise in premises {
-            let Premise::Assert(Proposition::Concept(query)) = premise else {
-                continue;
-            };
-            for (field, term) in query.terms.iter() {
-                let way =
-                    field_kind(&query.predicate, field).and_then(|kind| kind.number_reading());
-                if let Some((name, way)) = term.name().zip(way)
-                    && way.primitive_part() == float
-                {
-                    floats.insert(name.to_string());
+            match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    if let Some(name) = query.is().name()
+                        && query.is().kind().as_ref().is_some_and(holds_decimals)
+                    {
+                        read.insert(name.to_string());
+                    }
                 }
+                Premise::Assert(Proposition::Concept(query)) => {
+                    for (field, term) in query.terms.iter() {
+                        if let Some((name, kind)) =
+                            term.name().zip(field_kind(&query.predicate, field))
+                            && (holds_decimals(&kind)
+                                || kind
+                                    .number_reading()
+                                    .is_some_and(|way| way.primitive_part() == float))
+                        {
+                            read.insert(name.to_string());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-        floats
+        read
     }
 
     /// The variables an optional attribute read of `premises` binds its
     /// value to, a read whose whole value may be missing
     /// (`OptionalAttributeQuery`). A negated premise types nothing.
+    ///
+    /// So does the read of an attribute concept such a read is rebuilt as
+    /// where a rule derives the relation
+    /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
+    /// its operand is typed as one that may be missing. Typed otherwise, a
+    /// rule accepted with the one could be refused with the other.
     fn missing_reads(premises: &[Premise]) -> HashSet<String> {
         premises
             .iter()
             .filter_map(|premise| match premise {
                 Premise::Assert(Proposition::OptionalAttribute(read)) => {
                     read.is().name().map(str::to_string)
+                }
+                Premise::Assert(Proposition::Concept(read)) => {
+                    let (field, _) = read.predicate.attribute_field()?;
+                    let value = read.terms.get(field)?;
+                    let may_be_missing = value.kind().is_some_and(|kind| kind.is_optional());
+                    may_be_missing.then(|| value.name().map(str::to_string))?
                 }
                 _ => None,
             })
@@ -2181,27 +2236,26 @@ impl TypeEnv {
     /// visited in sorted order so the recorded steps are
     /// deterministic.
     fn record_narrowings(
-        ctx: &Context,
+        ctx: &mut Context,
         premise: &Premise,
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) {
-        let mut names: Vec<(&String, &VarId)> = ctx.named_vars().collect();
-        names.sort_by_key(|(name, _)| name.as_str());
-        for (name, var_id) in names {
-            let kind = Self::resolve(ctx, *var_id);
+        let source = OnceCell::new();
+        ctx.each_moved(|ctx, name, var_id| {
+            let kind = Self::resolve(ctx, var_id);
             let previous = current.get(name);
             if previous == Some(&kind) {
-                continue;
+                return;
             }
             narrowings.push(Narrowing {
-                variable: name.clone(),
-                premise: premise.to_string(),
+                variable: name.to_string(),
+                premise: source.get_or_init(|| Source::from(premise)).clone(),
                 from: previous.cloned(),
                 to: kind.clone(),
             });
-            current.insert(name.clone(), kind);
-        }
+            current.insert(name.to_string(), kind);
+        });
     }
 
     /// Contribute one formula premise to the unification context.
@@ -2237,7 +2291,7 @@ impl TypeEnv {
             let var = param.name().map(|name| ctx.var_for_name(name));
             if let Some(label) = cell.scheme_label() {
                 let scheme = labeled.entry(label.to_string()).or_insert_with(|| Scheme {
-                    premise: premise.to_string(),
+                    premise: Source::from(premise),
                     bound: Primitive::NUMERIC,
                     operands: Vec::new(),
                     results: Vec::new(),
@@ -2593,7 +2647,7 @@ mod tests {
             "the predicate's step records the narrowed kind"
         );
         assert_eq!(
-            steps[1].premise,
+            steps[1].premise.to_string(),
             predicate.to_string(),
             "the step names the premise that narrowed"
         );
@@ -2846,7 +2900,7 @@ mod tests {
         for premises in [[read.clone(), built.clone()], [built, read]] {
             let env = TypeEnv::infer(&premises)?;
             assert!(env.get("y").expect("y inferred").is_optional());
-            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y")?;
+            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y", false)?;
             assert!(!env.get("y").expect("y inferred").is_optional());
         }
         Ok(())

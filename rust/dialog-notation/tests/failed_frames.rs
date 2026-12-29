@@ -108,7 +108,7 @@ fn shown() -> Result<Subscription> {
     let declared = check(&analyzer, PAGE);
     analyzer.applied(&declared);
     let checked = check(&analyzer, "(select (?p :page/body {:html ?body}))");
-    for refused in declared.refusals().chain(checked.refusals()) {
+    if let Some(refused) = declared.refusals().chain(checked.refusals()).next() {
         bail!("refused: {} {:?}", refused.message, refused.path);
     }
     let shown = checked.steps().iter().find_map(|step| match step {

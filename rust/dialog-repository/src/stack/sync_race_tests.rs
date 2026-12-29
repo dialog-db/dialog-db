@@ -212,6 +212,197 @@ async fn it_keeps_a_commit_that_lands_during_a_sync_on_the_filesystem() -> Resul
     it_keeps_it_wherever_it_lands(&session, &peer).await
 }
 
+/// `ours` and `theirs` on one upstream, neither holding a note yet.
+async fn two_replicas<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<(Stack, Stack)> {
+    let repo = test_repo(env, peer).await;
+    let upstream = repo.branch("upstream").open().perform(env).await?;
+    let mut stacks = Vec::new();
+    for name in ["theirs", "ours"] {
+        let branch = repo.branch(name).open().perform(env).await?;
+        branch.set_upstream(&upstream).perform(env).await?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(notes(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        branch.refresh(env).await?;
+        stacks.push(branch.stack().perform(env).await?);
+    }
+    let ours = stacks.pop().expect("two stacks");
+    ours.primary().push().perform(env).await?;
+    Ok((ours, stacks.pop().expect("two stacks")))
+}
+
+/// Which of the notes `texts` a read of `stack` opened anew does not find.
+pub(crate) async fn missing<S: PeerSpace>(
+    stack: &Stack,
+    texts: &[&str],
+    env: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    let anew = stack.primary().stack().perform(env).await?;
+    let held = held(&anew, env).await?;
+    Ok(texts
+        .iter()
+        .map(|text| format!("String({text:?})"))
+        .filter(|text| !held.contains(text))
+        .collect())
+}
+
+/// How many blocks apart a sync is overtaken in
+/// [`it_keeps_the_notes_of_a_replica_ahead`]. 0.5 lost a note at about two
+/// blocks of five, so the twenty or so this leaves are plenty.
+const APART: usize = 7;
+
+/// A sync overtaken under one block it reads or another, by the replica that
+/// syncs, which wrote two notes since it last did where the other wrote one.
+async fn it_keeps_the_notes_of_a_replica_ahead<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()>
+where
+    Peer<S, Session>: Clone,
+{
+    let texts = ["first", "second", "theirs", "between"];
+    let mut lost = Vec::new();
+    for at in (1..).step_by(APART) {
+        let (ours, theirs) = two_replicas(env, peer).await?;
+        ours.assert(note("first")).perform(env).await?;
+        theirs.sync(Download::MinimalRanges).perform(env).await?;
+        ours.assert(note("second")).perform(env).await?;
+        theirs.assert(note("theirs")).perform(env).await?;
+        theirs.sync(Download::MinimalRanges).perform(env).await?;
+
+        let interposing = Interposing::new(env.clone());
+        let stack = ours.clone();
+        interposing.under(Under::NodeRead, at, move |env| {
+            Box::pin(async move {
+                stack
+                    .assert(note("between"))
+                    .perform(env)
+                    .await
+                    .expect("the commit lands");
+            })
+        });
+        let synced = ours
+            .sync(Download::MinimalRanges)
+            .perform(&interposing)
+            .await;
+        match synced {
+            Ok(())
+            | Err(SyncError::Pull(PullError::Publish(PublishError::VersionMismatch { .. }))) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if !interposing.fired() {
+            assert!(at > 1, "a sync reads a block");
+            break;
+        }
+        for _ in 0..3 {
+            ours.sync(Download::MinimalRanges).perform(env).await?;
+            theirs.sync(Download::MinimalRanges).perform(env).await?;
+        }
+        for (name, stack) in [("ours", &ours), ("theirs", &theirs)] {
+            let missing = missing(stack, &texts, env).await?;
+            if !missing.is_empty() {
+                lost.push(format!("block {at}: {name} misses {missing:?}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+    Ok(())
+}
+
+/// 0.5 lost notes here in about four runs of ten: the merge of the overtaken
+/// sync was numbered after the other replica's writes, a number this one had
+/// used for a write of its own, and the next merge took that write as seen
+/// (#2284).
+#[dialog_common::test]
+async fn it_keeps_the_notes_of_a_replica_that_wrote_more_often() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    it_keeps_the_notes_of_a_replica_ahead(&session, &peer).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_the_notes_of_a_replica_that_wrote_more_often_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    it_keeps_the_notes_of_a_replica_ahead(&session, &peer).await
+}
+
+/// How often the steps of #2207 run: each run draws its own keys, and 0.5
+/// lost a note in two to four of ten.
+const PULLED_RUNS: usize = 30;
+
+/// Two replicas write a note each, one takes the other's by a plain pull, and
+/// both write again.
+async fn it_keeps_a_note_beside_a_pull<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let texts = ["b1", "a1", "a2", "b2"];
+    let mut lost = Vec::new();
+    for run in 0..PULLED_RUNS {
+        let (a, b) = two_replicas(env, peer).await?;
+        a.primary().pull_from(b.primary()).perform(env).await?;
+        b.primary().pull_from(a.primary()).perform(env).await?;
+        b.assert(note("b1")).perform(env).await?;
+        a.assert(note("a1")).perform(env).await?;
+        b.primary()
+            .pull(Download::MinimalRanges)
+            .perform(env)
+            .await?;
+        b.refresh(env).await?;
+        a.assert(note("a2")).perform(env).await?;
+        b.assert(note("b2")).perform(env).await?;
+        for round in 0..3 {
+            a.primary()
+                .pull(Download::MinimalRanges)
+                .perform(env)
+                .await?;
+            a.refresh(env).await?;
+            b.sync(Download::MinimalRanges).perform(env).await?;
+            a.assert(
+                dialog_query::the!("doc/label")
+                    .of("doc:1".parse::<Entity>()?)
+                    .is(round.to_string()),
+            )
+            .perform(env)
+            .await?;
+        }
+        for (name, stack) in [("a", &a), ("b", &b)] {
+            let missing = missing(stack, &texts, env).await?;
+            if !missing.is_empty() {
+                lost.push(format!("run {run}: {name} misses {missing:?}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+    Ok(())
+}
+
+/// 0.5 lost `b2`: a write into a layer whose two sides a plain pull had left
+/// apart did not bring them together (#2207).
+#[dialog_common::test]
+async fn it_keeps_a_note_written_after_a_plain_pull() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    it_keeps_a_note_beside_a_pull(&session, &peer).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_note_written_after_a_plain_pull_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    it_keeps_a_note_beside_a_pull(&session, &peer).await
+}
+
 /// Commit a label beside the layer under each block `env` reads once the
 /// primary of `stack` moved from `pulled`, which leaves the layer's two sides
 /// to merge.

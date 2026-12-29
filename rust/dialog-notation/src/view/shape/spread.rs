@@ -31,6 +31,51 @@ use super::ShapeError;
 /// The operator of a repeat node: a name no text reads as.
 pub(crate) const ROWS: &str = "spread ...";
 
+/// The operator of the node of an element drawn once where a value it shows is
+/// there ([`super::elided`]): a repeat no author wrote. What it shows tells
+/// apart the rows it stands in, as if it stood there plainly
+/// ([`super::assign`]).
+pub(super) const ELEMENT: &str = "spread element";
+
+/// The operator of the node of a part that is no element, `(option ?note)` in
+/// text or `(option ["by " ?who])` in an attribute, there once where what it
+/// needs is, in the shape a view is stored as. The page itself draws it as a
+/// part of the row it stands in, so what it shows tells that row apart.
+pub(super) const PART: &str = "spread part";
+
+/// The operators of an element and of a part [`super::elided`] has taken for
+/// one variable, until every variable is: told from a spread the page itself
+/// writes, whose row is the top of a layer of its own.
+pub(super) const LIFTED: [&str; 2] = ["lifted element", "lifted part"];
+
+/// Whether `tree` applies one of `words`, each a name no text reads as.
+fn applies(tree: &Syntax, words: &[&str]) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(name) if words.contains(&name.as_str())))
+}
+
+/// Whether `tree` is the repeat of an element or a part no author wrote as
+/// one.
+pub(super) fn is_element(tree: &Syntax) -> bool {
+    applies(tree, &[ELEMENT, PART])
+}
+
+/// Whether `tree` is the repeat of a part that is no element.
+pub(super) fn is_part(tree: &Syntax) -> bool {
+    applies(tree, &[PART])
+}
+
+/// Whether `tree` is an element or a part taken for one variable at least.
+pub(crate) fn is_lifted(tree: &Syntax) -> bool {
+    applies(tree, &LIFTED)
+}
+
+/// `tree`, taken, as the repeat it is laid out as.
+pub(super) fn as_repeat(operator: &Syntax) -> Syntax {
+    let element = matches!(operator, Syntax::Reference(name) if name == LIFTED[0]);
+    Syntax::Reference(if element { ELEMENT } else { PART }.into())
+}
+
 /// What a field gathers of the rows of its own level, written `(distinct
 /// ?x)` or `(count ?x)` where a value stands
 /// (`design/views/differential-subscriptions.md`, §3.6): the set of the
@@ -106,6 +151,8 @@ impl Gather {
 /// gathering's.
 fn rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Reference(name) if name == ROWS
+        || name == ELEMENT
+        || name == PART
         || name == Gather::Distinct.operator()
         || name == Gather::Count.operator())
 }
