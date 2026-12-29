@@ -1,6 +1,6 @@
-//! A definition retracted on one device while another saves it again: the save
-//! writes claims the retraction did not see, so it stands on both, and stands
-//! whole.
+//! A definition retracted on one device while another saves it again from Rust:
+//! the save writes claims the retraction did not see, so it stands on both, and
+//! stands whole. A text applied again saves nothing (`syntax_rules_synced.rs`).
 
 use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Entity, Selector};
@@ -62,7 +62,7 @@ async fn pull<E: Writer + PullEnv>(into: &Notebook<E>, from: &Notebook<E>) -> Re
 
 /// `one` stores each definition, and `other` uninstalls it or takes all of it
 /// out, as an older release does. `one`, which has not seen that, saves it
-/// again, and it stands whole on both and runs.
+/// again from Rust, and it stands whole on both and runs.
 macro_rules! saved_again {
     ($open:expr) => {
         for (text, write, select) in DEFINITIONS {
@@ -77,11 +77,20 @@ macro_rules! saved_again {
                 one.submit(text).await.context(text)?;
                 pull(&other, &one).await?;
 
-                let transaction = other.branch.transaction();
-                let (entity, taken) = match step {
-                    Some(Step::Syntax(rule)) => (rule.entity().clone(), transaction.retract(*rule)),
-                    Some(Step::Deduce(rule)) => (rule.this(), transaction.retract(*rule)),
-                    Some(Step::Induce(rule)) => (rule.this(), transaction.retract(*rule)),
+                let (taking, saving) = (other.branch.transaction(), one.branch.transaction());
+                let (entity, taken, saved) = match step {
+                    Some(Step::Syntax(rule)) => {
+                        let saved = saving.assert((*rule).clone());
+                        (rule.entity().clone(), taking.retract(*rule), saved)
+                    }
+                    Some(Step::Deduce(rule)) => {
+                        let saved = saving.assert((*rule).clone());
+                        (rule.this(), taking.retract(*rule), saved)
+                    }
+                    Some(Step::Induce(rule)) => {
+                        let saved = saving.assert((*rule).clone());
+                        (rule.this(), taking.retract(*rule), saved)
+                    }
                     step => bail!("{text}: {step:?}, {:?}", checked.diagnostics()),
                 };
                 let whole = stored(&other, &entity).await?;
@@ -97,7 +106,8 @@ macro_rules! saved_again {
                     assert_eq!(stored(&other, &entity).await?, 0, "{text}");
                 }
 
-                one.submit(text).await.context(text)?;
+                #[allow(deprecated)]
+                saved.commit().publish().perform(&one.operator).await?;
                 pull(&other, &one).await?;
                 pull(&one, &other).await?;
                 for (who, notebook) in [("one", &mut one), ("other", &mut other)] {

@@ -342,8 +342,8 @@ impl SyntaxRules {
 
     /// Takes `written`, rules a commit is about to write, beside those of the
     /// branch, and reads what each leads on to. One the branch does not store
-    /// is the newest. One it stores keeps the place it has there: a document
-    /// that is applied again says nothing new. One of them that cannot be used
+    /// is the newest. One it stores keeps the place it has there: a rule
+    /// saved again says nothing new. One of them that cannot be used
     /// beside the older ones is set aside ([`set_aside`]), and the commit is
     /// refused.
     ///
