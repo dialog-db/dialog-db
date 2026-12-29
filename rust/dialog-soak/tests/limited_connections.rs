@@ -334,6 +334,7 @@ async fn run(
 /// every row.
 #[tokio::test(start_paused = true)]
 async fn it_ends_cold_reads_and_commits_over_few_connections() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     simulation::configure(None);
     let seed = Seed::new(1_383);
     let _entropy: entropy::Seeded = seed.entropy();

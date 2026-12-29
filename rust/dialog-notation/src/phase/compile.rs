@@ -360,12 +360,6 @@ fn shaped(
     // rule is stored as reads that relation as any rule does.
     let (whole, reads) = (value, premises.clone());
     crate::view::shape::unmarked(&whole, &premises)?;
-    let Some((value, premises, placed)) = crate::view::shape::called(&whole, premises, shapes)?
-    else {
-        return Ok(None);
-    };
-    crate::view::shape::recursive(relation, &premises)?;
-    let calls = premises != reads || value != whole;
     // What it comes to follows from its value, its premises and the fact it
     // concludes alone, which is what `stored_of` holds.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
@@ -374,17 +368,63 @@ fn shaped(
         crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
     };
-    let mut shaped = of(&value, premises, For::Page, placed)?;
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
-    let stored_of = (whole, reads, fact.clone());
+    let stored_of = (whole.clone(), reads.clone(), fact.clone());
     let kept = shapes
         .get(relation)
         .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
-    if !kept.is_some_and(|kept| kept.same_rule(&shaped)) {
-        shaped.lowerable()?;
-    }
+    // The shape, with the rules it places put in but for those its premises at
+    // `held` read, and whether it places any.
+    let laid_with = |held: &BTreeSet<usize>| {
+        let placed = crate::view::shape::called(&whole, premises.clone(), shapes, held)?;
+        let Some((value, premises, placed)) = placed else {
+            return Ok(None);
+        };
+        crate::view::shape::recursive(relation, &premises)?;
+        let calls = premises != reads || value != whole;
+        let shaped = of(&value, premises, For::Page, placed)?;
+        if !kept.is_some_and(|kept| kept.same_rule(&shaped)) {
+            shaped.lowerable()?;
+        }
+        Ok(Some((shaped, calls)))
+    };
+    let mut held = BTreeSet::new();
+    let laid = match laid_with(&held) {
+        Err(refused) if !matches!(refused, ShapeError::Recursive { .. }) => {
+            // A list or a record can hold another rule's value as it is read,
+            // which every program does that never saw the rule: it is refused
+            // for nothing that comes of putting the rule in its place. A page
+            // can where the rule it reads holds one so and it asks for a part of
+            // that. The rest is put in.
+            let page = crate::view::shape::is_view(&whole);
+            if page && !matches!(refused, ShapeError::Called { .. }) {
+                return Err(refused.into());
+            }
+            held = crate::view::shape::calls(&premises, shapes, |rule| !page || rule.held);
+            if held.is_empty() {
+                return Err(refused.into());
+            }
+            for at in &held {
+                crate::view::shape::circular(relation, &premises[*at], shapes)?;
+            }
+            // What is still refused is refused of the text itself.
+            let mut laid = laid_with(&held).map_err(|own| if page { refused } else { own })?;
+            for at in held.clone() {
+                let mut fewer = held.clone();
+                fewer.remove(&at);
+                if let Ok(with) = laid_with(&fewer) {
+                    (laid, held) = (with, fewer);
+                }
+            }
+            laid
+        }
+        laid => laid?,
+    };
+    let Some((mut shaped, calls)) = laid else {
+        return Ok(None);
+    };
     match kept {
         Some(kept) => {
             shaped.stored = kept.stored.clone();
@@ -404,6 +444,10 @@ fn shaped(
             shaped.stored_of = Some(Arc::new(stored_of));
         }
     }
+    shaped.held = !held.is_empty()
+        || read
+            .iter()
+            .any(|name| shapes.get(name).is_some_and(|rule| rule.held));
     shaped.reads = read;
     Ok(Some(shaped))
 }
