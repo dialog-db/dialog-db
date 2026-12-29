@@ -5,10 +5,10 @@
 use super::behind::{commit_without, root};
 use super::waits::{after, holding, waiting};
 use super::*;
-use crate::WaitingEffect;
 use crate::repository::branch::damaged_tests::damaged;
 use crate::repository::branch::malformed_tests::{EVERY, Forged, Malformed};
 use crate::repository::branch::twin_tests::{Disk, World, volatile};
+use crate::{RepositoryExt as _, WaitingEffect};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::repository::branch::twin_tests::directory;
