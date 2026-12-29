@@ -478,6 +478,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
 /// ten rules behind the trigger.
 #[tokio::test(start_paused = true)]
 async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     let on = |effects, trigger, layers, titled| Stored {
         effects,
         trigger,
