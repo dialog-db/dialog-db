@@ -157,7 +157,11 @@ fn it_reads_back_every_fold_it_compiles() {
     ] {
         let by = (apply == Aggregator::List).then(|| Term::var("position"));
         let mut descriptor = unfolded.clone();
-        descriptor.deduce.assert[0].fold = Some(Fold { apply, by });
+        descriptor.deduce.assert[0].fold = Some(Fold {
+            apply,
+            by,
+            fits: None,
+        });
         match descriptor.compile() {
             Ok(rule) => {
                 let read = DeductiveRule::decode(&rule.encode()).expect("the body reads back");
