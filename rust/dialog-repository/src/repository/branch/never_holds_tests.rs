@@ -1,9 +1,10 @@
 //! Rules a peer stored that this release's notation refuses where they are
 //! written, since they can never do what they say (#1849, #1274): one whose
 //! premises tie a variable to two values, one whose `unless` asks for a value
-//! of another type, and one whose `coalesce` has nothing to fall back to. Each is held, is
-//! no error, and changes no other answer: the first never fires, the second
-//! leaves out only what holds the value all the same, and the third for each that needs no fallback.
+//! of another type, and one whose `coalesce` has nothing to fall back to. Each is
+//! held, is no error, and changes no other answer: the first never fires, the
+//! second leaves out at most what holds the value all the same, and the third
+//! answers for each that needs no fallback.
 //! `dialog.rule/warning` (#1228) tells the last two, and a claim declared
 //! again under another type moves what it tells of the second.
 
@@ -242,18 +243,28 @@ async fn never_holds_scenario<S: PeerSpace>(
         );
     }
     assert_eq!(read("mail/matching").await?, both);
-    // A `3.5` that is stored all the same is found, and the rules are told of
-    // as before: the warning does not say what a rule leaves out.
+    // A `3.5` stored all the same is found by one of them, the one it is
+    // written in: read as an integer it is 3, which the ties compare (#1592).
+    // All four are told of as before, since the warning does not say what a
+    // rule leaves out.
     let count = dialog_query::the!("doc/count")
         .of("doc:2".parse::<Entity>()?)
         .is(3.5);
     let mut changes = Changes::new();
     count.assert(&mut changes);
     arrive(&local, session, changes).await?;
-    for (attribute, rule) in mistyped {
-        let left = if rule.this() == subject.this() { 2 } else { 1 };
-        assert_eq!(read(attribute).await?, both[..left], "{attribute}");
+    let mut left = Vec::new();
+    for (attribute, _) in mistyped {
+        left.push((attribute, read(attribute).await?.len()));
     }
+    let expected = [
+        ("mail/unread", 2),
+        ("mail/through", 2),
+        ("mail/written", 1),
+        ("mail/subject", 2),
+    ];
+    assert_eq!(left, expected);
+    assert_eq!(read("mail/written").await?, both[..1]);
     let told = warned(&mut live, &local, session).await?;
     let mut expected: Vec<Entity> = mistyped.iter().map(|(_, rule)| rule.this()).collect();
     expected.sort();
@@ -271,7 +282,8 @@ async fn never_holds_scenario<S: PeerSpace>(
 
 /// A claim declared again under a type that has no `3.5` makes the `unless` of
 /// a rule accepted before ask for a value of another type: it is told, and the
-/// rule answers as it says, leaving out the `3.5` stored before. While a claim that holds one stands too, it is not.
+/// rule answers as it says, leaving out the `3.5` stored before. While a claim
+/// that holds one stands too, it is not told.
 async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let ratio = |kind: Type| {
         AttributeDescriptor::new(

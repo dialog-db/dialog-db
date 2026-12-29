@@ -1096,8 +1096,7 @@ page needs one text to match.
 The check refuses an `unless` asking for a value its relation's type does not
 have, `(unless (?n :n/int ?k)) (?k = 3.5)`. A peer's rule arrives already
 written, and a claim can be declared again under another type below a rule that
-stands. Such a rule runs, its `unless` leaving out only what holds a `3.5` all
-the same, and nothing said so. Nor did anything of a rule whose `coalesce` falls
+stands. Such a rule runs, and nothing said so. Nor did anything of a rule whose `coalesce` falls
 back to its own source or to a blank, `({:source ?a :fallback ?a} coalesce ?b)`,
 which leaves out each row whose source has no value.
 

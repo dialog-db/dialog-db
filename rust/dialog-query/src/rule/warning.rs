@@ -8,7 +8,7 @@
 //! What is said of the `unless` is what the rule and the declarations show,
 //! and not what it leaves out: a relation can hold a `3.5` all the same,
 //! written before it was declared an integer or by a peer that declares it
-//! otherwise, and the `unless` finds it.
+//! otherwise, and an `unless` may find it.
 
 use super::analyzer::AnalyzedRule;
 use crate::attribute::The;
