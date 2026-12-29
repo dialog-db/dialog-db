@@ -120,7 +120,7 @@ use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
-use crate::rules::error::{Derived, Held, refused_cell, set_aside_cell};
+use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
@@ -4348,10 +4348,16 @@ async fn emit_heads(
                 };
                 let held = held_by(view, &instruction, layer).await?;
                 if is_novel(&instruction, held.as_ref()) {
-                    let retracts = *polarity == Polarity::Retract;
                     let held = emits.judge.held;
-                    match refused_cell(retracts, of, attribute, value, layer, held) {
-                        Some(error) if answers => unanswered(emits, error),
+                    let nowhere = layer.filter(|at| held.is_some_and(|held| !held.lands(at)));
+                    match nowhere {
+                        Some(layer) if answers => {
+                            let error = CommitError::UnboundLayer {
+                                attribute: attribute.to_string(),
+                                layer: layer.to_string(),
+                            };
+                            unanswered(emits, error);
+                        }
                         _ => note(emits.aside, reason),
                     }
                     refused = true;

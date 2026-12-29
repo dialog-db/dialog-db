@@ -820,9 +820,8 @@ pub enum CommitError {
         rule: Entity,
         /// Why it cannot write: [`Key`](Self::Key),
         /// [`HeadKeyNotText`](Self::HeadKeyNotText),
-        /// [`HeadLayerNotEntity`](Self::HeadLayerNotEntity),
-        /// [`UnboundLayer`](Self::UnboundLayer), or what a commit refuses the
-        /// same write with.
+        /// [`HeadLayerNotEntity`](Self::HeadLayerNotEntity) or
+        /// [`UnboundLayer`](Self::UnboundLayer).
         #[source]
         reason: Box<CommitError>,
     },
