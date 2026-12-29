@@ -991,9 +991,9 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         let message = format!(
             "this rule reads no command, and {written} is what it reads: {REFIRES}. Unless it \
              comes to rest by itself it does not run: where there are facts for it as it is \
-             defined the commit fails, and where they come later the rule is left out and \
-             writes nothing. To write for one turn alone, have a command among its conditions, \
-             `(_ :todo/toggle! {{:todo ?todo}})`"
+             defined the commit fails, and where they come later the rule is set aside for \
+             them and writes nothing. To have its conditions met for one turn alone, put a command \
+             among them, `(_ :todo/toggle! {{:todo ?todo}})`"
         );
         found.push(Diagnostic::warned(
             trees.get(*at).cloned(),

@@ -833,8 +833,8 @@ fn told(core: &Core, when: &[Premise]) -> Result<Syntax, Refusal> {
         return Err((
             Vec::new(),
             Error::Refused(format!(
-                "this rule writes {} and reads no fact that must hold, so nothing says when: \
-                 write the command or the fact it holds for, `(_ :todo/toggle! {{:todo ?todo}})`",
+                "this rule writes {} and has no condition that must be met: give it one, a \
+                 command, `(_ :todo/toggle! {{:todo ?todo}})`, or a fact it reads",
                 written.unwrap_or_default()
             )),
         ));

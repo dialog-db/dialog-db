@@ -18,7 +18,7 @@ says how to cut a release.
 
 [#2352](https://github.com/dialog-db/dialog-db/pull/2352)
 
-A rule's conclusion holds while its conditions are met, and a command is a
+What a rule says holds while its conditions are met, and a command is a
 condition that is met for one turn. So `(rule (deduce (?item :grocery/tapped
 true)) (_ :grocery/tap! {:item ?item}))` holds for that turn. Dialog warned of
 it and proposed a rule that stores the fact instead.

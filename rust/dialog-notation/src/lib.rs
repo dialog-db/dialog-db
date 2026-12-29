@@ -1772,8 +1772,8 @@ pub enum Error {
     /// premises of an `induce` are checked on a write of the relations it
     /// names.
     #[error(
-        "`:on {0}` is written on a `deduce`: only a rule that writes, `(rule …)` or \
-         `induce`, names by `:on` the relations whose writes have its premises checked"
+        "`:on {0}` is written on a `deduce`, which holds while its premises do and takes no `:on`: \
+         leave it out"
     )]
     Untriggerable(String),
     /// A short name of an effect's trigger that names several attributes:

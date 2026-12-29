@@ -28,8 +28,9 @@ const EMPTY: &str = "reads nothing and writes nothing: a rule that writes is `(r
                      :todo/toggle! {:todo ?todo}) (?todo :todo/status ?s) (assert …))`, its parts \
                      in any order";
 
-const UNREAD: &str = "reads nothing, so nothing says when: write the command or the fact it holds \
-                      for beside what it writes, `(_ :todo/toggle! {:todo ?todo})`";
+const UNREAD: &str = "reads no command and no fact, and a rule writes while its conditions are met: \
+                      give it one beside what it writes, a command, `(_ :todo/toggle! {:todo \
+                      ?todo})`, or a fact it reads";
 
 /// `(rule part :key value… part…)` as the `induce` it is.
 ///
