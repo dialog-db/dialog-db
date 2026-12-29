@@ -295,6 +295,31 @@ where
     Ok(())
 }
 
+/// A record that wakes no rule, such as the name of a rule, may come between
+/// two commits that run one. The rule writes at the next commit to what it
+/// reads, though all it asks for was there before that.
+async fn writes_once_a_record_came<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = notebook(&operator, &repository).await?;
+    desk.submit("(concept :g/name :the dialog.meta/name :as text)")
+        .await?;
+    desk.submit(&labels("(?i :g/title ?title) (note:on :g/name _)"))
+        .await?;
+    desk.submit(&item("i:milk", "Milk")).await?;
+    assert!(label(&mut desk, "i:milk").await?.is_empty());
+
+    desk.submit(r#"(assert (note:on :g/name "On"))"#).await?;
+    desk.submit(&item("i:milk", "Milk")).await?;
+    let written = label(&mut desk, "i:milk").await?;
+    assert_eq!(written, [r#"(i:milk :g/label* "Milk")"#]);
+    Ok(())
+}
+
 async fn volatile() -> Result<(
     Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
     Repository,
@@ -348,4 +373,7 @@ on_both_providers! {
     holds_anew_at_each_revision_it_takes:
         it_holds_anew_at_each_revision_it_takes_on_a_volatile_branch,
         it_holds_anew_at_each_revision_it_takes_on_a_filesystem_branch;
+    writes_once_a_record_came:
+        it_writes_once_a_record_came_on_a_volatile_branch,
+        it_writes_once_a_record_came_on_a_filesystem_branch;
 }

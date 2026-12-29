@@ -3672,10 +3672,11 @@ fn premise_reach(rule: &InductiveRule) -> PremiseReach {
     reach
 }
 
-/// Whether `rule` takes something from the records that wake no rule
-/// ([`induction_ignores`]), such as the revision a branch stands at. That one
-/// is there at all moves with no commit, so a premise that only asks for it is
-/// none of these.
+/// Whether `rule` reads the records that wake no rule ([`induction_ignores`]),
+/// such as the revision a branch stands at. One may have come or gone since the
+/// rule last ran, so what held before the round says nothing of what the rule
+/// wrote. That some branch stands at a revision is true ever since the rule was
+/// stored, so a premise that only asks for that is none of these.
 fn reads_records(rule: &InductiveRule) -> bool {
     use dialog_query::Negation;
     use dialog_query::rule::statement::direct_reach;
@@ -3688,31 +3689,32 @@ fn reads_records(rule: &InductiveRule) -> bool {
             Premise::Assert(proposition) => (proposition, false),
             Premise::Unless(Negation(proposition)) => (proposition, true),
         };
-        let record =
-            |the: &Reach| matches!(the, Reach::Relation(the) if induction_ignores(the.as_str()));
-        let reads = match proposition {
+        let asks = !negated && asks_only_for_one(proposition);
+        let record = |the: &Reach| match the {
+            Reach::Relation(the) => {
+                induction_ignores(the.as_str())
+                    && !(asks && the.as_str() == "dialog.branch/revision")
+            }
+            _ => false,
+        };
+        match proposition {
             Proposition::Concept(query) => {
                 let mut fields = query.predicate.with().iter();
                 fields.any(|(_, field)| record(&Reach::of(field.descriptor().the())))
             }
             read => direct_reach(read).is_some_and(|the| record(&the)),
-        };
-        reads && (negated || !asks_only_for_one(proposition))
+        }
     })
 }
 
-/// Whether `proposition` asks whether a fact is there, and says nothing of its
-/// value and names nothing by it.
+/// Whether `proposition` asks whether a fact is there, of whichever entity,
+/// and says nothing of its value and names nothing by it.
 fn asks_only_for_one(proposition: &Proposition) -> bool {
     let blank = |term: &Term<Any>| !term.is_constant() && term.name().is_none();
     match proposition {
-        Proposition::Concept(query) => query
-            .terms
-            .iter()
-            .all(|(operand, term)| blank(term) || operand == "this" && term.is_constant()),
+        Proposition::Concept(query) => query.terms.iter().all(|(_, term)| blank(term)),
         Proposition::Attribute(query) => {
-            let of = Term::<Any>::from(query.of());
-            (blank(&of) || of.is_constant())
+            blank(&Term::<Any>::from(query.of()))
                 && blank(query.is())
                 && blank(&Term::<Any>::from(query.cause()))
                 && Term::<Any>::from(query.layer()).name().is_none()

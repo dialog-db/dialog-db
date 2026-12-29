@@ -41,9 +41,11 @@ What this changes for you:
 - A rule that was installed before there was anything to match is accepted, and
   keeps edits on the device where they are made. Without an `unless` it still
   runs for all that a pull brings, and writes over an edit that came with it.
-- A rule that takes a value from what each commit records, such as the revision
-  the branch stands at, holds anew at each revision. It writes over an edit at
-  the next commit to what it reads, and needs an `unless` to keep it.
+- A rule that also reads what Dialog records itself, such as the revision a
+  branch stands at or the name of a rule, still writes over an edit at the next
+  commit to what it reads, as those records change without running it. It needs
+  an `unless` to keep the edit. One that only asks whether there is a revision,
+  `(_ :app/revision _)`, keeps it.
 
 Why: a commit that names one person has no business with the label of another,
 and what it overwrote was lost on every device after the next sync.
