@@ -25,7 +25,7 @@ mod turn;
 
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
 use rules::by_source;
-pub use rules::{ConceptRules, Exact, Installed};
+pub use rules::{ConceptRules, Exact, Installed, RuleSource};
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -1918,12 +1918,12 @@ impl ConceptQuery {
                 .map(HeadLayer::of)
                 .collect();
             // Since when each of them is in force, in that order.
-            let installs: Vec<&Installed> = rules
+            let installs: Vec<&RuleSource> = rules
                 .installed()
                 .iter()
-                .zip(rules.installs())
+                .zip(rules.sources())
                 .filter(|(rule, _)| rule.reduce().is_empty())
-                .map(|(_, installed)| installed)
+                .map(|(_, source)| source)
                 .collect();
             let layers = LayersRead::of(&app.predicate, Some(&app.terms));
             let slot = reads.as_ref().and_then(|reads| reads.slot.as_deref());
@@ -3358,7 +3358,7 @@ struct Candidate {
     standing: Option<Standing>,
     /// Since when the rule that deduced it is in force. `None` of a stored
     /// one, and of one a fold gave.
-    installed: Option<Installed>,
+    installed: Option<RuleSource>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
     /// The layer it is in: of one deduced always, of a stored one where the
@@ -3507,7 +3507,7 @@ type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 struct Entry<T> {
     standing: Option<Standing>,
     /// Since when the rule that gave it is in force, where one rule did.
-    installed: Option<Installed>,
+    installed: Option<RuleSource>,
     /// Whether it stands as several derivations of its value do together,
     /// and not as the carrier alone.
     joined: bool,
@@ -3531,9 +3531,9 @@ trait Derivation {
     fn fact(&self) -> Result<Vec<u8>, EvaluationError>;
     /// Since when the rule that gave it is in force. `None` of what is
     /// stored.
-    fn installed(&self) -> Option<&Installed>;
+    fn installed(&self) -> Option<&RuleSource>;
     /// Count as given since `installed`.
-    fn install(&mut self, installed: Option<Installed>);
+    fn install(&mut self, installed: Option<RuleSource>);
 }
 
 impl<T> Derivation for Entry<T> {
@@ -3554,11 +3554,11 @@ impl<T> Derivation for Entry<T> {
         Ok(cell(&encode_value(&self.value)?, &self.identity))
     }
 
-    fn installed(&self) -> Option<&Installed> {
+    fn installed(&self) -> Option<&RuleSource> {
         self.installed.as_ref()
     }
 
-    fn install(&mut self, installed: Option<Installed>) {
+    fn install(&mut self, installed: Option<RuleSource>) {
         self.installed = installed;
     }
 }
@@ -3580,11 +3580,11 @@ impl Derivation for Candidate {
         Ok(cell(&self.entity, &encode_value(&self.value)?))
     }
 
-    fn installed(&self) -> Option<&Installed> {
+    fn installed(&self) -> Option<&RuleSource> {
         self.installed.as_ref()
     }
 
-    fn install(&mut self, installed: Option<Installed>) {
+    fn install(&mut self, installed: Option<RuleSource>) {
         self.installed = installed;
     }
 }
@@ -4181,10 +4181,9 @@ where
     // Since when the rule is in force, for a row of it that stands equal
     // with another's.
     let this = rule.this();
-    let installed = (rules.installed().iter())
-        .zip(rules.installs())
-        .find(|(held, _)| held.this() == this)
-        .map(|(_, installed)| installed.clone());
+    let installed = (rules.sources().iter())
+        .find(|source| *source.rule() == this)
+        .cloned();
     let answers = folded
         .iter()
         .filter_map(|matched| {

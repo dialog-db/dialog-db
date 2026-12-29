@@ -57,7 +57,7 @@ use super::growth::{
 };
 use super::lookup::Lookup;
 use super::nesting::Descent;
-use super::rules::{Installed, by_source};
+use super::rules::{Installed, RuleSource, by_source};
 use super::turn::Turn;
 use super::{ConceptQuery, Election, reads_any};
 use crate::attribute::layer::{HeadLayer, layer_slot};
@@ -228,10 +228,10 @@ pub struct Answer {
     pub row: Row,
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
-    /// Since when the rule that gave the row is in force: of several, the
-    /// one that ranks first where candidates stand equal ([`by_source`]).
-    /// `None` of a row that is stored.
-    pub installed: Option<Installed>,
+    /// The rule that gave the row: of several, the one that ranks first
+    /// where candidates stand equal ([`by_source`]). `None` of a row that
+    /// is stored.
+    pub installed: Option<RuleSource>,
     /// Which reads of its concept find the row, where not all of those that
     /// find what is in the primary layer do.
     pub found: Option<Arc<Found>>,
@@ -359,7 +359,7 @@ impl Answer {
     }
 
     /// Count as given by the rule in force since `installed` too.
-    fn take_source(&mut self, installed: Option<Installed>) {
+    fn take_source(&mut self, installed: Option<RuleSource>) {
         if by_source(installed.as_ref(), self.installed.as_ref()) == Ordering::Greater {
             self.installed = installed;
         }
@@ -1632,6 +1632,10 @@ struct SplitRule {
     /// Since when the rule is in force. `None` for the concept's own reading
     /// of what is stored.
     installed: Option<Installed>,
+    /// The rule as the source of its rows, by its own install: what ranks
+    /// them where they stand equal with another rule's, as a read off the
+    /// cycle ranks them.
+    source: Option<RuleSource>,
     /// The identities the rule is held under, sorted.
     held: Vec<Entity>,
     occurrences: Vec<ConceptQuery>,
@@ -1740,6 +1744,7 @@ impl SplitRule {
                 .collect(),
             rule: rule.clone(),
             installed: None,
+            source: None,
             held: Vec::new(),
             occurrences,
             reads,
@@ -2071,6 +2076,11 @@ where
             // The concept's own rule comes first.
             let stored = at == 0;
             let identity = rule.compiled_identity();
+            // As the bundle names it ([`ConceptRules::sources`]), so a read
+            // on a cycle and one off it rank a rule's rows alike.
+            let source = at
+                .checked_sub(1)
+                .and_then(|at| bundle.sources().get(at).cloned());
             let since = installed.map(|installed| match &identity {
                 Some(rule) => analysis.in_force_since(rule, &installed).clone(),
                 None => installed,
@@ -2090,6 +2100,7 @@ where
                 split.found = Some(Arc::new(Found::Read(layers.clone(), None)));
             }
             split.installed = since;
+            split.source = source;
             split.held = identity.map_or_else(Vec::new, |rule| bundle.held_as(&rule));
             let reads = split.occurrences.iter().zip(&split.layers);
             queue.extend(reads.map(|(read, layers)| (read.predicate.clone(), layers.clone())));
@@ -2837,7 +2848,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         fields: fields_of(&member.descriptor, &row, matched),
         row,
         standing: standing_of(&member.descriptor, matched),
-        installed: split.installed.clone(),
+        installed: split.source.clone(),
         found: split.found(matched)?,
         given: false,
         displaced: displaced_by(member, split, matched),
@@ -3341,7 +3352,7 @@ where
                 let answer = seed_answer(&member.descriptor, &member.operands, &matched);
                 if let Some(mut answer) = answer {
                     answer.found = found;
-                    answer.installed = split.installed.clone();
+                    answer.installed = split.source.clone();
                     table.give(&ProgramAnalysis::node(&member.descriptor), answer);
                 }
             }

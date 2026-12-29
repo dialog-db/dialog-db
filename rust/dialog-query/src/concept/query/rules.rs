@@ -51,14 +51,44 @@ pub enum Installed {
     Pending,
 }
 
+/// The rule a candidate comes from: when it was installed, and the entity it
+/// is held under, which is the entity its facts are stored under (the last
+/// of them for a head split from several rules).
+/// It orders by the install and then by the entity, so two rules one commit
+/// installed, as every rule `Branch::upgrade_rules` stores anew is, still
+/// rank one over the other, alike on every replica.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RuleSource(Arc<(Installed, Entity)>);
+
+impl RuleSource {
+    /// The rule `rule`, installed at `installed`.
+    pub fn new(installed: Installed, rule: Entity) -> Self {
+        Self(Arc::new((installed, rule)))
+    }
+
+    /// When the rule was installed.
+    pub fn installed(&self) -> &Installed {
+        &self.0.0
+    }
+
+    /// The rule's entity.
+    pub fn rule(&self) -> &Entity {
+        &self.0.1
+    }
+}
+
 /// How two candidates that stand equal rank by where they come from, before
 /// the hash of their values is asked: what is stored over what a rule
-/// gives, and of two rules' the one in force since later. A hash says
+/// gives, of two rules' the one installed later, and of two installed
+/// together the one whose entity sorts later. A hash of the values says
 /// nothing of what an author meant, and which rule came later does: a view
 /// defined again is read as the later one draws it (#2149). The order is
 /// total, so every replica that holds the same rules and facts elects alike
-/// in whatever order it meets the candidates.
-pub(crate) fn by_source(one: Option<&Installed>, other: Option<&Installed>) -> Ordering {
+/// in whatever order it meets the candidates. Were it not, three candidates
+/// could each lose to another: with a stored `S` and rules `r1` then `r2`,
+/// the hash may put `r1` over `S` and `S` over `r2` while the rules' order
+/// puts `r2` over `r1`, and the winner would be whichever was met last.
+pub(crate) fn by_source(one: Option<&RuleSource>, other: Option<&RuleSource>) -> Ordering {
     match (one, other) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
@@ -86,6 +116,9 @@ pub struct ConceptRules {
     /// When each installed rule was installed, beside it: the newest
     /// install of the rule wherever it was found.
     installs: Arc<Vec<Installed>>,
+    /// Each installed rule as a [`RuleSource`], made on first ask and shared by
+    /// every clone until a rule is installed or left out.
+    sources: Arc<OnceLock<Vec<RuleSource>>>,
     /// Beside each installed rule, the rules it was split
     /// from, as they are held; empty where it is the one held, and
     /// shorter than `installed` where that is so of every rule after.
@@ -183,6 +216,7 @@ impl ConceptRules {
             selecting,
             installed: Arc::default(),
             installs: Arc::default(),
+            sources: Arc::default(),
             held: None,
             plans: Plans::default(),
             guards: Arc::default(),
@@ -307,6 +341,7 @@ impl ConceptRules {
             // One held already and installed again is no newer for it.
             if installed < self.installs[position] {
                 Arc::make_mut(&mut self.installs)[position] = installed;
+                self.sources = Arc::default();
             }
             // Two rules held may have one head: both are remembered, the
             // one that is its own head among them.
@@ -326,6 +361,7 @@ impl ConceptRules {
         } else {
             Arc::make_mut(&mut self.installed).push(rule);
             Arc::make_mut(&mut self.installs).push(installed);
+            self.sources = Arc::default();
             if !held.is_empty() {
                 *Self::held_at(&mut self.held, self.installed.len() - 1) = held.to_vec();
             }
@@ -408,6 +444,24 @@ impl ConceptRules {
     /// same order.
     pub fn installs(&self) -> &[Installed] {
         &self.installs
+    }
+
+    /// Each of [`installed`](Self::installed) as the [`RuleSource`] of what it
+    /// gives, in the same order.
+    pub fn sources(&self) -> &[RuleSource] {
+        self.sources.get_or_init(|| {
+            let rules = self.installed.iter().zip(self.installs.iter());
+            rules
+                .enumerate()
+                .map(|(at, (rule, installed))| {
+                    let held = self.held().get(at).map_or(&[][..], Vec::as_slice);
+                    let under = held_as(&rule.this(), held)
+                        .pop()
+                        .unwrap_or_else(|| rule.this());
+                    RuleSource::new(installed.clone(), under)
+                })
+                .collect()
+        })
     }
 
     /// The rules each of [`installed`](Self::installed) was split or
@@ -496,6 +550,7 @@ impl ConceptRules {
         }
         retain(Arc::make_mut(&mut self.installed), kept);
         retain(Arc::make_mut(&mut self.installs), kept);
+        self.sources = Arc::default();
         if let Some(held) = &mut self.held {
             retain(Arc::make_mut(held), kept);
         }
@@ -756,6 +811,35 @@ mod tests {
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::the;
     use crate::{Term, Value};
+
+    /// The order of sources is total: every pair ranks one way or is the
+    /// same source, each way round agrees, and it is the order a sort gives,
+    /// so no three can each lose to another. What is stored is over every
+    /// rule, a rule installed later over one before, and of two installed
+    /// together the one whose entity sorts later.
+    #[dialog_common::test]
+    fn it_ranks_sources_in_one_order() {
+        let rule = |installed: Installed, name: &str| {
+            Some(RuleSource::new(installed, name.parse().expect("an entity")))
+        };
+        // From the last to the first.
+        let ranked = [
+            rule(Installed::Builtin, "rule:b"),
+            rule(Installed::Registered(1), "rule:a"),
+            rule(Installed::Registered(1), "rule:b"),
+            rule(Installed::Registered(2), "rule:a"),
+            rule(Installed::Pending, "rule:a"),
+            None,
+        ];
+        for (at, one) in ranked.iter().enumerate() {
+            for (to, other) in ranked.iter().enumerate() {
+                let found = by_source(one.as_ref(), other.as_ref());
+                assert_eq!(found, at.cmp(&to), "{one:?} against {other:?}");
+                let back = by_source(other.as_ref(), one.as_ref());
+                assert_eq!(back, found.reverse(), "{other:?} against {one:?}");
+            }
+        }
+    }
 
     fn person_concept() -> ConceptDescriptor {
         ConceptDescriptor::try_from([(

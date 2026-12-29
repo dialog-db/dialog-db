@@ -982,7 +982,10 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     assert!(why.contains(&second), "{why}");
     assert!(why.contains("for every subject"), "{why}");
     assert!(why.contains("A read of app.list/view as data"), "{why}");
-    assert!(why.contains("not by which was stored last"), "{why}");
+    assert!(
+        why.contains("this view where they were written together"),
+        "{why}"
+    );
     assert!(why.contains(&format!("`(uninstall {first})`")), "{why}");
 
     // With one view the two agree, and nothing is said.
@@ -1118,6 +1121,67 @@ async fn it_draws_the_same_view_on_devices_that_stored_them_in_other_orders() ->
     let (cold, fresh) = origin.replica().await?;
     let (at_third, _, _) = Program::open(&fresh, &cold).await?.ask(SHOWN).await?;
     assert_eq!(at_third, at_origin);
+
+    // And a read of the relation as data answers it on all three: the
+    // engine takes the later of two rules that stand equal, and dates each
+    // by the same claims the page does.
+    assert_eq!(
+        read_as_data(&origin.branch, &origin.writer).await?,
+        at_origin
+    );
+    assert_eq!(read_as_data(&branch, &env).await?, at_origin);
+    assert_eq!(read_as_data(&fresh, &cold).await?, at_origin);
+    Ok(())
+}
+
+/// What a program with no page reads of the list's view: the relation as
+/// the engine elects it.
+async fn read_as_data<E: Writer>(branch: &Branch, env: &E) -> Result<Vec<String>> {
+    let mut plain = Program {
+        branch,
+        analyzer: Analyzer::new()?,
+        env,
+    };
+    plain
+        .write("(concept :list/view :the app.list/view :as any)")
+        .await?;
+    let (read, drawn, _) = plain.ask("(select (l:1 :list/view ?view))").await?;
+    assert!(!drawn);
+    Ok(read)
+}
+
+/// Two views one commit stored have no first and no later: the rule whose
+/// entity sorts later is taken, by the page and by a read alike, and on a
+/// device that pulled them as on the one that wrote them.
+#[dialog_common::test]
+async fn it_reads_and_draws_one_of_two_views_stored_together() -> Result<()> {
+    const PLAIN: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
+    for both in [format!("{PLAIN}\n{HEADED}"), format!("{HEADED}\n{PLAIN}")] {
+        let origin = Origin::new().await?;
+        let mut here = Program::open(&origin.branch, &origin.writer).await?;
+        here.write(FACTS).await?;
+        let stored = here.write(&both).await?;
+        let rules = stored.steps().iter().filter_map(|step| match step {
+            Step::Shaped(shaped) if shaped.name == "app.list/view" => Some(shaped.rule()?.this()),
+            _ => None,
+        });
+        let rules: Vec<Entity> = rules.collect();
+        assert_eq!(rules.len(), 2, "{rules:?}");
+        let later = rules.iter().max().context("two rules")?.to_string();
+        let reader = Program::open(&origin.branch, &origin.writer).await?;
+        let (page, drawn, said) = reader.ask(SHOWN).await?;
+        assert!(drawn, "{said:?}");
+        assert!(
+            matches!(said.as_slice(), [why] if why.contains(&format!("is drawn, {later}"))),
+            "{said:?}"
+        );
+        assert_eq!(read_as_data(&origin.branch, &origin.writer).await?, page);
+
+        let (cold, fresh) = origin.replica().await?;
+        let (at_other, _, _) = Program::open(&fresh, &cold).await?.ask(SHOWN).await?;
+        assert_eq!(at_other, page);
+        assert_eq!(read_as_data(&fresh, &cold).await?, page);
+    }
     Ok(())
 }
 

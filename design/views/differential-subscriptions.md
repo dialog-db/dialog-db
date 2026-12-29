@@ -716,7 +716,8 @@ not form a union.
 cardinality one unless starred, so two definitions are two sources of
 one cardinality-one relation and a read elects one whole candidate by the
 engine's ordinary election: the newer wins whichever definition was
-installed first, and retracting it reveals the other
+installed first, of two that stand equal the definition installed later
+wins (§3.12), and retracting it reveals the other
 (`tests/determined.rs`). A2's ranked sentinel in a concept head is
 refused at check until it is built, and A3, `(max ?rank)`, is built in
 the prelude.
@@ -956,14 +957,29 @@ storing and syncing. That includes views" (#2041). Built
   replaced every other's would take a newer view back wherever an older copy
   of an app starts.
   This is short of §3.3 in one way. The engine elects a value for each
-  subject, the one whose newest fact is the latest, or by the hash of the
-  value where they stand equal, so a plain read may find
+  subject, the one whose newest fact is the latest. Where two stand equal,
+  as two views of the same facts always do, where they come from decides
+  before the hash of their values: what is stored over what a rule
+  concludes, then the rule installed later, then of two installed in one
+  commit the one whose entity sorts later, which is the order the page takes
+  its view by (`it_reads_the_later_of_two_views_of_the_same_facts`). A page
+  and a read both date a rule by its first install, so a rule stored again
+  is no later for it and two devices that stored the views in other orders
+  agree once they hold the same facts. The order has to be total, or the
+  winner would hang on the order candidates are met in, which differs
+  between replicas. Take a stored value `S` and two rules, `r1` and the
+  later `r2`, all standing equal: were only two rules ranked by install
+  and every other pair by hash, the hash could put `r1` over `S` and `S`
+  over `r2` while the install puts `r2` over `r1`, and each of the three
+  would lose to another. So the source is asked first for every pair and
+  the hash only between candidates of one source.
+  What is left is where the views read different facts: a plain read may find
   one subject's value from one view and another's from the other, and an edit
   may turn either over. A drawn view is one view for every subject. Electing
   as the engine does takes a subscription that keeps every candidate and
   replaces the subject's markup whole when the election turns. Until then
   the page's warning says that a read as data may answer another of the
-  rules for some subjects (#2149,
+  rules for some subjects, where they read different facts (#2149,
   `it_says_that_a_read_may_answer_another_view`).
 - **An open page follows its view** (#2148, `view/followed.rs`). The levels,
   the places and the mount of a view are fixed by its shape, so a page that is
