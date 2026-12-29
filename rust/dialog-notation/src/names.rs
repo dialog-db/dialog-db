@@ -59,6 +59,7 @@ use crate::Error;
 use crate::analyze::Analyzer;
 use crate::check::Checked;
 use crate::claimed::{self, SetAside, Taken};
+use crate::competing::settled;
 use crate::compile::Step;
 use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
@@ -67,7 +68,7 @@ use crate::parse::parse_document;
 use crate::phase::claim::{Claim, attribute_shape, bare, dialogs};
 use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
-use crate::supplied::stored::shown;
+use crate::supplied::stored::{shown, tidy};
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::written::Segment;
@@ -644,7 +645,7 @@ async fn competing<S: Read<E>, E: Reader>(
                 );
                 let bodies = store.read(source, &[], env).await.ok()?.rows;
                 bodies.iter().find_map(|fact| match &fact.is {
-                    Value::Bytes(body) => shown(&rule, body).ok(),
+                    Value::Bytes(body) => shown(&rule, body).ok().map(tidy).map(settled),
                     _ => None,
                 })
             });

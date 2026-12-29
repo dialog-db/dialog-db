@@ -133,6 +133,16 @@ async fn it_says_nothing_where_nothing_is_hidden() -> Result<()> {
         (COUNT, "(assert (shop:corner :shop/size 7 :in :session))"),
         (COUNT, "(assert (shop:corner :old/size 7))"),
         (COUNT, "(retract (shop:corner :shop/size 7))"),
+        // A quoted form is a value, whatever word it starts with.
+        (
+            "(rule (deduce (?s :shop/size '(count 3))) (_ :grocery/shop ?s))",
+            STORE,
+        ),
+        // Two shops never meet.
+        (
+            "(rule (deduce (shop:market :shop/size (count ?i))) (?i :grocery/shop shop:market))",
+            STORE,
+        ),
         (
             "(rule (deduce (?s :shop/size* (count ?i))) (?i :grocery/shop ?s))",
             STORE,
@@ -166,11 +176,20 @@ async fn it_warns_of_a_rule_it_only_finds_stored() -> Result<()> {
     notebook.reopen(&[CONCEPTS])?;
     let said = told(&notebook.submit(STORE).await?.1);
     assert!(
-        matches!(said.as_slice(), [one] if one.contains("(count ")
+        matches!(said.as_slice(), [one] if one.contains("`(?this :shop/size (count ?0))`")
             && one.contains("`(retract (shop:corner :shop/size 7))`")),
         "{said:?}"
     );
     let rows = notebook.submit(READ).await?.0;
     assert_eq!(rows, ["(shop:corner :shop/size 7)"]);
+    // A stored rule that counts for another shop.
+    let market =
+        "(rule (deduce (shop:market :shop/size (count ?i))) (?i :grocery/shop shop:market))";
+    let mut notebook = holding(&[market]).await?;
+    for (store, warnings) in [(STORE, 0), ("(assert (shop:market :shop/size 7))", 1)] {
+        notebook.reopen(&[CONCEPTS])?;
+        let said = notebook.submit(store).await?.1;
+        assert_eq!(told(&said).len(), warnings, "{store}: {said:?}");
+    }
     Ok(())
 }

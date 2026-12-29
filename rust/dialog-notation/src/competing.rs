@@ -14,7 +14,7 @@
 //! another. A read that names no layer reads `:memory`, so nothing is said of
 //! what another layer holds.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analyze::Analyzer;
 use crate::check::Checked;
@@ -30,6 +30,8 @@ use crate::written::Segment;
 pub(crate) struct Stored {
     /// The form that stores it.
     pub(crate) at: usize,
+    /// What it is stored of.
+    of: Syntax,
     /// The attribute it is stored under.
     pub(crate) the: String,
     /// The name the attribute is read by.
@@ -53,6 +55,7 @@ impl Stored {
         };
         Some(Stored {
             at,
+            of: fact.of.clone(),
             fact: format!("({} :{name} {is})", fact.of),
             retract: format!("(retract ({} :{name} {taken}))", fact.of),
             name,
@@ -93,10 +96,60 @@ fn variables(term: &Syntax) -> BTreeSet<String> {
     found.into_iter().collect()
 }
 
-/// Whether an aggregator stands in `term`, the value of a head.
+/// `form` with the subject of each fact it writes out in place, where a
+/// premise says which it is, `(?this = shop:corner)`, as a stored rule does.
+pub(crate) fn settled(mut form: Definition) -> Definition {
+    for fact in &mut form.assert {
+        let is = form.when.iter().find_map(|premise| match premise {
+            Premise::Constraint { left, name, right } if name == "=" => match (left, right) {
+                (of, is @ Syntax::Constant(_)) | (is @ Syntax::Constant(_), of)
+                    if *of == fact.of =>
+                {
+                    Some(is.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        if let Some(is) = is {
+            fact.of = is;
+        }
+    }
+    form
+}
+
+/// Whether a fact of `left` and one of `right` may be of one subject: two
+/// that are written out are where they are the same.
+fn meet(left: &Syntax, right: &Syntax) -> bool {
+    !matches!((left, right), (Syntax::Constant(left), Syntax::Constant(right)) if left != right)
+}
+
+/// `facts` by the attribute each is of.
+fn by_attribute<'f>(facts: impl Iterator<Item = &'f Fact>) -> BTreeMap<&'f str, Vec<&'f Fact>> {
+    let mut found: BTreeMap<&str, Vec<&Fact>> = BTreeMap::new();
+    for fact in facts {
+        if let Some(the) = attribute(fact) {
+            found.entry(the).or_default().push(fact);
+        }
+    }
+    found
+}
+
+/// The one of `facts`, by the attribute each is of, that `fact` competes with.
+fn rival<'f>(facts: &BTreeMap<&str, Vec<&'f Fact>>, the: &str, fact: &Fact) -> Option<&'f Fact> {
+    let mut facts = facts.get(the)?.iter();
+    facts.find(|other| meet(&other.of, &fact.of)).copied()
+}
+
+/// Whether an aggregator stands in `term`, the value of a head. None does in
+/// a quoted form, which is the value itself.
 fn aggregates(term: &Syntax) -> bool {
     const WORDS: [&str; 6] = ["count", "distinct", "list", "max", "min", "sum"];
-    term.applies().is_some_and(|word| WORDS.contains(&word))
+    let word = term.applies();
+    if word == Some(crate::primitive::QUOTE) {
+        return false;
+    }
+    word.is_some_and(|word| WORDS.contains(&word))
         || match term {
             Syntax::Application(_, operand) => operand
                 .items
@@ -109,9 +162,8 @@ fn aggregates(term: &Syntax) -> bool {
         }
 }
 
-/// The facts `rule` concludes of values that come of several rows, each with
-/// the attribute it is of.
-pub(crate) fn counted(rule: &Definition) -> Vec<(&str, &Fact)> {
+/// The facts `rule` concludes of values that come of several rows.
+fn counted(rule: &Definition) -> Vec<&Fact> {
     if rule.kind != Kind::Deduce {
         return Vec::new();
     }
@@ -151,7 +203,7 @@ pub(crate) fn counted(rule: &Definition) -> Vec<(&str, &Fact)> {
     rule.assert
         .iter()
         .filter(|fact| aggregates(&fact.is) || !variables(&fact.is).is_disjoint(&gathered))
-        .filter_map(|fact| Some((attribute(fact)?, fact)))
+        .filter(|fact| attribute(fact).is_some())
         .collect()
 }
 
@@ -179,7 +231,7 @@ fn name(analyzer: &Analyzer, the: &str) -> String {
 fn value(analyzer: &Analyzer, the: &str, is: &Syntax) -> Syntax {
     let claims = analyzer.relations().kept_under(the);
     match claims.iter().min_by_key(|claim| &claim.name) {
-        Some(claim) => crate::supplied::stored::untyped(is, &claim.value),
+        Some(claim) => crate::phase::claim::untyped(is, &claim.value),
         None => is.clone(),
     }
 }
@@ -201,7 +253,7 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
         .analyzed
         .iter()
         .zip(&checked.analyzed_forms)
-        .filter_map(|(tree, at)| Some((*at, Definition::read(tree).ok()?)))
+        .filter_map(|(tree, at)| Some((*at, settled(Definition::read(tree).ok()?))))
         .collect();
     let touches = |(_, form): &(usize, Definition)| {
         stores(form).next().is_some() || !counted(form).is_empty()
@@ -211,8 +263,12 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
     }
     let kept: Vec<Definition> = analyzer
         .kept()
-        .filter_map(|tree| Definition::read(tree).ok())
+        .filter_map(|tree| Definition::read(tree).ok().map(settled))
         .collect();
+    // Each rule is looked at once, however many facts the document stores.
+    let counting = by_attribute(kept.iter().flat_map(counted));
+    let storing = by_attribute(kept.iter().flat_map(stores));
+    let here = by_attribute(forms.iter().flat_map(|(_, form)| stores(form)));
     let mut found = Vec::new();
     let mut unknown = Vec::new();
     for (at, form) in &forms {
@@ -221,25 +277,19 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
             let Some(stored) = Stored::of(*at, fact, analyzer) else {
                 continue;
             };
-            let rule = kept.iter().flat_map(counted).find(|(of, _)| *of == the);
-            match rule {
-                Some((_, rule)) => {
+            match rival(&counting, the, fact) {
+                Some(rule) => {
                     let is = value(analyzer, the, &rule.is);
                     found.push((*at, stored.beside(&said(rule, &stored.name, is))));
                 }
                 None => unknown.push(stored),
             }
         }
-        // One the document stores is said there.
-        let here = |the: &str| {
-            let mut facts = forms.iter().flat_map(|(_, form)| stores(form));
-            facts.any(|fact| attribute(fact) == Some(the))
-        };
-        for (the, rule) in counted(form) {
-            let mut beside = kept.iter().flat_map(stores);
-            let beside = beside.find(|fact| attribute(fact) == Some(the));
-            if let Some(fact) = beside
-                && !here(the)
+        for rule in counted(form) {
+            let Some(the) = attribute(rule) else { continue };
+            // One the document stores is said there.
+            if rival(&here, the, rule).is_none()
+                && let Some(fact) = rival(&storing, the, rule)
                 && let Some(stored) = Stored::of(*at, fact, analyzer)
             {
                 let message = format!(
@@ -270,9 +320,9 @@ pub(crate) fn warn(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer)
 /// into.
 #[cfg(feature = "repository")]
 pub(crate) fn beside(stored: &Stored, rule: &Definition, checked: &Checked) -> Option<Diagnostic> {
-    let (_, fact) = counted(rule)
-        .into_iter()
-        .find(|(of, _)| *of == stored.the)?;
+    let mut facts = counted(rule).into_iter();
+    let fact =
+        facts.find(|fact| attribute(fact) == Some(&stored.the) && meet(&fact.of, &stored.of))?;
     let message = stored.beside(&said(fact, &stored.name, fact.is.clone()));
     let mut diagnostic = Diagnostic::warned(None, vec![Segment::Item(stored.at)], message);
     diagnostic.span = diagnostic.place(&checked.written);
