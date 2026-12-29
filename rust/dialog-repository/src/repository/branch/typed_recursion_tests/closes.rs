@@ -139,7 +139,8 @@ async fn closing_scenario<S: PeerSpace>(
         let alone = testing(order, absence, "x/v", "x/v")?;
         let branch = seeded(&repo, operator, &format!("alone-{absence:?}")).await?;
         let round = (&["x/v"][..], (absence, "x/v"));
-        refused(&branch, operator, &[&alone], &alone, round, "alone").await?;
+        let name = format!("alone-{absence:?}");
+        refused(&branch, operator, &[&alone], &alone, round, &name).await?;
 
         let tests = testing(order, absence, "x/v", "y/w")?;
         let copies = passing(order, "y/w", "x/v")?;
