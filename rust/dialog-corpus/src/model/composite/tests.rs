@@ -533,6 +533,53 @@ fn it_keeps_a_set_of_members_each_once() {
     assert_eq!(serde_json::from_value::<Composite>(json).unwrap(), set);
 }
 
+/// A number of any size reads back from JSON as the number it is, as an item,
+/// a member, a key and a value, nested or not. One past 64 bits is written in
+/// text, since JSON holds none.
+#[dialog_common::test]
+fn it_reads_back_a_number_of_any_size_from_json() {
+    let numbers = [
+        natural(u64::MAX.into()),
+        natural(u128::from(u64::MAX) + 1),
+        natural(u128::MAX),
+        Value::SignedInt(i64::MIN.into()),
+        Value::SignedInt(i128::from(i64::MIN) - 1),
+        Value::SignedInt(i128::MIN),
+        Value::SignedInt(i128::MAX),
+        Value::Float(1e19),
+        Value::Float(1e30),
+        Value::Float(-1e30),
+        Value::Float(1e300),
+        Value::Float(f64::MAX),
+        Value::Float(f64::MIN_POSITIVE),
+        Value::Float(0.1),
+        Value::Float(-0.0),
+        Value::Decimal("0.1".parse().unwrap()),
+        Value::Decimal("123456789012345678901234567890.5".parse().unwrap()),
+    ];
+    for number in numbers {
+        let list = Composite::list([number.clone(), natural(1)]).unwrap();
+        for composite in [
+            Composite::tuple([number.clone()]).unwrap(),
+            Composite::set([number.clone(), natural(1)]).unwrap(),
+            Composite::map([(number.clone(), number.clone())]).unwrap(),
+            Composite::map([(text("k"), Value::Composite(list.clone()))]).unwrap(),
+            list,
+        ] {
+            let json = serde_json::to_value(&composite).unwrap();
+            let read: Composite = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(read.to_bytes(), composite.to_bytes(), "{number:?}: {json}");
+            let written = serde_json::to_string(&composite).unwrap();
+            let read: Composite = serde_json::from_str(&written).unwrap();
+            assert_eq!(
+                read.to_bytes(),
+                composite.to_bytes(),
+                "{number:?}: {written}"
+            );
+        }
+    }
+}
+
 /// A set's members out of order, or one twice, are not its canonical
 /// bytes, and are refused.
 #[dialog_common::test]

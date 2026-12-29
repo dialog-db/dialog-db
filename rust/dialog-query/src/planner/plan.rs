@@ -20,8 +20,8 @@ use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
 use crate::try_stream;
-use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
+use crate::type_system::{Among, Primitive};
 use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
@@ -53,13 +53,6 @@ pub struct Header {
     /// its reads ([`Ranges`]), shared by every step of the rule. `None` when
     /// the rule compares nothing that gives a range, which is most rules.
     pub ranges: Option<Arc<Ranges>>,
-    /// Of a formula under `unless`, each output variable the rule reads
-    /// through a sized number type ([`Kind::sized_view`]), with its type: the
-    /// formula reads the value it makes through the type before it
-    /// compares it with the row's, as the same formula outside `unless`
-    /// binds its value through an equality of the type
-    /// ([`viewed_outputs`]). `None` for every other step.
-    pub viewed: Option<Arc<Vec<(String, Kind)>>>,
     /// Of a concept read, any caller-narrowed undeclared fields and whether a
     /// declared field's caller variable carries a different kind. Computed
     /// once when the plan step is built; `None` in the common case so
@@ -306,7 +299,7 @@ impl Plan {
             Plan::Concept(header, query) => {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
             }
-            Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
+            Plan::Formula(_, query) => query.evaluate(selection, env),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
             Plan::Negate(_, inner) => negate(*inner, selection, env, descent),
@@ -404,9 +397,7 @@ impl Plan {
                 header.narrowing,
                 descent,
             )),
-            Plan::Formula(header, query) => {
-                Box::pin(query.evaluate_viewed(selection, env, header.viewed))
-            }
+            Plan::Formula(_, query) => Box::pin(query.evaluate(selection, env)),
             Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
@@ -724,6 +715,9 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
                         |(name, kind)| Term::typed_var(name.to_string(), kind),
                     )
             });
+            // A map or a list written in a field is of the shape it has with
+            // the types the rule gives its variables.
+            let terms = terms.of_shapes(|shape| Equality::typed_side(shape.clone(), types));
             Premise::Unless(Negation(Proposition::Concept(ConceptQuery {
                 terms,
                 predicate: query.predicate,
@@ -743,7 +737,10 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
     };
     let membership = own.primitive_part();
     let kept = membership.intersect(tied.primitive_part())?;
-    (kept != membership).then(|| Kind::from(kept))
+    match tied.refinement().and_then(|refined| refined.among.as_ref()) {
+        Some(among) if matches!(among.as_ref(), Among::Shapes(_)) => own.with_shapes(among),
+        _ => (kept != membership).then(|| Kind::from(kept)),
+    }
 }
 
 /// `constraint` with each number written out on one side of a comparison
@@ -766,9 +763,7 @@ fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
     let near = |literal: &mut Term<Any>, floats: bool| {
         if floats
             && let Term::Constant(value) = &*literal
-            && value.data_type().is_number()
-            && let Some(read) = value.clone().viewed_as(ValueType::Float)
-            && matches!(read, Value::Float(float) if float.is_finite())
+            && let Some(read) = nearest_float(value)
         {
             *literal = Term::Constant(read);
         }
@@ -806,6 +801,181 @@ fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
     }
 }
 
+/// Each variable a positive equality ties to a number written out, directly
+/// or through others, that no float holds exactly (`9007199254740993`, one
+/// more than 2^53), with that number.
+///
+/// Such a number is read as the float nearest it where a float stands, and
+/// what a float reads is what the positive premises type ([`read_literals`]).
+/// A premise under `unless` types nothing, so there the variable holds the
+/// number as it is written, which no float equals: `unless_tied` writes the
+/// number in the variable's place.
+///
+/// Left out are a variable the rule reads through a float, which holds the
+/// nearest already, and one another premise than an equality or a comparison
+/// binds: that is a number read, and it is met exactly.
+pub(crate) fn tied_numbers(premises: &[Premise], types: &TypeEnv) -> Vec<(String, Value)> {
+    let mut tied: Vec<(&str, Value)> = Vec::new();
+    let mut equal: Vec<(&str, &str)> = Vec::new();
+    for premise in premises {
+        let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
+        else {
+            continue;
+        };
+        let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is) else {
+            continue;
+        };
+        match (this, is) {
+            (Term::Variable { .. }, Term::Variable { .. }) => {
+                equal.extend(this.name().zip(is.name()));
+            }
+            (variable, Term::Constant(number)) | (Term::Constant(number), variable) => {
+                if let Some(name) = variable.name()
+                    && nearest_float(number).is_some_and(|near| !near.same_number(number))
+                {
+                    tied.push((name, number.clone()));
+                }
+            }
+        }
+    }
+    if tied.is_empty() {
+        return Vec::new();
+    }
+    // What a premise binds one of a run of equal variables to, it binds
+    // them all to, so a run is taken or left whole.
+    let mut runs: Vec<(HashSet<&str>, Value)> = Vec::new();
+    for (name, number) in tied {
+        let mut run = HashSet::from([name]);
+        while let Some(&(this, is)) = equal
+            .iter()
+            .find(|(this, is)| run.contains(this) != run.contains(is))
+        {
+            run.extend([this, is]);
+        }
+        runs.push((run, number));
+    }
+    runs.into_iter()
+        .filter(|(run, _)| {
+            let floats = |name: &&str| types.get(name).is_some_and(Kind::reads_floats);
+            !run.iter().any(floats) && !premises.iter().any(|premise| binds(premise, run))
+        })
+        .flat_map(|(run, number)| {
+            run.into_iter()
+                .map(move |name| (name.to_string(), number.clone()))
+        })
+        .collect()
+}
+
+/// Whether `premise` binds one of `names` to a value of its own: a read of
+/// it, or a formula that makes it. A constraint and a premise under `unless`
+/// bind none, and neither does a formula one is given to.
+fn binds(premise: &Premise, names: &HashSet<&str>) -> bool {
+    let named = |term: &Term<Any>| term.name().is_some_and(|name| names.contains(name));
+    match premise {
+        Premise::Unless(_) | Premise::Assert(Proposition::Constraint(_)) => false,
+        Premise::Assert(Proposition::Formula(formula)) => {
+            let cells = formula.cells();
+            formula.parameters().iter().any(|(cell, term)| {
+                named(term)
+                    && cells
+                        .get(cell)
+                        .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional))
+            })
+        }
+        premise => premise.parameters().leaves().any(named),
+    }
+}
+
+/// The float nearest `number`, where it is a number with a finite one.
+fn nearest_float(number: &Value) -> Option<Value> {
+    if !number.data_type().is_number() {
+        return None;
+    }
+    let read = number.clone().viewed_as(ValueType::Float)?;
+    matches!(read, Value::Float(float) if float.is_finite()).then_some(read)
+}
+
+/// `number` as a constant term, the float nearest it where `floats`.
+fn as_read(number: Value, floats: bool) -> Term<Any> {
+    Term::Constant(match floats {
+        true => nearest_float(&number).unwrap_or(number),
+        false => number,
+    })
+}
+
+/// `premise`, where it stands under `unless`, with the number each variable
+/// of `tied` ([`tied_numbers`]) is tied to written in its place, so it asks
+/// what the same premise asks with the number written there, and is kept of
+/// exactly the rows the same premise outside `unless` leaves out. A
+/// comparison is left as it is: it types nothing outside `unless` either, and
+/// compares the number as it is written there too.
+pub(crate) fn unless_tied(premise: Premise, tied: &[(String, Value)]) -> Premise {
+    let Premise::Unless(Negation(proposition)) = premise else {
+        return premise;
+    };
+    let number = |term: &Term<Any>| {
+        let name = term.name()?;
+        let (_, number) = tied.iter().find(|(known, _)| known == name)?;
+        Some(number.clone())
+    };
+    // A term typed as a float reads the float, as the number written there
+    // does.
+    let written = |term: &Term<Any>| {
+        let floats = term.kind().is_some_and(|kind| kind.reads_floats());
+        number(term).map_or_else(|| term.clone(), |number| as_read(number, floats))
+    };
+    Premise::Unless(Negation(match proposition {
+        Proposition::Constraint(Constraint::Equality(mut equality)) => {
+            equality.this = equality.this.map_terms(&written);
+            equality.is = equality.is.map_terms(&written);
+            Proposition::Constraint(Constraint::Equality(equality))
+        }
+        Proposition::Attribute(query) => {
+            let is = written(query.is());
+            Proposition::Attribute(Box::new(query.with_value(is)))
+        }
+        Proposition::Concept(query) => {
+            // The concept types its fields, and a term of its own may hold
+            // no type.
+            let fields = query.predicate.schema();
+            let mut terms = query.terms.map_terms(written);
+            for (field, term) in query.terms.iter() {
+                let floats = fields
+                    .get(field)
+                    .and_then(|field| field.content_type.as_ref())
+                    .is_some_and(Kind::reads_floats);
+                if floats && let Some(number) = number(term) {
+                    terms.insert(field.clone(), as_read(number, floats));
+                }
+            }
+            Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: query.predicate,
+            })
+        }
+        Proposition::Formula(formula) => {
+            let cells = formula.cells();
+            let mut terms = Parameters::new();
+            for (cell, term) in formula.parameters().iter() {
+                // A cell of floats takes the float: a formula checks the
+                // constants it is given by their type.
+                let floats = cells
+                    .get(cell)
+                    .and_then(|cell| cell.content_type().as_ref())
+                    .is_some_and(Kind::reads_floats);
+                let term = match number(term) {
+                    Some(number) => as_read(number, floats),
+                    None => term.clone(),
+                };
+                terms.insert(cell.clone(), term);
+            }
+            // One that takes no such number is asked as it is written.
+            Proposition::Formula(formula.with_parameters(terms).unwrap_or(formula))
+        }
+        other => other,
+    }))
+}
+
 fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Proposition {
     match proposition {
         Proposition::Attribute(boxed) => {
@@ -841,10 +1011,6 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
         other => other,
     }
 }
-
-/// The suffix of the variable a formula derives a value into that the
-/// rule reads through a sized number type ([`viewed_outputs`]).
-pub(crate) const DERIVED: &str = "~derived";
 
 /// The suffix of the variable a formula reads a number from that two reads
 /// give in types of their own ([`viewed_inputs`]).
@@ -910,59 +1076,6 @@ pub(crate) fn viewed_inputs(
         )));
     }
     renamed
-}
-
-/// `formula`, and the variables the rule types as a sized number type
-/// ([`Kind::sized_view`]) that it derives read through the type: such an
-/// output is derived into a variable of its own, and an equality binds
-/// the rule's variable to it through the type, as a scan's value is
-/// bound, so a quotient concluded into a `natural:8` field is the
-/// whole number below it, and one past a `natural:8` field's range concludes
-/// nothing. A formula's own cells type its terms, so the type cannot
-/// ride on the formula. A formula deriving no such variable is pushed
-/// into `into` as it is, at the cost, at planning alone, of a copy of
-/// its terms and one lookup of each output's kind.
-pub(crate) fn viewed_outputs(formula: FormulaQuery, types: &TypeEnv, into: &mut Vec<Premise>) {
-    let cells = formula.cells();
-    let parameters = formula.parameters();
-    let mut viewed: Vec<(String, String, Kind)> = Vec::new();
-    for (cell, term) in parameters.iter() {
-        let output = cells
-            .get(cell)
-            .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional));
-        let Some(name) = term.name().filter(|_| output) else {
-            continue;
-        };
-        if let Some(kind) = types.get(name).filter(|kind| kind.sized_view().is_some()) {
-            viewed.push((name.to_string(), format!("{name}{DERIVED}"), kind.clone()));
-        }
-    }
-    if viewed.is_empty() {
-        into.push(Premise::Assert(Proposition::Formula(formula)));
-        return;
-    }
-    let renamed = parameters.map_terms(|term| {
-        match viewed
-            .iter()
-            .find(|(name, _, _)| term.name() == Some(name.as_str()))
-        {
-            Some((_, derived, _)) => Term::var(derived),
-            None => term.clone(),
-        }
-    });
-    let Ok(renamed) = formula.with_parameters(renamed) else {
-        into.push(Premise::Assert(Proposition::Formula(formula)));
-        return;
-    };
-    into.push(Premise::Assert(Proposition::Formula(renamed)));
-    for (name, derived, kind) in viewed {
-        into.push(Premise::Assert(Proposition::Constraint(
-            Constraint::Equality(Equality::new(
-                Term::typed_var(name, kind),
-                Term::var(derived),
-            )),
-        )));
-    }
 }
 
 fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
@@ -1032,6 +1145,13 @@ pub(super) fn narrow_concept(query: ConceptQuery, types: &TypeEnv) -> ConceptQue
                     }
                 }
                 _ => kind.clone(),
+            };
+            // The head reads what the body concludes through its own type,
+            // once every premise holds, so the body is read within the range
+            // of that type.
+            let kind = match types.concluded_as(name) {
+                Some(sized) => kind.within_range_of(sized),
+                None => kind,
             };
             Some(Term::typed_var(name.to_string(), kind))
         });

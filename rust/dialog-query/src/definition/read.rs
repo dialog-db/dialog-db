@@ -121,7 +121,14 @@ impl Definition {
                     when: members(&when)?,
                     assert: written("assert", assert)?,
                     retract: written("retract", retract)?,
-                    on: on.as_ref().map(attribute).transpose()?,
+                    on: match on {
+                        None => Vec::new(),
+                        Some(Value::Composite(held)) if held.is_set() => held
+                            .items()
+                            .map(|on| attribute(&on))
+                            .collect::<Result<_, _>>()?,
+                        Some(on) => vec![attribute(&on)?],
+                    },
                 }))
             }
             _ => expected(Part::Definition, value),
@@ -168,7 +175,7 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             let [the, of, is, deduced] =
                 fields(FACT, Part::Premise, body, ["the", "of", "is", "deduced"])?;
             if let Some(is) = is.as_ref().map(fold).transpose()?.flatten() {
-                if deduced.is_some() || matches!(is, Fold::List { .. }) {
+                if deduced.is_some() || matches!(is, Fold::List { .. } | Fold::Pick { .. }) {
                     return expected(Part::Premise, value);
                 }
                 return Ok(Premise::Gathered(Gathered {
@@ -217,8 +224,8 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
     }
 }
 
-/// The writes under `key`. Those of an `induce` are each in a layer, those of
-/// a `deduce` in none.
+/// The writes under `key`, each in a layer as a write of an `induce`
+/// (`layered`) or of a `deduce` says it ([`Layer::is_written`]).
 fn writes(
     form: &'static str,
     key: &'static str,
@@ -250,7 +257,7 @@ fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
         _ => return expected(Part::WritePick, pick),
     };
     let held = self::layer(layer)?;
-    if (held != Layer::Unsaid) != layered {
+    if !held.is_written(layered) {
         return expected(Part::Layer, layer);
     }
     let [the, of, is] = fields(FACT, Part::Write, body, ["the", "of", "is"])?;
@@ -274,7 +281,8 @@ fn written(value: &Value) -> Result<Written, ReadError> {
 fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
     let parts = list(value).unwrap_or_default();
     let fold = parts.first().and_then(word);
-    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST)) = fold else {
+    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST | word::MAX | word::MIN)) = fold
+    else {
         return Ok(None);
     };
     let variable = |value: &Value| match term(value)? {
@@ -287,6 +295,16 @@ fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
         (word::LIST, [of, by, position]) if word(by) == Some(word::BY) => Fold::List {
             of: variable(of)?,
             by: variable(position)?,
+        },
+        (word::MAX | word::MIN, [of]) => Fold::Pick {
+            greatest: fold == word::MAX,
+            of: variable(of)?,
+            by: None,
+        },
+        (word::MAX | word::MIN, [of, by, rank]) if word(by) == Some(word::BY) => Fold::Pick {
+            greatest: fold == word::MAX,
+            of: variable(of)?,
+            by: Some(variable(rank)?),
         },
         _ => return expected(Part::Fold, value),
     };

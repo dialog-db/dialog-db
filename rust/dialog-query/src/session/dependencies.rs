@@ -69,7 +69,8 @@
 
 use crate::Cardinality;
 use crate::Entity;
-use crate::attribute::{Relation, The};
+use crate::attribute::layer::HeadLayer;
+use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::rules::held_as;
 use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
@@ -389,8 +390,14 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
                 // premise deciding on one of them tests an election
                 // the concept made.
                 let several = query.predicate.attribute_field().is_none();
+                // A row of the cycle does not hold the layers the fields of a
+                // concept of several are in.
+                let layered =
+                    several && LayersRead::of(&query.predicate, Some(&query.terms)).binds();
                 let polarity = if positive != Polarity::Positive {
                     positive
+                } else if layered {
+                    Polarity::Opaque
                 } else if one {
                     Polarity::Electing {
                         decides: decides(rule, index, query),
@@ -535,10 +542,9 @@ fn read_key(query: &ConceptQuery) -> By {
 /// the value fires for a candidate no reader elects, and nothing at
 /// the exit takes its conclusion back.
 ///
-/// One decision is exempt: a rule reading the cell it concludes (its
-/// own relation, of its own entity) is a rewrite. Its conclusion
-/// succeeds the value it read, and the exit ranks the cell's candidates
-/// by those successions.
+/// One decision is exempt: a rule reading the cell it concludes
+/// ([`rewrites`]) is a rewrite. Its conclusion succeeds the value it
+/// read, and the exit ranks the cell's candidates by those successions.
 ///
 /// A premise reading a concept of several fields decides when it
 /// decides on any field the concept reads one claim of: a field of
@@ -551,16 +557,48 @@ fn decides(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
                 && decides_on(rule, index, query.terms.get(name))
         });
     };
-    if !decides_on(rule, index, query.terms.get(name)) {
-        return false;
-    }
-    if query.terms.get("this").and_then(Term::name) != Some("this") {
-        return true;
-    }
+    !rewrites(rule, query) && decides_on(rule, index, query.terms.get(name))
+}
+
+/// Whether `query`, a premise of `rule` over an attribute's concept, reads
+/// the cell the rule concludes: its own relation, of its own entity and, in
+/// a keyed collection, at its own key.
+fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     let node = ProgramAnalysis::node(&query.predicate);
-    let mut concluded = rule.conclusion().with().iter();
-    !concluded
-        .any(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node)
+    let own = (rule.conclusion().with().iter())
+        .any(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node);
+    let Some((name, _)) = query.predicate.attribute_field().filter(|_| own) else {
+        return false;
+    };
+    // What the rule was split from says what its head writes there: a
+    // constant, or a variable. A variable of the head is renamed in the
+    // body to the first operand it stands for, and the body's others are
+    // numbered anew, so one name in both need not be one variable.
+    let origin = rule.origin();
+    let key = The::key_operand(name);
+    let written = |operand: &str| {
+        origin.and_then(|origin| match operand {
+            "this" => Some(&origin.entity),
+            ConceptDescriptor::VALUE => Some(&origin.value),
+            _ => origin.key.as_ref(),
+        })
+    };
+    let called = |variable: &str| {
+        ["this", ConceptDescriptor::VALUE]
+            .into_iter()
+            .find(|operand| written(operand).and_then(Term::name) == Some(variable))
+    };
+    let same = |operand: &str| match (query.terms.get(operand), written(operand)) {
+        (Some(Term::Constant(read)), Some(Term::Constant(head))) => read.same_number(head),
+        (Some(read), head) => {
+            let head = head.map_or(Some(operand), |head| {
+                head.name().map(|name| called(name).unwrap_or(operand))
+            });
+            read.name().is_some() && read.name() == head
+        }
+        (None, head) => head.is_none(),
+    };
+    same("this") && same(&key)
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -658,15 +696,15 @@ fn decides_on(rule: &DeductiveRule, index: usize, term: Option<&Term<Any>>) -> b
 
 /// Whether `rule` only passes along what its premise `index`, an attribute
 /// premise reading `query` under cardinality one, binds: it neither decides
-/// on the value ([`decides_on`]) nor makes another of it
-/// ([`makes_another`]).
+/// on the value ([`decides`], which a rewrite does not) nor makes another of
+/// it ([`makes_another`]).
 fn passes_along(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
     let Some((name, _)) = query.predicate.attribute_field() else {
         return false;
     };
     let value = query.terms.get(name);
     let read = [query.terms.get("this"), value];
-    !decides_on(rule, index, value) && !makes_another(rule, index, read.into_iter().flatten())
+    !decides(rule, index, query) && !makes_another(rule, index, read.into_iter().flatten())
 }
 
 /// Whether `rule` makes another value of what its premise `index` binds to
@@ -1159,9 +1197,54 @@ pub struct ProgramAnalysis {
     /// The attribute concepts some rule derives, by entity: what an
     /// unregistered concept's selecting rule reads through.
     derived: HashSet<Entity>,
+    /// The layers the rules of each recursive relation conclude in.
+    heads: HeadLayers,
     /// Since when each rule that needs a relation derived is in force, by
     /// the rule ([`in_force_since`](Self::in_force_since)).
     waited: HashMap<Entity, Installed>,
+}
+
+/// The layers the rules of each relation conclude in, by its node.
+#[derive(Clone, Debug, Default)]
+struct HeadLayers(HashMap<Entity, Vec<HeadLayer>>);
+
+impl HeadLayers {
+    fn of(bundles: &[(&Entity, &ConceptRules)]) -> Self {
+        let mut heads: HashMap<Entity, Vec<HeadLayer>> = HashMap::new();
+        for (node, bundle) in bundles {
+            for rule in bundle.installed() {
+                let layers = heads.entry((*node).clone()).or_default();
+                let layer = HeadLayer::of(rule);
+                if !layers.contains(&layer) {
+                    layers.push(layer);
+                }
+            }
+        }
+        HeadLayers(heads)
+    }
+
+    /// These of `nodes` alone.
+    fn of_nodes(&self, nodes: &HashSet<Entity>) -> Self {
+        let kept = self.0.iter().filter(|(node, _)| nodes.contains(*node));
+        HeadLayers(kept.map(|(node, at)| (node.clone(), at.clone())).collect())
+    }
+
+    /// Whether some rule may conclude in a layer that a read of `concept`, a
+    /// relation read as it is described, finds. A read of stored facts alone
+    /// depends on no rule. `true` too where nothing is known of its rules.
+    fn reach(&self, concept: &ConceptDescriptor) -> bool {
+        let named = concept
+            .attribute_field()
+            .is_some_and(|(_, field)| field.descriptor().layer().is_some());
+        if !named {
+            return true;
+        }
+        let Some(heads) = self.0.get(&ProgramAnalysis::node(concept)) else {
+            return true;
+        };
+        let read = LayersRead::of(concept, None);
+        heads.iter().any(|head| read.may_find(head))
+    }
 }
 
 /// The shape of a queried concept's dependency closure, as
@@ -2225,6 +2308,8 @@ struct Edges<'a> {
     concluded: HashSet<Node>,
     /// See [`ProgramAnalysis::aliases`].
     aliases: HashMap<Entity, Entity>,
+    /// The layers the rules conclude in.
+    heads: HeadLayers,
     /// How the keyed collections are told apart.
     entries: Entries,
     /// Whether some rule concludes entries of a keyed collection.
@@ -2267,6 +2352,7 @@ impl<'a> Edges<'a> {
         let mut concluded: HashSet<Node> = HashSet::with_capacity(bundles.len());
         let mut entries = Entries::new(whole);
         let mut has_named = false;
+        let heads = HeadLayers::of(bundles);
 
         if has_collections {
             // Relations that have rules of their own, which a read of them
@@ -2308,11 +2394,13 @@ impl<'a> Edges<'a> {
                     for (target, by, polarity) in raw {
                         let target_node = ProgramAnalysis::node(&target);
                         aliases.insert(target.this(), target_node.clone());
+                        let named = entries.named_entry(&target).is_some();
+                        if !named && !heads.reach(&target) {
+                            continue;
+                        }
                         // An attribute premise is drawn to the entry in
                         // every graph.
-                        has_named = has_named
-                            || !matches!(by, By::Attribute)
-                                && entries.named_entry(&target).is_some();
+                        has_named = has_named || !matches!(by, By::Attribute) && named;
                         let own_rules = own_rules.as_ref();
                         entries.push_reads(&target, &by, own_rules, polarity, &mut out);
                         pending.push_back((Node::Concept(target_node), target));
@@ -2355,6 +2443,9 @@ impl<'a> Edges<'a> {
                     for (target, _, polarity) in raw {
                         let target_node = ProgramAnalysis::node(&target);
                         aliases.insert(target.this(), target_node.clone());
+                        if !heads.reach(&target) {
+                            continue;
+                        }
                         let target_node = Node::Concept(target_node);
                         out.push((target_node.clone(), polarity));
                         pending.push_back((target_node, target));
@@ -2411,6 +2502,7 @@ impl<'a> Edges<'a> {
             selecting_typed,
             concluded,
             aliases,
+            heads,
             entries,
             has_collections,
             has_named,
@@ -2928,6 +3020,7 @@ impl ProgramAnalysis {
             selecting_typed,
             concluded,
             aliases,
+            heads,
             entries,
             has_collections,
             has_named,
@@ -3213,6 +3306,8 @@ impl ProgramAnalysis {
             })
             .collect();
 
+        let heads = heads.of_nodes(&recursive);
+
         let mut waited = HashMap::new();
         if rules.iter().any(waits) {
             let first = first_installs(rules);
@@ -3238,6 +3333,7 @@ impl ProgramAnalysis {
             violations,
             // The caller's, which it gives the analysis it keeps.
             derived: HashSet::new(),
+            heads,
         };
         Ok((analysis, has_named))
     }
@@ -3561,6 +3657,13 @@ impl ProgramAnalysis {
                 (Some(x), Some(y)) => x == y,
                 _ => false,
             }
+    }
+
+    /// Whether a read of `concept`, which is on a cycle, may find what a rule
+    /// of it concludes: one naming a layer no rule concludes in reads what is
+    /// stored there, and is on no cycle.
+    pub(crate) fn reaches(&self, concept: &ConceptDescriptor) -> bool {
+        self.heads.reach(concept)
     }
 
     /// Since which install the rule `rule`, installed at `installed`, is in

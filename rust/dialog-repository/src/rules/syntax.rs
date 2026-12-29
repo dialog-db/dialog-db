@@ -102,6 +102,8 @@ pub struct SyntaxRules {
     whole: BTreeSet<String>,
     /// The operators a host expands itself ([`except`](Self::except)).
     kept: BTreeSet<String>,
+    /// The rules left out whatever leads to them ([`without`](Self::without)).
+    without: BTreeSet<Entity>,
 }
 
 impl Branch {
@@ -239,6 +241,7 @@ impl SyntaxRules {
             read: BTreeSet::new(),
             whole: BTreeSet::new(),
             kept: BTreeSet::new(),
+            without: BTreeSet::new(),
         }
     }
 
@@ -246,6 +249,14 @@ impl SyntaxRules {
     /// those itself, and a rule stored for one is for the hosts that do not.
     pub fn except<'o>(mut self, operators: impl IntoIterator<Item = &'o str>) -> Self {
         self.kept.extend(operators.into_iter().map(str::to_string));
+        self
+    }
+
+    /// These rules, but none of `rules`, which the document being checked
+    /// uninstalls.
+    pub fn without(mut self, rules: impl IntoIterator<Item = Entity>) -> Self {
+        self.without.extend(rules);
+        self.read.extend(self.without.iter().cloned());
         self
     }
 
@@ -402,9 +413,10 @@ impl SyntaxRules {
         Ok(())
     }
 
-    /// Whether every rule of `operator` was read.
+    /// Whether every rule of `operator` was read. One a host expands itself
+    /// ([`except`](Self::except)) has none to read.
     pub fn holds(&self, operator: &str) -> bool {
-        self.whole.contains(operator)
+        self.whole.contains(operator) || self.kept.contains(operator)
     }
 
     /// The rule of `entity`, on a cycle or not.
@@ -528,7 +540,10 @@ impl SyntaxRules {
     /// Notes `entity`, listed at `place`, where only a rule about syntax is
     /// listed there and it is none.
     fn absent(&mut self, place: &Place, entity: &Entity) {
-        if place.0 == operator_attr() && self.rule(entity).is_none() {
+        if place.0 == operator_attr()
+            && self.rule(entity).is_none()
+            && !self.without.contains(entity)
+        {
             self.set_aside
                 .entry(entity.clone())
                 .or_insert(RuleError::Absent);

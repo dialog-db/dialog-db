@@ -19,11 +19,12 @@
 //! | `Constraint::TypeOf` | `(text ?a)` |
 //! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
 //! | `Constraint::Partition` | `({:of ?a :by PATTERN} collection-partition {:match ?b :rest ?c})` |
-//! | `Resolver` | `({:of ?n} tree-node {:kind ?k …})` |
+//! | `Resolver` | `(?n tree-node {:kind ?k …})` |
 
 use std::collections::BTreeMap;
 
 use dialog_query::constraint::Constraint;
+use dialog_query::type_system::Among;
 use dialog_query::types::Any;
 use dialog_query::{Proposition, Term};
 use serde_json::{Map, Value as Json, json};
@@ -138,6 +139,14 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 .and_then(Json::as_str)
                 .map(short_of)
                 .unwrap_or_default();
+            if crate::compile::cells(&name).is_some() {
+                let (input, output) = source(&cells)?;
+                return Ok(vec![Premise::Formula {
+                    input,
+                    name,
+                    output,
+                }]);
+            }
             let inputs: Vec<(String, Syntax)> = cells
                 .iter()
                 .filter(|(cell, _)| cell.as_str() != "is")
@@ -217,18 +226,32 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 .and_then(Json::as_str)
                 .map(short_of)
                 .unwrap_or_default();
-            let output = cells
-                .iter()
-                .filter(|(cell, _)| cell.as_str() != "of")
-                .map(|(cell, value)| Ok((key(cell), bare(term(value)?))))
-                .collect::<Result<Vec<_>, Error>>()?;
+            let (input, output) = source(&cells)?;
             Ok(vec![Premise::Resolver {
-                input: Syntax::Map(vec![(Syntax::Reference("of".into()), bare(cell("of")?))]),
+                input,
                 name,
-                output: Syntax::Map(output),
+                output,
             }])
         }
     }
+}
+
+/// What a source of rows ([`crate::compile::cells`]) with the cells `cells`
+/// reads, its `of`, and the record of what it gives, less the cells that
+/// nothing reads.
+fn source(cells: &Map<String, Json>) -> Result<(Syntax, Syntax), Error> {
+    let mut input = None;
+    let mut output = Vec::new();
+    for (cell, value) in cells {
+        let value = bare(term(value)?);
+        if cell == "of" {
+            input = Some(value);
+        } else if value != Syntax::Blank {
+            output.push((key(cell), value));
+        }
+    }
+    let input = input.ok_or_else(|| Error::Refused("a premise with no `of`".into()))?;
+    Ok((input, Syntax::Map(output)))
 }
 
 /// The fact an attribute read is: its relation, or a keyed collection's
@@ -337,14 +360,14 @@ fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact
     };
     let mut is = term(spelled.get("is").unwrap_or(&Json::Null))?;
     // A folded value is shown as the fold it is written as: `(count ?x)`,
-    // `(list ?x by: ?position)`.
+    // `(list ?x :by ?position)`.
     if let Some(fold) = spelled.get("fold") {
         let Some(apply) = fold.get("apply").and_then(Json::as_str) else {
             return Err(Error::Refused(format!("a fold of {fold}")));
         };
         let mut folded = super::apply(apply, vec![is]);
         if let (Some(by), Syntax::Application(_, operand)) = (fold.get("by"), &mut folded) {
-            operand.terms.insert("by".into(), term(by)?);
+            operand.items.extend([super::keyword("by"), term(by)?]);
         }
         is = folded;
     }
@@ -536,6 +559,31 @@ fn unaliased(
     }
 }
 
+/// The engine's spelling of `(input name output)`, a read of a source of rows
+/// by its cells ([`crate::compile::cells`]): one of its formulas says each
+/// cell, one that nothing reads as a blank.
+fn source_spelled(input: &Syntax, name: &str, output: &Syntax) -> Result<Json, Error> {
+    let mut cells = Map::new();
+    if crate::compile::KEY_FORMULAS.contains(&name) {
+        for cell in crate::compile::cells(name).into_iter().flatten() {
+            cells.insert(cell.0.clone(), value(&Syntax::Blank)?);
+        }
+    }
+    let of = Syntax::Reference("of".into());
+    let read = match input {
+        Syntax::Map(entries) => entries.clone(),
+        single => vec![(of, single.clone())],
+    };
+    let Syntax::Map(given) = output else {
+        return Err(Error::Refused(format!("{output} is no record of cells")));
+    };
+    for (key, part) in read.iter().chain(given) {
+        let cell = member(key).ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
+        cells.insert(cell.to_string(), value(part)?);
+    }
+    Ok(json!({ "assert": engine_name(name)?, "where": cells }))
+}
+
 /// The selector a cardinality and a pick say.
 fn selector(cardinality: Option<&str>, pick: Option<&str>) -> Selector {
     match (cardinality, pick) {
@@ -560,7 +608,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
                     The::Entry { .. } => {
                         return Err(Error::Unsupported(format!(
                             "{}: the engine's attribute premise reads no entry of a keyed \
-                             collection; a concept read does",
+                             collection; a read of a relation by its name does",
                             fact.form()
                         )));
                     }
@@ -594,6 +642,11 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             }
             json!({ "assert": head, "where": cells })
         }
+        Premise::Formula {
+            input,
+            name,
+            output,
+        } if crate::compile::cells(name).is_some() => source_spelled(input, name, output)?,
         Premise::Formula {
             input,
             name,
@@ -659,22 +712,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             input,
             name,
             output,
-        } => {
-            let mut cells = Map::new();
-            for (key, part) in [input, output]
-                .into_iter()
-                .filter_map(|map| match map {
-                    Syntax::Map(entries) => Some(entries),
-                    _ => None,
-                })
-                .flatten()
-            {
-                let cell =
-                    member(key).ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
-                cells.insert(cell.to_string(), value(part)?);
-            }
-            json!({ "assert": engine_name(name)?, "where": cells })
-        }
+        } => source_spelled(input, name, output)?,
     };
     serde_json::from_value(spelled).map_err(|error| refused("the premise", error))
 }
@@ -753,6 +791,119 @@ fn term(json: &Json) -> Result<Syntax, Error> {
 /// a variable takes, `... ?rest`, is always shown.
 pub const SHOW_OPEN_MARKER: bool = true;
 
+/// The items of a pattern of a tuple or a list, each said by `said`. Among
+/// them `...` and what takes the items after them are one node.
+fn sequence(
+    list: &dialog_query::ListPattern,
+    said: fn(&dialog_query::Pattern) -> Result<Syntax, Error>,
+) -> Result<Vec<Syntax>, Error> {
+    let mut items = list
+        .items()
+        .iter()
+        .map(said)
+        .collect::<Result<Vec<_>, _>>()?;
+    match list.each() {
+        // A run that is a pattern: the pattern after `...`.
+        Some(each) => items.push(crate::pattern::rest(said(each)?)),
+        None => {
+            if let Some(run) = list.run() {
+                items.push(crate::pattern::rest(leaf(run)?));
+            }
+        }
+    }
+    // The last items stand after what takes the ones between.
+    for last in list.after() {
+        items.push(said(last)?);
+    }
+    Ok(items)
+}
+
+/// The form after a backtick a pattern of the engine is, `(app/greet ?who)`.
+/// A variable of a type is [`TYPED`](crate::primitive::TYPED).
+fn form(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
+    use dialog_query::Pattern;
+    match pattern {
+        Pattern::Term(Term::Constant(constant)) => match Syntax::try_from(constant)? {
+            // A name that is a variable's, where no text says it is a name.
+            said if crate::compile::says_more(&said) => Err(Error::Unsupported(format!(
+                "the name {said} in a form after a backtick: it is a variable there"
+            ))),
+            said => Ok(said),
+        },
+        Pattern::Term(term) => match leaf(term)? {
+            said @ (Syntax::Variable(_) | Syntax::Blank) => Ok(said),
+            typed => Ok(super::apply(crate::primitive::TYPED, vec![typed])),
+        },
+        Pattern::List(list) => {
+            let mut items = sequence(list, form)?.into_iter();
+            match (list.is_tuple(), items.next()) {
+                (true, first) => Ok(Syntax::Tuple(first.into_iter().chain(items).collect())),
+                (false, Some(run))
+                    if items.len() == 0 && crate::pattern::rest_of(&run).is_some() =>
+                {
+                    Ok(run)
+                }
+                // A list that starts with one of these is other syntax after
+                // a backtick, where a variable in it is filled in.
+                (false, Some(Syntax::Reference(word)))
+                    if [
+                        crate::primitive::QUOTE,
+                        crate::primitive::QUASIQUOTE,
+                        crate::primitive::TYPED,
+                    ]
+                    .contains(&word.as_str()) =>
+                {
+                    Err(Error::Unsupported(format!(
+                        "a list that starts with the name `{word}` in a form after a backtick"
+                    )))
+                }
+                (false, Some(operator)) => Ok(Syntax::Application(
+                    Box::new(operator),
+                    crate::syntax::Parameters {
+                        items: items.collect(),
+                        terms: BTreeMap::new(),
+                    },
+                )),
+                (false, None) => Err(Error::Unsupported("the list of nothing".into())),
+            }
+        }
+        Pattern::Map(map) => {
+            let mut entries = Vec::new();
+            for (named, value) in map.entries() {
+                let key = match named {
+                    dialog_query::Value::String(name) => key(name),
+                    other => Syntax::try_from(other)?,
+                };
+                let value = form(value)?;
+                // `(option ?x)` under a key is an entry that may be missing.
+                if super::option(&value).is_some() && crate::compile::says_more(&value) {
+                    return Err(Error::Unsupported(format!(
+                        "the list {value} under a key in a form after a backtick: it marks an \
+                         entry that may be missing there"
+                    )));
+                }
+                entries.push((key, value));
+            }
+            if let Some(rest) = map.rest() {
+                entries.push((Syntax::Reference(crate::pattern::REST.into()), leaf(rest)?));
+            }
+            Ok(Syntax::Map(entries))
+        }
+        Pattern::Set(set) => {
+            let members = set.parts().iter().map(|part| {
+                let written = form(part.pattern())?;
+                Ok(match part.is_run() {
+                    true => crate::pattern::rest(written),
+                    false => written,
+                })
+            });
+            Ok(crate::view::shape::set_of(
+                members.collect::<Result<Vec<_>, Error>>()?.into_iter(),
+            ))
+        }
+    }
+}
+
 /// The primitive record or list a pattern of the engine is: a map its
 /// entries, `{:item ?item ... _}` where it takes what it does not name
 /// ([`SHOW_OPEN_MARKER`]), a tuple its items.
@@ -784,29 +935,15 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
             Ok(Syntax::Map(entries))
         }
         Pattern::List(list) => {
-            let mut items = list
-                .items()
-                .iter()
-                .map(shape)
-                .collect::<Result<Vec<_>, _>>()?;
+            // A list is a form after a backtick, and what is in it is said
+            // as it is there.
             if !list.is_tuple() {
-                return Err(Error::Unsupported(format!(
-                    "the list {pattern}: parentheses are not data without a quote, so a \
-                     pattern of a list has no written form"
-                )));
+                return Ok(super::apply(
+                    crate::primitive::QUASIQUOTE,
+                    vec![form(pattern)?],
+                ));
             }
-            // Among a tuple's items `...` and what takes the items
-            // after them are one node.
-            match list.each() {
-                // A run that is a pattern: the pattern after `...`.
-                Some(each) => items.push(crate::pattern::rest(shape(each)?)),
-                None => items.extend(rest(list.run())?.map(crate::pattern::rest)),
-            }
-            // The last items stand after what takes the ones between.
-            for last in list.after() {
-                items.push(shape(last)?);
-            }
-            Ok(Syntax::Tuple(items))
+            Ok(Syntax::Tuple(sequence(list, shape)?))
         }
         // A set of patterns: each part written alone, and each run
         // after `...`.
@@ -847,8 +984,10 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
     let optional = kind.is_optional();
     // A listing is shown with its cases, in the order the engine holds
     // them; an entity that is no keyword, as a peer may list, as it is.
-    let cases = kind.refinement().and_then(|refined| refined.among.as_ref());
-    if let Some(cases) = cases {
+    let cases = kind
+        .refinement()
+        .and_then(|refined| refined.among.as_deref());
+    if let Some(Among::Entities(cases)) = cases {
         let cases = cases
             .iter()
             .map(|case| Syntax::Constant(dialog_query::Value::Entity(case.clone())))

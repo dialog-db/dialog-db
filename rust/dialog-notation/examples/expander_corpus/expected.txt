@@ -90,7 +90,7 @@
 (deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})
 
 # page / a handler in the markup given
-(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 {:on/click (app/open! page: ?p)} ?t]})} :name :app/page})
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 {:on/click (app/open! {:page ?p})} ?t]})} :name :app/page})
 
 # page / a handler that reads what no event has
 ! :onclick page: `.target.nope`: it reads past what a page gives of an event: a field reads `.target.value`, `.currentTarget.value`, `.target.checked`, `.currentTarget.checked`, `.key`, `.timeStamp`, `.submitter.value`, `.currentTarget.elements.<name>.value`, or `.detail` and a path under it
@@ -101,10 +101,10 @@
 
 # go-page / a claim and a view that invokes it
 (claim (:app/go {:page entity}) :demo.app/go)
-(deduce {:when #{(app:main :app/title ?t)} :assert #{(app:main :app/page {:html [:h1 {:on/click (app/go! page: app:main)} ?t]})} :name :app/page})
+(deduce {:when #{(app:main :app/title ?t)} :assert #{(app:main :app/page {:html [:h1 {:on/click (app/go! {:page app:main})} ?t]})} :name :app/page})
 
 # panel / a handler of the macro's own
-(deduce {:when #{(app:main :app/title ?t_own)} :assert #{(app:main :app/aside {:html [:h1 {:on/click (app/open! page: app:main)} ?t_own]})} :name :app/aside})
+(deduce {:when #{(app:main :app/title ?t_own)} :assert #{(app:main :app/aside {:html [:h1 {:on/click (app/open! {:page app:main})} ?t_own]})} :name :app/aside})
 
 # greet / a keyword
 ! :someone is a keyword, and a greeting names someone
@@ -214,7 +214,7 @@
 (deduce {:assert #{(item:1 :grocery/kind "fruit")} :name :grocery/kind})
 
 # concept / a head of two relations
-! (concept (?i grocery/a: ?n grocery/b: ?n) (?i :grocery/name ?n)) is taken by no rule
+! (concept (?i {:grocery/a ?n :grocery/b ?n}) (?i :grocery/name ?n)) is taken by no rule
 
 # concept-bound / markup bound by an equality
 (deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})

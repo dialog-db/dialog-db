@@ -14,6 +14,7 @@ use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
 use crate::rule::collected::CollectedError;
 pub use crate::rule::deductive::DeductiveRule;
+use crate::rule::unsettled::UnsettledError;
 use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
@@ -407,6 +408,11 @@ pub enum TypeError {
     /// [`CollectedError`].
     #[error(transparent)]
     Collected(#[from] CollectedError),
+
+    /// Two optional reads of a rule share a variable for the layer they read,
+    /// and no other premise binds it: see [`UnsettledError`].
+    #[error(transparent)]
+    Unsettled(#[from] UnsettledError),
 
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,
@@ -1129,8 +1135,7 @@ pub enum EvaluationError {
 
     /// A rule the query was given to read with, laid over it by the
     /// caller (`query().with(rule)`), is no rule the store reads: one
-    /// concluding into a channel, say, since a deduced fact is in no
-    /// layer. A rule a peer synced is set aside and reported; one the
+    /// concluding into a channel, say, whose facts last one invocation. A rule a peer synced is set aside and reported; one the
     /// caller lays is refused, where the caller can act: at the first
     /// select or poll, before anything is read and whatever is reached.
     #[error("the rule {rule} laid over this query is refused: {reason}")]

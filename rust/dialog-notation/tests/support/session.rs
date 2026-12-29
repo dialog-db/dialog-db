@@ -71,9 +71,9 @@ pub fn leaks(message: &str) -> Vec<String> {
                 .chars()
                 .take_while(char::is_ascii_alphanumeric)
                 .collect();
-            // A rule is retracted by its identity, `(retract rule:…)`, and by
+            // A rule is retracted by its identity, `(uninstall rule:…)`, and by
             // nothing else, so a message may say that form.
-            let retracted = marker == "rule:" && rest[..at].ends_with("(retract ");
+            let retracted = marker == "rule:" && rest[..at].ends_with("(uninstall ");
             if id.len() >= 32 && !retracted {
                 found.push(format!("{marker}{id}"));
             }
@@ -179,6 +179,17 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         })
     }
 
+    /// `text` checked, with nothing written to the branch. Where it is taken,
+    /// its definitions are known from here on.
+    #[allow(dead_code)]
+    pub fn check(&mut self, text: &str) -> dialog_notation::Checked {
+        let checked = check(&self.analyzer, text);
+        if checked.refusals().next().is_none() {
+            self.analyzer.applied(&checked);
+        }
+        checked
+    }
+
     /// Submit a document: one transaction for what it writes, installs
     /// and issues, then its queries against the result. The report is
     /// every row, as written, sorted. Whatever refuses it is in the
@@ -282,7 +293,7 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
     }
 }
 
-impl Notebook {
+impl<E> Notebook<E> {
     /// The select `text` of facts or of a concept, checked by what was
     /// submitted so far, as the query [`Live`](dialog_notation::live::Live)
     /// keeps standing or asks once.
@@ -301,7 +312,9 @@ impl Notebook {
             })
             .ok_or_else(|| anyhow::anyhow!("not a select of facts or a concept: {text}"))
     }
+}
 
+impl Notebook {
     /// The select `text` of a concept kept current as a page keeps it,
     /// [`Live::standing`](dialog_notation::live::Live::standing) on the
     /// branch, which lays the rules the query reads on the session's
