@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A commit reads what a change reaches, however many documents link to it
 
-For [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
+[#2491](https://github.com/dialog-db/dialog-db/pull/2491), for [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
 
 An effect that fires on what a rule derives is read where a change can have
 moved it. Where more than 64 documents were reached through one changed fact,
