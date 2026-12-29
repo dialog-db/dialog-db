@@ -1,0 +1,91 @@
+# The first pass, over the tests of migration:
+1 SURVIVED 138
+2 SURVIVED 138
+3 SURVIVED 132
+4 HELD test migrate_once_tests::it_migrates_again_what_an_older_device_pushes ... FAILED 3
+5 HELD test migrate_once_tests::it_migrates_what_a_migrated_head_was_merged_into ... FAILED 4
+6 SURVIVED 129
+7 HELD test migrate_once_tests::it_refuses_a_push_until_the_migration ... FAILED 4
+8 SURVIVED 126
+9 HELD test migrate_once_tests::it_migrates_again_what_an_older_device_pushes ... FAILED 3
+10 HELD test migrate_once_tests::it_migrates_what_a_migrated_head_was_merged_into ... FAILED 4
+11 HELD test transaction::induce::trigger::tests::owed::waits::it_fires_nothing_again_on_a_device_that_pulls_a_migration_on_a_filesystem_replica ... FAILED 117
+12 HELD test migrate_once_tests::it_migrates_again_what_an_older_device_pushes ... FAILED 3
+13 SURVIVED 133
+14 SURVIVED 131
+15 SURVIVED 126
+16 SURVIVED 127
+17 SURVIVED 124
+18 SURVIVED 123
+19 SURVIVED 122
+20 SURVIVED 124
+21 SURVIVED 116
+22 SURVIVED 117
+23 HELD test migrate_once_tests::it_agrees_on_two_devices ... FAILED 0
+24 HELD test migrate_once_tests::it_tells_an_application_which_of_its_effects_has_no_end ... FAILED 4
+25 HELD test migrate_once_tests::it_converts_the_rules_no_application_replaces ... FAILED 1
+26 HELD test migrate_once_tests::it_converts_the_rules_no_application_replaces ... FAILED 1
+27 HELD test migrate_once_tests::it_reads_one_value_or_every_one_as_the_rule_did ... FAILED 3
+28 SURVIVED 124
+29 SURVIVED 122
+30 SURVIVED 118
+31 HELD test migrate_once_tests::it_leaves_and_reports_what_it_would_undo ... FAILED 3
+32 SURVIVED 115
+33 SURVIVED 120
+34 HELD test effect_label_tests::an_upgrade_moves_what_is_said_of_a_rule_on_a_filesystem_branch ... FAILED 58
+35 SURVIVED 120
+36 HELD test migrate_once_tests::it_fires_for_what_came_beside_a_name_it_carries ... FAILED 2
+37 SURVIVED 119
+38 HELD test migrate_once_tests::it_runs_nothing_again_on_a_device_that_syncs ... FAILED 4
+39 HELD test migrate_once_tests::it_runs_nothing_again_on_a_device_that_syncs ... FAILED 4
+40 SURVIVED 123
+41 HELD test migrate_once_tests::it_fires_for_what_came_beside_a_name_it_carries ... FAILED 2
+42 SURVIVED 123
+43 SURVIVED 129
+44 HELD test migrate_once_tests::it_tells_an_application_which_of_its_effects_has_no_end ... FAILED 7
+45 HELD test migrate_once_tests::it_tells_an_application_which_of_its_effects_has_no_end ... FAILED 8
+46 SURVIVED 134
+47 SURVIVED 126
+48 SURVIVED 145
+49 HELD test migrate::tests::a_branch_an_earlier_release_wrote_is_migrated_once ... FAILED 97
+50 HELD test migrate::tests::a_branch_an_earlier_release_wrote_is_migrated_once ... FAILED 104
+51 SURVIVED 147
+52 HELD test transaction::left_rule_migration::it_moves_a_rule_of_which_a_value_no_commit_writes_is_said ... FAILED 122
+53 SURVIVED 133
+54 HELD test effect_label_tests::an_upgrade_moves_what_is_said_of_a_rule_on_a_filesystem_branch ... FAILED 66
+55 SURVIVED 129
+56 HELD test effect_label_tests::an_upgrade_leaves_out_what_is_no_name_on_a_filesystem_branch ... FAILED 61
+57 HELD test migrate_once_tests::it_replicates_once_migrated_and_says_so_once ... FAILED 4
+58 SURVIVED 127
+59 HELD test migrate_once_tests::it_tells_a_live_query_when_its_rules_no_longer_wait ... FAILED 5
+
+# Those that survived, over every test of dialog-repository that reaches them:
+1 WHOLE test result: ok. 3038 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 1735.19s test result: ok. 3038 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 1735.19s
+2 SURVIVED 34 tests that reach it
+3 SURVIVED 76 tests that reach it
+6 SURVIVED 14 tests that reach it
+8 SURVIVED 252 tests that reach it
+13 SURVIVED 34 tests that reach it
+14 SURVIVED 167 tests that reach it
+15 SURVIVED 160 tests that reach it
+18 SURVIVED 37 tests that reach it
+19 SURVIVED 20 tests that reach it
+20 SURVIVED 20 tests that reach it
+22 SURVIVED 214 tests that reach it
+28 SURVIVED 28 tests that reach it
+29 SURVIVED 28 tests that reach it
+30 SURVIVED 36 tests that reach it
+35 SURVIVED 1 tests that reach it
+37 HELD by repository::branch::optional_field_tests::it_keeps_a_rule_0_5_stored_beside_another_body
+40 SURVIVED 43 tests that reach it
+42 SURVIVED 2 tests that reach it
+43 SURVIVED 214 tests that reach it
+46 HELD by repository::branch::transaction::induce::trigger::tests::owed::it_fires_a_moved_rule_for_what_a_layer_received_on_a_filesystem_replica
+47 HELD by repository::branch::rule_field_identity_tests::settled_places::it_keeps_a_rule_installed_where_another_rules_moved_body_is_withdrawn_on_a_filesystem_branch
+48 SURVIVED 173 tests that reach it
+53 HELD by stack::layer_names_tests::filesystem::it_installs_no_uninstalled_rule_from_a_body_without_its_index
+55 SURVIVED 200 tests that reach it
+58 SURVIVED 8 tests that reach it
+
+# dialog-notation (older_store, landed_together): no other is held. dialog-peer (172 tests): 33 and 51 are not held.
+# The search tree, over its 462 tests: 61, 63 and 64 held by it_reads_the_leaves_a_batch_writes_to_together, 62 and 65 not.

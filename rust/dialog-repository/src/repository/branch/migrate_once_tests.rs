@@ -42,6 +42,8 @@ mod replica;
 use replica::{Replica, SPACE};
 
 mod joined;
+mod zz_first;
+mod zz_second;
 
 pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");

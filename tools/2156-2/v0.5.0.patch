@@ -1,0 +1,22 @@
+diff --git a/rust/dialog-remote-fs/Cargo.toml b/rust/dialog-remote-fs/Cargo.toml
+index 2595e22..f3a093c 100644
+--- a/rust/dialog-remote-fs/Cargo.toml
++++ b/rust/dialog-remote-fs/Cargo.toml
+@@ -25,7 +25,7 @@ thiserror = { workspace = true }
+ tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+-tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
++tokio = { workspace = true, features = ["rt", "rt-multi-thread", "io-std", "io-util", "macros", "time", "test-util"] }
+ futures-util = { workspace = true }
+ 
+ [target.'cfg(target_arch = "wasm32")'.dependencies]
+@@ -33,6 +33,8 @@ getrandom = { workspace = true, features = ["js"] }
+ tokio = { workspace = true, features = ["sync"] }
+ 
+ [dev-dependencies]
++tempfile = { workspace = true }
++dialog-query = { workspace = true }
+ dialog-repository = { workspace = true }
+ dialog-peer = { workspace = true, features = ["helpers"] }
+ dialog-network = { workspace = true }
