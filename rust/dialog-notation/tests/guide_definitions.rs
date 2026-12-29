@@ -139,6 +139,37 @@ async fn it_sends_a_command_that_says_what_may_be_missing() -> Result<()> {
     Ok(())
 }
 
+/// The list of the section ends before a quantity that is missing, and takes the
+/// mark on its last part alone.
+#[dialog_common::test]
+async fn it_ends_a_list_before_what_may_be_missing() -> Result<()> {
+    let mut notebook = grocery().await?;
+    notebook
+        .submit("(concept :grocery/line :the demo.grocery/line :as any)")
+        .await?;
+    let rule = "(rule (deduce (?item :grocery/line [?name (option ?n)]))
+  (?item :grocery/name ?name :grocery/quantity (option ?n)))";
+    let turned = rule.replace("[?name (option ?n)]", "[(option ?n) ?name]");
+    let error = refusal(&mut notebook, &turned).await?;
+    assert!(
+        matches!(&error, Error::PartMissing(_, _, record)
+            if record.as_deref() == Some("{:n (option ?n) :name ?name}")),
+        "{error:?}"
+    );
+    notebook.submit(rule).await?;
+    assert_eq!(
+        notebook
+            .submit("(select (?item :grocery/line ?line))")
+            .await?
+            .0,
+        [
+            r#"(item:1 :grocery/line ["Oat milk" 2])"#,
+            r#"(item:2 :grocery/line ["Eggs"])"#
+        ]
+    );
+    Ok(())
+}
+
 /// Two rules for one form, one that greets and one that notes who was
 /// greeted, are both in force, with one warning.
 #[dialog_common::test]
