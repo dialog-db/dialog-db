@@ -174,8 +174,12 @@ impl Extents {
     ///
     /// Two that hold alike are estimated to differ by a little, and of no more
     /// than `together` a smaller number saves no round trip: neither is a
-    /// reason to leave the first. The others are never waited for once the
-    /// first is read. Of the one that is answered nothing was read that a scan
+    /// reason to leave the first. Once the first is read the others are waited
+    /// for only where it is known to find more than `together` and one of them
+    /// may turn out to find clearly fewer: a node on its edge is known by an
+    /// estimate of all it holds until it is read. That holds up nothing where
+    /// the first is read on meanwhile, as a caller has to that would not wait
+    /// for the answer. Of the one that is answered nothing was read that a scan
     /// of it does not read, and of each other no more than the way down to it
     /// and the leaves it begins and ends on.
     pub async fn narrowest<K, V, Env>(
@@ -222,7 +226,10 @@ impl Extents {
                     told.append(&mut others);
                     continue;
                 }
-                None if self.is_read(0) => return Ok(self.fewer(together)),
+                None if self.is_read(0) => match self.fewer(together) {
+                    Some(0) if self.may_be_fewer(together) => read.next().await,
+                    fewer => return Ok(fewer),
+                },
                 None => read.next().await,
                 next => next,
             };
@@ -288,6 +295,14 @@ impl Extents {
         let first = self.least(0);
         let fewer = first > together && found <= first;
         Some(if fewer { fewest } else { 0 })
+    }
+
+    /// Whether the first finds more than `together`, and one of the others,
+    /// which is not read yet, may still be told to find fewer.
+    fn may_be_fewer(&self, together: u64) -> bool {
+        let first = self.least(0);
+        first > together
+            && (1..self.reads.len()).any(|at| !self.is_read(at) && self.least(at) <= first)
     }
 }
 
@@ -492,6 +507,47 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Of a first range that runs over a few leaves it is known early that it
+    /// holds more than is looked up at once. The one leaf of another may hold
+    /// as many, by what is known of it before it is read, and is waited for:
+    /// what it holds of that range is what tells the two apart.
+    #[dialog_common::test]
+    async fn it_waits_for_the_leaf_that_tells_another_holds_fewer() -> Result<()> {
+        let remote = Remote::default();
+        let mut told = 0;
+        for held in [2_000, 20_000] {
+            let tree = tree_of(0..held, &remote).await?;
+            for at in (0..held - 1_500).step_by(311) {
+                let first = at..at + 1_000;
+                let [lower, upper] =
+                    [first.start, first.end].map(|edge| edge.to_be_bytes().to_vec());
+                let mut known = tree.range_extent(lower, upper);
+                while known.is_open() {
+                    let level = known.descend::<[u8; 4], Vec<u8>, _>(&remote);
+                    remote.rounds(level).await.0?;
+                }
+                if known.least <= TOGETHER {
+                    continue;
+                }
+                told += 1;
+                // One entry, and none.
+                for other in [held - 5..held - 4, held + 5..held + 6] {
+                    let trees = [tree.clone()];
+                    let ranges = [first.clone(), other.clone()];
+                    remote.forget();
+                    let (_, alone) = scanned(&trees, &other, &remote).await?;
+                    remote.forget();
+                    let (chose, took) = chosen(&trees, &ranges, &remote).await?;
+                    assert_eq!(chose, Some(1), "{held}: {ranges:?}");
+                    let (took, alone) = (took.trips, alone.trips);
+                    assert!(took <= alone, "{held}: {ranges:?}: {took}, not {alone}");
+                }
+            }
+        }
+        assert!(told > 20, "{told} first ranges known to hold many");
         Ok(())
     }
 

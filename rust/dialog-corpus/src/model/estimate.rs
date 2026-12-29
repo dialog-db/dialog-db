@@ -50,8 +50,9 @@ impl Command for AtHand {
 /// [`TOGETHER`](Self::TOGETHER) and the other clearly fewer.
 ///
 /// Answered from the nodes a scan of each reads first, over every line that
-/// is read, and only as far as a scan of the first reads them, so nothing
-/// waits longer than if nobody had asked
+/// is read. Whoever asks begins with the first meanwhile and goes on with it
+/// where that is answered before this is, so that nothing waits longer than
+/// if nobody had asked
 /// ([`Extents::narrowest`](dialog_search_tree::Extents::narrowest)), where
 /// [`Estimate`] reads the leaves at both ends of a range before a scan would
 /// ask for those between them.
