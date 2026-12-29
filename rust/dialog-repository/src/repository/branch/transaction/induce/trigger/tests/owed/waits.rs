@@ -24,7 +24,7 @@ const SESSION: &str = "session:";
 
 /// The branch `name` with titles for `documents`, `effects` in the primary,
 /// and `memory:other` at `minted`, all of it run over.
-async fn holding<S: PeerSpace>(
+pub(super) async fn holding<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,
@@ -50,7 +50,7 @@ async fn holding<S: PeerSpace>(
 }
 
 /// Commit twice, and answer what fired at each.
-async fn after<S: PeerSpace>(
+pub(super) async fn after<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
 ) -> Result<[Vec<String>; 2]> {
@@ -64,7 +64,7 @@ async fn after<S: PeerSpace>(
 
 /// What a stack opened anew on the branch `name`, where `faults` stand in the
 /// way, says waits.
-async fn waiting<S: PeerSpace>(
+pub(super) async fn waiting<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,

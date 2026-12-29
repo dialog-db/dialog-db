@@ -37,6 +37,11 @@ pub enum FetchRemoteBranchError {
     /// Persisting the fetched revision to the local cache failed.
     #[error("Failed to persist fetched revision to local cache: {0}")]
     Publish(#[from] PublishError),
+
+    /// The remote's head is one this release does not take: another release
+    /// wrote it, or it is damaged or forged. Nothing was recorded.
+    #[error("The remote's head cannot be used: {0}")]
+    Fact(#[from] DialogCorpusError),
 }
 
 /// Errors returned by the observe remote branch command.

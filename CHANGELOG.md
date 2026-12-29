@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule that adds to a number it reads gets a warning
+
+[#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
+
+A rule can count by hand: it reads a number, adds 1 and asserts the result. Where
+a stored fact has it run, each device that fact reaches adds for itself. So one
+item may be counted once a device, and where two devices add at once a read finds
+the total of one.
+
+What this changes for you:
+
+- Such a rule gets a warning that says so. Where the rule does nothing but add 1
+  for each thing it finds, the warning shows the rule to write instead, made of its
+  own conditions: `(rule (deduce (shop:corner :shop/size (count ?item))) (?item
+  :grocery/name _))`.
+- Where the rule's own write also meets its conditions again, one warning says
+  both. It still holds the text of `diagnostic::REFIRES`, and no longer proposes a
+  command there.
+- A rule that reads a command gets none, nor does one that keeps its number in
+  `:session`. Nothing is refused, and a rule that a peer stored runs as it did.
+
+Compatibility and migration: nothing stored changes.
+
+Why: no rule of one device can know that another has counted a fact already. A
+rule that deduces the count stores nothing, so it is right on all of them.
+
 ### A value stored where a rule counts gets a warning
 
 [#2369](https://github.com/dialog-db/dialog-db/pull/2369), for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
@@ -3641,6 +3667,68 @@ not. One row, and a key that is there, are what a reader assumes.
 - The entity of a stored rule that reads a pattern with a constant
   `deduced` changes; rules that do not are unchanged. Nothing is
   rewritten, and no format number moves.
+
+### Breaking: a damaged head at a remote stops nobody, and a push replaces it
+
+[#1989](https://github.com/dialog-db/dialog-db/pull/1989), for [#1864](https://github.com/dialog-db/dialog-db/issues/1864).
+
+Anyone who may write to a remote can put any bytes where a branch's head is.
+A head that did not decode, or whose signature did not hold, made every pull
+and every push of that remote fail until somebody repaired it by hand. A head
+whose signature held, but whose tree said something impossible of what the head
+had seen, was adopted without being read, went on under the signature of whoever
+adopted it, and then made every pull that had to merge it fail, for good.
+
+A pull now sets a damaged head aside, and a push replaces it. What a head has
+seen is worked out from its signed revision records where its tree does not say
+it soundly, and the merge writes it down again.
+
+What this changes for you:
+
+- A pull that meets a damaged head answers `Ok(None)` and leaves the branch as
+  it was. It logs a warning, and `Branch::heads_set_aside()` lists the upstream,
+  the version of the bytes at the remote, whether the head itself or its context
+  is damaged (`Damage`) and what is wrong, until a pull takes a sound head from
+  there or a push replaces the damaged one.
+- Where this branch had itself adopted a head with such a context, that pull
+  mends it: it answers `Ok(Some(revision))` with a new head of its own, which
+  holds the same facts and a sound context.
+- A merge on top of such a head brings back nothing that was retracted. Where the
+  revision records do not tell all the head has seen, it reads the history of the
+  head once for that.
+- A push that meets a damaged head reads the remote a second time, and replaces
+  the head if the same bytes are still there. If the two reads differ it fails
+  and replaces nothing. Commits only the damaged head held are not at the remote
+  until their writer pushes again.
+- A head that another release wrote is never replaced. Pull and push refuse it
+  as before (`NewerFormat`, `UnknownField`), and as
+  `DialogCorpusError::OtherRelease` when it has a key or a field this release
+  does not know, or its context is malformed and a revision record it rests on
+  is another release's.
+- A revision record of a later format, or with a field this release does not
+  know, that does not verify is `DialogCorpusError::OtherRelease`. It was
+  `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
+  lands without skip links, as with any record that cannot be read.
+- A branch of the same replica is never set aside. A pull from one, and a push
+  to one, goes by the records there are, as the branch itself does.
+- `fetch().perform` of a remote branch fails with `FetchRemoteBranchError::Fact`
+  for a head it cannot take, and no longer records one.
+- A context that is malformed is `DialogCorpusError::MalformedContext`, which
+  was `InvalidKey`.
+
+Why: a peer must not be able to stop a replica with what it writes.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or sends changes shape, and nothing is rewritten on
+  upgrade. A head with a malformed context that a replica holds already is
+  mended by the first merge it makes.
+- An older release still stops at a damaged head, until a replica of this
+  release pushes to that remote.
+- A commit that this release makes on a head whose context is malformed keeps it
+  marked as such, with a tombstone in place of its own entry. An older release
+  cannot read that context, as it could not read the one before it, until a
+  replica of this release has merged the head.
 
 ### Which rule about syntax concluded is a relation of the form, `:syntax/origin*`
 
@@ -8642,6 +8730,47 @@ What this changes for you:
 
 Why: a row that says nothing of the value learned that it is missing, so
 which premise ran first decided whether there was an answer.
+
+### A concept asked for a number finds what its rule reads down to it
+
+[#1997](https://github.com/dialog-db/dialog-db/pull/1997)
+
+A rule that reads a size of 4.3 as the natural 4 concludes the size 4. A read
+of several fields that asked for the size 4 left that item out, though the
+same read gave it the size 4 when it asked for no size.
+
+What this changes for you:
+
+- A concept of several fields that one rule concludes, asked for a number,
+  answers every row that holds the number when none is asked for. A live query
+  does the same.
+- It still reads only the numbers its type reads as the one asked for. A
+  decimal written with its places (`4.36` as a `decimal2`) is the exception
+  where the rule reads the number through another type (`natural`, or a decimal
+  of other places) or computes it: it is looked for among all the rows the rule
+  concludes.
+- A rule that reads a `number:` or a `decimal:` and concludes a sized whole
+  number, `natural:8`, reads the number through that type once its body holds,
+  as it does one read as `any` or a `float:`: a stored 4.3 is concluded as 4,
+  and a 300 is not concluded. They were concluded as 4.3 and 300, so a read of
+  4, also through a second rule, did not find the first. Only a rule built in
+  Rust reads a `number:`. An effect writes what it did. Nothing stored is
+  rewritten: a stored rule answers so from the upgrade on.
+- A rule that writes one number into two fields of different types (`w/n` as a
+  `decimal:`, `w/b` as a `natural64`) gives each field the number as its own
+  type reads it, whichever is written first: a stored 4.3 is 4.3 in `w/n` and 4
+  in `w/b`, and a stored -4 is in `w/n` alone. The first field took the second
+  one's type, so it held 4 and lost the -4. Such a rule is taken where the
+  rule of each write alone is: some were refused for the order they were
+  written in, and some were taken of which one half could not be read. An
+  effect of two writes is as it was.
+- A rule that ties the number it reads to the one it writes, `?m == ?n`, is
+  asked for a number as one that names it once. Asked for 4, it left out the
+  4.3 it concludes as 4; asked for 4.3, where the number is read as a
+  `natural8`, it gave every 4.
+
+Why: the number was put into the rule's body as one written there, which is
+met by the number stored. What is asked for is the number the rule concludes.
 
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 
