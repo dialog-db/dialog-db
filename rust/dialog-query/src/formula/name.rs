@@ -27,7 +27,7 @@ pub const NAMESPACE: &str = "dialog/";
 const COALESCE: &str = "coalesce";
 
 /// The engine's name of the partition of a list or a set, a constraint too.
-pub(crate) const PARTITION: &str = "collection/partition";
+const PARTITION: &str = "collection/partition";
 
 /// Every name of the engine's, each beside its short one.
 static NAMES: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
