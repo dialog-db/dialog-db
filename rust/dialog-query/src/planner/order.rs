@@ -754,8 +754,8 @@ const SHORT: usize = 32;
 
 fn short() -> usize {
     #[cfg(test)]
-    if indexed::on() {
-        return 0;
+    if let Some(set) = limit::set() {
+        return set;
     }
     SHORT
 }
@@ -808,25 +808,24 @@ pub(super) mod exhaustive {
     }
 }
 
-/// Planning with the holders of each variable kept, however short the body, in
-/// this thread.
+/// Planning with another limit than [`SHORT`], in this thread.
 #[cfg(test)]
-pub(super) mod indexed {
+pub(super) mod limit {
     use std::cell::Cell;
 
     thread_local! {
-        static ON: Cell<bool> = const { Cell::new(false) };
+        static SET: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
-    pub(super) fn on() -> bool {
-        ON.with(Cell::get)
+    pub(super) fn set() -> Option<usize> {
+        SET.with(Cell::get)
     }
 
-    /// What `work` gives with them kept.
-    pub fn planning<Done>(work: impl FnOnce() -> Done) -> Done {
-        ON.with(|on| on.set(true));
+    /// What `work` gives with bodies of up to `premises` looked through.
+    pub fn planning<Done>(premises: usize, work: impl FnOnce() -> Done) -> Done {
+        SET.with(|set| set.set(Some(premises)));
         let done = work();
-        ON.with(|on| on.set(false));
+        SET.with(|set| set.set(None));
         done
     }
 }
@@ -859,12 +858,13 @@ mod tests {
 
     use super::super::Conjunction;
     use super::super::Planner;
-    use super::{asked, exhaustive, indexed};
+    use super::{SHORT, asked, exhaustive, limit};
     use crate::rule::DeduceDescriptor;
-    use crate::type_system::unifier::noting;
+    use crate::type_system::unifier::{FEW, few};
     use crate::{DeductiveRule, Environment, Premise, Proposition, Value};
     use anyhow::Result;
     use serde_json::{Value as Json, json};
+    use std::collections::BTreeSet;
     use std::collections::HashMap;
 
     /// A stream of numbers that is the same each run.
@@ -1307,20 +1307,38 @@ mod tests {
         Ok(())
     }
 
-    /// A short body, which is looked through, is typed and planned as it is
-    /// where the holders of each variable and what moved are kept, as for a
-    /// long one: with comparisons, a sum, what must not hold, and ranges.
+    /// A body is typed and planned the same whether it is looked through, as a
+    /// short one is, or the holders of each variable and what moved are kept,
+    /// as for a long one: with comparisons, a sum, what must not hold, and
+    /// ranges, and with as many premises and variables as the limits and one
+    /// more and one less.
     #[dialog_common::test]
-    fn it_types_and_plans_a_short_body_as_a_long_one() -> Result<()> {
+    fn it_types_and_plans_a_body_the_same_looked_through_and_kept() -> Result<()> {
         let mut draw = Draw(5);
         let names = ["this", "out", "a", "b", "c", "d"];
         let (mut compared, mut filtered) = (0, 0);
-        for _ in 0..1500 {
+        let mut premises = BTreeSet::new();
+        let mut variables = BTreeSet::new();
+        for round in 0..1500 {
+            // One in four is about as long as the limits. Most of its reads
+            // have a variable of their own, which another reads by: one used
+            // once is no variable of the rule.
+            let long = round % 4 == 0;
+            let length = match long {
+                true => SHORT - 6 + draw.below(24),
+                false => 2 + draw.below(8),
+            };
             let mut when = field(draw.below(2), 0, "this", "out");
             let mut filters = 0;
-            for at in 1..2 + draw.below(8) {
+            for at in 1..length {
                 let of = names[draw.below(names.len())];
                 let is = names[draw.below(names.len())];
+                if long && draw.below(12) > 0 {
+                    let near = format!("v{}", at.saturating_sub(1 + draw.below(2)));
+                    let of = if at > 2 { near.as_str() } else { of };
+                    when.extend(field(draw.below(3), at, of, &format!("v{at}")));
+                    continue;
+                }
                 match draw.below(6) {
                     0 => {
                         let compare = ["<", "<=", ">", ">="][draw.below(4)];
@@ -1345,13 +1363,21 @@ mod tests {
                 unless = field(0, 20, of, names[draw.below(names.len())]);
             }
             let rule = compiled(&when, &unless);
-            let kept = indexed::planning(|| noting::throughout(|| compiled(&when, &unless)));
-            assert_eq!(rule.is_some(), kept.is_some(), "{when:?} unless {unless:?}");
-            let (Some(rule), Some(kept)) = (rule, kept) else {
+            let [kept, looked] = [0, usize::MAX].map(|most| {
+                limit::planning(most, || few::typing(most, || compiled(&when, &unless)))
+            });
+            let types = |rule: &Option<DeductiveRule>| {
+                let rule = rule.as_ref();
+                rule.map(|rule| rule.analysis().types.clone())
+            };
+            assert_eq!(types(&rule), types(&kept), "{when:?} unless {unless:?}");
+            assert_eq!(types(&rule), types(&looked), "{when:?} unless {unless:?}");
+            let Some(rule) = rule else {
                 continue;
             };
             let analysis = rule.analysis();
-            assert_eq!(analysis.types, kept.analysis().types, "{when:?}");
+            premises.insert(analysis.premises.len());
+            variables.insert(analysis.types.iter().count());
             for bound in ["other", "this", "a"] {
                 let mut scope = Environment::new();
                 scope.add(bound);
@@ -1359,17 +1385,23 @@ mod tests {
                     let (premises, types) = (analysis.premises.clone(), analysis.types.clone());
                     Planner::with_types(premises, types).plan(&scope)
                 };
-                assert_eq!(
-                    plan()?,
-                    indexed::planning(plan)?,
-                    "{when:?} unless {unless:?}"
-                );
+                let planned = plan()?;
+                for most in [0, usize::MAX] {
+                    let other = limit::planning(most, plan)?;
+                    assert_eq!(planned, other, "{when:?} unless {unless:?}");
+                }
             }
             compared += 1;
             filtered += usize::from(filters > 0);
         }
         assert!(compared > 300, "{compared} compared");
         assert!(filtered > 50, "{filtered} with a comparison");
+        for at in SHORT - 1..=SHORT + 1 {
+            assert!(premises.contains(&at), "of {premises:?} premises");
+        }
+        for at in FEW - 1..=FEW + 1 {
+            assert!(variables.contains(&at), "of {variables:?} variables");
+        }
         Ok(())
     }
 

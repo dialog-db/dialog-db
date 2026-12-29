@@ -101,12 +101,12 @@ pub struct Context {
 
 /// How many names are looked at one by one for what moved: more than all but
 /// few rules have.
-const FEW: usize = 32;
+pub(crate) const FEW: usize = 32;
 
-fn few() -> usize {
+fn most() -> usize {
     #[cfg(test)]
-    if noting::on() {
-        return 0;
+    if let Some(set) = few::set() {
+        return set;
     }
     FEW
 }
@@ -159,7 +159,7 @@ impl Context {
         if let Some(moved) = &mut self.moved {
             moved.called.insert(id, name.to_string());
             moved.vars.push(id);
-        } else if self.names.len() > few() {
+        } else if self.names.len() > most() {
             let called = self.names.iter();
             self.moved = Some(Moved {
                 called: called.map(|(name, var)| (*var, name.clone())).collect(),
@@ -427,24 +427,24 @@ impl Context {
     }
 }
 
-/// Contexts that note what moved however few their names, in this thread.
+/// Contexts with another limit than [`FEW`], in this thread.
 #[cfg(test)]
-pub(crate) mod noting {
+pub(crate) mod few {
     use std::cell::Cell;
 
     thread_local! {
-        static ON: Cell<bool> = const { Cell::new(false) };
+        static SET: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
-    pub(super) fn on() -> bool {
-        ON.with(Cell::get)
+    pub(super) fn set() -> Option<usize> {
+        SET.with(Cell::get)
     }
 
-    /// What `work` gives with them noting.
-    pub(crate) fn throughout<Done>(work: impl FnOnce() -> Done) -> Done {
-        ON.with(|on| on.set(true));
+    /// What `work` gives where contexts of up to `names` look at each.
+    pub(crate) fn typing<Done>(names: usize, work: impl FnOnce() -> Done) -> Done {
+        SET.with(|set| set.set(Some(names)));
         let done = work();
-        ON.with(|on| on.set(false));
+        SET.with(|set| set.set(None));
         done
     }
 }
@@ -496,7 +496,7 @@ mod tests {
             given.push(names(&mut ctx));
             given.into_iter().map(|names| names.concat()).collect()
         };
-        let noted: Vec<String> = noting::throughout(steps);
+        let noted: Vec<String> = few::typing(0, steps);
         assert_eq!(noted, ["abc", "", "b", "d", "abcd", "abcd"]);
         let looked: Vec<String> = steps();
         assert_eq!(looked, ["abc", "abc", "abc", "abcd", "abcd", "abcd"]);
