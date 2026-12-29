@@ -2927,7 +2927,9 @@ impl Provider<Lookahead> for QueryEnv<'_> {
         // hint, and asking the routes costs more than the rest of this.
         outlook.likelihood = match ambient.listening() {
             true => Some(Likelihood::Likely),
-            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+            // The poll of a live query evaluates more than once. What one
+            // of them waited for says as much of the next.
+            false => (outlook.waited || ambient.fetched() > began).then_some(Likelihood::Needed),
         };
         outlook
     }

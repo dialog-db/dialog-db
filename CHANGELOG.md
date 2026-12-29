@@ -9413,6 +9413,10 @@ What this changes for you:
   that a window that comes back near a place, or moves on over it, does not
   wait for it a level later. Past some ten thousand rows it was over, it
   starts to remember anew.
+- A poll that has waited for a remote asks for what the rows it holds point
+  at together, also where it goes on with another evaluation. Each evaluation
+  counted its own waits alone, so on a replica that fetches on demand the
+  first of these was waited for before the others were asked for.
 - `Subscription::recomputes` counts a poll answered by one evaluation, and
   `maintenances` does not. A test that asserts either across a window's move
   sees other numbers.

@@ -2708,8 +2708,11 @@ where
             demand.anchor_metadata(reading.branch.clone());
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
-            let mut query_env: QueryEnv<'a> =
-                reading.environment(env, report).with_demand(demand.clone());
+            let queue = Provider::<Speculation>::execute(env, ()).await;
+            let mut query_env: QueryEnv<'a> = reading
+                .environment(env, report)
+                .with_demand(demand.clone())
+                .within_poll(queue.clone(), self.began);
             // Recursive concept subscriptions retain their fixpoint
             // across polls, and `fixpoint` says how this one is carried
             // on: one with no changes builds it anew.
@@ -2720,7 +2723,6 @@ where
             // queue, so a standing query's cold poll overlaps
             // replication with evaluation exactly as a plain query
             // does (see `crate::repository::fetch`).
-            let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(query.clone().perform(&query_env));
             Driven::new(
                 results,

@@ -379,3 +379,27 @@ async fn it_is_never_behind_in_all_where_one_poll_waits_a_trip_longer() -> Resul
     assert!(worse.is_empty(), "{}", worse.join("\n"));
     Ok(())
 }
+
+/// Each move of a window that jumps is found by asking for the new head, so
+/// the poll has waited before it evaluates anything. What the rows of the new
+/// window point at is then asked for together. An evaluation that knew only
+/// of its own waits asked for the first alone, and for the rest once that was
+/// there: 3 trips more over the first of these walks, and 5 over the second.
+#[dialog_common::test]
+async fn it_asks_together_for_what_the_rows_point_at_once_the_poll_has_waited() -> Result<()> {
+    let most = [
+        [8, 3, 3, 3, 3, 2, 2, 2, 3, 2, 1, 1, 1, 2, 1, 1],
+        [8, 3, 2, 2, 2, 2, 2, 3, 1, 2, 3, 1, 1, 4, 1, 2],
+    ];
+    for (walk, most) in WALKS.iter().zip(most) {
+        for order in Order::ALL {
+            let taken = trips(walk, order).await?;
+            assert!(
+                taken.iter().zip(most).all(|(taken, most)| *taken <= most),
+                "{}, {order:?}: {taken:?} for {most:?}",
+                walk.name
+            );
+        }
+    }
+    Ok(())
+}
