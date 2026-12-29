@@ -38,6 +38,7 @@ use std::collections::BTreeSet;
 
 use super::claim::{Relations, Type};
 use super::core::{Core, Kind};
+use super::primitive::Fact;
 use super::view::Bound;
 use super::{fact_parts, formula_parts, is_data, listing, member, option, written_type};
 use crate::Error;
@@ -321,7 +322,8 @@ fn omitted(
 /// name only each other's, each is, whatever else is refused.
 ///
 /// An entry of a keyed collection, `(_ :app/note* {"a" (option ?t)})`, is a
-/// relation of its own and is read as one.
+/// relation of its own and is read as one. So is a fact in its primitive
+/// form, `(_ claim-one {:the :app/nick :of ?p :is (option ?n)})`.
 pub(crate) fn unbound(
     premises: &[&Syntax],
     bound: &[&Syntax],
@@ -331,6 +333,10 @@ pub(crate) fn unbound(
     bound.iter().for_each(|node| node.variables(&mut said));
     let mut left = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
+        if let Some((subject, value)) = optional_claim(premise) {
+            left.push((at, subject, value.clone()));
+            continue;
+        }
         match fact_parts(premise) {
             Some((Some(subject), relation, value))
                 if option(&value).is_some()
@@ -387,6 +393,22 @@ pub(crate) fn unbound(
             (*at, error)
         })
         .collect()
+}
+
+/// The entity and the value of a fact in its primitive form whose value may
+/// be missing, `(_ claim-one {:the :app/nick :of ?p :is (option ?n)})`.
+fn optional_claim(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    Fact::read(premise).ok()??;
+    let [_, Syntax::Map(entries)] = premise.operand()?.items.as_slice() else {
+        return None;
+    };
+    let get = |name: &str| {
+        let mut said = entries.iter().filter(|(key, _)| member(key) == Some(name));
+        said.next().map(|(_, value)| value)
+    };
+    let value = get("is")?;
+    option(value)?;
+    Some((get("of")?, value))
 }
 
 /// Whether `value` asks of a keyed collection only entries that may be

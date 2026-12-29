@@ -21,13 +21,14 @@ For [#2248](https://github.com/dialog-db/dialog-db/issues/2248).
 An optional read gives every entity a row, with the value or with none, so
 another premise has to say which entities are meant. The notation said so of a
 relation, `(_ :app/nick (option ?n))`, and not of an entry of a keyed
-collection, `(_ :app/note* {"a" (option ?t)})`. The rule was accepted, stored
-and synced, and then every read of what it concludes failed with
+collection, `(_ :app/note* {"a" (option ?t)})`, or of a claim,
+`(_ claim-one {:the :app/nick :of _ :is (option ?n)})`. The rule was accepted,
+stored and synced, and then every read of what it concludes failed with
 `Unbound variable "of"`.
 
 What this changes for you:
 
-- The notation refuses such an entry with `Error::OnlyOptional`, at the
+- The notation refuses such an entry or claim with `Error::OnlyOptional`, at the
   premise, as it does a relation.
 - A rule or a `PremiseQuery` that holds an `OptionalAttributeQuery` whose
   entity is a blank is refused as it compiles, with `TypeError::BlankInput`, and

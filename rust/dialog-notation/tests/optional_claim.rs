@@ -181,13 +181,15 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
             );
         }
     }
-    // An entry of a keyed collection is a relation of its own (#2248), and is
-    // refused where it stands.
+    // An entry of a keyed collection is a relation of its own (#2248), and a
+    // claim is read as one: each is refused where it stands.
     for premise in [
         "(_ :app/note* {:d (option ?n)})",
         "(?q :app/note* {:d (option ?n)})",
         "(_ :app/note* {:d (option _)})",
         "(_ :app/note* {:d (option ?n)} :in ?w)",
+        "(?w claim-many {:the :demo.app/name :of ?q :is (option ?n) :deduced _})",
+        "(:memory claim-one {:the :demo.app/name :of _ :is (option ?n) :deduced ?d})",
     ] {
         for (form, text) in forms(&format!("(?p :app/name _) {premise}")) {
             let error = refusal(&mut notebook, &text).await?;
