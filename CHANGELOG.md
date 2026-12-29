@@ -2500,9 +2500,9 @@ into it can need a block that is not here, and is refused with
 `CommitError::LayerUnread`. That refusal also held the whole layer as unread:
 every read of it through the open stack failed from then on, with the remote
 back too, until the next sync or a new open. So did a commit into the primary
-that landed while an effect of it waited for such a block. Now a read goes on
-answering what it answered before, and fails only where it needs a missing
-block itself.
+that landed while an effect of it waited for such a block, or where the rules
+the layer holds could not be looked up. Now a read goes on answering what it
+answered before, and fails only where it needs a missing block itself.
 
 What this changes for you:
 
@@ -2512,13 +2512,17 @@ What this changes for you:
   store within reach answers, without a sync. It was refused at once before,
   whatever was within reach by then.
 - While an effect waits for a block of a layer (`Stack::waiting`), the layer
-  is still reported, writes into it are still refused until the next sync,
-  and reads of it now answer.
+  is still reported, writes into it are still refused, and reads of it now
+  answer. The same holds where its rules could not be looked up.
+- That ends as soon as this replica holds what was missing, by whatever way it
+  came, at the stack's next read or poll. It took a sync or a new open. The
+  layer is asked for in the local archive alone, and nothing is asked where
+  every layer reads.
 - A commit refused as its rule could not read a layer gives
   `DialogCorpusError::UnreadLayer`, or `LayerUnread` where it writes into the
   layer, on every run.
-- A layer whose newest claim this replica cannot read (its tree, its
-  declarations or its rules are not here) fails its reads as before.
+- A layer whose newest claim this replica cannot read (its tree or its
+  declarations are not here) fails its reads as before.
 
 Why: a write reads blocks that no read needs, so what a write misses says
 nothing of what a read can answer. 0.5.0 read on after such a refusal.
