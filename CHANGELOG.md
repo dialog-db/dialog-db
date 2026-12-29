@@ -2503,7 +2503,10 @@ What this changes for you:
 
 - A write or a retraction into such a layer is refused only where it needs the
   missing block itself: with `CommitError::LayerUnread`, and nothing is written.
-- One that lands asks no remote for the block, and neither does the next one.
+- A save that itself wakes the effect lands as well. It asks the remotes for
+  the block, and the saves after it do not.
+- Where the effect needs two blocks and one of them comes, saves go on landing
+  while it waits for the other.
 - The effect fires once when the block is here, after a restart too, and sees
   what was written meanwhile.
 - A retraction from a layer that does not read is refused with

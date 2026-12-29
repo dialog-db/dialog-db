@@ -115,7 +115,7 @@ use crate::placement::{
 };
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand};
+use crate::repository::branch::induction::{Asleep, Lack, Missed, Missing, Outstanding, Stand};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
@@ -646,7 +646,7 @@ where
                     // lacks does not name the layer: the tree read wherever
                     // the stack reads it itself.
                     // Boxed, so a commit whose reads succeed does not carry it.
-                    let lacks = lacking(given, changes, &error, true, crate::erased(env));
+                    let lacks = lacking(given, &error, Some(&mut owing.missed), crate::erased(env));
                     let lacks = Box::pin(lacks).await;
                     if lacks.is_none() && !is_unread(&error) {
                         return Err(error);
@@ -1897,9 +1897,10 @@ fn writes_unread(rule: &InductiveRule, durables: &[DurableLayer]) -> bool {
 }
 
 /// What the read that failed with `error` asked for and no store answered: a
-/// block the tree of a durable layer lacks, one that `changes` does not write
-/// into. The tree is then held as one that does not read through, where the
-/// block was asked of a remote too (`fetched`).
+/// block the tree of a durable layer lacks. Where it was asked of a remote too,
+/// it goes on `found`: once the commit's writes are minted, the tree the layer
+/// stands at is held as one that does not read through
+/// ([`Durables::keep_missed`]). A commit that is refused leaves none held.
 ///
 /// Or a value too large for its row that such a layer holds a key of. The tree
 /// reads then, and the rule that asked alone waits.
@@ -1908,9 +1909,8 @@ fn writes_unread(rule: &InductiveRule, durables: &[DurableLayer]) -> bool {
 /// to lack.
 async fn lacking(
     given: &Reads<'_>,
-    changes: &Changes,
     error: &CommitError,
-    fetched: bool,
+    found: Option<&mut Vec<Missed>>,
     store: &dyn TreeEnv,
 ) -> Option<Missing> {
     let state = given.state.filter(|_| !corrupt(error))?;
@@ -1942,16 +1942,14 @@ async fn lacking(
         if unread {
             return lack(&durable.layer, block, false);
         }
-        if changes.iter_in().any(|(layer, ..)| *layer == durable.layer) {
-            return None;
-        }
         let missing = lack(&durable.layer, block, false);
-        if fetched
+        if let Some(found) = found
             && known.is_none()
-            && let Some(missing) = &missing
+            && let Some(missing) = missing.clone()
         {
+            let tree = tree.clone();
             let why = Unread::away(read_failure(error));
-            state.lacks(tree, Lacked::Read(missing.clone()), why);
+            found.push(Missed { tree, missing, why });
         }
         return missing;
     }

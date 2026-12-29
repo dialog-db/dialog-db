@@ -143,7 +143,7 @@ use crate::placement::{
     layer_type_attr, revision_entity, tree_value,
 };
 use crate::repository::branch::context::{full_context, held};
-use crate::repository::branch::induction::Missing;
+use crate::repository::branch::induction::{Missed, Missing};
 use crate::repository::branch::session::Erased;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
@@ -1711,6 +1711,20 @@ impl Durables {
             && let Some(why) = self.faulted(base)
         {
             self.lacks(minted, Lacked::Read(missing), why);
+        }
+    }
+
+    /// Hold what a commit's effects `missed`, now that its writes left the
+    /// layers at `stood`: of the tree a write left, which lacks the block as
+    /// the one it was built on does, or else of that one.
+    pub(crate) fn keep_missed(&self, missed: Vec<Missed>, stood: &[Stood]) {
+        for Missed { tree, missing, why } in missed {
+            let written = stood.iter().find(|it| it.layer == missing.layer);
+            let written = written.and_then(|it| it.revision.as_ref());
+            let tree = written.map_or(&tree, |revision| &revision.tree);
+            if !self.is_faulted(tree) {
+                self.lacks(tree, Lacked::Read(missing), why);
+            }
         }
     }
 

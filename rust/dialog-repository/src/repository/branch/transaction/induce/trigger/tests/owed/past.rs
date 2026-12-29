@@ -174,7 +174,137 @@ async fn past<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result
     Ok(())
 }
 
+/// Two blocks of the layer away, and one of them back while the effect waits:
+/// each is asked for once, however many writes land, and the effect fires once
+/// both are here.
+async fn past_two<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let mut titles = Changes::new();
+    for at in 0..TITLES {
+        titles.merge(write(PRIMARY, "doc/title", &titled(at), "a")?);
+    }
+    let minted = mint_apart(&repo, &operator, "rows", titles).await?;
+    let docs: Vec<String> = (0..TITLES).step_by(100).map(titled).collect();
+    let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
+    let top = root(&minted);
+    let blocks = reachable_blocks(&operator, &repo.did(), [top.clone()]).await?;
+    let mut needed = Vec::new();
+    for block in blocks.into_iter().filter(|block| *block != top) {
+        let name = format!("alone-{}", needed.len());
+        let branch = holding(&repo, &operator, &name, &minted).await?;
+        HeldCaches::of(&operator).clear();
+        let failing = Failing::new(operator.clone());
+        failing.fault(block.clone(), Fault::Away);
+        branch.refresh(&failing).await?;
+        let stack = branch.stack().perform(&failing).await?;
+        stack.assert(done(&docs)?).perform(&failing).await?;
+        if failing.failed() != 0 {
+            needed.push(block);
+        }
+    }
+    let mut met = 0;
+    let pairs = needed.windows(2).enumerate();
+    for ((at, pair), into) in pairs.flat_map(|pair| [(pair, OTHER), (pair, PRIMARY)]) {
+        let case = format!(
+            "two-{at}-{}",
+            if into == OTHER { "layer" } else { "primary" }
+        );
+        let branch = holding(&repo, &operator, &case, &minted).await?;
+        HeldCaches::of(&operator).clear();
+        let failing = Failing::new(operator.clone());
+        for block in pair {
+            failing.fault(block.clone(), Fault::Away);
+        }
+        branch.refresh(&failing).await?;
+        let stack = branch.stack().perform(&failing).await?;
+        stack.assert(done(&docs)?).perform(&failing).await?;
+        let mut asked = vec![failing.fetched()];
+        let mut step = async |of: &str| -> Result<bool> {
+            branch.refresh(&failing).await?;
+            let wrote = stack
+                .assert(write(into, "doc/note", of, "b")?)
+                .perform(&failing)
+                .await;
+            asked.push(failing.fetched());
+            match wrote {
+                Ok(_) => Ok(true),
+                Err(CommitError::LayerUnread { .. }) => Ok(false),
+                Err(other) => Err(other.into()),
+            }
+        };
+        let mut landed = vec![step("doc:zz0").await?, step("doc:zz1").await?];
+        for still in [&pair[1..], &[]] {
+            failing.heal();
+            for block in still {
+                failing.fault(block.clone(), Fault::Away);
+            }
+            for more in 0..3 {
+                landed.push(step(&format!("doc:zy{more}")).await?);
+            }
+        }
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        stacked!(branch, &operator, note("doc:60")?);
+        let rows = fired(&branch, &operator).await?.len();
+        assert_eq!(rows, docs.len(), "{at}: the effect fires for each");
+        if landed[0] {
+            met += 1;
+            assert!(!landed.contains(&false), "{at}: {landed:?}");
+            // Only a commit that finds a block missing asks for it, and none
+            // after that one.
+            let asks = asked.windows(2).filter(|step| step[0] != step[1]);
+            assert!(asks.count() <= 1, "{case}: {asked:?}");
+        }
+    }
+    assert_ne!(met, 0, "a write lands past both");
+    // The save that wakes the effect writes into the layer itself.
+    let (mut landed, mut refused, mut again) = (0, 0, 0);
+    for (at, block) in needed.iter().enumerate() {
+        let branch = holding(&repo, &operator, &format!("first-{at}"), &minted).await?;
+        HeldCaches::of(&operator).clear();
+        let failing = Failing::new(operator.clone());
+        failing.fault(block.clone(), Fault::Away);
+        branch.refresh(&failing).await?;
+        let stack = branch.stack().perform(&failing).await?;
+        let before = branch.revision();
+        let mut both = done(&docs)?;
+        both.merge(write(OTHER, "doc/title", "doc:zz", "b")?);
+        let wrote = stack.assert(both).perform(&failing).await;
+        branch.refresh(&failing).await?;
+        let asked = failing.fetched();
+        match wrote {
+            Ok(_) => landed += 1,
+            Err(CommitError::LayerUnread { .. }) => {
+                refused += 1;
+                assert_eq!(branch.revision(), before, "{at}: nothing is written");
+                continue;
+            }
+            Err(other) => return Err(other.into()),
+        }
+        let more = write(OTHER, "doc/title", "doc:zy", "b")?;
+        match stack.assert(more).perform(&failing).await {
+            Ok(_) => again += 1,
+            // The first write was past the end of the tree, and this one falls
+            // where the last block is.
+            Err(CommitError::LayerUnread { .. }) => {}
+            Err(other) => return Err(other.into()),
+        }
+        assert_eq!(failing.fetched(), asked, "{at}: asked for once");
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        stacked!(branch, &operator, note("doc:60")?);
+        assert_eq!(fired(&branch, &operator).await?.len(), docs.len(), "{at}");
+    }
+    println!("FIRST landed {landed} refused {refused} again {again}");
+    assert_ne!(landed, 0, "a save that wakes the effect lands");
+    assert_ne!(again, 0, "and so does the next one");
+    Ok(())
+}
+
 on_both_providers! {
+    past_two:
+        it_asks_once_for_each_of_two_blocks_on_a_volatile_replica,
+        it_asks_once_for_each_of_two_blocks_on_a_filesystem_replica;
     past:
         it_writes_into_a_layer_an_effect_waits_for_on_a_volatile_replica,
         it_writes_into_a_layer_an_effect_waits_for_on_a_filesystem_replica;

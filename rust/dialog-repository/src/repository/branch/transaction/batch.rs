@@ -2542,19 +2542,18 @@ where
         .filter(|durable| writes_pointer(&pointers, &durable.layer))
         .collect();
     let mut durables = match stack {
-        Some(stack) => {
-            Box::pin(mint_durables(
-                &stack.state,
-                &stack.durables,
-                &mut ticks,
-                &mut pointers,
-                staged,
-                asked.as_mut(),
-                &operator,
-                env,
-            ))
-            .await?
-        }
+        Some(stack) => Box::pin(mint_durables(
+            &stack.state,
+            &stack.durables,
+            &mut ticks,
+            &mut pointers,
+            staged,
+            asked.as_mut(),
+            &operator,
+            env,
+        ))
+        .await
+        .inspect(|stood| stack.state.keep_missed(take(&mut owing.missed), stood))?,
         None => staged,
     };
     let Machinery {
