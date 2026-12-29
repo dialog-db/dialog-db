@@ -115,7 +115,7 @@ pub(crate) struct Driven<'a, S> {
     lines: Vec<(Entity, Source)>,
     /// The env's routes, read when the first job starts.
     routes: Option<Routes>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     budget: FetchBudget,
     /// The lookups of rows the stream's own evaluation holds. Whatever the
     /// budget, they are made, up to [`NEEDED_LIMIT`] at once: the
@@ -138,7 +138,7 @@ where
     pub(crate) fn new(
         stream: S,
         lines: Vec<(Entity, Source)>,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         queue: Arc<PreloadQueue>,
         ahead: Arc<Ahead>,
     ) -> Self {
@@ -330,7 +330,7 @@ where
 async fn warm_source(
     source: Source,
     routes: &Routes,
-    env: &Erased,
+    env: &Erased<'_>,
     selector: &Selector<Constrained>,
     likelihood: Likelihood,
 ) -> Result<(), DialogSearchTreeError> {
@@ -1609,7 +1609,7 @@ mod tests {
         hint(&env, "b/name").await;
 
         let queue = Provider::<Speculation>::execute(&env, ()).await;
-        let erased: &Erased = &env;
+        let erased: &Erased<'_> = &env;
         let mut driver = Driven::new(
             stream::pending::<()>(),
             vec![(memory_layer(), Source::from(replica.clone()))],
@@ -1643,7 +1643,7 @@ mod tests {
         hint(&env, "b/name").await;
 
         let queue = Provider::<Speculation>::execute(&env, ()).await;
-        let erased: &Erased = &env;
+        let erased: &Erased<'_> = &env;
         let sources = vec![(memory_layer(), Source::from(replica.clone()))];
 
         // One poll: the driver takes the hint and starts the walk, whose

@@ -1050,7 +1050,7 @@ struct Reading<'a> {
 impl Reading<'_> {
     /// An environment that reads this state, and says in `report` what is
     /// left out.
-    fn environment<'e>(&self, env: &'e Erased, report: &Report) -> QueryEnv<'e> {
+    fn environment<'e>(&self, env: &'e Erased<'e>, report: &Report) -> QueryEnv<'e> {
         let composite = self.over(
             self.primary.clone(),
             Some(self.session.clone()),
