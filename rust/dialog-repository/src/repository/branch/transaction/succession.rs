@@ -89,7 +89,7 @@ pub(crate) async fn settle<'a>(
     composite: Composite,
     overlay: Ephemeral,
     staged: &'a Staged,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 ) -> Result<(Changes, Aside, Option<Deferred<'a>>), CommitError> {
     if !staged.has_successions() {
         return Ok((staged.export(), Vec::new(), None));
@@ -141,7 +141,7 @@ async fn settle_whole(
     composite: &Composite,
     overlay: &Ephemeral,
     staged: &Staged,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<(SettledCells, Aside), CommitError> {
     let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
     // Some write needs the transactor: the settlement a read of the
@@ -176,7 +176,7 @@ pub(crate) struct Deferred<'a> {
     composite: Composite,
     overlay: Ephemeral,
     staged: &'a Staged,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     /// Whether the writes are still the tree's to settle.
     open: bool,
 }
@@ -228,7 +228,7 @@ pub(crate) fn look_ahead<'a>(
     overlay: Ephemeral,
     staged: &'a Staged,
     parent: Option<Origin>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 ) -> Resume<'a, ()> {
     Resume::later(async move {
         let line = QueryEnv::over(composite, overlay, env).keeping_judged();
@@ -299,7 +299,7 @@ pub(crate) fn unchanged<'a>(
     composite: Composite,
     overlay: Ephemeral,
     staged: &'a Staged,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 ) -> Resume<'a, (SettledCells, Aside)> {
     Resume::later(async move {
         let line = QueryEnv::over(composite.clone(), overlay.clone(), env).keeping_judged();
@@ -331,7 +331,7 @@ async fn settled_to_nothing(
     composite: &Composite,
     overlay: &Ephemeral,
     staged: &Staged,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Option<(SettledCells, Aside)> {
     let edition = line.pending_edition();
     let primary = memory_layer();
@@ -640,7 +640,7 @@ impl ReadSettlement {
         overlay: &Ephemeral,
         layer: &Staged,
         only: Option<&HashSet<(CorpusRelation, Entity)>>,
-        env: &Erased,
+        env: &Erased<'_>,
     ) -> Result<(), CommitError> {
         let log = layer.log();
         if self.upto >= log.len() {
@@ -1001,7 +1001,7 @@ pub(crate) async fn name_retracted(
     overlay: &Ephemeral,
     written: &mut Staged,
     shares: &mut [(Entity, Changes)],
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Vec<Named>, CommitError> {
     let primary = memory_layer();
     let mut cells: Vec<(Entity, CorpusRelation, Entity)> = written

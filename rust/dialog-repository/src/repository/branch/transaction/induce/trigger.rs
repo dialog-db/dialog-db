@@ -74,7 +74,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use super::{Emits, SOURCE, emit_matches, evaluation, planning};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::{Composite, QueryEnv};
-use crate::rules::Earlier;
+use crate::rules::{Earlier, on_attr, source_attr};
 use crate::{CommitError, Staged};
 
 /// What a round reacts to: the instructions of the round before it, or of
@@ -94,6 +94,13 @@ impl Stimulus {
     /// Whether nothing is to be reacted to.
     pub(super) fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// Whether a rule is saved or taken back among the rows, or a fact one is
+    /// found by.
+    pub(super) fn moves_rules(&self) -> bool {
+        let moves = [source_attr(), on_attr()];
+        self.rows.iter().any(|row| moves.contains(&row.fact().the))
     }
 
     /// `rows`, which land in the primary.

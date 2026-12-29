@@ -18,7 +18,11 @@ use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, ApplyError, answer, apply, check, check_on, compiler, stage};
+use dialog_notation::live::Live;
+use dialog_notation::view::followed::Shown;
+use dialog_notation::{
+    Analyzer, ApplyError, Step, answer, apply, check, check_on, compiler, stage,
+};
 use dialog_peer::Peer;
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
@@ -183,6 +187,32 @@ fn documents() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The documents measured that write or read a relation in the primitive
+/// form, whose claims are looked up by the relation.
+fn primitives() -> Vec<(&'static str, String)> {
+    let write = |at: usize| {
+        format!("(assert (:memory claim-one {{:the :app.k{at}/v :of new:{at} :is \"new\"}}))\n")
+    };
+    let read = |at: usize| {
+        format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
+    };
+    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})}
+                         :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
+    vec![
+        ("one relation written", write(7)),
+        (
+            "16 relations written",
+            (0..16).map(|at| write(at * 23)).collect(),
+        ),
+        ("one relation read", read(7)),
+        ("one relation written and read", write(7) + &read(7)),
+        ("one relation written, one name read", write(7) + &reads(99)),
+        ("a primitive rule", rule.to_string()),
+        ("a primitive rule and a name", rule.to_string() + &uses(200)),
+        ("a relation that no claim is of", write(700)),
+    ]
+}
+
 /// What evaluating `text` costs a replica that pulled the head and holds no
 /// block of the tree, over a stack of `layers` layers.
 async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Cost> {
@@ -277,7 +307,7 @@ async fn device_of(
     held.push_str(SAY);
     // The author knows the claims of the concepts and does not store them, so
     // what is held stays what the numbers below were counted over.
-    let mut author = Analyzer::new()?;
+    let mut author = Analyzer::new()?.with_policies(dialog_html::policies());
     let mut known: String = RULES
         .map(|at| format!("(concept :k{at}/card :the concept.k{at}/card :as {{:v text}})\n"))
         .collect();
@@ -507,7 +537,7 @@ async fn cost_after(
 async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
     let _alone = simulation::counting().await;
     assert_eq!(
-        dearer(Before::Nothing).await?,
+        dearer(Before::Nothing, documents()).await?,
         [1, 3]
             .map(|layers| {
                 [
@@ -555,26 +585,77 @@ async fn it_pulls_a_space_in_one_trip_however_many_claims_it_stores() -> Result<
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
     let _alone = simulation::counting().await;
-    assert_eq!(dearer(Before::Names).await?, []);
+    assert_eq!(dearer(Before::Names, documents()).await?, []);
+    Ok(())
+}
+
+/// The claims of a relation a document names in the primitive form are
+/// looked up beside what its evaluation reads first, so it waits no longer
+/// than it did when nothing was looked up for it (#1296): on a replica that
+/// holds nothing, and on one that read other claims.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for before in [Before::Nothing, Before::Names, Before::Again] {
+        assert_eq!(dearer(before, primitives()).await?, []);
+    }
+    Ok(())
+}
+
+/// What a replica that holds nothing pays to look up the claims of a relation
+/// it reads or writes in the primitive form, on demand and with reads ahead:
+/// the claims are asked for beside another read and never after one, so what
+/// is paid is requests and no round trip. Over one layer it is one request.
+/// Over three it is three, as what the document reads by the relation is then
+/// asked for in every layer at once.
+#[tokio::test(start_paused = true)]
+async fn it_pays_requests_and_no_round_trip_for_the_claims_of_a_relation() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let documents = primitives();
+    let mut paid = Vec::new();
+    for (layers, ahead) in OVER {
+        for of in ["one relation read", "one relation written"] {
+            let (_, text) = (documents.iter().find(|(name, _)| *name == of)).expect("a document");
+            let Cost { trips, requests } = cost(text, Names::Stored, layers, ahead).await?;
+            paid.push((layers, ahead, of, trips, requests));
+        }
+    }
+    // Told the claims, the first takes 3 round trips and 3 requests over one
+    // layer, 6 and 9 over three. The second takes 6 and 6, and 9 and 12: it
+    // waits less here, as what it reads is asked for with the claims.
+    assert_eq!(
+        paid,
+        [
+            (1, false, "one relation read", 3, 4),
+            (1, false, "one relation written", 4, 7),
+            (1, true, "one relation read", 3, 4),
+            (1, true, "one relation written", 4, 7),
+            (3, false, "one relation read", 6, 12),
+            (3, false, "one relation written", 7, 15),
+        ]
+    );
     Ok(())
 }
 
 /// The documents that wait longer with their names looked up than told, after
 /// what `before` says: over how many layers, which, and how much longer.
-async fn dearer(before: Before) -> Result<Vec<(usize, &'static str, u128)>> {
+async fn dearer(
+    before: Before,
+    documents: Vec<(&'static str, String)>,
+) -> Result<Vec<(usize, &'static str, u128)>> {
     let mut dearer = Vec::new();
     for (layers, ahead) in OVER {
-        for (name, text) in documents() {
-            let told = cost_after(before, &text, Names::Told, layers, ahead).await?;
-            let stored = cost_after(before, &text, Names::Stored, layers, ahead).await?;
+        for (name, text) in &documents {
+            let told = cost_after(before, text, Names::Told, layers, ahead).await?;
+            let stored = cost_after(before, text, Names::Stored, layers, ahead).await?;
             // Seen with `--nocapture`.
             println!(
                 "{before:?}, {layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}"
             );
             if stored.trips > told.trips
-                && !dearer.contains(&(layers, name, stored.trips - told.trips))
+                && !dearer.contains(&(layers, *name, stored.trips - told.trips))
             {
-                dearer.push((layers, name, stored.trips - told.trips));
+                dearer.push((layers, *name, stored.trips - told.trips));
             }
         }
     }
@@ -1229,5 +1310,70 @@ async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
         );
     }
     assert_eq!(waited[1..], [waited[0]; 2], "{waited:?}");
+    Ok(())
+}
+
+/// A page that follows its view waits, on a replica that holds nothing, for
+/// the trips a page that keeps the view it was checked with does, where the
+/// program knows the view and where it reads it of the branch; and for none
+/// once it is drawn, whatever fact changes.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claim = "(concept :k400/view :the app.k400/view :as {:html any})\n";
+    let view = "(view/html (?t :k400/view [:p ?v ?x]) (?t :k7/v ?v) (?t :k8/v ?x))";
+    let text = format!("{claim}{view}");
+    let shown = "(select (id:7-3 :k400/view {:html ?html}))";
+    for known in [true, false] {
+        let mut waited = Vec::new();
+        for follow in [false, true] {
+            let Device {
+                session,
+                branch,
+                claims,
+                ..
+            } = device(Before::Evaluated, &text, 1, true).await?;
+            let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            for told in [claims.as_str(), if known { &text } else { claim }] {
+                let told = compiler::check(&analyzer, told);
+                assert_eq!(told.refusals().next(), None);
+                analyzer.applied(&told);
+            }
+            let live = Live::from(&branch);
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let mut costs = Vec::new();
+            let write = "(assert (id:7-3 :k8/v \"new\"))";
+            if follow {
+                let mut followed = live.follow(&analyzer, shown, &session).await?;
+                let first = followed.poll(&session).await?;
+                assert!(matches!(first, Shown::Drawn { .. }), "{first:?}");
+                costs.push(started.elapsed().as_millis());
+                let checked = check(&analyzer, &branch, write, &session).await?;
+                apply(&mut analyzer, &branch, &checked, &session).await?;
+                let started = tokio::time::Instant::now();
+                let changed = followed.poll(&session).await?;
+                assert!(matches!(changed, Shown::Changed(_)), "{changed:?}");
+                costs.push(started.elapsed().as_millis());
+            } else {
+                let checked = check(&analyzer, &branch, shown, &session).await?;
+                let [Step::Subscribed(select)] = checked.steps() else {
+                    anyhow::bail!("no view: {:?}", checked.diagnostics());
+                };
+                let mut leveled = live.watch(select)?;
+                leveled.poll(&session).await?;
+                costs.push(started.elapsed().as_millis());
+                let checked = check(&analyzer, &branch, write, &session).await?;
+                apply(&mut analyzer, &branch, &checked, &session).await?;
+                let started = tokio::time::Instant::now();
+                assert!(!leveled.poll(&session).await?.is_empty());
+                costs.push(started.elapsed().as_millis());
+            }
+            simulation::lockstep(false);
+            waited.push(costs);
+        }
+        assert!(waited[0][0] > 0, "{waited:?}");
+        assert_eq!(waited[0], waited[1], "known: {known}");
+    }
     Ok(())
 }

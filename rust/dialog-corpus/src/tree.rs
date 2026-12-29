@@ -1916,6 +1916,20 @@ pub fn is_reserved(the: &str) -> bool {
     the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
 }
 
+/// The command asking whether a node is held, answered without fetching it:
+/// its value is the node.
+pub const NODE_PROBE: &str = "dialog.node.probe/node";
+
+/// The command asking for a node to be brought local: its value is the node.
+pub const NODE_FETCH: &str = "dialog.node.fetch/node";
+
+/// Whether `the` is a command the engine answers for whoever invokes it, though
+/// its name is one of the engine's own ([`is_reserved`]). It is written into
+/// a channel alone, which stores nothing; a store refuses it as any other.
+pub fn is_answered(the: &str) -> bool {
+    [NODE_PROBE, NODE_FETCH].contains(&the)
+}
+
 /// Which attribute namespaces an instruction stream may write.
 ///
 /// The `dialog.` namespace is reserved for machinery-written facts (revision

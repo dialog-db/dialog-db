@@ -1588,7 +1588,8 @@ pub enum SnapshotError {
 
 impl CommitError {
     /// `error`, met by the probe `what` that finds the rules a commit fires.
-    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)).
+    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)),
+    /// and so does a layer that does not read.
     ///
     /// Out of line: written into the read of a probe, it is paid for by each
     /// commit that meets no error.
@@ -1596,7 +1597,9 @@ impl CommitError {
     #[inline(never)]
     pub(crate) fn probing(what: &str, error: impl Into<DialogCorpusError>) -> Self {
         match error.into() {
-            error @ DialogCorpusError::Rejected(_) => Self::Fact(error),
+            error @ (DialogCorpusError::Rejected(_) | DialogCorpusError::UnreadLayer { .. }) => {
+                Self::Fact(error)
+            }
             error => Self::Induction(format!("{what} probe: {error}")),
         }
     }
