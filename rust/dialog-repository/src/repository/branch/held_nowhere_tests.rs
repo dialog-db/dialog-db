@@ -790,6 +790,10 @@ async fn it_commits_while_a_rule_body_is_held_nowhere() -> Result<()> {
             "when": [{
                 "assert": { "the": { "symbol:": "doc/title" }, "cardinality": "one" },
                 "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "out" } } }
+            }],
+            "unless": [{
+                "assert": { "with": { "value": { "the": "doc/seen", "as": "text:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "value": { "?": { "name": "out" } } }
             }]
         }))?;
         let rule = rule.labeled(Label {
