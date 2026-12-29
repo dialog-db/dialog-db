@@ -1054,7 +1054,13 @@ pub enum Fault {
     /// The read is never answered: a remote that took the request and says
     /// nothing.
     Silent,
+    /// The read is answered as the wrapped env answers it, [`LATE`] after it
+    /// is asked. For a tree node only.
+    Late,
 }
+
+/// How long after it is asked a read is answered under [`Fault::Late`].
+pub const LATE: Duration = Duration::from_millis(20);
 
 /// What a read says of the block `name` that is not held here while the remote
 /// that has it does not answer, as a hydrating read says it.
@@ -1237,6 +1243,13 @@ where
                     .map(|fault| (*fault, read.local, read.name.clone()))
             })
             .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
+        if matches!(hit, Some((Fault::Late, ..))) {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+            return Resume::later(async move {
+                sleep(LATE).await;
+                self.inner.execute(input).await
+            });
+        }
         if let Some((fault, local, name)) = hit {
             use dialog_storage::DialogStorageError;
             if fault == Fault::Silent {
@@ -1252,7 +1265,7 @@ where
             let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
-                (Fault::Absent | Fault::Silent | Fault::Unheld, _)
+                (Fault::Absent | Fault::Silent | Fault::Late | Fault::Unheld, _)
                 | (Fault::Away | Fault::Tampered, true) => Ok(None),
                 (Fault::Away, false) => storage(DialogStorageError::Rejected(unanswered(&name))),
             };
@@ -1269,7 +1282,8 @@ where
                 let fault = self.nodes.lock().get(&load.digest).copied()?;
                 Some((fault, load.local, load.digest.clone()))
             })
-            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
+            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld)
+            .filter(|(fault, ..)| *fault != Fault::Late);
         if let Some((fault, local, name)) = hit {
             if fault == Fault::Silent {
                 self.failed.fetch_add(1, Ordering::SeqCst);
@@ -1281,7 +1295,7 @@ where
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => {
                     storage("Retrieved bytes did not match the provided hash".into())
                 }
-                (Fault::Absent | Fault::Silent | Fault::Unheld, _)
+                (Fault::Absent | Fault::Silent | Fault::Late | Fault::Unheld, _)
                 | (Fault::Away | Fault::Tampered, true) => Ok(None),
                 (Fault::Away, false) => Err(ArchiveError::Rejected(unanswered(&name))),
             };
