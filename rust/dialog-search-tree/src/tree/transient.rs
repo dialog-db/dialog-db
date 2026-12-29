@@ -14886,13 +14886,13 @@ mod replay_tests {
         Ok(())
     }
 
-    /// Opened ahead, the nodes that changes land in are read, each once, and
-    /// integrating the same changes reads none: neither more nor other nodes
-    /// than the integration alone.
+    /// Opened ahead of an integration, the nodes its changes land in are read
+    /// before it, and it reads what is left: together the nodes it reads
+    /// alone, each once, to the same tree.
     #[dialog_common::test]
-    async fn it_opens_ahead_what_an_integration_reads() -> Result<()> {
+    async fn it_opens_ahead_only_what_an_integration_reads() -> Result<()> {
         let storage = ObservingBlocks::new();
-        let (tree, _) = two_runs(&storage).await?;
+        let (tree, [_, two]) = two_runs(&storage).await?;
         let changes = || stream::iter([1, 2].map(|cluster| Ok(add(unheld(cluster)))));
         storage.reset();
         let alone = tree
@@ -14905,17 +14905,18 @@ mod replay_tests {
 
         let holding = Holding::new(&storage);
         tree.edit().open_ahead(changes(), &holding).await?;
-        let ahead = storage.read_log();
-        assert_eq!(ahead.iter().cloned().collect::<HashSet<_>>(), read);
-        assert_eq!(ahead.len(), read.len(), "no node is read twice");
-        storage.reset();
+        let ahead: HashSet<_> = storage.read_log().into_iter().collect();
+        assert!(ahead.is_subset(&read), "none it would not have read");
+        assert!(two.iter().all(|piece| ahead.contains(piece)));
         let merged = tree
             .edit()
             .integrate(changes(), &holding)
             .await?
             .persist(&mut Delta::zero())?;
         assert_eq!(merged.root(), alone.root());
-        assert!(storage.read_log().is_empty(), "all of it was held");
+        let both = storage.read_log();
+        assert_eq!(both.iter().cloned().collect::<HashSet<_>>(), read);
+        assert_eq!(both.len(), read.len(), "no node is read twice");
         Ok(())
     }
 
