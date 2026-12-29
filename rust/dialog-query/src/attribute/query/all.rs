@@ -416,10 +416,14 @@ impl AttributeQueryAll {
         self.ranged
     }
 
-    /// Whether the attribute is a variable whose range holds one attribute, as
-    /// a read gives it that writes out the key of a collection's entry: the
-    /// scan [`Selector::spans_one_attribute`] is asked of.
+    /// Whether this reads every entity, and the attribute is a variable whose
+    /// range holds one attribute, as a read gives it that writes out the key
+    /// of a collection's entry: the scan [`Selector::spans_one_attribute`] is
+    /// asked of.
     pub(crate) fn reads_one_attribute(&self) -> bool {
+        if self.the.is_constant() || self.of.is_constant() {
+            return false;
+        }
         let kind = self.the.kind();
         kind.as_ref()
             .and_then(Kind::refinement)
@@ -1035,12 +1039,14 @@ impl AttributeQueryAll {
                 if resolved.matches_none() {
                     continue;
                 }
+                // Asked for with a selector of its own: one held over this
+                // wait would be room in every scan that asks for nothing.
+                let mut asked = Ends::default();
+                if resolved.reads_one_attribute() {
+                    asked = ends(env, selector.selecting(&resolved, &base)?, partial).await;
+                }
                 let input = selector.selecting(&resolved, &base)?;
                 let reading = selector.reading(&resolved, &base);
-                let mut asked = Ends::default();
-                if input.spans_one_attribute() {
-                    asked = ends(env, input.clone(), partial).await;
-                }
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it

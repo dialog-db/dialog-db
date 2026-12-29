@@ -820,15 +820,7 @@ impl Query {
                 dialog_query::Term::Constant(Value::Symbol(the)) => Some(the.to_string()),
                 _ => None,
             });
-            // A rule that concludes entries is held by the collection's name,
-            // and a read of one entry names that entry alone.
-            let collections = match premise {
-                Proposition::Concept(read) => Some(read.predicate.with().iter()),
-                _ => None,
-            };
-            let collections = collections.into_iter().flatten();
-            read.chain(collections.map(|(_, field)| field.the().to_string()))
-                .collect()
+            read.collect()
         }
         if shapes.is_empty() {
             return;

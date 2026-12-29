@@ -17,17 +17,19 @@ use dialog_corpus::{
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::syntax_rules::StoredRules;
-use dialog_notation::{Analyzer, answer, apply, check};
+use dialog_notation::{Analyzer, Step, answer, apply, check};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
-    Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress, contact,
+    Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress, Stack,
+    contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
 /// The entries of `big:0`. Its other relations, and `few:0`, hold few.
 const ENTRIES: usize = 20_000;
@@ -37,6 +39,8 @@ const CLAIMS: &str = "
 (concept :m/k7 :the xyz.m.e/k7 :as natural)
 (concept :m/k8 :the xyz.m.e/k8 :as natural)
 (concept :m/none :the xyz.m.e/none :as natural)
+(concept :m/p :the xyz.m.p :as {keyword natural})
+(concept :m/pa :the xyz.m.p/a :as natural)
 (concept :m/b :the xyz.m/b :as natural)
 (concept :c/by-key :the xyz.c/by-key :as {:b natural :v natural})
 (rule (deduce (?x :c/by-key* {:b ?b :v ?v})) (?x :m/b* ?b) (?x :m/e* {:k7 ?v}))
@@ -113,6 +117,15 @@ fn facts(changes: &mut Changes, at: usize, layers: usize, site: Held) -> Result<
     held.extend((0..entries).map(|of| {
         (
             format!("xyz.m.e/k{}", of % 20),
+            format!("other{database}:{of}"),
+            of,
+        )
+    }));
+    // Two entries that every one of these entities holds.
+    held.extend((0..2 * entries).map(|at| {
+        let (key, of) = (["a", "z"][at / entries], at % entries);
+        (
+            format!("xyz.m.p/{key}"),
             format!("other{database}:{of}"),
             of,
         )
@@ -221,15 +234,9 @@ struct Cost {
     blocks: u64,
 }
 
-/// What `read` costs a replica that pulled the head of `site` and opened its
-/// stack, and what the same read then costs. It answers `rows` rows.
-async fn cost(
-    site: &Site,
-    layers: usize,
-    read: &str,
-    rows: usize,
-    ahead: bool,
-) -> Result<[Cost; 2]> {
+/// A replica that pulled the head of `site`, with its stack open and nothing
+/// else of the site held, and what it reads the site's claims by.
+async fn joined(site: &Site, layers: usize, ahead: bool) -> Result<(Operator, Stack, Analyzer)> {
     let joiner = Seed::new(9_949);
     let _entropy: entropy::Seeded = joiner.entropy();
     let (session, peer) = joiner.session_with_peer().await;
@@ -282,6 +289,19 @@ async fn cost(
     // blocks the select is to be counted for.
     let told = check(&analyzer, StoredRules::None, CLAIMS, &session).await?;
     analyzer.applied(&told);
+    Ok((session, stack, analyzer))
+}
+
+/// What `read` costs a replica that pulled the head of `site` and opened its
+/// stack, and what the same read then costs. It answers `rows` rows.
+async fn cost(
+    site: &Site,
+    layers: usize,
+    read: &str,
+    rows: usize,
+    ahead: bool,
+) -> Result<[Cost; 2]> {
+    let (session, stack, analyzer) = joined(site, layers, ahead).await?;
     let select = format!("(select {read})");
     let checked = check(&analyzer, StoredRules::None, &select, &session).await?;
     assert_eq!(checked.refusals().next(), None);
@@ -430,6 +450,104 @@ async fn it_joins_the_entry_a_key_names_as_its_relation() -> Result<()> {
                                  {cold:?}, then {warm:?}, and {as_relation:?} by its relation"
                             ));
                         }
+                    }
+                }
+            }
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
+    Ok(())
+}
+
+/// What a reader pays that takes the first `rows` rows of `read` and leaves,
+/// or all of them, and what the next small read then costs.
+async fn left(
+    site: &Site,
+    layers: usize,
+    read: &str,
+    rows: usize,
+    ahead: bool,
+) -> Result<[Cost; 2]> {
+    let (session, stack, analyzer) = joined(site, layers, ahead).await?;
+    let select = format!("(select {read})");
+    let checked = check(&analyzer, StoredRules::None, &select, &session).await?;
+    let query = checked.steps().iter().find_map(|step| match step {
+        Step::Query(query) => Some(query.select.clone()),
+        _ => None,
+    });
+    let query = query.context("a select")?;
+    let after = "(select (few:0 :m/b* ?b))";
+    let after = check(&analyzer, StoredRules::None, after, &session).await?;
+    let mut costs = Vec::new();
+    for leaves in [true, false] {
+        simulation::lockstep(true);
+        simulation::reset_tally();
+        let (chain, tally, gets) = (
+            simulation::longest_chain(),
+            simulation::tally(),
+            simulation::get_ledger(),
+        );
+        if leaves {
+            let asked = stack.query();
+            let answers = asked.select(query.clone()).perform(&session);
+            let taken: Vec<_> = answers.take(rows).try_collect().await?;
+            ensure!(rows == usize::MAX || taken.len() == rows, "{read}: ends");
+        } else {
+            answer(&stack, &after, &session).await;
+        }
+        costs.push(Cost {
+            trips: simulation::longest_chain() - chain,
+            requests: simulation::tally().since(&tally).total().0,
+            blocks: simulation::get_ledger().since(&gets).unique_blocks(),
+        });
+        simulation::lockstep(false);
+    }
+    Ok([costs[0], costs[1]])
+}
+
+/// A reader that takes the first rows of an entry pays what it pays for the
+/// relation of its name, where the entry begins the collection, and never more
+/// than for the whole collection. What it left unread is not fetched by the
+/// next read.
+#[tokio::test(start_paused = true)]
+async fn it_fetches_no_more_for_the_first_rows_of_an_entry() -> Result<()> {
+    let _counted = simulation::counting().await;
+    let mut over = Vec::new();
+    for layers in [1, 3] {
+        let held = Held {
+            entries: ENTRIES,
+            database: 7,
+        };
+        let site = site(layers, held).await?;
+        let within = if layers > 1 { " :in _" } else { "" };
+        for ahead in [false, true] {
+            // What that next read costs where nothing was read before it.
+            let read = format!("(few:0 :m/b* ?b{within})");
+            let [plain, _] = left(&site, layers, &read, 1, ahead).await?;
+            for (entry, relation) in [
+                ("(?x :m/p* {:a ?v} IN)", "(?x :m/pa* ?v IN)"),
+                ("(?x :m/p* {:z ?v} IN)", "(?x :m/p* {?k ?v} IN)"),
+            ] {
+                for rows in [1, 100] {
+                    let [entry_read, relation_read] =
+                        [entry, relation].map(|read| read.replace(" IN", within));
+                    let [first, next] = left(&site, layers, &entry_read, rows, ahead).await?;
+                    // The first row of the whole collection may come sooner:
+                    // it is not the first of the entry.
+                    let rows = if relation.contains("?k") {
+                        usize::MAX
+                    } else {
+                        rows
+                    };
+                    let [other, _] = left(&site, layers, &relation_read, rows, ahead).await?;
+                    if first.trips > other.trips
+                        || first.blocks > other.blocks
+                        || next.blocks > plain.blocks
+                    {
+                        over.push(format!(
+                            "{layers} layers, ahead {ahead}, {rows} rows of {entry}: {first:?}, \
+                             then {next:?}; {relation}: {other:?}"
+                        ));
                     }
                 }
             }

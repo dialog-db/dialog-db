@@ -4,11 +4,15 @@
 //! range before it knows of the others. Where that block is not held, it
 //! waits once more than a scan of a wider range that begins at one that is.
 //!
-//! A scan read to its last row needs every block of the range, and all of
-//! them are asked for beside the first. An input of a merge may be left after
-//! a few rows, and what it fetches must not grow with what the attribute
-//! holds: only the last block is read beside the first, so that a range that
-//! lies in the two is whole in the round trips the first takes alone.
+//! A scan that may be read to its last row asks for the whole range, and the
+//! one that answers it fetches that where a scan of the wider range would have
+//! (`dialog-repository`, `fetch.rs`), so that a reader of the first rows pays
+//! no more than it did.
+//!
+//! An input of a merge may be left after a few rows, and what it fetches must
+//! not grow with what the attribute holds: only the last block is read beside
+//! the first, so that a range that lies in the two is whole in the round trips
+//! the first takes alone.
 
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
@@ -49,6 +53,9 @@ where
     Env: crate::Scope<'a>,
 {
     Box::pin(async move {
+        if !input.spans_one_attribute() {
+            return Ends::default();
+        }
         let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
         let Some(likelihood) = outlook.likelihood else {
             return Ends::default();

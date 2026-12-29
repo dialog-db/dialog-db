@@ -625,11 +625,6 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
-    /// See [`AttributeQueryAll::reads_one_attribute`].
-    pub(crate) fn reads_one_attribute(&self) -> bool {
-        self.query.reads_one_attribute()
-    }
-
     /// This query with `is` for the value it reads.
     pub(crate) fn with_value(self, is: Term<Any>) -> Self {
         Self {
@@ -877,13 +872,15 @@ impl AttributeQueryOnly {
                         resolved.cause().clone(),
                     )
                     .with_layer(resolved.layer().clone());
+                    // Asked for with a selector of its own: one held over this
+                    // wait would be room in every scan that asks for nothing.
+                    let mut asked = Ends::default();
+                    if resolved.reads_one_attribute() {
+                        asked = ends(env, (&scan).try_into()?, partial).await;
+                    }
                     let input: Selector<Constrained> = (&scan).try_into()?;
                     // Sliding window path.
                     let electing = selector.reading(&resolved, &base);
-                    let mut asked = Ends::default();
-                    if input.spans_one_attribute() {
-                        asked = ends(env, input.clone(), partial).await;
-                    }
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row

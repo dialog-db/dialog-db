@@ -7861,7 +7861,9 @@ What this changes for you:
   several, whether the entry is there or not. With 20,000 entries a select of
   one entity took 5 round trips and 83 requests, and takes 3 and 4.
 - The same read of every entity, `(?x :m/e* {:a ?v})`, fetches that key's
-  entries alone, all at once.
+  entries alone. A reader that takes the first rows of the key that begins the
+  collection fetches no more for them than before. Any other key's entries are
+  fetched all at once, where the whole collection was read up to them.
 - Two entries of every entity, `(?x :m/e* {:a ?v}) (?x :m/e* {:b ?w})`, are
   read side by side, as two relations are. The second was looked up for each
   entity the first gave.
