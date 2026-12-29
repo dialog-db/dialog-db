@@ -34,7 +34,7 @@ const TIES: [(&str, &str, &[u8]); 8] = [
     ("{:m 1 :n _}", "", &[2, 3, 4]),
     ("[1 2]", "", &[1, 2, 3]),
     ("[_ 2]", "", &[1, 2, 3]),
-    ("{:m ?h ... _}", "(?p :k/r (option ?h))", &[2, 3, 4]),
+    ("{:m (some ?h) ... _}", "(?p :k/r (option ?h))", &[2, 3, 4]),
 ];
 
 /// Every order of `items`.
@@ -55,8 +55,8 @@ fn orders(items: &[String]) -> Vec<Vec<String>> {
 /// side first, and read what `beside` says.
 fn premises(tied: &str, beside: &str, turned: bool) -> Vec<String> {
     let tie = match turned {
-        true => format!("(unless ({tied} = ?g))"),
-        false => format!("(unless (?g = {tied}))"),
+        true => format!("(unless ({tied} = (some ?g)))"),
+        false => format!("(unless ((some ?g) = {tied}))"),
     };
     let mut premises = vec!["(?p :a/t ?t)".into(), "(?p :k/q (option ?g))".into(), tie];
     premises.extend((!beside.is_empty()).then(|| beside.to_string()));

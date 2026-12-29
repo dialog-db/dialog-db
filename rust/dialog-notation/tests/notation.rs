@@ -1688,7 +1688,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
              (concept :pref/note :the xyz.pref/note :as text)
              (concept :pref/first :the xyz.pref/first :as {:s (option text)})
              (rule (deduce (?a :pref/first {:s ?s}))
-               (?a :pref/tag* (min ?s)) (?a :pref/note (option ?s)))",
+               (?a :pref/tag* (min (some ?s))) (?a :pref/note (option ?s)))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

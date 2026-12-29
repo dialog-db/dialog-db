@@ -98,7 +98,7 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 (item:4 :grocery/name "Flour")
 ```
 
-`(unless …)` asks for the opposite, that nothing matches:
+`(some ?done)` keeps only the items that have one, and [Definitions](./definitions.md#where-a-missing-value-is-used) says where else both marks go. `(unless …)` asks for the opposite, that nothing matches:
 
 ```clj
 (select (?item :grocery/name ?name)

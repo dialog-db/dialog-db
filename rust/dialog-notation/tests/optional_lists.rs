@@ -5,12 +5,16 @@
 
 use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Changes, Statement as _};
-use dialog_notation::apply::Writer;
-use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Error, Step, answer, apply, check, compiler, phase};
-use dialog_query::DeductiveRule;
-use dialog_repository::Branch;
+use dialog_notation::view::shape::ShapeError;
+use dialog_notation::{Analyzer, CollectedError, Error, Step, check};
 use dialog_repository::helpers::arrive;
+
+#[path = "support/optional.rs"]
+mod support;
+use support::{
+    ANY, CONCEPTS, Case, FACTS, ITEM, LIST, Program, ROWS, answers, compiled, filled, refusals,
+    unrefused,
+};
 
 #[path = "support/session.rs"]
 mod session;
@@ -22,127 +26,6 @@ mod filesystem;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
-
-const CONCEPTS: &str = "\
-(concept :list/name :the demo.list/name :as text)
-(concept :list/item :the demo.list/item :as entity)
-(concept :list/all :the demo.list/all :as any)
-(concept :list/view :the demo.list/view :as {:html any})
-(concept :item/name :the demo.item/name :as text)
-(concept :item/note :the demo.item/note :as (option text))
-(concept :item/size :the demo.item/size :as (option natural))
-(concept :item/copy :the demo.item/copy :as (option text))
-(concept :item/tag :the demo.item/tag :as text)
-(concept :item/told :the demo.item/told :as text)
-(concept :item/any :the demo.item/any :as any)
-(concept :item/deep :the demo.item/deep :as {:name text :in (option any)})
-(concept :item/view :the demo.item/view :as {:html any})
-(concept :item/go :the demo.item/go :as {:item entity})";
-
-const FACTS: &str = r#"
-(assert (l:1 :list/name "Groceries" :list/item* i:1 :list/item* i:2))
-(assert (i:1 :item/name "Milk" :item/note "oat" :item/size 2))
-(assert (i:2 :item/name "Eggs"))"#;
-
-/// The rows of a list, each with a note and a size that may be missing.
-const ROWS: &str = "(?l :list/name ?t) (?l :list/item* ?i) (?i :item/name ?name) \
-                    (?i :item/note (option ?note)) (?i :item/size (option ?size))";
-
-/// An item, with a note that may be missing.
-const ITEM: &str = "(?i :item/name ?name) (?i :item/note (option ?note))";
-
-/// A program over a branch, which knows what its own documents say.
-struct Program<'a, E> {
-    branch: &'a Branch,
-    analyzer: Analyzer,
-    env: &'a E,
-}
-
-impl<'a, E: Writer> Program<'a, E> {
-    async fn open(branch: &'a Branch, env: &'a E) -> Result<Self> {
-        let mut program = Program {
-            branch,
-            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
-            env,
-        };
-        program.write(CONCEPTS).await?;
-        Ok(program)
-    }
-
-    async fn checked(&self, text: &str) -> Result<dialog_notation::Checked> {
-        let checked = check(&self.analyzer, self.branch, text, self.env).await?;
-        if let Some(refused) = checked.refusals().next() {
-            bail!("{text}: {}", refused.message);
-        }
-        Ok(checked)
-    }
-
-    async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = self.checked(text).await?;
-        apply(&mut self.analyzer, self.branch, &checked, self.env).await?;
-        Ok(())
-    }
-
-    /// What the select `text` answers, sorted, the members of a record in the
-    /// order of their names.
-    async fn rows(&self, text: &str) -> Result<Vec<String>> {
-        let checked = self.checked(text).await?;
-        let mut rows = Vec::new();
-        for form in answer(self.branch, &checked, self.env).await.forms {
-            rows.extend(form.answered?.iter().map(said));
-        }
-        rows.sort();
-        Ok(rows)
-    }
-
-    /// The select `text` kept current, where its rows are kept whole: what a
-    /// program drawing the rule's shape keeps is its page's.
-    async fn kept(&self, text: &str) -> Result<Option<Standing>> {
-        let checked = self.checked(text).await?;
-        let query = checked.steps().iter().find_map(|step| match step {
-            Step::Query(query) => Some((**query).clone()),
-            _ => None,
-        });
-        let live = Live::new(self.branch.clone());
-        Ok(query.map(|query| live.standing(query)).transpose()?)
-    }
-}
-
-/// `row` as written, the members of each record in the order of their names.
-fn said(row: &dialog_notation::Syntax) -> String {
-    use dialog_notation::Syntax;
-    fn ordered(tree: &Syntax) -> Syntax {
-        match tree {
-            Syntax::Map(entries) => {
-                let mut entries: Vec<_> = entries
-                    .iter()
-                    .map(|(key, value)| (key.clone(), ordered(value)))
-                    .collect();
-                entries.sort_by_key(|(key, _)| key.to_string());
-                Syntax::Map(entries)
-            }
-            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(ordered).collect()),
-            Syntax::Application(operator, operand) => {
-                let mut operand = operand.clone();
-                operand.items = operand.items.iter().map(ordered).collect();
-                Syntax::Application(operator.clone(), operand)
-            }
-            other => other.clone(),
-        }
-    }
-    ordered(row).to_string()
-}
-
-/// A rule, a select of what it concludes, and what that answers: first, once
-/// the Eggs have a note and a size too, and once nothing has either.
-struct Case {
-    rule: &'static str,
-    select: &'static str,
-    answers: [&'static [&'static str]; 3],
-}
-
-const LIST: &str = "(select (?l :list/all ?x))";
-const ANY: &str = "(select (?i :item/any ?x))";
 
 /// A rule that concludes one value alone, at `%`, and one whose record holds a
 /// record.
@@ -335,30 +218,31 @@ const LISTS: &[Case] = &[
             &[r#"(l:1 :list/all [["Eggs" {}] ["Milk" {}]])"#],
         ],
     },
+    // A list of rows inside a list is one part of it.
+    Case {
+        rule: "(rule (deduce (?i :item/any [?name [... (distinct ?t)] %note])) ITEM \
+               (?l :list/item* ?i) (?l :list/name ?t))",
+        select: ANY,
+        answers: [
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"] "oat"])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"]])"#,
+            ],
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"] "oat"])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"] "free range"])"#,
+            ],
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"]])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"]])"#,
+            ],
+        ],
+    },
 ];
 
 /// Each rule, with a variable that may be missing at `%`.
 fn cases() -> impl Iterator<Item = &'static Case> {
     ALONE.iter().chain(INNER).chain(LISTS)
-}
-
-fn filled(rule: &str, marked: bool) -> String {
-    let rule = rule.replace("ROWS", ROWS).replace("ITEM", ITEM);
-    match marked {
-        true => rule.replace("%note", "(option ?note)"),
-        false => rule.replace("%note", "?note"),
-    }
-}
-
-/// What `text` is refused for, checked beside the concepts.
-fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let concepts = compiler::check(&analyzer, CONCEPTS);
-    assert_eq!(concepts.refusals().next(), None);
-    analyzer.applied(&concepts);
-    let checked = compiler::check(&analyzer, text);
-    let refused = checked.refusals();
-    Ok(refused.filter_map(|said| said.refusal.clone()).collect())
 }
 
 /// A plain variable that may be missing is refused, and says to write what is
@@ -367,19 +251,21 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 fn it_refuses_a_plain_variable_that_may_be_missing() -> Result<()> {
     let mut wrong = Vec::new();
     for case in cases() {
-        let text = filled(case.rule, false);
+        let text = filled(case.rule, None);
         let found = refusals(&text)?;
         let [error @ Error::WritesUnmarked(_)] = &found[..] else {
             wrong.push(format!("{text}: {found:?}"));
             continue;
         };
         let error = error.to_string();
-        if !error.contains("(option ?note)") || !error.contains("add the premise `(text ?note)`") {
+        if !error.contains("(option ?note)")
+            || !(error.contains("(some ?note)") || error.contains("by which it is not"))
+        {
             wrong.push(format!("{text}: {error}"));
         }
         let end = text.len() - 1;
         let kept = format!("{} (text ?note))", &text[..end]);
-        for text in [filled(case.rule, true), kept] {
+        for text in [filled(case.rule, Some("option")), kept] {
             let found = refusals(&text)?;
             if !found.is_empty() {
                 wrong.push(format!("{text}: {found:?}"));
@@ -401,7 +287,7 @@ fn it_says_what_to_write() -> Result<()> {
         (LISTS[0].rule, "`[?name ?note]`|`[?name (option ?note)]`"),
         (LISTS[8].rule, "`[?note]`|`[(option ?note)]`"),
     ] {
-        let text = filled(rule, false);
+        let text = filled(rule, None);
         let found = refusals(&text)?;
         let [error] = &found[..] else {
             bail!("{text}: {found:?}");
@@ -419,7 +305,7 @@ fn it_says_what_to_write() -> Result<()> {
     };
     let error = error.to_string();
     assert!(
-        error.contains("add the premise `(text ?note)`") && !error.contains("write `(option"),
+        error.contains("write `(some ?note)`") && !error.contains("write `(option"),
         "{error}"
     );
     let marked = format!("(rule (deduce (?i :item/told (option ?note))) {ITEM})");
@@ -431,52 +317,12 @@ fn it_says_what_to_write() -> Result<()> {
     Ok(())
 }
 
-/// What `case` concludes, asked by the program that wrote the rule and by one
-/// that did not, once and kept current, while the values come and go.
-async fn answers<E: Writer>(branch: &Branch, env: &E, case: &Case) -> Result<()> {
-    let mut author = Program::open(branch, env).await?;
-    author.write(FACTS).await?;
-    let rule = filled(case.rule, true);
-    author.write(&rule).await?;
-    let mut second = Program::open(branch, env).await?;
-    let mut kept = Vec::new();
-    for program in [&author, &second] {
-        if let Some(standing) = program.kept(case.select).await? {
-            kept.push((standing, Vec::new()));
-        }
-    }
-    assert!(!kept.is_empty(), "{rule} is kept by none");
-    let writes = [
-        "",
-        r#"(assert (i:2 :item/note "free range" :item/size 12))"#,
-        r#"(retract (i:1 :item/note "oat" :item/size 2))
-           (retract (i:2 :item/note "free range" :item/size 12))"#,
-    ];
-    for (write, expected) in writes.iter().zip(case.answers) {
-        if !write.is_empty() {
-            second.write(write).await?;
-        }
-        for (who, program) in [("author", &author), ("second", &second)] {
-            let rows = program.rows(case.select).await?;
-            assert_eq!(rows, expected, "{who}: {rule} {write}");
-        }
-        for (standing, held) in &mut kept {
-            if let Some(rows) = standing.poll(env).await? {
-                *held = rows.iter().map(said).collect::<Vec<_>>();
-                held.sort();
-            }
-            assert_eq!(*held, expected, "live: {rule} {write}");
-        }
-    }
-    Ok(())
-}
-
 /// A marked value is left out where it is missing, and what holds it stands.
 #[dialog_common::test]
 async fn it_leaves_out_what_is_missing() -> Result<()> {
     for case in cases() {
         let notebook = Notebook::open().await?;
-        answers(&notebook.branch, &notebook.operator, case).await?;
+        answers(&notebook.branch, &notebook.operator, case, "option").await?;
     }
     Ok(())
 }
@@ -489,7 +335,7 @@ async fn it_leaves_out_what_is_missing_on_the_filesystem() -> Result<()> {
     for case in [&ALONE[0], &INNER[1], &LISTS[0], &LISTS[5]] {
         let root = tempfile::tempdir()?;
         let (session, branch) = filesystem::branch(root.path()).await?;
-        answers(&branch, &session, case).await?;
+        answers(&branch, &session, case, "option").await?;
     }
     Ok(())
 }
@@ -515,7 +361,7 @@ async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
             r#"(i:1 :item/copy "oat")"#,
         ),
     ] {
-        let plain = format!("{GO} {})", filled(writes, false));
+        let plain = format!("{GO} {})", filled(writes, None));
         let found = refusals(&plain)?;
         assert!(
             found
@@ -533,7 +379,7 @@ async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
         notebook.submit(CONCEPTS).await?;
         notebook.submit(FACTS).await?;
         notebook
-            .submit(&format!("{GO} {})", filled(writes, true)))
+            .submit(&format!("{GO} {})", filled(writes, Some("option"))))
             .await?;
         notebook.submit("(:item/go! {:item i:1})").await?;
         notebook.submit("(:item/go! {:item i:2})").await?;
@@ -687,6 +533,157 @@ async fn it_refuses_a_list_with_another_part_that_may_be_missing() -> Result<()>
         .await
 }
 
+/// Lists of rows inside a list stay lists of their own, wherever they stand.
+/// `... ROW` in the list itself is more of its items. In a page a list of rows
+/// is no element, and is refused.
+#[dialog_common::test]
+async fn it_keeps_a_list_of_rows_inside_a_list() -> Result<()> {
+    for (value, expected) in [
+        (
+            "[?t [... (distinct ?name)]]",
+            r#"["Groceries" ["Eggs" "Milk"]]"#,
+        ),
+        (
+            "[?t ... (distinct ?name)]",
+            r#"["Groceries" "Eggs" "Milk"]"#,
+        ),
+        (
+            "[[... (distinct ?name)] ?t]",
+            r#"[["Eggs" "Milk"] "Groceries"]"#,
+        ),
+        (
+            "[?t [[... (distinct ?name)]]]",
+            r#"["Groceries" [["Eggs" "Milk"]]]"#,
+        ),
+        (
+            "[[... (distinct ?name)] [... (distinct {:n ?name})] ?t]",
+            r#"[["Eggs" "Milk"] [{:n "Eggs"} {:n "Milk"}] "Groceries"]"#,
+        ),
+        (
+            "{:in [?t [... (distinct ?name)]]}",
+            r#"{:in ["Groceries" ["Eggs" "Milk"]]}"#,
+        ),
+        (
+            "{:html [:ul [:p ?t] ... (distinct [:li ?name])]}",
+            r#"{:html [:ul [:p "Groceries"] [:li "Eggs"] [:li "Milk"]]}"#,
+        ),
+        (
+            "{:as [:ul [... (distinct [:li ?name])]]}",
+            r#"{:as [:ul [[:li "Eggs"] [:li "Milk"]]]}"#,
+        ),
+    ] {
+        let notebook = Notebook::open().await?;
+        let (branch, env) = (&notebook.branch, &notebook.operator);
+        let mut author = Program::open(branch, env).await?;
+        author.write(FACTS).await?;
+        author
+            .write(&format!(
+                "(rule (deduce (?l :list/all {value})) (?l :list/name ?t) (?l :list/item* ?i) \
+                 (?i :item/name ?name))"
+            ))
+            .await?;
+        let second = Program::open(branch, env).await?;
+        for program in [&author, &second] {
+            assert_eq!(
+                program.rows(LIST).await?,
+                [format!("(l:1 :list/all {expected})")],
+                "{value}"
+            );
+        }
+    }
+    let page = refusals(&format!(
+        "(rule (deduce (?l :list/all {{:html [:ul [... (distinct [:li ?name])]]}})) {ROWS})"
+    ))?;
+    assert!(
+        matches!(&page[..], [Error::Shape(ShapeError::Unplaced { .. })]),
+        "{page:?}"
+    );
+    Ok(())
+}
+
+/// `... PATTERN` takes a part of every item side by side, so none of them may be
+/// missing: a select and a rule that mark one are refused, in a list and in a
+/// set, and nothing is written. The error says how to read the items one at a
+/// time, which finds the shorter list too.
+#[dialog_common::test]
+async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
+    let notebook = Notebook::open().await?;
+    let mut program = Program::open(&notebook.branch, &notebook.operator).await?;
+    program
+        .write(
+            r#"(assert (l:1 :list/all [["Milk" "oat"]]))
+               (assert (l:2 :list/all [["Eggs"]]))
+               (assert (l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}]))"#,
+        )
+        .await?;
+    let head = notebook.branch.revision();
+    for (each, name) in [
+        ("[?item (option ?note)]", "note"),
+        ("{:n ?item :o (option ?note)}", "note"),
+        ("[?item [(option ?note)]]", "note"),
+    ] {
+        for (open, close) in [("[", "]"), ("[?first ", "]"), ("#{", "}")] {
+            let text = format!("(select (?l :list/all {open}... {each}{close}))");
+            let checked = check(&program.analyzer, program.branch, &text, program.env).await?;
+            let found: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            let [
+                error @ Error::Collected(CollectedError::MemberMissing {
+                    name: said,
+                    each: whole,
+                    ..
+                }),
+            ] = &found[..]
+            else {
+                bail!("{text}: {found:?}");
+            };
+            assert_eq!((&**said, &**whole), (name, each), "{text}");
+            let way = format!("(?all collection-member {each})");
+            assert!(error.to_string().contains(&way), "{error}");
+            assert_eq!(notebook.branch.revision(), head, "{text}");
+        }
+    }
+    let rule = "(rule (deduce (?l :list/view {:html [... ?item]})) \
+                (?l :list/all [... [?item (option ?note)]]))";
+    let found = refusals(rule)?;
+    assert!(
+        matches!(
+            &found[..],
+            [Error::Collected(CollectedError::MemberMissing { .. })]
+        ),
+        "{found:?}"
+    );
+    // What the error says to write.
+    let read = |each: &str| format!("(select (?l :list/all ?all) (?all collection-member {each}))");
+    assert_eq!(
+        program.rows(&read("[?item (option ?note)]")).await?,
+        [
+            r#"(l:1 :list/all [["Milk" "oat"]])"#,
+            r#"(l:2 :list/all [["Eggs"]])"#
+        ]
+    );
+    assert_eq!(
+        program.rows(&read("{:n ?item :o (option ?note)}")).await?,
+        [r#"(l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}])"#]
+    );
+    // An item is always there, so the mark on it changes nothing.
+    // `(some ?x)` skips a list with an item that has no such part, as `?x` does.
+    for (marked, plain, found) in [
+        ("[... (option ?x)]", "[... ?x]", 3),
+        ("[?first ... (option ?x)]", "[?first ... ?x]", 3),
+        ("[... (some ?x)]", "[... ?x]", 3),
+        ("[... [?item (some ?note)]]", "[... [?item ?note]]", 1),
+    ] {
+        let read = |list: &str| format!("(select (?l :list/all {list}))");
+        let rows = program.rows(&read(marked)).await?;
+        assert_eq!(rows.len(), found, "{marked}: {rows:?}");
+        assert_eq!(rows, program.rows(&read(plain)).await?, "{marked}");
+    }
+    Ok(())
+}
+
 /// A rule that writes a list writes one that ends before what is missing.
 #[dialog_common::test]
 async fn it_writes_a_list_that_ends_before_what_is_missing() -> Result<()> {
@@ -716,35 +713,6 @@ async fn it_writes_a_list_that_ends_before_what_is_missing() -> Result<()> {
         [r#"(i:1 :item/any ["Milk" "oat"])"#]
     );
     Ok(())
-}
-
-/// What `text` compiles to in a program that refuses no list and takes no mark
-/// off.
-fn compiled(text: &str) -> Result<Vec<Step>> {
-    let mut relations = phase::Relations::new();
-    let forms = phase::read(&format!("{CONCEPTS}{text}"))?;
-    let refused = phase::declare(&forms, &mut relations);
-    anyhow::ensure!(refused.is_empty(), "{refused:?}");
-    let [form] = &phase::read(text)?[..] else {
-        bail!("one rule: {text}");
-    };
-    let core = phase::expand(form).map_err(|(_, error)| error)?;
-    let core = core.context("a core form")?;
-    let resolved = phase::resolve(&core, &relations).map_err(|(_, error)| error)?;
-    Ok(phase::compile(&resolved.primitive)?.steps)
-}
-
-/// The rules `text` is stored as by a program that refuses no list.
-fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
-    let mut stored = Vec::new();
-    for step in compiled(text)? {
-        match step {
-            Step::Shaped(shaped) => stored.extend(shaped.stored.iter().cloned()),
-            Step::Deduce(rule) => stored.push(*rule),
-            _ => {}
-        }
-    }
-    Ok(stored)
 }
 
 /// A rule a peer stored with a list this release refuses is refused nowhere: the

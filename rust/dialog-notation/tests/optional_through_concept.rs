@@ -98,9 +98,9 @@ async fn it_leaves_out_a_row_missing_a_field_the_body_requires() -> Result<()> {
     for requires in [
         "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y ?y}))",
         "(rule (deduce (?t :concept.c/read {:x ?x :y ?y}))
-           (?t :concept.c/opt {:x ?x :y (option ?y)}) (?t :todo/flag ?y))",
+           (?t :concept.c/opt {:x ?x :y (option ?y)}) (?t :todo/flag (some ?y)))",
         "(rule (deduce (?t :concept.c/read {:x ?x :y ?y}))
-           (?t :todo/flag ?y) (?t :concept.c/opt {:x ?x :y (option ?y)}))",
+           (?t :todo/flag (some ?y)) (?t :concept.c/opt {:x ?x :y (option ?y)}))",
     ] {
         assert_eq!(answers(requires).await?, vec![vec![WITH]; 4], "{requires}");
     }
@@ -193,7 +193,7 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
 /// whichever of the two stands first, as beside a direct read.
 #[dialog_common::test]
 async fn it_leaves_out_a_row_missing_a_member_another_premise_reads() -> Result<()> {
-    let raw = "(?t :todo/raw {:y ?y})";
+    let raw = "(?t :todo/raw {:y (some ?y)})";
     for optional in [
         "(?t :todo/title ?x) (?t :todo/flag (option ?y))",
         "(?t :concept.c/opt {:x ?x :y (option ?y)})",
@@ -367,9 +367,9 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
     for (rule, name) in CONCLUDING {
         for body in OPTIONAL {
             for held in [
-                "(?t :todo/flag ?y)",
-                r#"(?y > "a")"#,
-                "(?t :todo/raw {:y ?y})",
+                "(?t :todo/flag (some ?y))",
+                r#"((some ?y) > "a")"#,
+                "(?t :todo/raw {:y (some ?y)})",
             ] {
                 let mut notebook = Notebook::open().await?;
                 for document in [DEFINED, TODOS, CONCLUDED] {
@@ -404,7 +404,7 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
         // The peer's rule is one the check takes, less the premise it takes
         // it for: what a release before this check stored.
         let body = "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})
-                    (?t :todo/flag ?y)";
+                    (?t :todo/flag (some ?y))";
         let taken = rule.replace("BODY", body);
         let checked = main.check(&taken);
         let mut stored = other.branch.transaction();

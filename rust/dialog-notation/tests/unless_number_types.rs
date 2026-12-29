@@ -146,11 +146,11 @@ async fn it_joins_two_number_types_alike_in_every_form() -> Result<()> {
         ("(?p :a/i ?x) (?p :a/s ?x)", vec!["x:1"]),
         ("(?p :a/s ?x) (?p :a/i ?y) (?x = ?y)", vec!["x:1"]),
         (
-            "(?p :a/t ?t) (?p :a/s (option ?x)) (?p :a/u ?x)",
+            "(?p :a/t ?t) (?p :a/s (option ?x)) (?p :a/u (some ?x))",
             vec!["x:1"],
         ),
         (
-            "(?p :a/t ?t) (?p :a/u ?x) (?p :a/s (option ?x))",
+            "(?p :a/t ?t) (?p :a/u (some ?x)) (?p :a/s (option ?x))",
             vec!["x:1"],
         ),
     ] {

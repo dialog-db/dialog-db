@@ -442,13 +442,19 @@ fn it_says_every_subject_only_an_optional_read_names() -> Result<()> {
     assert_refused(
         form,
         &[
-            "(?a :c/pal (option ?b))",
-            "(?b :c/nick (option ?k))",
+            "((some ?a) :c/pal (option ?b))",
+            "((some ?b) :c/nick (option ?k))",
             "(?d :c/alias (option ?l))",
         ],
-        &["(?a :c/pal (option ?b))", "(?d :c/alias (option ?l))"],
+        &[
+            "((some ?a) :c/pal (option ?b))",
+            "(?d :c/alias (option ?l))",
+        ],
     )?;
-    let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
+    let circle = [
+        "((some ?a) :c/pal (option ?b))",
+        "((some ?b) :c/pal (option ?a))",
+    ];
     assert_refused(form, &circle, &circle)
 }
 
@@ -456,16 +462,22 @@ fn it_says_every_subject_only_an_optional_read_names() -> Result<()> {
 /// that follows from neither, and what follows from the two is not.
 #[dialog_common::test]
 fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
-    let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
+    let circle = [
+        "((some ?a) :c/pal (option ?b))",
+        "((some ?b) :c/pal (option ?a))",
+    ];
     for form in [
         "(select (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
     ] {
-        for other in ["(?d :c/alias (option ?l))", "(?d :c/pal (option ?d))"] {
+        for other in [
+            "(?d :c/alias (option ?l))",
+            "((some ?d) :c/pal (option ?d))",
+        ] {
             let each = [&circle[..], &[other]].concat();
             assert_refused(form, &each, &each)?;
         }
-        let tail = [&circle[..], &["(?b :c/nick (option ?k))"]].concat();
+        let tail = [&circle[..], &["((some ?b) :c/nick (option ?k))"]].concat();
         assert_refused(form, &tail, &circle)?;
     }
     Ok(())

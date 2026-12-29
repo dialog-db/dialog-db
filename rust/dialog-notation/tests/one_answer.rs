@@ -282,18 +282,18 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
 const MADE: [&[&str]; 3] = [
     &[
         "(?c :c/i ?b)",
-        "({:source ?b :fallback 0} coalesce ?n)",
+        "({:source (option ?b) :fallback 0} coalesce ?n)",
         "(?c :c/n ?n)",
     ],
     &[
         "(?c :c/i (option ?b))",
-        "({:source ?b :fallback 7} coalesce ?n)",
+        "({:source (option ?b) :fallback 7} coalesce ?n)",
         "(?c :c/n ?n)",
     ],
     &[
         "(?c :c/id _)",
         "(?c :c/i (option ?b))",
-        "({:source ?b :fallback 0} coalesce ?n)",
+        "({:source (option ?b) :fallback 0} coalesce ?n)",
         "(?c :c/n ?n)",
     ],
 ];

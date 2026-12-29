@@ -441,6 +441,48 @@ said so. The mark says it, as it does in a condition, a record and a head.
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
 
+### Breaking: a list of rows inside a list stays a list
+
+[#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+
+```clj
+(rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
+  (?shop :shop/name ?name) (?i :item/shop ?shop) (?i :item/name ?item))
+
+(select (?shop :shop/line ?line))
+```
+
+answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
+`["Market" "Milk" "Rye"]`, which is `[?name ... (distinct ?item)]`.
+
+What this changes for you:
+
+- Write `... ROW` in the list itself where the rows are to be its items. That is
+  how an element of a page takes its children, and under `:html` a list of rows
+  inside an element is refused, as before. An element kept under another name is a
+  list like any other: `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is
+  `[:ul [[:li "Milk"]]]`.
+- Rows with nothing in them are an empty list. A shop with no items gives
+  `["Empty" []]`, where it gave `["Empty"]`.
+- `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
+  a shop with no note, which had no list.
+- `... PATTERN` that marks a part `(option ?x)`, as in
+  `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
+  a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
+  item without that part, and said nothing. The error says how to read the items
+  one at a time, `(?all collection-member [?item (option ?note)])`. The item
+  itself is always there, and `[... (option ?x)]` is `[... ?x]`, as before.
+
+Why: what a rule builds is what its author wrote, and a row is not left out
+without a word.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule with a list of rows inside a list is stored as
+  another rule than before. The stored one runs on and gives the flat list, so
+  uninstall it when you submit its text again. An older release reads the new one.
+- A stored rule that reads by such a `... PATTERN` runs as before.
+
 ### A concept that may have no value says so on every device
 
 [#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
@@ -477,6 +519,70 @@ What this changes for you:
 
 Why: a plain variable never leaves a row out in silence. That held in the
 author's program, and has to hold in every other.
+
+### Breaking: `(some ?x)` skips what has no value, and a plain `?x` that may have none is refused wherever it is used
+
+[#2361](https://github.com/dialog-db/dialog-db/pull/2361), for [#2325](https://github.com/dialog-db/dialog-db/issues/2325) and
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308), rows 6 and 11.
+
+A variable read with `(option ?x)` may have no value. Each place that uses it
+now says what happens then: `(option ?x)` goes on without the value, and
+`(some ?x)` skips.
+
+```clj
+(rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
+                                   :known (count (some ?n))}))
+  (?shop :shop/name _)
+  (?item :grocery/shop ?shop :grocery/name _)
+  (?item :grocery/quantity (option ?n)))
+```
+
+What this changes for you:
+
+- A plain `?x` is refused as the input of a formula, in a comparison, in
+  another premise, in `count`, `distinct`, `max`, `min` and the like, and in a
+  row after `...`. The error names the variable and what to write. It used to
+  be accepted, and the match, the value or the row was lost without a word.
+- `(some ?x)` skips the smallest thing it stands in: the value in a `count`, the
+  row after `...`, the `(option …)` part of a page, the one fact of a rule that
+  writes several, the comparison under `unless`, and otherwise the match.
+- `(some ?x)` is also taken where a premise reads an optional concept,
+  `(?item :grocery/quantity (some ?n))`. A plain `?n` elsewhere in that rule is
+  then right, and so it is beside a formula or a comparison that says
+  `(some ?n)`, `((some ?n) < 2)`. A premise that names the type, `(natural ?n)`,
+  still says so too.
+- Two values that are both missing are not equal. `((some ?a) = (some ?b))`
+  skips them, and `(unless ((some ?a) = (some ?b)))` keeps the match. The plain
+  `(unless (?a = ?b))` used to leave it out.
+- `coalesce` marks its source: `({:source (option ?n) :fallback 0} coalesce ?m)`.
+  A plain `?n` that may be missing is refused there. No other formula takes
+  `(option ?n)`.
+- `(count (option ?n))` counts a missing value as one value. `(count (some ?n))`
+  is 0 for a group in which every value is missing. A group with no match has no
+  value, as before.
+- `some` is a reserved word, as `option` is: no formula or macro can have that
+  name.
+- The entry for #2324 said that a variable another premise reads plainly
+  is there. That premise is now refused, and `(some ?x)` in it says the same.
+
+Why: with a plain variable, reading a rule did not tell which rows it loses, and
+the answer differed from place to place.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and nothing new is stored. A rule in which `(some ?x)`
+  does what the plain `?x` did is stored as that rule was, under the same
+  entity, and an older release runs it.
+- A stored rule runs and answers as before, also one whose spelling is now
+  refused. It is shown with `(some ?x)`, which can be submitted again. One
+  exception: a stored rule whose rows after `...` are ordered by a `(some ?x)`
+  is shown as a refusal and has to be found by its name.
+- Two spellings make a rule of their own, under a new entity: an `unless` that
+  compares two values which may both be missing, since it now answers
+  differently, and a macro whose template gets a mark, since a template is
+  stored as written. Where the old one is stored already, `(uninstall …)` it.
+- A document that is applied at each start and uses such a plain variable is
+  refused as a whole. Write the mark the error names.
 
 ### A pattern under `unless` in a rule is refused with what to write instead
 

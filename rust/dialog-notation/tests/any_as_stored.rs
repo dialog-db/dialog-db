@@ -154,11 +154,11 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
             (format!("(?p {typed} ?x) (?p :a/u ?y) (?x = ?y)"), &met),
             (format!("(?p :a/u ?y) (?p {typed} ?x) (?y = ?x)"), &met),
             (
-                format!("(?p :a/t ?t) (?p :a/u (option ?x)) (?p {typed} ?x)"),
+                format!("(?p :a/t ?t) (?p :a/u (option ?x)) (?p {typed} (some ?x))"),
                 &met,
             ),
             (
-                format!("(?p :a/t ?t) (?p {typed} (option ?x)) (?p :a/u ?x)"),
+                format!("(?p :a/t ?t) (?p {typed} (option ?x)) (?p :a/u (some ?x))"),
                 &met,
             ),
             (format!("(?p {typed} ?x) (unless (?p :a/u ?x))"), &left),

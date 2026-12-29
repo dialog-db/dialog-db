@@ -266,7 +266,7 @@ Alice mends it there. A flag that is missing should count as false. `(option ?va
 ```clj
 (rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
                                            (?item ?flag (option ?value))
-                                           ({:source ?value :fallback false} coalesce ?now)
+                                           ({:source (option ?value) :fallback false} coalesce ?now)
                                            (?now boolean-not ?flipped)
                                            (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
@@ -274,7 +274,7 @@ Alice mends it there. A flag that is missing should count as false. `(option ?va
 
 She applies it, and with it the two lines of the list's text again. Each line gets a warning:
 
-*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#4Buw6M` and `syntax-expansion*#CJ1oH5` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp :syntax-approved-with* deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))`. Where it is not, uninstall one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
+*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#4Buw6M` and `syntax-expansion*#GYMdKM` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp :syntax-approved-with* deduce:1:GYMdKMSUjG2YeHaNGn7x2x2TwihRXmM57sR9FJAt83VB))`. Where it is not, uninstall one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
 
 A rule is named by what it means. Alice's rule means something else than Bob's, so it is another rule, with another name, and Bob's is still there. Nothing was edited. Both rules read the same form and both conclude. That is what the star in `:syntax-expansion*` says: a form can have several expansions, and Dialog compiles each one. The warning shows each rule by the start of its name, and gives both names in full in the fact it spells out.
 
@@ -315,7 +315,7 @@ The same warning comes up, for Alice's rule and his. This time both are meant: a
 ```clj
 (assert (deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC
           :syntax-approved-with*
-          deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))
+          deduce:1:GYMdKMSUjG2YeHaNGn7x2x2TwihRXmM57sR9FJAt83VB))
 ```
 
 The fact is stored and synced, so the warning is gone on Alice's laptop too. It approves these two rules with each other, at every form. If Alice adds a third rule while she is offline, nobody has approved it with Bob's, and after the sync both of them are asked.
@@ -357,7 +357,7 @@ A set has no order, so a set pattern divides the set by shape. Each part with `.
 
 `?a` holds every asserted fact and `?r` every retracted one, in whatever order they were written. A variable that was filled this way is written under `...` in a set of the conclusion, `` `#{... ?a} ``. Where two parts of a set pattern fit one member, the more specific part takes it, and two parts that are equally specific are refused when the rule is written.
 
-What may be missing is marked on both sides, as in a [query](./definitions.md#what-may-be-missing). A rule that takes `(option ?note)` in its pattern writes `(option ?note)` in what it concludes, and where the use left the key out, the fact is left out too.
+What may be missing is marked on both sides, as in a [query](./definitions.md#what-may-be-missing). A rule that takes `(option ?note)` in its pattern writes `(option ?note)` in what it concludes, and where the use left the key out, the fact is left out too. A pattern has nothing to skip, so it does not take `(some ?note)`. A use may hold it, and it is passed on as it is written.
 
 ## What a rule about syntax may conclude
 

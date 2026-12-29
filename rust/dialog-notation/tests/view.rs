@@ -4677,7 +4677,11 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
 
     // What else reads the member leads to no other record.
     draws_in_every_order(
-        &[title, cards, "({:source ?m :fallback \"-\"} coalesce ?x)"],
+        &[
+            title,
+            cards,
+            "({:source (option ?m) :fallback \"-\"} coalesce ?x)",
+        ],
         "[:main ... (distinct [:li ?t ?x (option [:u ?n]) (option [:b ?m])])]",
         &records,
         &[
@@ -4691,7 +4695,7 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
     let mut said = records.to_vec();
     said.push(r#"(assert (page:1 :s/at "B"))"#);
     draws_in_every_order(
-        &[title, cards, "(unless (?p :s/at ?m))"],
+        &[title, cards, "(unless (?p :s/at (some ?m)))"],
         view,
         &said,
         &[all[0], all[2], all[3]],
@@ -4963,7 +4967,7 @@ fn it_refuses_a_row_told_only_by_what_may_be_missing() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> {
     let name = "(?p :s/name (option ?n))";
-    let or = "({:source ?n :fallback \"-\"} coalesce ?x)";
+    let or = "({:source (option ?n) :fallback \"-\"} coalesce ?x)";
     leaves_out_the_same(
         &["(?p :s/title _)", name, or],
         &[
@@ -5002,7 +5006,7 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
     )
     .await?;
     leaves_out_the_same(
-        &["(?p :s/title _)", name, "(unless (?n = \"M\"))"],
+        &["(?p :s/title _)", name, "(unless ((some ?n) = \"M\"))"],
         &[(
             "[:main (option [:u ?n])]",
             [

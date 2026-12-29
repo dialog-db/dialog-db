@@ -33,7 +33,7 @@ const LIST: &str = r#"
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:source (option ?ticked) :fallback false} coalesce ?done))
 
 (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
@@ -474,6 +474,18 @@ async fn it_leaves_out_what_is_marked_where_a_quantity_is_missing() -> Result<()
             None => assert!(fired.is_err(), "{markup}: {fired:?}"),
         }
     }
+    let some = LINE
+        .replace("(option [:b ?n])", "[:b (some ?n)]")
+        .replace(":grocery/line", ":grocery/line-some");
+    run(&mut notebook, &some).await?;
+    assert_eq!(
+        notebook
+            .submit("(select (?item :grocery/line-some {:html ?line}))")
+            .await?
+            .0,
+        [r#"(item:1 :grocery/line-some {:html [:li "Oat milk" [:b 2]]})"#],
+        "the item with no quantity has no page"
+    );
     let refused = refusal(&mut notebook, &LINE.replace("(option [:b ?n])", "?n")).await?;
     assert!(
         matches!(&refused, Error::Shape(ShapeError::Unmarked { variable, .. }) if variable == "n"),

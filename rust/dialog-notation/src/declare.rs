@@ -213,7 +213,8 @@ fn fact_concept(
     let mut lines = Vec::new();
     for (i, form) in body.iter().enumerate() {
         let description = said(written, &[Segment::Item(at), Segment::Item(i + 1)]);
-        let parts = phase::read::several(form).unwrap_or_else(|| vec![form.clone()]);
+        let form = phase::some::bare(form);
+        let parts = phase::read::several(&form).unwrap_or(vec![form]);
         for part in parts {
             if !phase::is_fact(&part) {
                 continue;
@@ -234,7 +235,7 @@ fn fact_concept(
             // A field a read may find missing, `(option ?d)`, is the
             // variable it binds, the line `optional`: in the head
             // as in the premise.
-            let bare = |term: &Syntax| phase::option(term).unwrap_or(term).clone();
+            let bare = |term: &Syntax| phase::unmarked(term).clone();
             let parameter = |term: &Syntax| {
                 fields
                     .iter()

@@ -344,6 +344,13 @@ fn node(
             let sure = [sure, &needs(shown)].concat();
             node(shown, policy, within, &sure)?
         }
+        // What it is in is not drawn where this has no value.
+        _ if within.is_some()
+            && let Some(shown) = crate::phase::some(tree) =>
+        {
+            let sure = [sure, &needs(shown)].concat();
+            node(shown, policy, within, &sure)?
+        }
         Syntax::Tuple(items) => {
             let Some((head, rest)) = items.split_first() else {
                 return Err(refused(
@@ -481,6 +488,7 @@ pub fn attribute(name: &str, value: &Syntax) -> Result<Attribute, Error> {
                 shown => Attribute::Option(needs, Box::new(shown)),
             }
         }
+        _ if let Some(shown) = crate::phase::some(value) => attribute(name, shown)?,
         Syntax::Constant(Value::Boolean(true)) => Attribute::Present,
         Syntax::Tuple(items) => Attribute::Parts(pieces(name, items)?),
         Syntax::Constant(_) => Attribute::Value(value.clone()),
@@ -499,6 +507,7 @@ fn pieces(name: &str, items: &[Syntax]) -> Result<Vec<Piece>, Error> {
         .iter()
         // A part with no value is written empty.
         .map(|item| crate::phase::option(item).unwrap_or(item))
+        .map(|item| crate::phase::some(item).unwrap_or(item))
         .map(|item| match item {
             Syntax::Constant(Value::String(text)) => Ok(Piece::Text(text.clone())),
             Syntax::Variable(variable) => Ok(Piece::Variable(variable.clone())),
@@ -666,11 +675,17 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
             ":on{kind} {value}: the command an event posts takes its fields in a struct"
         )));
     }
+    let mut sure = Vec::new();
     let fields = operand
         .terms
         .iter()
         .map(|(label, term)| {
-            let input = match crate::phase::option(term).unwrap_or(term) {
+            // `(some ?note)`: nothing is drawn to send it from without one.
+            if let Some(held) = crate::phase::some(term) {
+                sure.extend(needs(held));
+            }
+            let held = crate::phase::option(term).or_else(|| crate::phase::some(term));
+            let input = match held.unwrap_or(term) {
                 Syntax::Variable(name) => Input::Variable(name.clone()),
                 // A path has a step between each two `.`, and reads only
                 // what a page gives of an event (`readable`).
@@ -701,7 +716,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
         fields,
         needs: Vec::new(),
         sends: Vec::new(),
-        sure: Vec::new(),
+        sure,
         prevent_default: false,
         stop_propagation: false,
     })

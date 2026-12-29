@@ -148,9 +148,10 @@ async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
 /// in every row: the `unless` drops no row for it.
 #[dialog_common::test]
 async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
-    let absent = "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
+    let absent = "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark (some ?o))))";
     answers("", absent, numbered, |_| true).await?;
-    let absent = "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
+    let absent =
+        "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark (some ?o) :in _)))";
     answers("", absent, numbered, |_| true).await
 }
 
@@ -352,7 +353,7 @@ fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
     if rng.below(2) == 0 {
         premises.push("(?x :h/o (option ?o))".into());
         shows.push(":o (option ?o)");
-        terms.extend(["?o"; 6]);
+        terms.extend(["(some ?o)"; 6]);
     }
     if rng.below(3) == 0 {
         premises.push("(?x :h/w ?w)".into());

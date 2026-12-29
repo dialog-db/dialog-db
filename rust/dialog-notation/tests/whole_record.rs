@@ -307,7 +307,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         ("(?x :in/any* {:a ?q}) (?v = {:a ?q})", None),
         ("(?x :in/w* ?w) (?v = ?w)", None),
         (
-            "(?x :in/w* (option ?u)) ({:source ?u :fallback {:a \"f\"}} coalesce ?v)",
+            "(?x :in/w* (option ?u)) ({:source (option ?u) :fallback {:a \"f\"}} coalesce ?v)",
             None,
         ),
     ] {
@@ -374,9 +374,9 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
         format!("(rule (deduce (?x :out/both* {{:a ?a :b (option ?b)}})) {read})"),
         format!("(rule (deduce (?x :out/both* ?v)) {read} (?v = {{:a ?a :b (option ?b)}}))"),
         format!("(rule (deduce (?x :out/both* ?v)) ({{:a ?a :b (option ?b)}} = ?v) {read})"),
-        format!("(induce {{:when #{{{read}}} :assert #{{(?x :out/both* {{:a ?a :b (option ?b)}})}}}})"),
-        "(rule (deduce (?x :out/both* {:a ?a :b (option ?b)})) (?x :in/t ?a) (?x :in/n (option ?c)) (?b = ?c))"
-            .to_string(),
+        format!(
+            "(induce {{:when #{{{read}}} :assert #{{(?x :out/both* {{:a ?a :b (option ?b)}})}}}})"
+        ),
     ] {
         // The member as one that always has a value, which `out/both` needs.
         let plain = program.replace(":b (option ?b)", ":b ?b");
@@ -388,7 +388,7 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
             let unmarked = unmarked(&plain).await?;
             assert_eq!(
                 quoted(&unmarked)[1..],
-                ["(natural ?b)", "(option natural)", ":b (option ?b)"],
+                [":b (some ?b)", "(option natural)", ":b (option ?b)"],
                 "{unmarked}"
             );
         }
@@ -422,9 +422,7 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
             ["(c:1 :out/both* {:a \"t\" :b 1})"],
             "{taken}"
         );
-        let taken = program
-            .replace("(option ?b)", "?b")
-            .replace("(option ?c)", "?c");
+        let taken = program.replace("(option ?b)", "?b");
         assert_eq!(
             concluded(&taken, "out/both*").await?,
             ["(c:1 :out/both* {:a \"t\" :b 1})"],
@@ -432,8 +430,24 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
         );
     }
     assert_eq!(said.len(), 1, "{said:?}");
-    // Read again without `option`, or compared, it is there.
-    for beside in ["(?x :in/n ?b)", "(?b > 0)", "(?b = 1)"] {
+    // Tied to one that may be missing it is there under `(some ?c)`.
+    let tied = |value: &str| {
+        format!(
+            "(rule (deduce (?x :out/both* {{:a ?a :b ?b}})) (?x :in/t ?a) \
+             (?x :in/n (option ?c)) (?b = {value}))"
+        )
+    };
+    let whole = misfit(&tied("?c"))
+        .await?
+        .whole
+        .expect("a record is written");
+    assert!(quoted(&whole).contains(&"(natural ?b)"), "{whole}");
+    assert_eq!(
+        concluded(&tied("(some ?c)"), "out/both*").await?,
+        ["(c:1 :out/both* {:a \"t\" :b 1})"]
+    );
+    // So it is where another premise says so.
+    for beside in ["(?x :in/n (some ?b))", "((some ?b) > 0)", "((some ?b) = 1)"] {
         let taken = format!("(rule (deduce (?x :out/both* {{:a ?a :b ?b}})) {read} {beside})");
         assert_eq!(
             concluded(&taken, "out/both*").await?,
@@ -476,22 +490,22 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     for fallback in ["\"none\"", "?f", "?s"] {
         // The source may lack the member, whatever the fallback is.
         refused(&format!(
-            "{record} ({{:source ?u :fallback {fallback}}} coalesce ?v))"
+            "{record} ({{:source (option ?u) :fallback {fallback}}} coalesce ?v))"
         ))
         .await?;
     }
     let same = "(rule (deduce (?t :out/r* ?v)) (?t :in/same* (option ?u)) (?t :in/more* ?m)";
     for rest in [
-        "({:source ?u :fallback \"none\"} coalesce ?v)",
-        "({:source ?u :fallback ?m} coalesce ?v)",
-        "({:source ?u :fallback ?m} coalesce ?w) (?v = ?w)",
-        "({:source ?u :fallback ?m} coalesce ?w) ({:source ?w :fallback ?u} coalesce ?v)",
+        "({:source (option ?u) :fallback \"none\"} coalesce ?v)",
+        "({:source (option ?u) :fallback ?m} coalesce ?v)",
+        "({:source (option ?u) :fallback ?m} coalesce ?w) (?v = ?w)",
+        "({:source (option ?u) :fallback ?m} coalesce ?w) ({:source ?w :fallback ?u} coalesce ?v)",
     ] {
         refused(&format!("{same} {rest})")).await?;
     }
     for (rest, expected) in [
         (
-            "(?t :in/more* {:b ?b ... ?s}) ({:source ?u :fallback ?s} coalesce ?v)",
+            "(?t :in/more* {:b ?b ... ?s}) ({:source (option ?u) :fallback ?s} coalesce ?v)",
             "(c:1 :out/r* {:a \"m\"})",
         ),
         (
@@ -509,7 +523,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     let listed = |fallback: &str| {
         format!(
             "(rule (deduce (?t :out/l* ?w)) (?t :in/any* {{:a (option ([:x :y] ?u))}})
-               ({{:source ?u :fallback {fallback}}} coalesce ?a) (?w = {{:a ?a}}))"
+               ({{:source (option ?u) :fallback {fallback}}} coalesce ?a) (?w = {{:a ?a}}))"
         )
     };
     let mut notebook = Notebook::open().await?;
@@ -530,7 +544,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     // The source of one may be missing still.
     let whole = misfit(
         "(rule (deduce (?t :out/both* {:a ?a :b (option ?b)})) (?t :in/t ?a) (?t :in/n (option ?b))
-           ({:source ?b :fallback 0} coalesce ?c))",
+           ({:source (option ?b) :fallback 0} coalesce ?c))",
     )
     .await?
     .whole

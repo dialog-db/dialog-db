@@ -115,16 +115,16 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
     );
     // A required field: never absent.
     assert_eq!(
-        named("(?a :account/retired-at (option ?r)) (?a :account/label ?r)").await?,
+        named("(?a :account/retired-at (option ?r)) (?a :account/label (some ?r))").await?,
         vec![r#"(account:alice :account/named "alice")"#]
     );
     // `=` never holds of an absent value, and its absence always does.
     assert_eq!(
-        named(r#"(?a :account/retired-at (option ?r)) (?r = "2026")"#).await?,
+        named(r#"(?a :account/retired-at (option ?r)) ((some ?r) = "2026")"#).await?,
         vec![r#"(account:alice :account/named "alice")"#]
     );
     assert_eq!(
-        named(r#"(?a :account/retired-at (option ?r)) (unless (?r = "2026"))"#).await?,
+        named(r#"(?a :account/retired-at (option ?r)) (unless ((some ?r) = "2026"))"#).await?,
         vec![r#"(account:bob :account/named "bob")"#]
     );
     Ok(())
@@ -149,7 +149,7 @@ fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
     assert!(
         matches!(refused.as_slice(), [refusal]
             if matches!(refusal.refusal, Some(dialog_notation::Error::WritesUnmarked(_)))
-                && refusal.message.contains("add the premise `(text ?r)`")),
+                && refusal.message.contains("write `(some ?r)`")),
         "{refused:?}"
     );
     assert!(checked.steps().is_empty(), "nothing is kept");
@@ -228,7 +228,7 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
                 "(concept :account/same :the xyz.account/same :as {:is text})
                  (rule (deduce (?a :account/same {:is ?r}))\n  \
                    (?a :account/retired-at (option ?r))\n  \
-                   (?a :account/label ?r))\n\
+                   (?a :account/label (some ?r)))\n\
                  (select (?a :account/same ?v))"
             )
             .await?

@@ -167,46 +167,49 @@ fn answered(rows: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
-/// `(?v = ?w)` holds where both are the same value and where both are
-/// missing, and not where one is, so it says what one name in both places
-/// does: in a concept, a short `deduce` and one with `:when`, in every order
-/// of the premises, and in a select that begins with a plain read, in every
-/// order of what follows it. A select that begins with an optional read of
-/// another type, or with the `=`, is refused, as it was before.
+/// A comparison of two that may be missing takes `(some ?v)`, and holds where
+/// both are the same value: in a concept, a short `deduce` and one with
+/// `:when`, in every order of the premises, and in a select that begins with a
+/// plain read, in every order of what follows it. One name in both places meets
+/// a missing value with a missing one.
 #[dialog_common::test]
-async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<()> {
-    let bodies: [(&[&str], &[&str]); 12] = [
+async fn it_compares_only_what_is_there_in_every_form_and_order() -> Result<()> {
+    let bodies: [(&[&str], &[&str]); 11] = [
         // One name in both places.
         (&["(?p :a/m (option ?v))"], &["z:1", "z:2"]),
         // Two of one type.
-        (&["(?p :a/m (option ?w))", "(?v = ?w)"], &["z:1", "z:2"]),
-        (&["(?p :a/m (option ?w))", "(?w = ?v)"], &["z:1", "z:2"]),
-        // Two that have no value in common.
-        (&["(?p :a/b (option ?w))", "(?v = ?w)"], &["z:2"]),
-        // One that is nowhere else, by itself and between two that are.
-        (&["(?v = ?w)"], &["z:1", "z:2", "z:3", "z:4"]),
         (
-            &["(?p :a/m (option ?w))", "(?v = ?o)", "(?o = ?w)"],
-            &["z:1", "z:2"],
-        ),
-        // One that is there makes the other be there.
-        (&["(?p :a/m ?w)", "(?v = ?w)"], &["z:1"]),
-        (
-            &["(?p :a/m (option ?w))", "(?v = ?w)", "(?w < 9)"],
+            &["(?p :a/m (option ?w))", "((some ?v) = (some ?w))"],
             &["z:1"],
         ),
         (
-            &["(?v = ?w)", "({:of ?w :by 2} math-quotient ?q)"],
+            &["(?p :a/m (option ?w))", "((some ?w) = (some ?v))"],
+            &["z:1"],
+        ),
+        // Two that have no value in common.
+        (&["(?p :a/b (option ?w))", "((some ?v) = (some ?w))"], &[]),
+        // One that is nowhere else, by itself and between two that are.
+        (&["((some ?v) = ?w)"], &["z:1", "z:3", "z:4"]),
+        (
+            &[
+                "(?p :a/m (option ?w))",
+                "((some ?v) = ?o)",
+                "(?o = (some ?w))",
+            ],
+            &["z:1"],
+        ),
+        (&["(?p :a/m ?w)", "((some ?v) = ?w)"], &["z:1"]),
+        (
+            &["((some ?v) = ?w)", "({:of ?w :by 2} math-quotient ?q)"],
             &["z:1", "z:3", "z:4"],
         ),
-        // What `=` holds of, `unless` leaves out.
+        // What `=` holds of, `unless` leaves out, and nothing else.
         (
-            &["(?p :a/m (option ?w))", "(unless (?v = ?w))"],
-            &["z:3", "z:4"],
+            &["(?p :a/m (option ?w))", "(unless ((some ?v) = (some ?w)))"],
+            &["z:2", "z:3", "z:4"],
         ),
-        // A constant is there.
-        (&["(?v = 4)"], &["z:1", "z:3", "z:4"]),
-        (&["(?v = ?w)", "(?w = 4)"], &["z:1", "z:3", "z:4"]),
+        (&["((some ?v) = 4)"], &["z:1", "z:3", "z:4"]),
+        (&["((some ?v) = ?w)", "(?w = 4)"], &["z:1", "z:3", "z:4"]),
     ];
     let mut differing = Vec::new();
     for (rest, expected) in bodies {
@@ -269,13 +272,13 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
     Ok(())
 }
 
-/// What a head says of a variable that `=` ties to one that may be missing
-/// is what it says of that one: a record leaves the member out, a count
-/// counts none, and a list of it concludes nothing. A head that is the value
-/// itself is refused for both, in the map and in the row. A pair that
-/// nothing else says is no condition, and the rule is the one without it.
+/// What a head says where the value is missing: a record leaves the member out,
+/// a count counts it as one, and a list ends before it. A head that is the value
+/// itself is refused, in the map and in the row, and so is one tied to it by
+/// `=`, which takes a value that is there. A pair that nothing else says is no
+/// condition, and the rule is the one without it.
 #[dialog_common::test]
-async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to() -> Result<()> {
+async fn it_writes_a_head_whose_value_is_missing() -> Result<()> {
     let submitted = async |rule: &str| -> Result<Vec<String>> {
         let mut notebook = Notebook::open().await?;
         notebook
@@ -295,7 +298,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
     let read = "(?p :a/t ?t) (?p :a/n (option ?v))";
     for (head, second) in [
         ("{:x (option V)}", Some("{}")),
-        ("(count V)", Some("0")),
+        ("(count (option V))", Some("1")),
         ("V", None),
         ("[(option V)]", Some("[]")),
     ] {
@@ -308,15 +311,19 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
                 missing.as_ref()
             );
             for tie in ["(?v = ?w)", "(?w = ?v)", "(?v = ?o) (?w = ?o)"] {
-                let tied = written(&head.replace('V', "?w"), &format!("{read} {tie}")).await?;
-                assert_eq!(tied, found, "{head} {tie}");
+                let tied = written(&head.replace('V', "?w"), &format!("{read} {tie}")).await;
+                let said = format!("{:#}", tied.expect_err("a plain comparison"));
+                assert!(said.contains("write `(some ?v)`"), "{head} {tie}: {said}");
             }
         } else {
             let row = format!("(rule (deduce (?p :out/r* ?w)) {read} (?v = ?w))");
             let tied = written("?w", &format!("{read} (?v = ?w)")).await;
             for refused in [one, tied, submitted(&row).await] {
                 let said = format!("{:#}", refused.expect_err("a bare head"));
-                assert!(said.contains("is concluded as if"), "{said}");
+                assert!(
+                    said.contains("is concluded as if") || said.contains("write `(some ?v)`"),
+                    "{said}"
+                );
             }
         }
     }

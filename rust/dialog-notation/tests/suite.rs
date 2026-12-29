@@ -493,6 +493,8 @@ mod sized_conclusions;
 mod sized_members;
 #[path = "sized_numbers.rs"]
 mod sized_numbers;
+#[path = "some_values.rs"]
+mod some_values;
 #[path = "star.rs"]
 mod star;
 #[path = "star_at_use.rs"]

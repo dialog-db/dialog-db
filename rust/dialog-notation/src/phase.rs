@@ -62,6 +62,7 @@ pub(crate) mod fold;
 pub(crate) mod negated;
 pub mod optional;
 pub(crate) mod place;
+pub(crate) mod some;
 pub(crate) mod subject;
 pub(crate) mod unranked;
 pub(crate) mod view;
@@ -218,6 +219,7 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
     };
     match &**subject {
         Syntax::Variable(_) | Syntax::Blank => first.as_label().is_some(),
+        subject if some(subject).is_some() => first.as_label().is_some(),
         Syntax::Constant(Value::Entity(_)) => {
             first.as_label().is_some() || matches!(first, Syntax::Variable(_))
         }
@@ -360,6 +362,7 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
             Some((&**input, name, output))
         }
         Syntax::Tuple(_) if name == "=" => Some((&**input, name, output)),
+        marked if some(marked).is_some() => Some((&**input, name, output)),
         _ => None,
     }
 }
@@ -430,6 +433,20 @@ pub(crate) fn is_composite(tree: &Syntax) -> bool {
 /// What `(option x)` holds.
 pub(crate) fn option(written: &Syntax) -> Option<&Syntax> {
     wrapped(written, "option")
+}
+
+/// What `(some x)` holds: `x` where it has a value, and nothing at all where
+/// it has none ([`some`](mod@some)).
+pub(crate) fn some(written: &Syntax) -> Option<&Syntax> {
+    wrapped(written, SOME)
+}
+
+/// The mark of a value that is skipped without.
+pub(crate) const SOME: &str = "some";
+
+/// What `written` says may be missing, `(option x)` or `(some x)`, or itself.
+pub(crate) fn unmarked(written: &Syntax) -> &Syntax {
+    option(written).or(some(written)).unwrap_or(written)
 }
 
 /// What a pattern of a form asks of a key: whether the key may be left

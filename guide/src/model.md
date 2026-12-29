@@ -194,7 +194,7 @@ A **rule** says it once. `(deduce …)` holds a fact, and after it come the cond
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:source (option ?ticked) :fallback false} coalesce ?done))
 ```
 
 Read it as: *an item has this line while it has a name and a shop, and the shop has a name*. The value is a **record**, several named values held as one, and the concept says what each member is. The third condition reads `done` with `(option …)`. A plain `?ticked` there would leave out every item nobody has ticked, as it left out the eggs. The last condition is a **formula**, which computes a value from others. It is written as its input, its name and a blank for its output, and an input of several parts is a record. `coalesce` gives `?ticked` where there is one and `false` where there is none. A formula Dialog does not have is refused, and the message lists the ones there are.
@@ -346,7 +346,7 @@ The whole data model is eight concepts and three rules:
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:source (option ?ticked) :fallback false} coalesce ?done))
 
 ; An item still to buy.
 (rule (deduce (?item :grocery/left true))
@@ -381,6 +381,7 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(?e :a ?x :b ?y)` | Two relations of one entity |
 | `{:name ?name}` | A record with at least this member |
 | `(option ?x)` | The value, or nothing where there is none |
+| `(some ?x)` | The value, and the match is skipped where there is none |
 | `(unless condition)` | Holds when nothing matches the condition |
 | `(?in name ?out)`, `({:a ?x :b ?y} name ?out)` | A formula: `?out` is computed from the input. Several inputs are a record |
 | `(count ?x)` | In the fact a rule deduces: how many `?x` there are |

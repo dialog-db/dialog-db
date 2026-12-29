@@ -433,7 +433,7 @@ async fn fires_on_an_optional_read<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(rule (?i :g/title ?t) (?i :g/shelf (option ?s)) ({:source ?s :fallback "none"} coalesce ?a)
+    let rules = r#"(rule (?i :g/title ?t) (?i :g/shelf (option ?s)) ({:source (option ?s) :fallback "none"} coalesce ?a)
         (unless (?i :g/note ?a)) (assert (?i :g/note ?a)))"#;
     let mut desk = replica(&operator, &repository, rules).await?;
     let steps = [

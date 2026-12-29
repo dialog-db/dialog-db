@@ -63,7 +63,7 @@ const READER_OPTIONAL: &str = r#"
 (assert (todo:b :todo/title "b"))
 (assert (todo:b :todo/seen "s"))
 (rule (deduce (?t :todo/done "y"))
-  (?t :todo/seen _)
+  ((some ?t) :todo/seen _)
   (list:todos :list/item* {"b" (option ?t)}))
 "#;
 

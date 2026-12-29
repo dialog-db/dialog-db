@@ -501,8 +501,8 @@ async fn it_refuses_a_key_tied_to_two_constants_in_every_order() -> Result<()> {
 /// where it is written.
 #[dialog_common::test]
 async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
-    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
-    let through = r#"({:source ?u :fallback ?f} coalesce ?k)"#;
+    let coalesced = r#"({:source (option ?u) :fallback "zz"} coalesce ?k)"#;
+    let through = r#"({:source (option ?u) :fallback ?f} coalesce ?k)"#;
     for (listing, key, ties) in [
         (":l/at*", "zz", vec![r#"(?k = "zz")"#]),
         (":l/named*", "a b", vec![r#"(?j = "a b")"#, "(?k = ?j)"]),
@@ -551,7 +551,7 @@ async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
 /// key, and where it falls back nothing is written.
 #[dialog_common::test]
 async fn it_writes_the_constant_a_coalesced_key_is_tied_to() -> Result<()> {
-    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
+    let coalesced = r#"({:source (option ?u) :fallback "zz"} coalesce ?k)"#;
     let premises = [r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced];
     let forward = premises.join(" ");
     let backward = premises.iter().rev().copied().collect::<Vec<_>>().join(" ");
@@ -612,7 +612,9 @@ async fn it_writes_an_induce_keyed_by_a_constant_its_listing_holds() -> Result<(
             ("?k".to_string(), format!("(?k = ?j) (?j = {key:?})")),
             (
                 "?k".to_string(),
-                format!("(?t :r/key (option ?u)) ({{:source ?u :fallback {key:?}}} coalesce ?k)"),
+                format!(
+                    "(?t :r/key (option ?u)) ({{:source (option ?u) :fallback {key:?}}} coalesce ?k)"
+                ),
             ),
         ] {
             let mut notebook = Notebook::open().await?;

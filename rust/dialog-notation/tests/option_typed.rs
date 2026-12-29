@@ -97,10 +97,16 @@ async fn answered(notebook: &mut Notebook, read: &str) -> Result<Vec<String>> {
 fn it_refuses_an_option_read_disjoint_from_another_read() {
     let mut wrong = Vec::new();
     for (premises, refused_as) in [
-        ("(?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t ?v)", "refused"),
-        ("(?q :b/t ?v) (?p :a/t ?t) (?p :a/n (option ?v))", "refused"),
         (
-            "(?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t ?w) (?v = ?w)",
+            "(?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t (some ?v))",
+            "refused",
+        ),
+        (
+            "(?q :b/t (some ?v)) (?p :a/t ?t) (?p :a/n (option ?v))",
+            "refused",
+        ),
+        (
+            "(?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t ?w) ((some ?v) = ?w)",
             "refused",
         ),
     ] {
@@ -133,7 +139,7 @@ async fn it_keeps_nothing_of_a_document_whose_option_read_it_refuses() -> Result
     let submitted = notebook
         .submit(
             "(assert (x:9 :a/n 9))\n\
-             (rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t ?v))",
+             (rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t (some ?v)))",
         )
         .await;
     assert!(
@@ -171,7 +177,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
     let mut notebook = self::notebook().await?;
     answered(
         &mut notebook,
-        "(rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))",
+        "(rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n (some ?n)))",
     )
     .await?;
     let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
@@ -197,7 +203,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
 
     answered(
         &mut notebook,
-        "(rule (deduce (?p :app/page {:html [:p ?t]})) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))",
+        "(rule (deduce (?p :app/page {:html [:p ?t]})) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n (some ?n)))",
     )
     .await?;
     let mut page = notebook
@@ -248,8 +254,10 @@ fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
 /// answers what the rule compiled now answers.
 #[dialog_common::test]
 async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identity() -> Result<()> {
-    let text = "(rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))";
-    let now = compiled(text)?;
+    let text =
+        "(rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n (some ?n)))";
+    // It is stored without the mark.
+    let now = compiled(&text.replace("(some ?n)", "?n"))?;
     let json = serde_json::to_string(&now)?;
     let typed = r#"{"?":{"name":"?n","type":{"type":{"uint":{}}}}}"#;
     anyhow::ensure!(json.contains(typed), "{json}");
@@ -285,7 +293,7 @@ async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identi
 /// refused whatever their types: a missing value matches a missing value,
 /// so they answer where every one is missing (`optional.rs`: "both
 /// absent, or both the same"). z:2 has neither a natural nor a boolean.
-/// Two names that `=` ties answer as one name does (#1094).
+/// Two names that `=` ties are compared, which takes two values.
 #[dialog_common::test]
 async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -306,8 +314,12 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
     assert_eq!(rows, [r#"(z:2 :dst/any "two")"#], "{rows:?}");
     let tied = "(select (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
     let refused = refusals(tied);
-    assert!(refused.is_empty(), "{tied}: {refused:?}");
-    let rows = answered(&mut notebook, tied).await?;
-    assert_eq!(rows, [r#"(z:2 :a/t "two")"#], "{rows:?}");
+    assert!(
+        matches!(
+            &refused[..],
+            [Error::WritesUnmarked(_), Error::WritesUnmarked(_)]
+        ),
+        "{tied}: {refused:?}"
+    );
     Ok(())
 }

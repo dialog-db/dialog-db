@@ -487,7 +487,7 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
          (rule (deduce (?f :app/skips* ?s)) (?f :syntax-form `(app/in {:skip ?s ... _})))\n\
          (rule (deduce (?f :syntax-expansion* `(app/out :taken)))\n  \
          (?f :syntax-form `(app/in {:a (option ?x) ... _}))\n  \
-         (unless (?f :app/skips* ?x)))",
+         (unless (?f :app/skips* (some ?x))))",
         &[
             ("{:a 1 :skip 1}", None),
             ("{:a 1 :skip 2}", Some(":taken")),

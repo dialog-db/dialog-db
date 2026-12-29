@@ -514,9 +514,9 @@ fn it_requires_a_member_a_read_requires_in_any_order() -> Result<()> {
     for declared in ["", "(concept :k/r :the xyz.k/r :as {:a [:done]})"] {
         let claims = format!("{} {declared}", read_claims("[:done :todo]"));
         for reads in [
-            ["(?x :c/v* (option ?v))", "(?x :c/done* ?v)"],
-            ["(?x :c/v* ?v)", "(?x :c/done* (option ?v))"],
-            ["(?x :c/k* (option ?v))", "(?x :c/done* ?v)"],
+            ["(?x :c/v* (option ?v))", "(?x :c/done* (some ?v))"],
+            ["(?x :c/v* (some ?v))", "(?x :c/done* (option ?v))"],
+            ["(?x :c/k* (option ?v))", "(?x :c/done* (some ?v))"],
         ] {
             for order in orders(&reads) {
                 let concept = format!("(rule (deduce (?x :k/r* {{:a ?v}})) {})", order.join(" "));
