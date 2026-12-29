@@ -462,6 +462,69 @@ async fn it_waits_no_longer_for_what_it_reads_ahead_of_a_merge() -> Result<()> {
 /// context.
 type Sides = [(Blake3Hash, Arc<Context>); 2];
 
+/// The blocks each trip asked for of a pull by a replica of 6,000 notes that
+/// wrote over 20 of them in one commit, after the upstream wrote over 300 in
+/// each of five. With `taken` the upstream holds the replica's commit as well,
+/// which the replica does not know: another took it from a second branch.
+async fn trips_beside_a_commit(taken: bool) -> Result<Vec<usize>> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..6_000), operator).await?;
+
+    let keys = Seed::new(7);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let did = served.repository.did();
+    let origin = connect("again", served.address.clone(), did, &session).await?;
+    let side = origin.branch("side").open().perform(&session).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch
+        .transaction()
+        .integrate(saying((0..20).map(|at| at * 97), "ours"))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    branch.refresh(&env).await?;
+    if taken {
+        let pushed = branch.push().to(&side).perform(&env).await?;
+        pushed.context("the side branch takes the commit")?;
+        let there = served.branch("side").await?;
+        there.pull(Download::Everything).perform(operator).await?;
+        there.refresh(operator).await?;
+        let pull = upstream.pull(Download::Everything).from(&there);
+        pull.perform(operator).await?;
+        upstream.refresh(operator).await?;
+    }
+    for at in 0..5 {
+        let theirs = (0..300).map(|it| (it * 97 + at) % 6_000);
+        commit(&upstream, saying(theirs, "theirs"), operator).await?;
+    }
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    Ok(rounds)
+}
+
+/// A pull reads what its one commit lands in beside the upstream's context,
+/// also where the upstream holds that commit already and the merge does not
+/// replay it. Both take a trip less than the six they took. The second asks
+/// for five blocks more than the 66 it did (#2238).
+#[dialog_common::test]
+async fn it_waits_no_longer_where_the_upstream_holds_the_commit() -> Result<()> {
+    for taken in [false, true] {
+        let took = trips_beside_a_commit(taken).await?;
+        assert_eq!(took.len(), 5, "taken {taken}: {took:?}");
+        assert!(took.iter().sum::<usize>() <= 71, "taken {taken}: {took:?}");
+    }
+    Ok(())
+}
+
 /// What merging `theirs` into `ours` fetches on a replica that holds
 /// neither, or the root of `ours` alone (`rooted`): the root it leaves, the
 /// blocks and the round trips. `whole` merges as from the empty tree.

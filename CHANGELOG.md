@@ -7972,9 +7972,9 @@ What this changes for you:
 Why: each repeat has markup of its own, so nothing of the first one's node
 is right in the second.
 
-### A sync that merges one commit of its own waits one trip less
+### A sync that merges one commit of its own waits for fewer round trips
 
-For [#2238](https://github.com/dialog-db/dialog-db/issues/2238).
+[#2303](https://github.com/dialog-db/dialog-db/pull/2303), for [#2238](https://github.com/dialog-db/dialog-db/issues/2238).
 
 A sync whose tree has one commit the upstream lacks, and lacks something
 the upstream has, replays that commit onto the upstream's tree. It read the
@@ -7983,13 +7983,18 @@ asks for both at once.
 
 What this changes for you:
 
-- A sync over several layers takes one round trip less where the primary's
-  tree falls into several blocks: `[1, 2, 10]` blocks a trip, and not
-  `[1, 1, 1, 10]`. That is about one such sync in ninety of those counted.
-- No sync takes a trip more or asks for a block more, and every one ends on
-  the same tree. A pull of a single branch takes the trips it took: there
-  the history comes with the first block. A replica with several commits of
-  its own to replay reads as before.
+- A pull takes one to three round trips less where the upstream's history is
+  not in the first block it reads: where the upstream committed often or
+  much since, or the replica's one commit is large. A pull of one small
+  commit from each side takes the trips it took, and so does a sync of a
+  replica with several commits of its own to replay.
+- No pull or sync that was counted takes a trip more, and every one ends on
+  the same tree.
+- Where the upstream holds the replica's commit already, as after a push
+  that landed and whose answer was lost, that commit is not replayed, and a
+  few of the blocks it lands in are fetched for nothing: five at most of
+  those counted, with commits of up to 4,000 facts. They are asked for
+  together with what the pull needs, and such a pull is shorter as well.
 
 Why: the two reads do not depend on each other, so one waited for nothing.
 

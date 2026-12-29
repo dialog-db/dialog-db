@@ -904,7 +904,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             }
         }
 
-        // Where the merge is sure to replay our one commit onto their tree,
+        // Where the merge most likely replays our one commit onto their tree,
         // what it lands in there is read beside their context: neither
         // depends on the other (see `open_replay`).
         let ahead = async {
@@ -1709,18 +1709,24 @@ async fn reconcile<'a, Env: ResolveEnv>(
 }
 
 /// Read what our changes since the sync base land in of the upstream's tree,
-/// if it is sure from what is here that the pull replays them onto it. A pull
-/// that waited for the upstream's context first would read the two one after
-/// the other.
+/// where the pull most likely replays them onto it. A pull that waited for the
+/// upstream's context first would read the two one after the other.
 ///
 /// It replays the smaller side, and at one revision each it replays ours. So
-/// it is sure where our head is one commit on top of `settled`, the revision
+/// this reads where our head is one commit on top of `settled`, the revision
 /// of the base, as its own record says: the upstream's head, which we have
 /// not seen, is one at least. Where we have more, only the upstream's context
-/// tells, and this reads nothing: a wrong guess would fetch what no merge
-/// needs. A commit is no merge either, and so no rival of one, which would be
-/// dropped or kept and not merged (see [`rival_merges`]). Nor does this read
-/// where a tree is rewritten first (see [`aligned`]).
+/// tells, and this reads nothing. A commit is no merge either, and so no rival
+/// of one, which would be dropped or kept and not merged (see
+/// [`rival_merges`]). Nor does this read where a tree is rewritten first (see
+/// [`aligned`]).
+///
+/// The guess is wrong where the upstream holds our commit already, as after a
+/// push that landed and whose answer was lost, and where it was reset to
+/// before the base. That costs blocks and no round trip: those our one commit
+/// lands in, of which the merge reads most anyway. To ask the upstream's head
+/// first whether it holds our commit takes the trip that this is to save
+/// (#2238).
 ///
 /// What fails here is read again, and reported, by the merge.
 async fn open_replay(local: &Version, settled: &Version, trees: [&Index; 3], store: &dyn TreeEnv) {
