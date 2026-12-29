@@ -692,11 +692,11 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let alone = "(deduce {:when #{(?t :c/other* ?o) (?t = t:1)} :assert #{(?t :o/n (count ?o))}})";
     let row = "(assert (?t :o/n (count ?o)) (?t :c/other* ?o) (?t = t:1))";
     let rows = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?x) (?x = "x")}
-                           :assert #{(?t :o/page {:title ?b :items [... #{{:text ?x}}]})}})"#;
+                           :assert #{(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})}})"#;
     let keyed = "(deduce {:when #{(?t :c/b ?b) (?t :c/item* {?at ?x}) TIE}
                           :assert #{(?t :o/page {:title ?b :items [... {?at {:text ?x}}]})}})";
     let nested = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/s ?y) (?t :c/other* ?x) (?y = "x")}
-        :assert #{(?t :o/page {:title ?b :items [... #{{:kind ?y :of [... #{{:text ?x}}]}}]})}})"#;
+        :assert #{(?t :o/page {:title ?b :items [... (distinct {:kind ?y :of [... (distinct {:text ?x})]})]})}})"#;
     let listed: &[&str] = &[
         r#"(t:1 :o/page {:title "x" :items [{:text "x"}]})"#,
         r#"(t:2 :o/page {:title "x" :items []})"#,
@@ -764,8 +764,8 @@ async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
     let page = "(claim :o/page :the xyz.o/page :as any)";
-    let head = "(?t :o/page {:title ?b :items [... #{{:text ?x :kind KIND}}]})";
-    let of = "(?t :o/page {:title ?b :items [... #{{:text ?x}}]})";
+    let head = "(?t :o/page {:title ?b :items [... (distinct {:text ?x :kind KIND})]})";
+    let of = "(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})";
     for (head, ways) in [
         (
             head,
