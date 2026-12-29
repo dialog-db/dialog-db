@@ -433,10 +433,10 @@ async fn it_checks_the_claims_of_many_writers_in_the_round_trips_of_a_merge() ->
 }
 
 /// A pull that meets a commit of this replica's own again, after it followed a
-/// peer that built on it, knows that it was made. It reads no node, though the
-/// tree it stands at now is one it holds little of.
+/// peer that built on it, knows that it was made. It asks its tree for no
+/// record of it: what it reads is what tells two writers with one key apart.
 #[dialog_common::test]
-async fn it_meets_its_own_commit_again_without_a_read() -> Result<()> {
+async fn it_asks_for_no_record_of_its_own_commit() -> Result<()> {
     let world = World::seeded(1890, 2).await?;
     let ann = world.replica("ann", volatile().await?).await?;
     let bob = world.replica("bob", volatile().await?).await?;
@@ -448,8 +448,9 @@ async fn it_meets_its_own_commit_again_without_a_read() -> Result<()> {
     bob.push(0).await?;
     ann.pull(0).await?;
     ann.write("ann").await?;
-    ann.push(0).await?;
-    bob.pull(0).await?;
+    ann.push(1).await?;
+    bob.pull(1).await?;
+    bob.push(0).await?;
     let more: Vec<_> = (0..1_000)
         .map(|at| note(&format!("{at}-{}", "y".repeat(150))))
         .collect::<Result<_>>()?;
@@ -463,7 +464,7 @@ async fn it_meets_its_own_commit_again_without_a_read() -> Result<()> {
     let pull = pull.from(&ann.remotes[0]).perform(&env);
     let (pulled, trips) = env.rounds(Order::Together, pull).await;
     pulled?;
-    assert_eq!(trips.len(), 0, "the reads of each trip: {trips:?}");
+    assert_eq!(trips, [2], "the reads of each trip");
     assert_eq!(ann.branch.claims_set_aside(), vec![]);
     Ok(())
 }
