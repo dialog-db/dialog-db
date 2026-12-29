@@ -46,9 +46,9 @@ impl Fetched {
 }
 
 /// What a fresh replica of a branch holding `held` rules apart, a chain of
-/// five and one reading any relation fetches to do each of: the commit of a
+/// five and the body of one reading any relation, which it sets aside, fetches to do each of: the commit of a
 /// fact, of a rule apart from every rule, of a rule at the end of the
-/// chain, of a rule reading what the one reading any relation concludes,
+/// chain, of a rule reading what the one reading any relation would conclude,
 /// and a read of the chain's end; and a read of what the rule at the end of
 /// the chain concludes, straight after its commit. The first is what a commit
 /// costs whatever it writes.
@@ -71,7 +71,9 @@ async fn costs<S: PeerSpace>(
     let shared = Shared::new(&owner, &owner_profile).await?;
     let compared = shared.main.rule_cache();
     compared.uncompared.store(true, Ordering::Relaxed);
-    let mut rules = vec![reading_anything("z/any", None)?];
+    // No branch holds one reading any relation: a peer's body of it stands.
+    plant(&shared.main, &owner, &[&reading_anything("z/any", None)?]).await?;
+    let mut rules = Vec::new();
     for at in 0..held {
         rules.push(link(
             &format!("held.a{at}/to"),

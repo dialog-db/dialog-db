@@ -4,7 +4,9 @@
 //! layer, so a value two layers hold came back in one of them, and the
 //! row of the other was kept.
 //!
-//! Each runs on the volatile and the filesystem providers.
+//! The rule that reads in whichever layer, and names none, is one no
+//! definition says: it is laid over the read, and no branch holds it. Each
+//! runs on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -16,9 +18,11 @@ use dialog_corpus::{Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term, the};
 use serde_json::{Value as Json, json};
 
+use super::unsaid::assert_never_held;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
@@ -50,7 +54,7 @@ async fn not_dark<S: PeerSpace>(
         .perform(operator)
         .await?;
     // A shade is a tag, whichever layer the tag is read in.
-    let shade: DeductiveRule = serde_json::from_value(json!({
+    let shade: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": {
             "tag": { "the": "doc/shade", "as": "Text", "cardinality": "many" }
         } },
@@ -59,6 +63,8 @@ async fn not_dark<S: PeerSpace>(
             "where": { "this": variable("this"), "tag": variable("tag") }
         }]
     }))?;
+    let shade = shade.compile_unstored()?;
+    assert_never_held(&branch, operator, &shade).await?;
     let answer = json!({ "with": {
         "on": { "the": "doc/on", "as": "Entity", "cardinality": "many" }
     } });
@@ -75,7 +81,7 @@ async fn not_dark<S: PeerSpace>(
     }))?;
     branch
         .transact(|transaction| {
-            let staged = transaction.assert(shade.clone()).assert(rule.clone());
+            let staged = transaction.assert(rule.clone());
             async move { Ok::<_, crate::CommitError>(staged) }
         })
         .perform(operator)
@@ -112,6 +118,7 @@ async fn not_dark<S: PeerSpace>(
     terms.insert("on".into(), Term::var("on"));
     let rows = stack
         .query()
+        .with(&shade)
         .select(ConceptQuery {
             predicate: serde_json::from_value(answer)?,
             terms,

@@ -207,7 +207,7 @@ async fn waiting_scenario<S: PeerSpace>(
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let integers = [&i1, &i2, &r];
     let waiting = waiting_copy(order, "x/v", "x/s")?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let other = copy(order, "z/i", None, "x/m", None)?;
     let integer = vec![row(&alice, "integer:1")];
 
@@ -471,7 +471,7 @@ fn pool(order: Order) -> Result<BTreeMap<&'static str, DeductiveRule>> {
             )?,
         ),
         ("waiting", waiting_copy(order, "x/v", "x/m")?),
-        ("deriving", copy(order, "q/d", None, "x/m", None)?),
+        ("deriving", needed()?.0),
         ("entry", entry_from(order, &named, "integer:", "y/w")?),
         ("entry-text", entry_from(order, &named, "text:", "x/s")?),
         ("from-entry", from_entry(order, "integer:", true)?),
