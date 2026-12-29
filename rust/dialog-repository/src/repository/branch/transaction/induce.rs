@@ -670,6 +670,10 @@ where
 
     // The matches each effect acted on, in any round.
     let mut acted: BTreeMap<Entity, Acted> = BTreeMap::new();
+    // The rules this commit installs itself: written with no trigger, one is
+    // held to an end here, where its author can act, and in no later commit.
+    let mut installs: BTreeSet<Entity> = BTreeSet::new();
+    let restates = reads.restates;
     // Those a stored effect acts on without an end, each left out of what it
     // fires on, and how many times the rounds ran again for them.
     let mut left: BTreeMap<Entity, (u32, HashSet<Bound>)> = BTreeMap::new();
@@ -1268,6 +1272,9 @@ where
                     }
                 }
             }
+            if !installed.is_empty() && !restates {
+                installs = installed_rules(changes);
+            }
             let mut woken = Vec::new();
             for (entity, named) in candidates {
                 if unsettled.contains(&entity) {
@@ -1442,20 +1449,23 @@ where
                 // full where its trigger changed derivedly or is read
                 // directly; no other premise decides it. In full, only the
                 // matches of a trigger row the round touched are written.
+                let mut by_rows = false;
                 let full = match &trigger {
                     Some(trigger) => wakes && trigger.in_full(&direct, &expanded),
                     None => {
+                        let freed = |a: &Relation| unless.iter().any(|u| u.covers(a));
+                        let besides_rows = expanded
+                            .iter()
+                            .any(|a| positive.iter().chain(unless.iter()).any(|p| p.overlaps(a)))
+                            || retract_attrs.iter().any(freed)
+                            || replace_attrs.iter().any(freed);
+                        by_rows = !besides_rows
+                            && !expanded
+                                .iter()
+                                .any(|a| direct.iter().any(|d| d.overlaps(a)));
                         installed.contains(&entity)
-                            || expanded.iter().any(|a| {
-                                positive.iter().chain(unless.iter()).any(|p| p.overlaps(a))
-                            })
+                            || besides_rows
                             || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
-                            || retract_attrs
-                                .iter()
-                                .any(|a| unless.iter().any(|u| u.covers(a)))
-                            || replace_attrs
-                                .iter()
-                                .any(|a| unless.iter().any(|u| u.covers(a)))
                     }
                 };
                 // What the rule or the data it reads makes a firing raise is
@@ -1490,6 +1500,7 @@ where
                     judge,
                     aside: &mut reasons,
                     leaves: left.get(&entity).map(|(_, leaves)| leaves),
+                    ends: installs.contains(&entity),
                     acted: Vec::new(),
                 };
                 let fired = match (full, &trigger) {
@@ -1502,7 +1513,30 @@ where
                         // Boxed, so a commit that fires none does not carry it.
                         Box::pin(fire_unmet(&rule, transient_head, &view, &met, &mut emits)).await
                     }
-                    (true, None) => fire(&rule, transient_head, &view, &mut emits).await,
+                    (true, None) if installed.contains(&entity) => {
+                        fire(&rule, transient_head, &view, &mut emits).await
+                    }
+                    // A rule with no trigger writes where its conditions come
+                    // to hold: a match that held before the round was written
+                    // for then, and what was written since stands.
+                    (true, None) => {
+                        let (view, previous) = (&view, &previous);
+                        // A row the round asserted is part of every match that
+                        // comes to hold, where nothing else woke the rule.
+                        let rows = by_rows.then_some(&assert_rows);
+                        // Boxed with the state before it, as below.
+                        Box::pin(async {
+                            let before = || match previous {
+                                Some((view, landing)) => before(view, *landing),
+                                None => {
+                                    let arrived = stimulus.placed(arrived);
+                                    arrivals_undone(view, composite, arrived, dated)
+                                }
+                            };
+                            fire_new(&rule, transient_head, rows, view, before, &mut emits).await
+                        })
+                        .await
+                    }
                     (true, Some(trigger)) => {
                         let (view, previous) = (&view, &previous);
                         let undone = trigger.derived(&expanded);
@@ -1578,9 +1612,9 @@ where
                     or_later!('rounds, fired, entity, postponable);
                 }
                 let met = take(&mut emits.acted);
-                if !met.is_empty()
-                    && let Some(trigger) = Trigger::of(&rule)
-                {
+                if !met.is_empty() {
+                    let trigger = Trigger::of(&rule);
+                    let trigger = trigger.unwrap_or_else(|| Trigger::of_every_read(&rule));
                     let acted = acted.entry(entity.clone()).or_insert_with(|| Acted {
                         rule: rule.clone(),
                         trigger,
@@ -3218,8 +3252,10 @@ struct Emits<'e> {
     aside: &'e mut Vec<String>,
     /// The matches of an effect to write nothing for.
     leaves: Option<&'e HashSet<Bound>>,
-    /// The matches an effect's heads were written for, whether or not they
-    /// changed anything.
+    /// Whether the rule's matches are to end though it has no trigger.
+    ends: bool,
+    /// The matches of a rule that are to end which its heads were written
+    /// for, whether or not they changed anything.
     acted: Vec<Match>,
 }
 
@@ -3323,6 +3359,7 @@ impl Scratch {
             judge: Judge { held: None },
             aside: &mut self.aside,
             leaves: None,
+            ends: false,
             acted: Vec::new(),
         }
     }
@@ -3465,6 +3502,60 @@ async fn fire<'a>(
     emit_matches(rule, transient_head, matches, view, emits).await
 }
 
+/// As [`fire`], for the bindings that came to hold in the round: those that
+/// `before`, the state it started from, does not hold.
+///
+/// Where nothing but `rows` it asserted can let the rule hold, `rows` are
+/// given, and the state before is read for the bindings one of them is part
+/// of. Else both states are read whole, together.
+async fn fire_new<'a>(
+    rule: &InductiveRule,
+    transient_head: bool,
+    rows: Option<&Vec<Fact>>,
+    view: &QueryEnv<'a>,
+    before: impl FnOnce() -> QueryEnv<'a>,
+    emits: &mut Emits<'_>,
+) -> Result<(), CommitError> {
+    let read = rows.and_then(|rows| {
+        let trigger = Trigger::of_every_read(rule);
+        trigger.reads_all().then_some((rows, trigger))
+    });
+    let Some((rows, trigger)) = read else {
+        return fire_unmet(rule, transient_head, view, &before(), emits).await;
+    };
+    let matches = match trigger.matches_of(rule, rows, view).await? {
+        Ok(matches) => matches,
+        Err(reason) => {
+            emits.aside.push(reason);
+            return Ok(());
+        }
+    };
+    if matches.is_empty() {
+        return Ok(());
+    }
+    let mut found = Acted {
+        rule: rule.clone(),
+        trigger,
+        matches,
+    };
+    match still_holds(&found, &before()).await? {
+        Holding::Nothing => {}
+        Holding::Matches(held, _) => {
+            found
+                .matches
+                .retain(|matched| !held.contains(&bound(matched)));
+        }
+        Holding::Unread(reason) => {
+            emits.aside.push(reason);
+            return Ok(());
+        }
+    }
+    if found.matches.is_empty() {
+        return Ok(());
+    }
+    emit_matches(rule, transient_head, found.matches, view, emits).await
+}
+
 /// As [`fire`], for every binding but those `met` holds too, a state the rule
 /// ran over. The two are read together.
 async fn fire_unmet<'a>(
@@ -3474,15 +3565,6 @@ async fn fire_unmet<'a>(
     met: &QueryEnv<'a>,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
-    let bound = |matched: &Match| -> Vec<(String, Option<Value>)> {
-        let variables = matched.environment();
-        let mut bound: Vec<_> = variables
-            .iter()
-            .map(|name| (name.to_string(), matched.value_of(name).cloned()))
-            .collect();
-        bound.sort_by(|one, other| one.0.cmp(&other.0));
-        bound
-    };
     let over = async |env: &QueryEnv<'a>| {
         let plan = rule.plan(&Environment::new());
         let matches =
@@ -4041,7 +4123,7 @@ async fn emit_matches<'a>(
         matches.retain(|matched| !leaves.contains(&bound(matched)));
     }
     let heads = written_heads(rule, &matches);
-    if !rule.fires_on().is_empty() {
+    if emits.ends || !rule.fires_on().is_empty() {
         emits.acted.extend(matches.iter().cloned());
     }
 
@@ -4730,6 +4812,7 @@ mod oracle {
                 judge: emits.judge,
                 aside: &mut aside,
                 leaves: emits.leaves,
+                ends: false,
                 acted: Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
@@ -6399,10 +6482,35 @@ mod tests {
             .await?;
         branch.refresh(&operator).await?;
 
-        // Installing the rule is the completing transition.
-        branch
+        // Installing the rule is the completing transition. One that goes on
+        // matching is refused, and writes nothing.
+        let refused = branch
             .transaction()
             .assert(tagger())
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(&refused, Err(CommitError::EffectHolds { effect, .. })
+                if *effect == tagger().this()),
+            "{refused:?}"
+        );
+        branch.refresh(&operator).await?;
+        assert!(
+            values(&branch, &operator, "derived/tag", &doc)
+                .await?
+                .is_empty()
+        );
+        let mut untagged = serde_json::to_value(tagger())?;
+        untagged["unless"] = json!([{
+            "assert": { "with": { "tag": { "the": "derived/tag", "as": "text:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "tag": { "?": { "name": "tag" } } }
+        }]);
+        let untagged: InductiveRule = serde_json::from_value(untagged)?;
+        branch
+            .transaction()
+            .assert(untagged)
             .commit()
             .publish()
             .perform(&operator)

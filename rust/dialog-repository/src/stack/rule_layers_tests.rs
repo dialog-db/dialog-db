@@ -259,6 +259,15 @@ fn seen_rule() -> Result<InductiveRule> {
                 "this": { "?": { "name": "this" } },
                 "target": { "?": { "name": "seen" } }
             }
+        }],
+        "unless": [{
+            "assert": {
+                "with": { "seen": { "the": "log/seen", "as": "Entity", "in": "session:out" } }
+            },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "seen": { "?": { "name": "seen" } }
+            }
         }]
     }))?)
 }

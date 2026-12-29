@@ -154,15 +154,14 @@ async fn commit(world: &World, changes: Changes) -> Result<Vec<String>> {
     Ok(emitted)
 }
 
-/// Commit `ground`, then install `rules` with `transient` marked
-/// commands.
+/// Install `rules` with `transient` marked commands, then commit `ground`:
+/// over `ground`, which goes on matching them, they would be refused.
 async fn install(
     world: &World,
     rules: Vec<InductiveRule>,
     transient: &[Entity],
     ground: Changes,
 ) -> Result<()> {
-    commit(world, ground).await?;
     let mut transaction = world.branch.transaction();
     for concept in transient {
         transaction = transaction.assert(Transient(concept.clone()));
@@ -176,6 +175,7 @@ async fn install(
         .perform(&world.operator)
         .await?;
     world.branch.refresh(&world.operator).await?;
+    commit(world, ground).await?;
     Ok(())
 }
 
@@ -371,11 +371,11 @@ async fn it_fires_alike_for_one_field_written_and_for_two() -> Result<()> {
     Ok(())
 }
 
-/// What is not seeded is not narrowed. A rule fired in full, here
-/// because a fact its `unless` read is retracted, is evaluated over
-/// everything, and fires for every user its body matches.
+/// What is not seeded is narrowed all the same. A rule evaluated in full,
+/// here because a fact its `unless` read is retracted, fires for the user its
+/// body matches now and did not before, and for no other.
 #[dialog_common::test]
-async fn it_still_fires_in_full_for_every_match() -> Result<()> {
+async fn it_fires_for_what_a_lifted_unless_lets_match() -> Result<()> {
     let world = world().await?;
     let rule = rule(
         kind_head("cmd.seen/kind"),
@@ -398,11 +398,8 @@ async fn it_still_fires_in_full_for_every_match() -> Result<()> {
     );
     assert_eq!(
         commit(&world, unmute).await?,
-        vec![
-            alice_seen(),
-            format!("cmd.seen/kind user:bob {:?}", text("view")),
-        ],
-        "a retraction under `unless` fires the rule in full"
+        vec![format!("cmd.seen/kind user:bob {:?}", text("view"))],
+        "alice's event matched before, and the rule fired for it then"
     );
     Ok(())
 }

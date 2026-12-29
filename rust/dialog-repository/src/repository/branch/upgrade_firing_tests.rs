@@ -30,7 +30,7 @@ use std::path::Path;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
-use crate::{Branch, Download};
+use crate::{Branch, CommitError, Download};
 
 /// The entity an earlier release stored a rule under: not its identity
 /// here, so the rule is inert until the upgrade moves it.
@@ -365,7 +365,8 @@ async fn edited_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
     let rule = labels()?;
     let edited: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "label": { "the": "out/label", "as": "text:" } } },
-        "when": [read("user/title", "text:", "title", "label")]
+        "when": [read("user/title", "text:", "title", "label")],
+        "unless": [read("out/label", "text:", "label", "label")]
     }))?;
     let (main, other) = both(session, peer, &rule, "out/label", &text("Edited")).await?;
     upgrades(&main, session, &rule).await?;
@@ -578,13 +579,24 @@ async fn withdrawn_scenario<S: PeerSpace>(
             commits(&branch, session, "received again").await?;
         } else {
             let again = branch.transaction().assert(rule.clone());
-            again.commit().publish().perform(session).await?;
+            let refused = again.commit().publish().perform(session).await;
+            assert!(
+                matches!(&refused, Err(CommitError::EffectHolds { effect, .. })
+                    if *effect == rule.this()),
+                "{refused:?}"
+            );
             branch.refresh(session).await?;
         }
-        for (of, name) in [("id:ann", "Ann"), ("id:bob", "Bob"), ("id:cat", "Cat")] {
+        // Refused here, where it goes on matching, it writes nothing. A peer
+        // wrote it all the same, and is not refused: it runs.
+        let labels = match received {
+            true => [vec![text("Ann")], vec![text("Bob")], vec![text("Cat")]],
+            false => [vec![text("Edited")], vec![text("Edited")], vec![]],
+        };
+        for (of, label) in ["id:ann", "id:bob", "id:cat"].into_iter().zip(labels) {
             assert_eq!(
                 values(&branch, session, "out/label", of).await?,
-                [text(name)],
+                label,
                 "{of}: withdrawn by a peer {by_peer}, received {received}"
             );
         }
@@ -1466,11 +1478,11 @@ async fn it_fires_no_moved_rule_of_a_replica_the_release_before_wrote() -> Resul
         }
         commits(&branch, &session, "after").await?;
         // A name that comes fires `echoes`, which reads a derived relation,
-        // for every name, on 0.5.0 as here.
+        // for that name alone. On 0.5.0 it fired it for every name.
         for (the, ann) in [
             ("out/label", "Edited"),
             ("out/later", "Kept"),
-            ("out/echo", "Ann"),
+            ("out/echo", "Mine"),
         ] {
             for (of, is) in [("user:ann", ann), ("user:bob", "Bob"), ("user:dan", "Dan")] {
                 assert_eq!(

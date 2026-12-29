@@ -375,7 +375,9 @@ async fn inductive_layers_scenario<S: PeerSpace>(
             "assert!": { "with": { "text": { "the": "mail/body", "as": "text:", "in": layer } } },
             "when": when
         }))?;
-        let (_repo, branch) = seeded(operator, peer).await?;
+        // Over a title that goes on matching it is refused in any layer.
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
         branch
             .transaction()
             .assert(&rule)

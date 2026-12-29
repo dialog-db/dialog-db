@@ -408,6 +408,104 @@ where
     }
 }
 
+/// Which of `premises` read facts under no `unless`, by index.
+fn fact_reads(premises: &[Premise]) -> impl Iterator<Item = usize> {
+    let reads = premises.iter().enumerate().filter(|(_, premise)| {
+        use Proposition::{Constraint, Formula};
+        matches!(premise, Premise::Assert(read) if !matches!(read, Formula(_) | Constraint(_)))
+    });
+    reads.map(|(at, _)| at)
+}
+
+/// The premises of `rule`, each of those at `every` naming the entity and the
+/// value it reads, and the reads they make of a relation that `fires`.
+fn reading(
+    rule: &InductiveRule,
+    every: &[usize],
+    fires: impl Fn(&Reach) -> bool,
+) -> (Vec<Premise>, Vec<Read>) {
+    let mut premises = rule.analysis().premises.clone();
+    let mut reads = Vec::new();
+    for &at in every {
+        let Premise::Assert(premise) = &mut premises[at] else {
+            continue;
+        };
+        let (of, is) = (format!("~of#{at}"), format!("~is#{at}"));
+        let direct = direct_reach(premise);
+        match premise {
+            Proposition::Attribute(query) => {
+                **query = query.reading(named(query.of(), of), named(query.is(), is));
+                let Some(the) = direct else {
+                    continue;
+                };
+                reads.push(Read {
+                    at,
+                    the,
+                    of: Term::<Any>::from(query.of()),
+                    is: query.is().clone(),
+                    through: through(rule, None, query.is()),
+                    layer: Term::<Any>::from(query.layer()),
+                });
+            }
+            Proposition::OptionalAttribute(query) => {
+                **query = query.reading(named(query.of(), of), named(query.is(), is));
+                let Some(the) = direct else {
+                    continue;
+                };
+                reads.push(Read {
+                    at,
+                    the,
+                    of: Term::<Any>::from(query.of()),
+                    is: query.is().clone(),
+                    through: through(rule, None, query.is()),
+                    layer: Term::<Any>::from(query.query().layer()),
+                });
+            }
+            Proposition::Concept(query) => {
+                let fields: Vec<_> = query
+                    .predicate
+                    .with()
+                    .iter()
+                    .map(|(name, field)| (name, field, Reach::of(field.descriptor().the())))
+                    .filter(|(.., reach)| fires(reach))
+                    .map(|(name, field, reach)| {
+                        let layer = field.descriptor().layer().map(Term::<Any>::from);
+                        let declared = field.descriptor().content_type().map(Kind::from);
+                        let layer = layer.unwrap_or_else(Term::blank);
+                        (name.to_string(), layer, declared, reach)
+                    })
+                    .collect();
+                let mut name = |operand: &str, variable: String| {
+                    let term = named(
+                        &query
+                            .terms
+                            .get(operand)
+                            .cloned()
+                            .unwrap_or_else(Term::blank),
+                        variable,
+                    );
+                    query.terms.insert(operand.to_string(), term.clone());
+                    term
+                };
+                let of = name("this", of);
+                for (field, layer, declared, reach) in fields {
+                    let is = name(&field, format!("{is}/{field}"));
+                    reads.push(Read {
+                        at,
+                        the: reach,
+                        of: of.clone(),
+                        through: through(rule, declared, &is),
+                        is,
+                        layer,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    (premises, reads)
+}
+
 impl Trigger {
     /// The trigger of `rule`, `None` for a rule written with none, which
     /// fires on every premise.
@@ -417,85 +515,7 @@ impl Trigger {
             return None;
         }
         let fires = |reach: &Reach| relations.iter().any(|the| reach.covers(the));
-        let mut premises = rule.analysis().premises.clone();
-        let mut reads = Vec::new();
-        for at in rule.trigger_premises() {
-            let Premise::Assert(premise) = &mut premises[at] else {
-                continue;
-            };
-            let (of, is) = (format!("~of#{at}"), format!("~is#{at}"));
-            let direct = direct_reach(premise);
-            match premise {
-                Proposition::Attribute(query) => {
-                    **query = query.reading(named(query.of(), of), named(query.is(), is));
-                    let Some(the) = direct else {
-                        continue;
-                    };
-                    reads.push(Read {
-                        at,
-                        the,
-                        of: Term::<Any>::from(query.of()),
-                        is: query.is().clone(),
-                        through: through(rule, None, query.is()),
-                        layer: Term::<Any>::from(query.layer()),
-                    });
-                }
-                Proposition::OptionalAttribute(query) => {
-                    **query = query.reading(named(query.of(), of), named(query.is(), is));
-                    let Some(the) = direct else {
-                        continue;
-                    };
-                    reads.push(Read {
-                        at,
-                        the,
-                        of: Term::<Any>::from(query.of()),
-                        is: query.is().clone(),
-                        through: through(rule, None, query.is()),
-                        layer: Term::<Any>::from(query.query().layer()),
-                    });
-                }
-                Proposition::Concept(query) => {
-                    let fields: Vec<_> = query
-                        .predicate
-                        .with()
-                        .iter()
-                        .map(|(name, field)| (name, field, Reach::of(field.descriptor().the())))
-                        .filter(|(.., reach)| fires(reach))
-                        .map(|(name, field, reach)| {
-                            let layer = field.descriptor().layer().map(Term::<Any>::from);
-                            let declared = field.descriptor().content_type().map(Kind::from);
-                            let layer = layer.unwrap_or_else(Term::blank);
-                            (name.to_string(), layer, declared, reach)
-                        })
-                        .collect();
-                    let mut name = |operand: &str, variable: String| {
-                        let term = named(
-                            &query
-                                .terms
-                                .get(operand)
-                                .cloned()
-                                .unwrap_or_else(Term::blank),
-                            variable,
-                        );
-                        query.terms.insert(operand.to_string(), term.clone());
-                        term
-                    };
-                    let of = name("this", of);
-                    for (field, layer, declared, reach) in fields {
-                        let is = name(&field, format!("{is}/{field}"));
-                        reads.push(Read {
-                            at,
-                            the: reach,
-                            of: of.clone(),
-                            through: through(rule, declared, &is),
-                            is,
-                            layer,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
+        let (premises, reads) = reading(rule, &rule.trigger_premises(), fires);
         let guards = guards(rule, &relations);
         Some(Trigger {
             relations,
@@ -503,6 +523,54 @@ impl Trigger {
             reads,
             guards,
         })
+    }
+
+    /// The trigger of `rule` as if it were written to fire on every fact it
+    /// reads under no `unless`.
+    pub(super) fn of_every_read(rule: &InductiveRule) -> Self {
+        let every: Vec<usize> = fact_reads(&rule.analysis().premises).collect();
+        let (premises, reads) = reading(rule, &every, |_| true);
+        Trigger {
+            relations: Vec::new(),
+            premises,
+            reads,
+            guards: Vec::new(),
+        }
+    }
+
+    /// Whether each fact the body reads under no `unless` is of a row a match
+    /// can be told by. One read by a key, or of a relation a variable names,
+    /// is of none.
+    pub(super) fn reads_all(&self) -> bool {
+        fact_reads(&self.premises).all(|at| self.reads.iter().any(|read| read.at == at))
+    }
+
+    /// The matches of the body over `view` that one of `rows` is part of, by
+    /// its entity and its relation; or why the rule is set aside.
+    pub(super) async fn matches_of(
+        &self,
+        rule: &InductiveRule,
+        rows: &[Fact],
+        view: &QueryEnv<'_>,
+    ) -> Result<Result<Vec<Match>, String>, CommitError> {
+        const WHAT: &str = "its firing in full";
+        #[cfg(test)]
+        super::oracle::fired_in_full();
+        let mut matches = match self.matches(rule, view, None).await {
+            Ok(matches) => matches,
+            Err(Unread::Planning(error)) => return Ok(Err(planning(rule, WHAT, error))),
+            Err(Unread::Evaluation(error)) => return Ok(Err(evaluation(rule, WHAT, error)?)),
+        };
+        let touched = self.reads.iter().map(|read| {
+            let rows = rows.iter().filter(|row| read.the.covers(&row.the));
+            (read, rows.map(|row| &row.of).collect::<HashSet<_>>())
+        });
+        let touched: Vec<_> = touched.collect();
+        matches.retain(|matched| {
+            let mut touched = touched.iter().filter(|(_, at)| !at.is_empty());
+            touched.any(|(read, at)| read.of(matched).is_some_and(|of| at.contains(&of)))
+        });
+        Ok(Ok(matches))
     }
 
     /// Whether what a round `retracted`, `asserted`, or changed derivedly can

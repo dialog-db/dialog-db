@@ -321,7 +321,9 @@ async fn deductive_reader_fires_on_the_retraction_waited_for<S: PeerSpace>(
 async fn it_files_a_rule_stored_without_its_entry_when_asserted_again() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let branch = open(&session, &peer).await?;
-    let rule = InductiveRule::new(concept("probe/out"), vec![marker(), color()])?;
+    let written = read(Term::from(the!("probe/out")), Term::var("out"));
+    let unwritten = Premise::Unless(Negation(Proposition::Attribute(Box::new(written))));
+    let rule = InductiveRule::new(concept("probe/out"), vec![marker(), color(), unwritten])?;
     // As that release's engine wrote it (R39).
     let mut earlier = Changes::new();
     earlier.record(

@@ -275,6 +275,7 @@ fn effect(cause: bool) -> Result<InductiveRule> {
     }
     let descriptor: InduceDescriptor = serde_json::from_value(json!({
         "when": when,
+        "unless": [reads("ring/seen", "this", "value")],
         "induce": { "assert": [{
             "attribute": { "the": "ring/seen", "as": "text:", "cardinality": "many" },
             "of": variable("this"),

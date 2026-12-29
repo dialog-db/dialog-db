@@ -1152,7 +1152,8 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`.
+/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`, where it is not
+/// there.
 fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "next": {
@@ -1166,7 +1167,11 @@ fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
                 "where": { "this": var("this"), "n": var("n") }
             },
             { "assert": "math/sum", "where": { "of": var("n"), "with": 1, "is": var("next") } }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "next": { "the": format!("cmd.step/{to}"), "as": "integer:" } } },
+            "where": { "this": var("this"), "next": var("next") }
+        }]
     }))?)
 }
 

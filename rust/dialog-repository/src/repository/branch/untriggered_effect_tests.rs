@@ -38,6 +38,9 @@ enum Holds {
     OneTrigger(usize),
     /// This many, each on a trigger of its own.
     OwnTriggers(usize),
+    /// One that reads `plain/name` and is written with no trigger, or with
+    /// that one.
+    Reads(Option<&'static str>),
 }
 
 fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
@@ -69,6 +72,26 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
     }))?;
     Ok(rule.labeled(Label {
         trigger: Some(on.into()),
+    })?)
+}
+
+/// The rule that copies `plain/name` into `log.effect/name` where that says
+/// nothing.
+fn copies(trigger: Option<&str>) -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
+        "when": [{
+            "assert": { "the": "plain/name" },
+            "where": { "of": var("this"), "is": var("name"), "in": "memory:" }
+        }],
+        "unless": [{
+            "assert": { "the": "log.effect/name" },
+            "where": { "of": var("this"), "is": var("any"), "in": "memory:" }
+        }]
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: trigger.map(Into::into),
     })?)
 }
 
@@ -110,9 +133,13 @@ async fn cold<S: PeerSpace>(
     let (count, trigger): (usize, fn(usize) -> String) = match holds {
         Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
         Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
+        Holds::Reads(_) => (0, |_| String::new()),
     };
     for at in 0..count {
         held = held.assert(effect(at, &trigger(at))?);
+    }
+    if let Holds::Reads(trigger) = holds {
+        held = held.assert(copies(trigger)?);
     }
     held.commit().publish().perform(&operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
@@ -157,7 +184,10 @@ async fn reads_of_commits<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<Vec<(u64, u64)>> {
     let (branch, env) = cold(holds, peers).await?;
-    let (Holds::OneTrigger(count) | Holds::OwnTriggers(count)) = holds;
+    let count = match holds {
+        Holds::OneTrigger(count) | Holds::OwnTriggers(count) => count,
+        Holds::Reads(_) => 0,
+    };
     let commit = async |the: &str, of: &str| -> Result<(u64, u64)> {
         env.reset();
         branch
@@ -266,6 +296,39 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// A rule that reads a relation and has no trigger asks what held before a
+/// commit of what the commit read already: it waits for no more round trips
+/// than one written with that relation for its trigger, which asks nothing.
+#[dialog_common::test]
+async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
+    for order in Order::ALL {
+        let trips = async |trigger| -> Result<Vec<(usize, usize)>> {
+            let (branch, env) = cold(Holds::Reads(trigger), test_session_with_peer().await).await?;
+            let mut trips = Vec::new();
+            for of in ["id:first", "id:7", "id:7"] {
+                let fact = [text("plain/name", of, of)?];
+                let commit = branch
+                    .transaction()
+                    .integrate(fact.into_iter().collect::<Changes>())
+                    .commit()
+                    .publish();
+                env.reset();
+                let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
+                done?;
+                trips.push((rounds.len(), rounds.iter().sum()));
+            }
+            Ok(trips)
+        };
+        let (with, without) = (trips(Some("plain/name")).await?, trips(None).await?);
+        println!("TRIPS {order:?} {with:?} {without:?}");
+        assert_eq!(
+            without, with,
+            "{order:?}: round trips and blocks of each commit"
+        );
     }
     Ok(())
 }

@@ -24,8 +24,8 @@ use dialog_query::proposition::Proposition;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
 use dialog_query::{
-    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
-    Premise, Statement as _, Term, the,
+    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Negation,
+    Parameters, Premise, Statement as _, Term, the,
 };
 use futures_util::TryStreamExt as _;
 use std::collections::BTreeMap;
@@ -63,11 +63,14 @@ fn deducing(to: &str, from: &str) -> Result<DeductiveRule> {
     )?)
 }
 
-/// The inductive rule asserting `to` from `from`.
+/// The inductive rule asserting `to` from `from` where it is not there.
 fn inducing(to: &str, from: &str) -> Result<InductiveRule> {
     Ok(InductiveRule::new(
         named(to),
-        vec![Premise::Assert(Proposition::Concept(asking(from)))],
+        vec![
+            Premise::Assert(Proposition::Concept(asking(from))),
+            Premise::Unless(Negation(Proposition::Concept(asking(to)))),
+        ],
     )?)
 }
 
