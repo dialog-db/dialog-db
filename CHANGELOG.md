@@ -1294,6 +1294,46 @@ Why: "you could write assert in the head and command it tail it should not
 matter". This replaces the choice of #1361, that the first relation alone fires
 an effect.
 
+### Breaking: a view draws SVG
+
+[#2434](https://github.com/dialog-db/dialog-db/pull/2434), for [#2115](https://github.com/dialog-db/dialog-db/issues/2115).
+
+A view may hold a drawing, `[:svg {:viewBox "0 0 16 16"} [:path {:d "M4 6l4 4 4-4"}]]`,
+anywhere an element stands. It was refused.
+
+What this changes for you:
+
+- A drawing is made of `svg`, `g`, `path`, `circle`, `ellipse`, `rect`, `line`,
+  `polyline`, `polygon`, `text`, `tspan`, `title`, `desc`, `defs`,
+  `linearGradient`, `radialGradient`, `stop`, `clipPath` and `mask`, with the
+  attributes SVG draws them by, spelled as SVG spells them, `viewBox`. A value
+  comes from a condition and an event invokes a command as in the rest of a view.
+- **Refused** in a drawing, each by name: `script`, `style`, `foreignObject`, an
+  element that animates, `use`, `image`, `a`, `href` and `xlink:href`, a handler
+  written as text, a `:style`, and a paint, a clip or a mask that would load
+  something, `url(…)` of anything but an element of the page, `url(#sky)`.
+- `:clip-path` and `:mask` take `none` or one element of the page, `url(#sky)`, and
+  nothing beside it. What is in a `mask` or a `clipPath` has neither.
+- A paint, a clip or a mask that comes from a fact and is none a drawing takes is
+  left out where the page draws it, and the rest of the drawing is drawn.
+  `HtmlMount::left_out` gives each one that is left out of the page as it stands,
+  with its row, and says why. It looks at those rows alone.
+- A row's view may be a shape, `[:rect {:xmlns "http://www.w3.org/2000/svg" …}]`, and
+  be shown inside another view's drawing. It was refused there for its `:xmlns`, which
+  may now stand on any element of a drawing. **Refused** is one that names HTML's
+  namespace in a drawing, and a shape outside one: a page shows neither.
+- **Breaking** for a renderer with a `Policy` of its own: `element` and `attribute`
+  are also given the `Namespace` the element is made in, and `namespace` is asked
+  first. A policy that doesn't say otherwise still refuses SVG.
+
+Why: an app's logo and icons are part of its views, and had to be shipped as
+elements of its page.
+
+#### Compatibility and migration
+
+- Nothing stored changes. A view that holds a drawing is stored as any view is, and
+  an older release sets it aside, saying why, and draws the others.
+
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
 [#2071](https://github.com/dialog-db/dialog-db/pull/2071), for [#1976](https://github.com/dialog-db/dialog-db/issues/1976).
@@ -8970,6 +9010,27 @@ What this changes for you:
 Why: the test needs a GET that has read and not answered, and it used to
 win that moment only by chance (#1103, #1146). Keeping the hold behind a
 feature keeps it out of the read path of every build that ships.
+
+### A decimal concluded from two reads of one number is one that both give
+
+[#2440](https://github.com/dialog-db/dialog-db/pull/2440), for
+[#2374](https://github.com/dialog-db/dialog-db/issues/2374).
+
+A rule may read one variable as an `integer:8` and as any number, and conclude
+it into a `decimal:`. Where the facts hold `4.5` and `4.5`, the first read gives
+`4` and the second `4.5`, which are two numbers, and the rule concludes nothing.
+Asked for that conclusion alone it gave a `4`.
+
+What this changes for you:
+
+- Such a rule gives the same rows whether you ask for one of its conclusions or
+  for all of them. It gave too many where the conclusion was a `decimal:`, one
+  read was of a sized type such as `natural:8`, and the other of any number.
+- A rule that writes what it read of such a conclusion may have stored a number
+  that is not concluded now. That fact stays until it is retracted.
+
+Why: a value read as two number types is one that both reads hold, whatever type
+it is concluded as.
 
 ### A listing in what is written is refused with a reason of its own
 
