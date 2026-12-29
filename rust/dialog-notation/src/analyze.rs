@@ -1393,9 +1393,14 @@ impl Analyzer {
     /// ```
     pub fn applied(&mut self, checked: &crate::Checked) {
         // First, as the check took them before it read the document: what
-        // it declares, it declares beside what is left.
+        // it declares, it declares beside what is left. A claim is among them
+        // where the document claims its name anew, and what the landing
+        // declares doesn't say that it went ([`retract_first`](Self::retract_first)).
         for rule in &checked.landing.retracted {
             self.unrule(rule);
+            if crate::claimed::is_claim(rule) {
+                self.state.relations.unclaim(&rule.to_string());
+            }
         }
         self.settle_derived();
         self.put(&checked.landing);

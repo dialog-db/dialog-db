@@ -253,7 +253,11 @@ async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
                 for text in &texts {
                     desk.quietly(text).await?;
                 }
+                // `1` fits the claim that is out too, so it tells whether that one
+                // is forgotten.
                 let subject = format!("e:{at}{nth}{anew}");
+                desk.quietly(&format!("(assert ({subject} :k/a 1))"))
+                    .await?;
                 desk.quietly(&format!("(assert ({subject} :k/a -1))"))
                     .await?;
                 desk.reopen()?;
@@ -262,6 +266,82 @@ async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
                 desk.quietly(&retracting_later).await?;
             }
         }
+    }
+    Ok(())
+}
+
+/// A claim taken back in the text that makes another of its name is forgotten
+/// by the session that made it, whether the two share a value or none: a value
+/// of the old one alone is refused, and a third claim is held to the new one
+/// only.
+async fn a_claim_that_is_forgotten<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
+    let claim = |kind: &str, the: &str| format!("(concept :k/a :the xyz.k/{the} :as {kind})");
+    for (at, (first, kind, gone, third)) in [
+        ("any", "keyword", "1", "natural"),
+        ("text", "integer", "\"a\"", "text"),
+        ("natural", "keyword", "1", "integer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (first, second) = (claim(first, "a"), claim(kind, "b"));
+        let third = claim(third, "c");
+        let back = taking_back(&first)?;
+        for text in [format!("{back} {second}"), format!("{second} {back}")] {
+            desk.reopen()?;
+            desk.quietly(&first).await?;
+            desk.quietly(&text).await?;
+            let head = desk.branch.revision();
+            let refused = desk
+                .submit(&format!("(assert (e:{at} :k/a {gone}))"))
+                .await?;
+            let Err(refused) = refused else {
+                return Err(anyhow!("{text}: {gone} was written"));
+            };
+            let words = format!("(e:{at} :k/a {gone}) `{gone}` is no {kind}");
+            assert_eq!(refused, [Error::Refused(words)], "{text}");
+            assert_eq!(desk.branch.revision(), head, "nothing is written: {text}");
+            desk.quietly(&third).await?;
+            for claim in [&second, &third] {
+                desk.quietly(&taking_back(claim)?).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A claim taken back and made again below it in one text stands, in the session
+/// that wrote it and in a later one, and one with the line below it does not.
+async fn a_claim_made_again<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
+    let back = taking_back(NATURAL)?;
+    desk.quietly(NATURAL).await?;
+    let text = format!("{back} {NATURAL}");
+    desk.quietly(&text).await?;
+    for anew in [false, true] {
+        if anew {
+            desk.reopen()?;
+        }
+        desk.quietly("(assert (e:1 :k/a 1))").await?;
+        let refused = desk.submit(INTEGER).await?;
+        assert_eq!(refused.is_err(), !anew, "{text}, a new session: {anew}");
+    }
+    desk.quietly(&taking_back(INTEGER)?).await?;
+    // Below the claim the line takes it back, whichever session asks.
+    let text = format!("{NATURAL} {back}");
+    desk.reopen()?;
+    desk.quietly(&text).await?;
+    for anew in [false, true] {
+        if anew {
+            desk.reopen()?;
+        }
+        let refused = desk.submit("(assert (e:1 :k/a 1))").await?;
+        assert!(
+            matches!(
+                refused.as_ref().map_err(Vec::as_slice),
+                Err([Error::Undeclared(_)])
+            ),
+            "{text}, a new session: {anew}: {refused:?}"
+        );
     }
     Ok(())
 }
@@ -480,6 +560,16 @@ on_both!(
     a_claim_taken_back,
     it_takes_a_claim_once_the_other_is_taken_back_on_a_volatile_branch,
     it_takes_a_claim_once_the_other_is_taken_back_on_a_filesystem_branch
+);
+on_both!(
+    a_claim_that_is_forgotten,
+    it_forgets_a_claim_taken_back_beside_another_on_a_volatile_branch,
+    it_forgets_a_claim_taken_back_beside_another_on_a_filesystem_branch
+);
+on_both!(
+    a_claim_made_again,
+    it_keeps_a_claim_made_again_where_it_is_taken_back_on_a_volatile_branch,
+    it_keeps_a_claim_made_again_where_it_is_taken_back_on_a_filesystem_branch
 );
 on_both!(
     a_document_evaluated_again,

@@ -41,6 +41,9 @@ What this changes for you:
   `uninstall`, it is refused where the claim is out already, so take the line out
   of a document that is evaluated again. Or keep the first claim in the document
   and the line below it: that may be evaluated any number of times.
+- A session forgets a claim that is taken back in the text that makes another of
+  its name. It used to hold both until it was opened anew, and then took or
+  refused a value by the one that was out.
 - Claims whose types share no value, `text` and `natural`, stand beside each other
   as before.
 - A claim is not refused for one that only the database holds, since a peer may
