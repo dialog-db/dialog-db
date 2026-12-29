@@ -751,6 +751,7 @@ impl BatchPublish {
                     stack.state.settle(&mut stands, durables);
                     stands.at = Some(tip.tree.clone());
                     stack.state.set(stands);
+                    stack.state.forget_superseded();
                     // What the stack's layer names stand for moves to the
                     // tip with what the chain declared; a stack that
                     // resolved elsewhere meanwhile resolves at its next
@@ -1837,7 +1838,9 @@ fn route_shares(
 /// reading the layer, would fail first, and the write would be refused as
 /// a read is, though its run that found the tree not to read was refused
 /// as a write. The tree stays held so until the next sync, and the write
-/// would be refused at its mint all the same. A layer standing at a claim
+/// would be refused at its mint all the same. A tree only an effect's read
+/// missed a block of ([`Durables::missed`]) is no such tree: a write that
+/// needs none of it lands ([`refuse_missed`]). A layer standing at a claim
 /// that could not be read now (its tree not fetched while offline) is
 /// left to the mint, which reads the claim again and merges it when it
 /// reads; and a layer a sync's merge repoints is the merge's to write.
@@ -1863,12 +1866,69 @@ fn refuse_unread_layers(
         else {
             continue;
         };
-        if stack.state.is_faulted(&claim.tree) && !writes_pointer(&stack.pointers, layer) {
+        if stack.state.is_faulted(&claim.tree)
+            && stack.state.missed(&claim.tree).is_none()
+            && !writes_pointer(&stack.pointers, layer)
+        {
             return Err(CommitError::LayerUnread {
                 layer: layer.clone(),
                 tree: claim.tree.clone(),
                 reason: why.reason.clone(),
             });
+        }
+    }
+    Ok(())
+}
+
+/// The durable layers of `stack` as a write into one of them reads them, after
+/// the links that left them at `staged`, where one stands at a tree an effect's
+/// read missed a block of: at that tree, which the rules of the commit do not
+/// read. `None` where none does, and the stack's composite says all of it.
+fn beside_missed(stack: &StackContext, staged: &[Stood]) -> Option<Vec<DurableLayer>> {
+    let missed = |tree: &TreeReference| stack.state.missed(tree).is_some();
+    let mut blocked = stack.durables.iter().filter_map(|it| it.blocked.as_ref());
+    if !blocked.any(|(claim, _)| missed(&claim.tree)) {
+        return None;
+    }
+    let mut stands = stack.pinned.clone();
+    stack.state.settle(&mut stands, staged.to_vec());
+    Some(stack.state.lines(&stands))
+}
+
+/// Refuse a write of `shares` into one of `lines`, durable layers of `state`,
+/// that needs a block an effect's read missed ([`Durables::missed`]) with
+/// [`CommitError::LayerUnread`]: one that writes a cell the block holds. The
+/// local archive alone is asked, so no remote is asked for the block again.
+/// What else the write reads of the tree, it reads as any write does.
+async fn refuse_missed(
+    state: &Durables,
+    lines: &[DurableLayer],
+    shares: &[(Entity, Changes)],
+    store: &dyn TreeEnv,
+) -> Result<(), CommitError> {
+    let archive = state.archive();
+    let local = Local(store);
+    for (layer, share) in shares {
+        let line = lines.iter().find(|line| line.layer == *layer);
+        let Some((claim, why)) = line.and_then(|line| line.blocked.as_ref()) else {
+            continue;
+        };
+        let Some(missing) = state.missed(&claim.tree) else {
+            continue;
+        };
+        for (of, the, _) in share.iter() {
+            let Err(error) = cell(&archive, &claim.tree, the, of, &local).await else {
+                continue;
+            };
+            let text = error.to_string();
+            let block = state.missing_block(&claim.tree, &text, &local).await;
+            if block.as_ref() == Some(&missing.block) {
+                return Err(CommitError::LayerUnread {
+                    layer: layer.clone(),
+                    tree: claim.tree.clone(),
+                    reason: why.reason.clone(),
+                });
+            }
         }
     }
     Ok(())
@@ -2131,9 +2191,21 @@ where
             }
         }
     }
+    // What the link's own writes read of a layer an effect waits for.
+    let mut reads = None;
+    if let Some(stack) = stack
+        && !shares.is_empty()
+        && let Some(lines) = beside_missed(stack, &staged)
+    {
+        Box::pin(refuse_missed(&stack.state, &lines, &shares, erased(env))).await?;
+        let mut over = composite.clone();
+        over.read_missed(&lines);
+        reads = Some(over);
+    }
+    let reads = reads.as_ref().unwrap_or(&composite);
     // A retraction is, from here on, of the facts it takes.
     let through = Box::pin(succession::name_retracted(
-        &composite,
+        reads,
         &shared_metadata(from_ref(&view), &operator),
         &mut written,
         &mut shares,
@@ -2196,7 +2268,7 @@ where
     // and boxing no future for it.
     let shares = if retracts_into_layers(&shares) {
         Box::pin(without_deduced_retractions(
-            &composite,
+            reads,
             shared_metadata(from_ref(&view), &operator),
             shares,
             asked.as_mut().map(|asked| (asked, durable.as_slice())),
@@ -3201,6 +3273,15 @@ where
         }
         None => durable.revision.clone(),
     };
+    // Where one of the trees the write builds on lacks a block an effect's
+    // read missed, so does the one it mints.
+    let built: Vec<TreeReference> = base
+        .iter()
+        .map(|base| &base.tree)
+        .chain(retract.iter().map(|claim| &claim.tree))
+        .filter(|tree| state.missed(tree).is_some())
+        .cloned()
+        .collect();
     let lineage = apart.as_ref().unwrap_or(&durable.lineage);
     let retracts = share
         .iter()
@@ -3295,6 +3376,7 @@ where
     let revision = match minted {
         Some(minted) => {
             moved = true;
+            state.inherit(&minted.tree, built.iter());
             minted
         }
         None => match base {
