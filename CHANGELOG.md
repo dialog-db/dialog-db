@@ -33,6 +33,36 @@ What this changes for you:
 
 Why: the difference was known and nothing told the author of a page. With
 one view the page and a read agree, and the warning says how to get there.
+### A value stored where a rule counts gets a warning
+
+[#2369](https://github.com/dialog-db/dialog-db/pull/2369), for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
+
+A rule counts what a shop has left, `(rule (deduce (?shop :shop/left (count
+?item))) …)`, and somebody stores `(assert (shop:bakery :shop/left 9))`. A read
+gives the newest of the two. So the 9 hides the count until the count changes,
+and is read again when that change is undone. Nothing said so.
+
+What this changes for you:
+
+- Such an `assert` gets a warning, on its own or in a rule. It names the relation
+  and what the rule deduces, says that the newest is read, and shows the
+  `retract` that ends it. The value is stored as before. Nothing is refused.
+- It is given for `count`, `distinct`, `list`, `max` and `min`, in the fact a rule
+  deduces or in one of its conditions, and for what a formula makes of one.
+- A rule that counts gets it too, where another rule the program knows stores a
+  value there.
+- A rule that the program never read, a peer's or an earlier session's, is found
+  in the database when the value is stored. The warning is then among those of
+  the applied document, `Applied::diagnostics` or `DocumentReport::diagnostics`.
+- Nothing is said of a rule that only hands on a fact, of a name written with a
+  `*`, of a fact in another layer than `:memory`, or of values stored before the
+  rule was.
+
+Compatibility and migration: nothing stored changes. Applying a document waits
+for no round trip more.
+
+Why: a typed total can be right, so it is not refused. But the author has to be
+told that the count is hidden.
 
 ### A deduction may read a command, and no message calls it a mistake
 
@@ -1511,6 +1541,26 @@ What this changes for you:
 
 Why: a page that shows a tree has to say which nodes this replica holds without
 fetching the others.
+
+### A long rule compiles in time that follows its length more closely
+
+[#2336](https://github.com/dialog-db/dialog-db/pull/2336), part of [#2249](https://github.com/dialog-db/dialog-db/issues/2249).
+
+Compiling a rule looked at all of it again for each of its premises: when it typed
+the variables, when it chose the order to read in, when it found what each premise
+waits for, and when it told alike branches apart. Each now looks at the premises that
+hold the variable in question alone.
+
+What this changes for you:
+
+- A rule of many premises compiles in about a third of the time: one of 200
+  quotients in 1.5 s where it took 5.2 s (an optimised build).
+- Every rule keeps its identity and its plan, and answers what it did.
+- The numbering of a rule's variables still grows with the square of the rule. That
+  is the rest of #2249, and changing it changes identities.
+
+Why: how long a rule is, is its writer's choice, and every replica the rule is synced
+to compiles it.
 
 ### A rule and a select read the search tree
 
