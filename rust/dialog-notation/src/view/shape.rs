@@ -1322,6 +1322,29 @@ fn record_of(term: &Syntax) -> Option<&Syntax> {
     }
 }
 
+/// The variables of the other members of the record that `premise` reads
+/// `value` in, `?m` and `?a` of `?n` in `(?p :s/cards* {:n ?n :m ?m :by ?a})`.
+/// They stand beside it and none holds it: what does is what the record is
+/// of, its layer and, in a collection, its key.
+fn members_beside(premise: &Syntax, value: &str) -> BTreeSet<String> {
+    fn record<'a>(term: &'a Syntax, value: &str) -> Option<&'a Syntax> {
+        match term {
+            Syntax::Map(_) => names(term).iter().any(|name| name == value).then_some(term),
+            Syntax::Application(..) => {
+                let (_, held, _) = wrapper(term)?;
+                record(held, value)
+            }
+            _ => None,
+        }
+    }
+    let Some((_, _, term)) = read_parts(premise) else {
+        return BTreeSet::new();
+    };
+    let mut members: BTreeSet<String> = record(term, value).into_iter().flat_map(names).collect();
+    members.remove(value);
+    members
+}
+
 /// `premise` with the member `key` of the record its field `label` reads
 /// made required: its value `(option X)` given to `member`, which gives
 /// what stands there instead. The other members are read as written.

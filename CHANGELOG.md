@@ -1517,6 +1517,22 @@ What this changes for you:
 Why: one word means one thing in every place. The maintainer decided it for
 data and for pages on 2026-12-28.
 
+### Breaking: a keyed list of a record's member is the same whatever list stands beside it
+
+For [#2276](https://github.com/dialog-db/dialog-db/issues/2276).
+
+Over the two records `{:t "T" :n "A" :m "B"}` and `{:t "T" :n "A" :m "D"}`, the
+list `[... {?t ?n}]` is `["A"]`. With a list or a count of `?m` beside it, it was
+`["A" "A"]`, in data and in a page.
+
+What this changes for you:
+
+- A keyed list has one row for each key and value, whatever stands beside it. One
+  member of a record no longer tells apart the rows that show another.
+- Two things with the same name are two rows of a keyed list still.
+
+Why: what a list holds should follow from the list.
+
 ### Breaking: a read under `unless` is of the type its variable has outside
 
 [#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
@@ -22226,6 +22242,10 @@ and names the rule.
   stored goes on answering as it did, and such a view is not drawn: apply its text
   again. A row that shows or sends its item, a keyed list and a count are stored as
   before. No release has stored either, and nothing is rewritten.
+- **A keyed list of a record's member beside a list or a count of another member**
+  (#2276) is stored as other rules than before. What an unreleased build stored
+  goes on answering as it did, and such a view is not drawn: apply its text again.
+  No release has stored either, and nothing is rewritten.
 - **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
   stored go on working: none holds the word. A macro keeps its template as it was
   written. One that writes an older word is refused where it is used, and one that
