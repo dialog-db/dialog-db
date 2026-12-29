@@ -100,6 +100,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::mem::take;
 use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1316,6 +1317,28 @@ impl Pinned {
     }
 }
 
+impl Pinned {
+    /// Hold the layer at `index`, named `layer`, which stands at a tree a
+    /// write left, as [`place`](Self::place) holds one whose newest claim an
+    /// effect's read missed a block of, for `why`: the write built on such a
+    /// tree, and what it left lacks the block too.
+    fn lack(&mut self, index: usize, layer: &Entity, mut why: Unread) {
+        let Some(revision) = self.revisions[index].take() else {
+            return;
+        };
+        let Some(claim) = Pointed::naming(layer, &revision) else {
+            self.revisions[index] = Some(revision);
+            return;
+        };
+        self.reported
+            .push(stands_unread(layer, &claim, why.reason.clone()));
+        why.stands = Some(Box::new(revision));
+        self.contested[index].retain(|held| *held != claim);
+        self.unread[index].insert(0, claim.clone());
+        self.blocked[index] = Some((claim, why));
+    }
+}
+
 impl Pointed {
     /// The claim a pointer of `layer` at `revision` writes, with no
     /// standing: one this replica wrote and has not read back.
@@ -1348,9 +1371,21 @@ pub(crate) struct Stood {
 
 impl Stood {
     /// The layer named `layer`, as `claims`, read back from the tree a
-    /// link minted, leave it.
+    /// link minted, leave it for a write of the next link: at a tree an
+    /// effect's read missed a block of too ([`Durables::missed`]).
     pub(crate) fn read(durables: &Durables, layer: Entity, claims: Claims) -> Self {
-        let claims = durables.sift(claims);
+        let mut claims = durables.sift(claims);
+        for (claim, why) in take(&mut claims.unread) {
+            match why.stands.clone() {
+                Some(stands) if durables.missed(&claim.tree).is_some() => {
+                    claims.readable.push((claim, *stands));
+                }
+                _ => claims.unread.push((claim, why)),
+            }
+        }
+        claims
+            .readable
+            .sort_by_key(|(claim, _)| Reverse(claim.standing));
         let beside: Vec<Pointed> = claims
             .unread
             .iter()
@@ -1558,17 +1593,24 @@ impl<'a> Finds<'a> {
 
     /// Why `tree` is held as one that does not read through, by this write
     /// or by the stack.
+    ///
+    /// A tree the stack holds so only for a block an effect's read missed is
+    /// none of them: a write that does not need the block builds on it
+    /// ([`Durables::missed`]).
     pub(crate) fn faulted(&self, tree: &TreeReference) -> Option<Unread> {
         let found = self.found.read();
         let own = found.iter().rev().find(|(held, _)| held == tree);
-        own.map(|(_, why)| why.clone())
-            .or_else(|| self.durables.faulted(tree))
+        own.map(|(_, why)| why.clone()).or_else(|| {
+            let held = self.durables.faulted(tree);
+            held.filter(|_| self.durables.missed(tree).is_none())
+        })
     }
 
     /// Whether `tree` is held as one that does not read through, without
     /// copying why.
     pub(crate) fn is_faulted(&self, tree: &TreeReference) -> bool {
-        self.found.read().iter().any(|(held, _)| held == tree) || self.durables.is_faulted(tree)
+        self.found.read().iter().any(|(held, _)| held == tree)
+            || self.durables.is_faulted(tree) && self.durables.missed(tree).is_none()
     }
 }
 
@@ -1642,6 +1684,55 @@ impl Durables {
     pub(crate) fn lacks(&self, tree: &TreeReference, lacked: Lacked, why: Unread) {
         self.fault(tree, why);
         self.lacking.write().insert(tree.clone(), lacked);
+    }
+
+    /// What an effect's read missed of `tree`, where the tree is held as one
+    /// that does not read through for nothing else. A write that needs none of
+    /// it can build on the tree. One that lacks the rows its rules are found by
+    /// is not among them: which rules a write fires is not known there.
+    pub(crate) fn missed(&self, tree: &TreeReference) -> Option<Missing> {
+        match self.lacking.read().get(tree) {
+            Some(Lacked::Read(missing)) => Some(missing.clone()),
+            _ => None,
+        }
+    }
+
+    /// Hold `minted`, a tree built on the first of `bases` an effect's read
+    /// missed a block of, as one that lacks the same: a commit that goes on
+    /// from it asks no remote for the block either.
+    pub(crate) fn inherit<'t>(
+        &self,
+        minted: &TreeReference,
+        mut bases: impl Iterator<Item = &'t TreeReference>,
+    ) {
+        let found = bases.find_map(|base| Some((base, self.missed(base)?)));
+        if let Some((base, missing)) = found
+            && base != minted
+            && let Some(why) = self.faulted(base)
+        {
+            self.lacks(minted, Lacked::Read(missing), why);
+        }
+    }
+
+    /// Forget what the trees no layer is held at lack: those that writes built
+    /// on since. One of a chain another caller has yet to publish is asked for
+    /// once more.
+    pub(crate) fn forget_superseded(&self) {
+        if self.lacking.read().is_empty() {
+            return;
+        }
+        let pinned = self.pinned.read();
+        let stands = pinned.revisions.iter().flatten().map(|it| &it.tree);
+        let claims = pinned.contested.iter().chain(&pinned.unread).flatten();
+        let held: HashSet<_> = stands.chain(claims.map(|claim| &claim.tree)).collect();
+        let mut faults = self.faults.write();
+        self.lacking.write().retain(|tree, _| {
+            let keep = held.contains(tree);
+            if !keep {
+                faults.remove(tree);
+            }
+            keep
+        });
     }
 
     /// Why `tree` is held as one that does not read through, when it is.
@@ -1926,9 +2017,21 @@ impl Durables {
     /// Move `pinned` to where the links of a chain left the layers,
     /// `stood`.
     pub(crate) fn settle(&self, pinned: &mut Pinned, stood: Vec<Stood>) {
-        for stood in stood {
-            if let Some(index) = self.layers.iter().position(|held| *held == stood.layer) {
-                pinned.settle(index, stood);
+        for mut stood in stood {
+            let Some(index) = self.layers.iter().position(|held| *held == stood.layer) else {
+                continue;
+            };
+            stood.left = match stood.left {
+                Left::Read(claims) => Left::Read(self.sift(claims)),
+                written => written,
+            };
+            pinned.settle(index, stood);
+            let tree = pinned.revisions[index].as_ref().map(|it| &it.tree);
+            if let Some(why) = tree
+                .filter(|tree| self.missed(tree).is_some())
+                .and_then(|tree| self.faulted(tree))
+            {
+                pinned.lack(index, &self.layers[index], why);
             }
         }
     }
