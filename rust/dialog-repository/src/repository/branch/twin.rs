@@ -28,8 +28,8 @@ use std::future::ready;
 use std::sync::Arc;
 
 use dialog_corpus::history::{
-    Context, Edition, History as _, Origin, TreeHistory, Version, Watermark, context_in,
-    context_of as walk,
+    Context, Edition, History as _, Origin, TreeHistory, Version, Watermark, context_of as walk,
+    region_in,
 };
 use dialog_corpus::{
     COVERAGE_KEY_TAG, Datum, DialogCorpusError, HISTORY_KEY_TAG, Key, State, history_key_version,
@@ -42,6 +42,7 @@ use futures_util::future::{try_join, try_join_all};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use super::context::{Whose, region_context};
 use super::migrate::aligned;
 use super::pull::raced;
 use crate::repository::archive::TreeEnv;
@@ -167,7 +168,11 @@ impl Side {
         let history = TreeHistory::new(self.tree.clone(), store);
         let (walked, missing) = match walk(&self.head.version(), &history).await {
             Ok(walked) => walked.into_parts(),
-            Err(DialogCorpusError::InvalidSignature(_) | DialogCorpusError::InvalidValue(_)) => {
+            Err(
+                DialogCorpusError::InvalidSignature(_)
+                | DialogCorpusError::InvalidValue(_)
+                | DialogCorpusError::OtherRelease(_),
+            ) => {
                 return Ok(Doubts { lines });
             }
             Err(error) => return Err(error),
@@ -245,9 +250,11 @@ pub(super) async fn signed_in(
     let history = TreeHistory::new(tree.clone(), store);
     match history.revision_record(version).await {
         Ok(record) => Ok(record.is_some()),
-        Err(DialogCorpusError::InvalidSignature(_) | DialogCorpusError::InvalidValue(_)) => {
-            Ok(false)
-        }
+        Err(
+            DialogCorpusError::InvalidSignature(_)
+            | DialogCorpusError::InvalidValue(_)
+            | DialogCorpusError::OtherRelease(_),
+        ) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -259,6 +266,7 @@ pub(super) async fn signed_in(
 /// `None` for a head minted before heads carried a context.
 pub(super) async fn context_of(
     head: &Revision,
+    whose: Whose,
     tree: &Index,
     store: &dyn TreeEnv,
 ) -> Result<Option<Context>, DialogCorpusError> {
@@ -268,8 +276,8 @@ pub(super) async fn context_of(
     if !head.region {
         return Ok(None);
     }
-    let context = head.context_from_region(context_in(tree, &store).await?)?;
-    Ok(Some(context))
+    let known = region_context(head, whose, tree, &store).await?;
+    Ok(Some(Arc::unwrap_or_clone(known.context)))
 }
 
 /// What another writer's head claims of keys that did not sign it: for each
@@ -642,7 +650,8 @@ impl Twins {
     }
 
     /// What the base holds of the writers `shared` names, and maybe of
-    /// others.
+    /// others. An entry that does not read is left out: more is then compared
+    /// than has to be.
     async fn settled(
         &self,
         branch: &Branch,
@@ -657,14 +666,17 @@ impl Twins {
             None => context,
         };
         let Some(version) = version else {
-            return Ok(believed(context_in(tree, &store).await?));
+            return Ok(believed(region_in(tree, &store).await?.context));
         };
         if let Some(context) = branch.contexts().cached(version).await {
             return Ok(believed(Context::clone(&context)));
         }
         let mut context = match shared {
             [(origin, _)] if *origin == version.origin => Context::new(),
-            _ => context_in(tree, &store).await?.believed_of(version.edition),
+            _ => {
+                let region = region_in(tree, &store).await?;
+                region.context.believed_of(version.edition)
+            }
         };
         // The region holds where the head's own chain began. The count only
         // weighs which side of a merge is smaller, and it is at most this.
