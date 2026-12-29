@@ -31,6 +31,13 @@ const TYPES: [Option<&str>; 8] = [
     Some("decimal:2"),
 ];
 
+/// The names a rule ties by `==`, from the one its head writes to the one its
+/// body reads, for each kind of relation it derives so.
+const TIED: [(&str, &[&str]); 2] = [
+    ("tied", &["size", "read"]),
+    ("chained", &["size", "between", "read"]),
+];
+
 fn numbers() -> Vec<Value> {
     let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
     vec![
@@ -67,15 +74,30 @@ fn typed(the: &str, kind: Option<&str>) -> Json {
 /// Derives `derived/size` of the type `head`, and `derived/name`, from an
 /// item whose size is read as `body`; none where the check refuses it.
 fn derive(relation: &str, body: Option<&str>, head: Option<&str>) -> Option<DeductiveRule> {
+    derive_through(relation, body, head, &["size"])
+}
+
+/// [`derive`], where the body reads the size as the last of `names` and `==`
+/// ties each of them to the next. The head writes the first, `size`.
+fn derive_through(
+    relation: &str,
+    body: Option<&str>,
+    head: Option<&str>,
+    names: &[&str],
+) -> Option<DeductiveRule> {
+    let mut when = vec![json!({
+        "assert": { "with": {
+            "size": typed("item/size", body),
+            "name": { "the": "item/name", "as": "text:" }
+        } },
+        "where": { "this": var("this"), "size": var(names[names.len() - 1]), "name": var("name") }
+    })];
+    for pair in names.windows(2) {
+        when.push(json!({ "assert": "==", "where": { "this": var(pair[0]), "is": var(pair[1]) } }));
+    }
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": both(relation, head) },
-        "when": [{
-            "assert": { "with": {
-                "size": typed("item/size", body),
-                "name": { "the": "item/name", "as": "text:" }
-            } },
-            "where": { "this": var("this"), "size": var("size"), "name": var("name") }
-        }]
+        "when": when
     }))
     .ok()?;
     descriptor.compile().ok()
@@ -132,8 +154,8 @@ async fn rows(
 
 /// Whatever type the body, the head and the read give a number, asking for one
 /// finds every row the read gives of those the rule concludes it for, and no
-/// other: where the rule is all there is, where a fact is stored beside it, and
-/// through a second rule.
+/// other: where the rule is all there is, where a fact is stored beside it,
+/// through a second rule, and where `==` stands between the body and the head.
 #[dialog_common::test]
 async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
@@ -162,6 +184,11 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
                 {
                     let through = hand_on(&format!("through{at}x{to}"), &alone, head)?;
                     held = held.assert(&rule).assert(&other).assert(&through);
+                    for (source, names) in TIED {
+                        let relation = format!("{source}{at}x{to}");
+                        let tied = derive_through(&relation, body, head, names);
+                        held = held.assert(&tied.expect("the rule with no tie is taken"));
+                    }
                     hold(&format!("{beside}/size"), "item:stored", Value::Float(4.3))?;
                     hold(
                         &format!("{beside}/name"),
@@ -185,7 +212,7 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
             if derive("alone", body, head).is_none() {
                 continue;
             }
-            for (sources, read) in ["alone", "beside", "through"]
+            for (sources, read) in ["alone", "beside", "through", "tied", "chained"]
                 .into_iter()
                 .flat_map(|sources| TYPES.map(|read| (sources, read)))
             {
@@ -559,7 +586,9 @@ async fn hold<S: PeerSpace>(
 
 /// A subscription to a number the rule reads down is told of an item whose
 /// stored number is another one, when it comes and when it goes. The rule is
-/// read through a second one, which hands on the number asked for.
+/// read through a second one, which hands on the number asked for, and one
+/// more holds an `==` between its body and its head. Another writes the number
+/// into a second field, of a type that keeps the fraction.
 #[dialog_common::test]
 async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -572,16 +601,37 @@ async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
             "where": { "this": var("this"), "size": var("size"), "name": var("name") }
         }]
     }))?;
+    let write = |the: &str, kind: &str, name: &str| json!({ "attribute": typed(the, Some(kind)), "of": var("this"), "is": var(name) });
+    let twice: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [
+            write("twice/size", "natural:8", "size"),
+            write("twice/whole", "decimal:", "size"),
+            write("twice/name", "text:", "name")
+        ],
+        "when": [{
+            "assert": { "with": both("item", None) },
+            "where": { "this": var("this"), "size": var("size"), "name": var("name") }
+        }]
+    }))?;
     branch
         .transaction()
         .assert(derive("derived", None, Some("natural:")).expect("a rule"))
+        .assert(
+            derive_through("tied", Some("decimal:"), Some("natural:8"), TIED[0].1).expect("a rule"),
+        )
         .assert(&through.compile()?)
+        .assert(&twice.compile()?)
         .commit()
         .publish()
         .perform(&session)
         .await?;
     hold(&branch, &session, "item:1", Value::Float(5.2)).await?;
-    for (relation, kind) in [("derived", Some("natural:")), ("through", None)] {
+    for (relation, kind) in [
+        ("derived", Some("natural:")),
+        ("through", None),
+        ("tied", None),
+        ("twice", None),
+    ] {
         let four = Value::UnsignedInt(4);
         let mut four = branch.subscribe(asking((relation, kind), Some(&four))?);
         let first = four.poll(&session).await?.expect("the first poll");
@@ -660,7 +710,6 @@ async fn it_reads_two_fields_of_a_number_together() -> Result<()> {
                 costs.push((found?.len(), rounds.len(), env.fetched_blocks().0));
             }
             let (one, two) = (costs[0], costs[1]);
-            println!("ZZ {count} {asked:?} {whom:?}: {one:?} {two:?}");
             assert!(one.0 > 0, "{count} {asked:?} {whom:?}");
             assert!(
                 two.1 <= one.1 && two.2 <= one.2,

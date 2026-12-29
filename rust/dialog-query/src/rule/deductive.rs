@@ -138,8 +138,8 @@ impl Origin {
     /// several types evaluates its own body, which reads it as this head
     /// does.
     pub(crate) fn shares_body(&self) -> bool {
-        let several = &self.rule.analysis.several;
-        !self.value.name().is_some_and(|name| several.contains(name))
+        let analysis = &self.rule.analysis;
+        !(self.value.name()).is_some_and(|name| analysis.writes_differently(name))
     }
 }
 impl Compile for DeductiveRule {
@@ -1543,7 +1543,7 @@ impl DeductiveRule {
         }
         // The body holds a number it writes into fields of several types as
         // none of them reads it.
-        if !self.analysis.several.is_empty() {
+        if self.analysis.several.is_some() {
             return None;
         }
         // A head in the layer its body binds concludes nothing where that is

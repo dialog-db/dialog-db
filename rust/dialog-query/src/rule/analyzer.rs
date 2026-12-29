@@ -248,7 +248,7 @@ pub struct AnalyzedRule {
     /// differently, one under two names an equality ties included. The body
     /// holds the number as none of the fields types it, and each such write
     /// is evaluated as the rule of it alone.
-    pub several: BTreeSet<String>,
+    pub several: Option<Box<BTreeSet<String>>>,
 }
 
 /// A rule body as its author spelled it.
@@ -266,6 +266,12 @@ pub struct Authored {
 }
 
 impl AnalyzedRule {
+    /// Whether the head writes the number `name` holds into fields that read
+    /// it differently ([`Self::several`]).
+    pub(crate) fn writes_differently(&self, name: &str) -> bool {
+        (self.several.as_ref()).is_some_and(|several| several.contains(name))
+    }
+
     /// The relations this rule needs derived (see
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)): none
     /// for a rule the engine writes for itself.
@@ -369,7 +375,7 @@ impl AnalyzedRule {
             writes: None,
             shaped: true,
             unheld: None,
-            several: BTreeSet::new(),
+            several: None,
         }
     }
 
@@ -803,15 +809,13 @@ pub(crate) fn analyze_head(
                 &alone,
             )?;
         }
-        for at in 0..operands.len() {
-            if typed(&operands[at]) {
-                operands[at].declared = None;
-            }
+        for operand in operands.iter_mut().filter(|operand| typed(operand)) {
+            operand.declared = None;
         }
     }
     let analyzed = analyze_operands(conclusion, premises, kind, reduce, writes, &operands)?;
     Ok(AnalyzedRule {
-        several,
+        several: (!several.is_empty()).then(|| Box::new(several)),
         ..analyzed
     })
 }
@@ -1240,7 +1244,7 @@ fn analyze_operands(
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
         unheld,
-        several: BTreeSet::new(),
+        several: None,
     })
 }
 

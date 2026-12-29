@@ -104,7 +104,7 @@ impl DeductiveRule {
     pub(super) fn splits_by_renaming(&self) -> bool {
         self.is_attribute_headed()
             || self.reduce().is_empty()
-                && self.analysis().several.is_empty()
+                && self.analysis().several.is_none()
                 && self.writes().is_some_and(|writes| {
                     writes
                         .assert
