@@ -10,7 +10,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Context, Result, bail};
 use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::phase::{Macro, Refusal};
-use dialog_notation::view::shape::ShapeError;
+use dialog_notation::view::shape::{ShapeError, Subscription};
 use dialog_notation::{Analyzer, Checked, Error, Step, Syntax};
 
 #[path = "support/session.rs"]
@@ -86,10 +86,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
     );
     let select = check(&analyzer, "(select (l:1 :list/view ?v))");
     assert!(
-        !select
-            .steps()
-            .iter()
-            .any(|step| matches!(step, Step::Subscribed(_))),
+        Subscription::edits(&analyzer, &select)?.is_empty(),
         "no shape of the refused rule is kept: {:?}",
         select.steps()
     );
@@ -121,7 +118,7 @@ async fn it_gives_a_rule_it_did_not_know_reads_it_the_value_of_a_shape() -> Resu
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         view,
-        [r#"(b:1 :board/view {:name "Home" :lists [{:name "To do"}]})"#]
+        [r#"(b:1 :board/view {:lists [{:name "To do"}] :name "Home"})"#]
     );
     let (busy, diagnostics) = theirs.submit("(select (?b :board/busy ?x))").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

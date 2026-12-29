@@ -37,6 +37,11 @@ pub enum FetchRemoteBranchError {
     /// Persisting the fetched revision to the local cache failed.
     #[error("Failed to persist fetched revision to local cache: {0}")]
     Publish(#[from] PublishError),
+
+    /// The remote's head is one this release does not take: another release
+    /// wrote it, or it is damaged or forged. Nothing was recorded.
+    #[error("The remote's head cannot be used: {0}")]
+    Fact(#[from] DialogCorpusError),
 }
 
 /// Errors returned by the observe remote branch command.
@@ -612,7 +617,7 @@ pub enum CommitError {
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
     #[error(
-        "Inductive rules did not settle within {0} rounds. An effect that writes a new value \
+        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
          over one it reads, as one that counts by adding one, has to read a command, or be a \
          rule that counts"
     )]

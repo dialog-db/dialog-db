@@ -7,7 +7,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Checked, Error, Step};
-use dialog_query::definition::{BuildError, Definition, Member, Premise, Unsayable};
+use dialog_query::definition::{BuildError, Definition, Member, Premise};
 
 /// Every formula an author can write a rule with: its name, as it was written
 /// before, its input, the type of what is read and of what it gives.
@@ -151,21 +151,6 @@ fn refused(checked: &Checked) -> Error {
 #[dialog_common::test]
 fn it_stores_each_formula_by_its_full_name() {
     for (name, _, input, read, gives) in FORMULAS {
-        if matches!(name, "math-difference" | "math-quotient") {
-            // Their rule holds a type of several, any number and all but the
-            // whole ones, and a definition has no word for such a type yet,
-            // whatever the formula is called.
-            let refused = built(&checked(input, name, read, gives));
-            let is_type = matches!(
-                &refused,
-                Err(BuildError::Premise {
-                    why: Unsayable::Type(_),
-                    ..
-                })
-            );
-            assert!(is_type, "{refused:?}");
-            continue;
-        }
         let short = rule(&checked(input, name, read, gives));
         let full = format!("dialog/{name}");
         let named = rule(&checked(input, &full, read, gives));
