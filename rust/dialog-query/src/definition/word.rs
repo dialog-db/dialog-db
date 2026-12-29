@@ -32,6 +32,9 @@ pub(super) const MIN: &str = "min";
 /// a `min` ranks by.
 pub(super) const BY: &str = "by";
 
+/// Stands before what the value a `max` or a `min` picks has to be.
+pub(super) const AS: &str = "as";
+
 /// The symbol a word of no domain is. `None` where it is too long for one, or
 /// holds a zero byte.
 pub(super) fn symbol(word: &str) -> Option<Value> {
