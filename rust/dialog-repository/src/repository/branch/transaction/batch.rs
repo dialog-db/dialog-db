@@ -1934,20 +1934,42 @@ async fn refuse_missed(
     Ok(())
 }
 
-/// `error`, of a read that a write into one of `lines` made for itself, as the
-/// refusal of the write.
-fn as_write(error: CommitError, lines: &[DurableLayer]) -> CommitError {
-    let CommitError::Fact(DialogCorpusError::UnreadLayer { layer, reason, .. }) = &error else {
-        return error;
-    };
-    let line = lines.iter().find(|line| line.layer == *layer);
-    match line.and_then(|line| line.blocked.as_ref()) {
-        Some((claim, _)) => CommitError::LayerUnread {
-            layer: layer.clone(),
-            tree: claim.tree.clone(),
-            reason: reason.clone(),
+/// Of `lines`, durable layers of a stack, those `shares` write into that do not
+/// read, each with the tree it stands at.
+fn unread_among(
+    lines: &[DurableLayer],
+    shares: &[(Entity, Changes)],
+) -> Vec<(Entity, TreeReference)> {
+    let unread = lines.iter().filter_map(|line| {
+        let (claim, _) = line.blocked.as_ref()?;
+        Some((line.layer.clone(), claim.tree.clone()))
+    });
+    unread
+        .filter(|(line, _)| shares.iter().any(|(layer, _)| layer == line))
+        .collect()
+}
+
+/// `error`, of a read that a write made for itself, as the refusal of the write
+/// where what did not read is one of `into`, the layers it writes into.
+fn as_write(error: CommitError, into: &[(Entity, TreeReference)]) -> CommitError {
+    match error {
+        CommitError::Fact(DialogCorpusError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        }) => match into.iter().find(|(line, _)| *line == layer) {
+            Some((_, tree)) => CommitError::LayerUnread {
+                layer,
+                tree: tree.clone(),
+                reason,
+            },
+            None => CommitError::Fact(DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            }),
         },
-        None => error,
+        error => error,
     }
 }
 
@@ -2208,18 +2230,22 @@ where
             }
         }
     }
-    // What the link's own writes read of a layer an effect waits for.
-    let (mut reads, mut past) = (None, Vec::new());
+    // What the link's own writes read of a layer an effect waits for, and the
+    // layers they go into that do not read.
+    let (mut reads, mut into) = (None, Vec::new());
     if let Some(stack) = stack
         && !shares.is_empty()
-        && let Some(lines) = beside_missed(stack, &staged)
     {
-        Box::pin(refuse_missed(&stack.state, &lines, &shares, erased(env))).await?;
-        let mut over = composite.clone();
-        over.read_missed(&lines);
-        (reads, past) = (Some(over), lines);
+        into = unread_among(&stack.durables, &shares);
+        if let Some(lines) = beside_missed(stack, &staged) {
+            Box::pin(refuse_missed(&stack.state, &lines, &shares, erased(env))).await?;
+            into = unread_among(&lines, &shares);
+            let mut over = composite.clone();
+            over.read_missed(&lines);
+            reads = Some(over);
+        }
     }
-    let refused = |error| as_write(error, &past);
+    let refused = |error| as_write(error, &into);
     let reads = reads.as_ref().unwrap_or(&composite);
     // A retraction is, from here on, of the facts it takes.
     let through = Box::pin(succession::name_retracted(
