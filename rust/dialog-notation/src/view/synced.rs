@@ -569,10 +569,10 @@ mod from_branch {
                 let first = match drawn {
                     Some(rule) => format!(
                         "{} rules conclude {relation}, and the view stored last is drawn, \
-                         {rule}, for every subject. A read of {relation} as data answers \
-                         each subject by the rule whose facts are newest, so for some it may \
-                         answer what another of these rules says, or a subject this view \
-                         leaves out. To have one answer, and keep this view alone, {}",
+                         {rule}, for every subject. A read of {relation} as data chooses \
+                         among these rules for each subject, and not by which was stored \
+                         last, so for some it may answer what another of these rules says, \
+                         or a subject this view leaves out. To have one answer, and keep this view alone, {}",
                         rules.len(),
                         others.join(" and ")
                     ),

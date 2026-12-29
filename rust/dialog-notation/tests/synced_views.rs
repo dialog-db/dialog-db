@@ -982,6 +982,7 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     assert!(why.contains(&second), "{why}");
     assert!(why.contains("for every subject"), "{why}");
     assert!(why.contains("A read of app.list/view as data"), "{why}");
+    assert!(why.contains("not by which was stored last"), "{why}");
     assert!(why.contains(&format!("`(uninstall {first})`")), "{why}");
 
     // With one view the two agree, and nothing is said.
@@ -990,7 +991,12 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     let (page, drawn, said) = reader.ask(EVERY).await?;
     assert!(drawn && said.is_empty(), "{said:?}");
     let (read, _, _) = plain.ask("(select (?l :list/view ?view))").await?;
-    assert_eq!(page, read);
+    let both = [
+        r#"(l:1 :list/view {:html [:h2 "One"]})"#,
+        r#"(l:2 :list/view {:html [:h2 "Due"]})"#,
+    ];
+    assert_eq!(page, both);
+    assert_eq!(read, both);
     Ok(())
 }
 

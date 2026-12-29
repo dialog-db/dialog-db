@@ -948,7 +948,8 @@ storing and syncing. That includes views" (#2041). Built
   replaced every other's would take a newer view back wherever an older copy
   of an app starts.
   This is short of §3.3 in one way. The engine elects a value for each
-  subject, the one whose newest fact is the latest, so a plain read may find
+  subject, the one whose newest fact is the latest, or by the hash of the
+  value where they stand equal, so a plain read may find
   one subject's value from one view and another's from the other, and an edit
   may turn either over. A drawn view is one view for every subject. Electing
   as the engine does takes a subscription that keeps every candidate and
