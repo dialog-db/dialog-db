@@ -664,11 +664,11 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
 #[dialog_common::test]
 fn it_numbers_a_use_under_unless_by_its_premise() -> Result<()> {
     const RULE: &str = r#"
-        (claim (:m/go text) :xyz.m/go)
-        (claim (:m/a* any) :xyz.m/a)
-        (claim (:m/c* any) :xyz.m/c)
-        (claim (:m/d* any) :xyz.m/d)
-        (claim (:out/r* any) :xyz.out/r)
+        (concept :m/go :the xyz.m/go :as text)
+        (concept :m/a :the xyz.m/a :as any)
+        (concept :m/c :the xyz.m/c :as any)
+        (concept :m/d :the xyz.m/d :as any)
+        (concept :out/r :the xyz.out/r :as any)
         (rule (deduce (?x :out/r* ?g))
           (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)) (unless (?x :m/d* 1)))"#;
     let core = phase::expand(&form(RULE, "deduce")?)

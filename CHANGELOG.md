@@ -4466,7 +4466,7 @@ leaves out a `?t` that holds either.
 
 What this changes for you:
 
-- A select, a rule, a concept, an effect and an `induce` with such an `unless`
+- A select, a rule, a concept and an `induce` with such an `unless`
   answer more: what holds one of its relations and not all is kept. For the
   former answer write an `unless` for each.
 - `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
