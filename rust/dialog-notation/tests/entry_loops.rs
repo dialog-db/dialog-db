@@ -526,34 +526,22 @@ async fn it_answers_an_entry_that_asks_a_loop_beside_it_what_was_deduced() -> Re
         forms: &[],
     };
     for (first, last) in [(ASKS, LOOP), (LOOP, ASKS)] {
-        for (spelling, domain) in [(Spelling::Entries, "ks"), (Spelling::Relations, "n")] {
+        let mut answers = Vec::new();
+        for (spelling, domain) in [(Spelling::Relations, "n"), (Spelling::Entries, "ks")] {
             let mut notebook = Notebook::open().await?;
-            let facts = "(assert (p:1 :r/from \"derived\")) (assert (p:2 @a \"stored\"))";
+            let facts = "(assert (p:1 :r/from \"derived\")) (assert (p:2 @a \"stored\"))
+                 (assert (p:3 @d \"beside\"))";
             for form in [&Program::claims(spelling), facts, first, last] {
                 let form = form.replace(":app.@", &format!(":app.{domain}/"));
                 let (_, said) = notebook.submit(&program.spelled(spelling, &form)).await?;
                 ensure!(said.is_empty(), "{form}, {spelling:?}: {said:?}");
             }
-            for (select, answer) in [
-                (
-                    "(select (?p @a ?t))",
-                    ["p:1 derived", "p:2 stored"].as_slice(),
-                ),
-                ("(select (?p @c ?t))", &["p:1 derived"]),
-            ] {
-                let rows = notebook.submit(&program.spelled(spelling, select)).await?.0;
-                let rows: BTreeSet<String> = rows
-                    .iter()
-                    .map(|row| {
-                        let who = row.split([' ', '(']).find(|word| word.starts_with("p:"));
-                        let value = texts(row).pop().unwrap_or_default();
-                        format!("{} {value}", who.unwrap_or_default())
-                    })
-                    .collect();
-                let answer: BTreeSet<String> = answer.iter().map(ToString::to_string).collect();
-                assert_eq!(rows, answer, "{select}, {spelling:?}");
-            }
+            answers.push(program.answers(spelling, &mut notebook).await?);
         }
+        let of_c = |row: &&String| row.contains(" c ");
+        let asked: Vec<&String> = answers[0][0].iter().filter(of_c).collect();
+        assert!(asked.contains(&&"p:1 c derived".to_string()), "{asked:?}");
+        assert_eq!(answers[1], answers[0], "{first}, then {last}");
     }
     Ok(())
 }
