@@ -16,6 +16,8 @@
 use dialog_notation::view::{Attribute, Piece};
 use dialog_notation::{Error, Syntax};
 
+use crate::constant;
+
 use super::{named, shaped};
 
 /// The elements of a drawing: shapes, text, what groups them, and what
@@ -167,6 +169,10 @@ const ATTRIBUTES: [&str; 86] = [
 /// nothing checked it, a document or an image to load.
 const REFERENCES: [&str; 4] = ["fill", "stroke", "clip-path", "mask"];
 
+/// Those of [`REFERENCES`] that take an element of the page or `none`, and no
+/// paint: a color says nothing there.
+const CUTS: [&str; 2] = ["clip-path", "mask"];
+
 /// The functions a value of [`REFERENCES`] may hold beside `url(#…)`: those
 /// that make a color, and a name the page's style sheet gives. No other is
 /// taken, since `image-set(…)` and `src(…)` load as `url(…)` does.
@@ -199,6 +205,16 @@ pub(super) fn element(tag: &str, tree: &Syntax) -> Result<(), Error> {
         {
             return Err(Error::Refused(format!(
                 "{tree}: [:{tag} …] of a drawing holds text, and no element"
+            )));
+        }
+        // Each level would multiply what the page paints: ten shapes a mask,
+        // each masked by the mask before, are a million at the sixth.
+        if matches!(tag, "mask" | "clipPath")
+            && let Some(cut) = cut(tree)
+        {
+            return Err(Error::Refused(format!(
+                "{tree}: `:{cut}` on or in [:{tag} …]: what clips or masks is not clipped or \
+                 masked itself"
             )));
         }
         return Ok(());
@@ -247,9 +263,14 @@ pub(super) fn attribute(tag: &str, name: &str, value: &Attribute) -> Result<(), 
                 Piece::Value(_) | Piece::Variable(_) => "x",
             })
             .collect(),
+        Attribute::Value(value) if CUTS.contains(&name) => constant(value),
+        Attribute::Present if CUTS.contains(&name) => String::new(),
         _ => return Ok(()),
     };
     if !draws(name, &written) {
+        if CUTS.contains(&name) {
+            return refuse("`none`, or an element of the page by its fragment, `url(#sky)`");
+        }
         return refuse(
             "a color, or an element of the page by its fragment, `url(#sky)`: any other `url(…)` \
              or function could load what it names",
@@ -258,9 +279,67 @@ pub(super) fn attribute(tag: &str, name: &str, value: &Attribute) -> Result<(), 
     Ok(())
 }
 
+/// The first of [`CUTS`] an element of `tree` is written with, itself or one
+/// in it.
+fn cut(tree: &Syntax) -> Option<&'static str> {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        match part {
+            Syntax::Tuple(items) => {
+                if let Some(Syntax::Map(entries)) = items.get(1) {
+                    for (key, _) in entries {
+                        let written = |cut: &&&str| {
+                            matches!(key, Syntax::Reference(name) if name == **cut)
+                                || key.as_label() == Some(**cut)
+                        };
+                        if let Some(cut) = CUTS.iter().find(written) {
+                            return Some(cut);
+                        }
+                    }
+                }
+                open.extend(items);
+            }
+            // An element that may be missing, `(option [:rect …])`.
+            Syntax::Application(_, parts) => open.extend(&parts.items),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `value` names one element of the page by its fragment and is
+/// nothing else, `url(#sky)`.
+fn fragment(value: &str) -> bool {
+    let Some((function, rest)) = value.trim().split_once('(') else {
+        return false;
+    };
+    let Some(named) = rest.strip_suffix(')') else {
+        return false;
+    };
+    let named = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| named.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(named);
+    let ends = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '(' | ')');
+    function.eq_ignore_ascii_case("url")
+        && named
+            .strip_prefix('#')
+            .is_some_and(|name| !name.is_empty() && !name.contains(ends))
+}
+
+/// What a drawing takes in the attribute `name`, one of [`REFERENCES`]: what
+/// is said of a value left out.
+pub(crate) fn takes(name: &str) -> &'static str {
+    if CUTS.contains(&name) {
+        "a drawing takes `none` there, or an element of its page, `url(#sky)`"
+    } else {
+        "it could load something, and a drawing refers only to an element of its page, `url(#sky)`"
+    }
+}
+
 /// Whether a page writes `value` into the attribute `name` of a drawing. A
 /// row's value is written by whoever synced it, so one in [`REFERENCES`]
-/// that could load something is left out, as a value that is missing is, and
+/// that could load something, or that is no clip or mask, is left out, as a value that is missing is, and
 /// [`HtmlMount::left_out`](crate::HtmlMount::left_out) says so.
 pub(crate) fn draws(name: &str, value: &str) -> bool {
     if !REFERENCES.contains(&name) {
@@ -270,6 +349,9 @@ pub(crate) fn draws(name: &str, value: &str) -> bool {
     // name from what it opens.
     if value.contains('\\') || value.contains("/*") {
         return false;
+    }
+    if CUTS.contains(&name) {
+        return value.trim().eq_ignore_ascii_case("none") || fragment(value);
     }
     let mut rest = value;
     while let Some((before, inside)) = rest.split_once('(') {
@@ -462,15 +544,15 @@ mod tests {
         "url (//example.org/x)",
     ];
     const LOCAL: [&str; 9] = [
-        "red",
         "none",
+        "url(#sky)",
+        "url('#sky')",
+        "URL(\"#sky\")",
+        "red",
         "#ff0000",
         "currentColor",
         "rgb(1 2 3 / 50%)",
         "color-mix(in oklab, red, var(--ink))",
-        "url(#sky)",
-        "URL(\"#sky\") red",
-        "url('#sky')",
     ];
 
     /// A `url(…)` or another function that could load what it names is refused
@@ -489,7 +571,9 @@ mod tests {
                 );
                 assert!(!draws(name, value), "{value}");
             }
-            for value in LOCAL {
+            // The first four name an element or nothing; a paint is a color too.
+            let taken = if CUTS.contains(&name) { 4 } else { LOCAL.len() };
+            for value in &LOCAL[..taken] {
                 let text = format!(
                     "[:svg [:path {{:{name} \"{}\"}}]]",
                     value.replace('"', "\\\"")
@@ -508,5 +592,62 @@ mod tests {
         }
         // Read as text and never as a URL.
         assert!(read("[:svg {:aria-label \"see url(//x)\"}]").is_ok());
+    }
+
+    /// A clip or a mask is `none` or one element of the page and nothing
+    /// beside it: a browser fails on some that say more. A paint may have a
+    /// color to fall back on.
+    #[test]
+    fn it_takes_one_element_or_none_as_a_clip_or_a_mask() {
+        for name in CUTS {
+            for value in [
+                "\"red\"",
+                "\"url(#sky) red\"",
+                "\"url(#sky) url(#sea)\"",
+                "\"url(#sky\"",
+                "\"url(#)\"",
+                "\"url('#sky)\"",
+                "\"url(#sky sea)\"",
+                "\"var(--clip)\"",
+                "\"\"",
+                "[\"url(#\" ?x \") red\"]",
+                "4",
+                "true",
+            ] {
+                let text = format!("[:svg [:path {{:{name} {value}}}]]");
+                let refused = read(&text);
+                assert!(
+                    matches!(&refused, Err(Error::Unsafe(said)) if said.contains("`none`")),
+                    "{text}: {refused:?}"
+                );
+            }
+            assert!(!draws(name, "url(#sky) red"));
+        }
+        assert!(read("[:svg [:path {:fill \"url(#sky) red\"}]]").is_ok());
+    }
+
+    /// What clips or masks is not clipped or masked itself, wherever in it that
+    /// is written, so what a page paints grows with what is written alone.
+    #[test]
+    fn it_refuses_a_clip_or_a_mask_in_another() {
+        for cutter in ["mask", "clipPath"] {
+            for name in CUTS {
+                for text in [
+                    format!("[:svg [:{cutter} [:rect {{:{name} \"url(#a)\"}}]]]"),
+                    format!("[:svg [:{cutter} [:g [:rect {{:{name} ?cut}}]]]]"),
+                    format!("[:svg [:{cutter} (option [:rect {{:width ?w :{name} ?cut}}])]]"),
+                    format!("[:svg [:{cutter} {{:{name} \"url(#a)\"}} [:rect]]]"),
+                ] {
+                    let refused = read(&text);
+                    assert!(
+                        matches!(&refused, Err(Error::Refused(said))
+                            if said.contains("not clipped or masked itself")),
+                        "{text}: {refused:?}"
+                    );
+                }
+            }
+            let beside = format!("[:svg [:{cutter} {{:id \"a\"}} [:rect]] [:g {{:mask ?cut}}]]");
+            assert!(read(&beside).is_ok(), "{beside}: {:?}", read(&beside));
+        }
     }
 }

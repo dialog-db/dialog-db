@@ -214,6 +214,8 @@ struct Row<N> {
     /// element writes them: issued when it is drawn and kept across a
     /// `Set`.
     bindings: BTreeMap<Vec<usize>, Vec<u32>>,
+    /// The elements drawn without a value the row has for them.
+    left: BTreeSet<Vec<usize>>,
 }
 
 /// Applies a mount's edits to an HTML host: each row is drawn from its
@@ -231,6 +233,8 @@ pub struct HtmlMount<H: HtmlHost> {
     /// Each binding drawn and not yet ended: the row it is in, its
     /// element's path there, and the event's index on the element.
     bound: BTreeMap<u32, (Path, Vec<usize>, usize)>,
+    /// The rows with an element drawn without a value they have for it.
+    left: BTreeSet<Path>,
     /// The next id to issue: every id below it was issued.
     next: u32,
 }
@@ -350,7 +354,7 @@ fn draws(element: &Element, name: &str, value: &str) -> bool {
 }
 
 /// A value of a row that the page leaves out of a drawing, since a page could
-/// load what it names: [`HtmlMount::left_out`].
+/// load what it names, or it is no clip or mask: [`HtmlMount::left_out`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeftOut {
     /// The row it is in.
@@ -375,9 +379,10 @@ impl std::fmt::Display for LeftOut {
         };
         write!(
             f,
-            "`:{}` of `[:{} …]` is left out: its value, {said:?}{more}, could load something, and a \
-             drawing refers only to an element of its page, `url(#sky)`",
-            self.attribute, self.tag
+            "`:{}` of `[:{} …]` is left out, {said:?}{more}: {}",
+            self.attribute,
+            self.tag,
+            policy::svg::takes(&self.attribute)
         )
     }
 }
@@ -418,8 +423,11 @@ impl std::fmt::Display for LeftOut {
 /// Each of the element's events is bound under the id of `ids` at its
 /// index: the page is told what to read off it, and nothing of the
 /// command.
-fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, HtmlError> {
-    Ok(HtmlNode::Element {
+///
+/// Beside it, whether it is drawn without a value the row has for it.
+fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<(HtmlNode, bool), HtmlError> {
+    let mut left = false;
+    let node = HtmlNode::Element {
         tag: element.tag.clone(),
         namespace: element.namespace.into(),
         attributes: element
@@ -430,7 +438,11 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                 // A row's paint, clip or mask could name what a page would
                 // load: a drawing is made without it, and
                 // [`HtmlMount::left_out`] says so.
-                let value = value.filter(|value| draws(element, name, value));
+                let value = value.filter(|value| {
+                    let drawn = draws(element, name, value);
+                    left |= !drawn;
+                    drawn
+                });
                 (name.clone(), value)
             })
             .collect(),
@@ -464,7 +476,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                 })
             })
             .collect::<Result<_, HtmlError>>()?,
-    })
+    };
+    Ok((node, left))
 }
 
 /// Whether each of `needs` has a value in `holes`.
@@ -494,6 +507,7 @@ impl<H: HtmlHost> HtmlMount<H> {
             rows: BTreeMap::new(),
             shown: BTreeMap::new(),
             bound: BTreeMap::new(),
+            left: BTreeSet::new(),
             next: 0,
         })
     }
@@ -511,12 +525,14 @@ impl<H: HtmlHost> HtmlMount<H> {
     /// The values the rows on the page have that it draws their elements
     /// without, row by row: a paint, a clip or a mask from a fact that could
     /// load something. It says what stands now, so one that is written again
-    /// is said no more, and it is worked out when it is asked for alone.
+    /// is said no more. Only the rows that have one are looked at, so a page
+    /// may ask after every edit.
     pub fn left_out(&self) -> Result<Vec<LeftOut>, HtmlError> {
         let mut found = Vec::new();
-        for (path, row) in &self.rows {
+        for path in &self.left {
+            let row = self.rows.get(path).ok_or_else(|| missing(path))?;
             let markup = &self.repeat(path)?.markup;
-            let drawn = row.elements.keys().filter_map(|at| element_at(markup, at));
+            let drawn = row.left.iter().filter_map(|at| element_at(markup, at));
             for element in drawn {
                 for (name, attribute) in &element.attributes {
                     if let Some(value) = written(name, attribute, &row.holes)
@@ -678,7 +694,11 @@ impl<H: HtmlHost> HtmlMount<H> {
                 id
             })
             .collect();
-        let node = self.host.create(local(element, &row.holes, &ids)?)?;
+        let (drawn, left) = local(element, &row.holes, &ids)?;
+        if left {
+            row.left.insert(at.clone());
+        }
+        let node = self.host.create(drawn)?;
         row.bindings.insert(at.clone(), ids);
         for (index, child) in element.children.iter().enumerate() {
             if cut
@@ -817,7 +837,7 @@ impl<H: HtmlHost> HtmlMount<H> {
             return Ok(None);
         }
         let ids = row.bindings.get(&at).map(Vec::as_slice).unwrap_or_default();
-        let drawn = local(element, &row.holes, ids)?;
+        let (drawn, _) = local(element, &row.holes, ids)?;
         let node = node.clone();
         self.host.set(&node, drawn)?;
         Ok(Some(node))
@@ -845,10 +865,14 @@ impl<H: HtmlHost> HtmlMount<H> {
                         elements: BTreeMap::new(),
                         texts: BTreeMap::new(),
                         bindings: BTreeMap::new(),
+                        left: BTreeSet::new(),
                     };
                     let node = self.draw(path, &repeat.markup, Vec::new(), &cut, &mut row)?;
                     let (parent, before) = self.position(path)?;
                     self.host.place(&node, parent.as_ref(), before.as_ref())?;
+                    if !row.left.is_empty() {
+                        self.left.insert(path.clone());
+                    }
                     self.rows.insert(path.clone(), row);
                 }
                 Edit::Set { path, holes } => {
@@ -882,7 +906,18 @@ impl<H: HtmlHost> HtmlMount<H> {
                             continue;
                         };
                         let ids = row.bindings.get(&at).map(Vec::as_slice).unwrap_or_default();
-                        self.host.set(node, local(element, &row.holes, ids)?)?;
+                        let (drawn, left) = local(element, &row.holes, ids)?;
+                        self.host.set(node, drawn)?;
+                        if left {
+                            row.left.insert(at);
+                        } else {
+                            row.left.remove(&at);
+                        }
+                    }
+                    if row.left.is_empty() {
+                        self.left.remove(path);
+                    } else {
+                        self.left.insert(path.clone());
                     }
                 }
                 Edit::Move { from, to, after } => {
@@ -922,6 +957,9 @@ impl<H: HtmlHost> HtmlMount<H> {
                                     bound.0 = now.clone();
                                 }
                             }
+                            if self.left.remove(&held) {
+                                self.left.insert(now.clone());
+                            }
                             self.rows.insert(now, row);
                         }
                     }
@@ -949,6 +987,7 @@ impl<H: HtmlHost> HtmlMount<H> {
                         .map(|(held, _)| held.clone())
                         .collect();
                     for held in gone {
+                        self.left.remove(&held);
                         // Its bindings end with it.
                         if let Some(row) = self.rows.remove(&held) {
                             for id in row.bindings.values().flatten() {

@@ -821,3 +821,101 @@ async fn it_leaves_out_a_rows_paint_that_would_load() -> Result<()> {
     }
     Ok(())
 }
+
+/// A clip that comes from a fact is `none` or one element of the page. The page
+/// says which rows it draws without theirs as rows come, change, move and go,
+/// rows inside another view's among them.
+#[dialog_common::test]
+async fn it_says_which_rows_are_drawn_without_their_clip() -> Result<()> {
+    const CLIPPED: &str = r#"
+    (concept :bar/of :the xyz.bar/of :as entity)
+    (concept :bar/clip :the xyz.bar/clip :as text)
+    (concept :bar/item :the xyz.bar/item :as {:html any})
+    (concept :chart/title :the xyz.chart/title :as text)
+    (concept :chart/view :the xyz.chart/view :as {:html any})
+    (view/html (?b :bar/item [:g {:xmlns "http://www.w3.org/2000/svg"} [:rect {:clip-path ?clip}]])
+      (?b :bar/clip ?clip))
+    (view/html (?c :chart/view [:div [:h2 ?title] [:svg ... (distinct ?bar)]])
+      (?c :chart/title ?title) (?b :bar/of ?c) (?b :bar/item {:html ?bar}))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CLIPPED).await?;
+    write(
+        &mut notebook,
+        r##"(assert (c:1 :chart/title "One"))
+            (assert (b:1 :bar/of c:1 :bar/clip "url(#a) red"))
+            (assert (b:2 :bar/of c:1 :bar/clip "url(#a)"))"##,
+    )
+    .await?;
+    let select = "(select (?c :chart/view {:html ?view}))";
+    let mut page = drawing(&mut notebook, select).await?;
+    for (text, expected) in [
+        ("", vec!["url(#a) red"]),
+        (
+            r#"(assert (b:3 :bar/of c:1 :bar/clip "red"))"#,
+            vec!["red", "url(#a) red"],
+        ),
+        (
+            r#"(assert (c:1 :chart/title "Two"))"#,
+            vec!["red", "url(#a) red"],
+        ),
+        (r#"(assert (b:1 :bar/clip "none"))"#, vec!["red"]),
+        (
+            r##"(assert (b:2 :bar/clip "url(#a) url(#b)"))"##,
+            vec!["red", "url(#a) url(#b)"],
+        ),
+        ("(retract (b:3 :bar/of c:1))", vec!["url(#a) url(#b)"]),
+        (r#"(assert (b:2 :bar/clip "none"))"#, vec![]),
+    ] {
+        if !text.is_empty() {
+            write(&mut notebook, text).await?;
+        }
+        notebook.frame(&mut page).await?;
+        let left_out = page.html.left_out()?;
+        let mut values: Vec<&str> = left_out.iter().map(|left| left.value.as_str()).collect();
+        values.sort_unstable();
+        assert_eq!(values, expected, "{text}");
+        for left in &left_out {
+            assert_eq!((left.tag.as_str(), left.path.len()), ("rect", 2));
+            let said = left.to_string();
+            assert!(said.contains("`none` there"), "{said}");
+        }
+        let shown = page.html.host().render();
+        assert_eq!(shown, once(&notebook, CLIPPED, select).await?, "{text}");
+        assert!(!shown.contains("red"), "{shown}");
+    }
+    Ok(())
+}
+
+/// A row of HTML is refused inside a drawing though it names its namespace:
+/// a page would show it nowhere. So is a shape outside one.
+#[dialog_common::test]
+fn it_refuses_a_row_where_a_page_would_not_show_it() {
+    for (row, holder, why) in [
+        (
+            r#"[:p {:xmlns "http://www.w3.org/1999/xhtml"} ?t]"#,
+            ":svg",
+            "in a drawing",
+        ),
+        (
+            r#"[:text {:xmlns "http://www.w3.org/2000/svg"} ?t]"#,
+            ":div",
+            "outside a drawing",
+        ),
+    ] {
+        let text = format!(
+            "(concept :row/title :the xyz.row/title :as text)
+             (concept :row/of :the xyz.row/of :as entity)
+             (concept :row/item :the xyz.row/item :as {{:html any}})
+             (concept :all/name :the xyz.all/name :as text)
+             (concept :all/view :the xyz.all/view :as {{:html any}})
+             (view/html (?r :row/item {row}) (?r :row/title ?t))
+             (view/html (?a :all/view [{holder} ... (distinct ?row)])
+               (?a :all/name _) (?r :row/of ?a) (?r :row/item {{:html ?row}}))"
+        );
+        let refused = subscription(&text, "(select (?a :all/view {:html ?v}))").map(|_| ());
+        assert!(
+            matches!(&refused, Err(error) if error.to_string().contains(why)),
+            "{row}: {refused:?}"
+        );
+    }
+}

@@ -3171,7 +3171,7 @@ pub(crate) fn called(
                 }
             }
         }
-        let given = super::markup::placed(filled(&callee.value, &renamed));
+        let given = filled(&callee.value, &renamed);
         let mut bound = BTreeMap::new();
         if !bind(term, &given, &mut bound) {
             return Err(refused());

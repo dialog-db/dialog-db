@@ -51,7 +51,7 @@ pub trait Policy: Debug + ConditionalSend + ConditionalSync {
     ) -> Result<(), Error>;
 
     /// Refuse the element `tree`, written `[:tag …]`, made in `namespace`
-    /// (`[:svg …]` and what it holds, or a root's `:xmlns`), if the
+    /// (`[:svg …]` and what it holds, or what an `:xmlns` says), if the
     /// renderer does not make elements of its display there: asked before
     /// [`element`](Policy::element) is. Only HTML's
     /// is accepted unless a policy says otherwise: a display's policy

@@ -1205,12 +1205,16 @@ What this changes for you:
   element that animates, `use`, `image`, `a`, `href` and `xlink:href`, a handler
   written as text, a `:style`, and a paint, a clip or a mask that would load
   something, `url(…)` of anything but an element of the page, `url(#sky)`.
-- A paint, a clip or a mask that comes from a fact and would load something is left
-  out where the page draws it, and the rest of the drawing is drawn.
+- `:clip-path` and `:mask` take `none` or one element of the page, `url(#sky)`, and
+  nothing beside it. What is in a `mask` or a `clipPath` has neither.
+- A paint, a clip or a mask that comes from a fact and is none a drawing takes is
+  left out where the page draws it, and the rest of the drawing is drawn.
   `HtmlMount::left_out` gives each one that is left out of the page as it stands,
-  with its row, and says why.
+  with its row, and says why. It looks at those rows alone.
 - A row's view may be a shape, `[:rect {:xmlns "http://www.w3.org/2000/svg" …}]`, and
-  be shown inside another view's drawing. It was refused there for its `:xmlns`.
+  be shown inside another view's drawing. It was refused there for its `:xmlns`, which
+  may now stand on any element of a drawing. **Refused** is one that names HTML's
+  namespace in a drawing, and a shape outside one: a page shows neither.
 - **Breaking** for a renderer with a `Policy` of its own: `element` and `attribute`
   are also given the `Namespace` the element is made in, and `namespace` is asked
   first. A policy that doesn't say otherwise still refuses SVG.

@@ -873,6 +873,8 @@ async fn it_sets_aside_a_peers_drawing_the_page_does_not_draw() -> Result<()> {
         ("[:svg [:use {:href ?n}]]", "use"),
         ("[:svg [:path {:data-on-click \"go()\"}]]", "data-on-click"),
         ("[:svg [:path {:fill \"url(//example.org/x)\"}]]", "fill"),
+        ("[:svg [:path {:clip-path \"url(#a) red\"}]]", "clip-path"),
+        ("[:svg [:mask [:path {:mask \"url(#a)\"}]]]", "`:mask`"),
     ] {
         let (env, peer) = test_session_with_peer().await;
         let branch = test_repo(&env, &peer).await;
@@ -901,6 +903,41 @@ async fn it_sets_aside_a_peers_drawing_the_page_does_not_draw() -> Result<()> {
         assert!(drawn && said.is_empty(), "{said:?}");
         assert_eq!(rows.len(), 2, "{rows:?}");
     }
+    Ok(())
+}
+
+/// A shape a page draws by itself is held again to where another view shows
+/// it: a peer's row with a mask, inside a mask, leaves that view not drawn and
+/// says why, and the row is drawn where it stands alone.
+#[dialog_common::test]
+async fn it_holds_a_peers_row_to_the_drawing_that_shows_it() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut author = Program {
+        analyzer: Analyzer::new()?.with_policies(Policies::new().with("ui", Careless)),
+        ..Program::open(&branch, &env).await?
+    };
+    author.write(CLAIMS).await?;
+    author.write(FACTS).await?;
+    author
+        .write(
+            r##"(view/html (?i :item/view [:rect {:xmlns "http://www.w3.org/2000/svg" :mask "url(#a)"} [:title ?t]])
+                 (?i :item/title ?t))
+               (view/html (?l :list/view [:svg [:title ?n] [:mask {:id "a"} ... (distinct ?row)]])
+                 (?l :list/name ?n) (?i :item/list ?l) (?i :item/view {:html ?row}))"##,
+        )
+        .await?;
+    let reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(!drawn, "{rows:?}");
+    assert!(
+        matches!(said.as_slice(), [why] if why.contains("not clipped or masked itself")),
+        "{said:?}"
+    );
+    let (rows, drawn, said) = reader.ask("(select (?i :item/view ?v))").await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
 
