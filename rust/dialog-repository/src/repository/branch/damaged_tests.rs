@@ -408,7 +408,10 @@ async fn it_puts_back_what_a_damaged_head_took_away() -> Result<()> {
     writer.plant(bytes).await?;
 
     let pulled = fresh.pull(0).await;
-    assert!(matches!(pulled, Ok(None)), "{pulled:?}");
+    assert!(
+        matches!(pulled, Err(PullError::DamagedHead { .. })),
+        "{pulled:?}"
+    );
     assert_eq!(fresh.branch.revision(), None);
     writer.sync(0).await?;
     fresh
@@ -586,4 +589,110 @@ async fn it_reads_a_head_an_older_release_copied() -> Result<()> {
 async fn it_reads_a_head_an_older_release_copied_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
     reads_a_head_without_its_format(async || directory(&root).await).await
+}
+
+/// A replica that never held a head of the remote is told by its pull that the
+/// one there is damaged, and its push does not replace it, whichever way it is
+/// made: nothing would lead to what others pushed any more (#2441). One that
+/// did hold a head does replace it, and then the first one syncs as usual.
+async fn keeps_what_it_never_held<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    let many = {
+        let world = World::new(1).await?;
+        let peer = world.replica("peer", disk().await?).await?;
+        peer.write("base").await?;
+        damaged(&peer).await?.len()
+    };
+    for at in 0..many {
+        let world = World::new(1).await?;
+        let writer = world.replica("writer", disk().await?).await?;
+        let fresh = world.replica("fresh", disk().await?).await?;
+        writer.write("base").await?;
+        writer.push(0).await?;
+        let (what, bytes) = damaged(&writer).await?.swap_remove(at);
+        writer.plant(bytes).await?;
+        let planted = writer.stored().await?;
+        fresh.write("ours").await?;
+        let head = fresh.branch.revision();
+
+        for assuming in [false, true] {
+            let push = fresh.branch.push().to(&fresh.remotes[0]);
+            let push = match assuming {
+                true => push.assuming_upstream(),
+                false => push,
+            };
+            let pushed = push.perform(&fresh.session).await;
+            assert!(
+                matches!(pushed, Err(PushError::DamagedHead { .. })),
+                "{what}, {assuming}: {pushed:?}"
+            );
+            assert_eq!(fresh.stored().await?, planted, "{what}: nothing written");
+            // The second time after a pull.
+            let pulled = fresh.pull(0).await;
+            assert!(
+                matches!(pulled, Err(PullError::DamagedHead { .. })),
+                "{what}: {pulled:?}"
+            );
+            assert_eq!(fresh.branch.revision(), head, "{what}: the head stays");
+            assert_eq!(fresh.branch.heads_set_aside().len(), 1, "{what}");
+        }
+
+        writer.sync(0).await?;
+        fresh.sync(0).await?;
+        writer.sync(0).await?;
+        for replica in [&writer, &fresh] {
+            assert_eq!(replica.notes().await?, ["base", "ours"], "{what}");
+            assert_eq!(replica.branch.heads_set_aside(), vec![], "{what}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_does_not_replace_a_damaged_head_it_never_held() -> Result<()> {
+    keeps_what_it_never_held(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_does_not_replace_a_damaged_head_it_never_held` pins the
+/// same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_does_not_replace_a_damaged_head_it_never_held_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    keeps_what_it_never_held(async || directory(&root).await).await
+}
+
+/// Where nobody holds what a damaged head led to, a push told to replace it
+/// does. It does not replace a head that a later release wrote.
+#[dialog_common::test]
+async fn it_replaces_a_damaged_head_when_told_to() -> Result<()> {
+    let replacing = async |fresh: &Replica<_>| {
+        let push = fresh.branch.push().to(&fresh.remotes[0]);
+        let push = push.replacing_damaged_head();
+        push.perform(&fresh.session).await
+    };
+    let world = World::new(1).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let fresh = world.replica("fresh", volatile().await?).await?;
+    writer.write("base").await?;
+    writer.push(0).await?;
+    fresh.write("ours").await?;
+
+    let later = Fields::at_level(READS_UP_TO + 1);
+    let later = writer.signed(|head| head.format = later).await?;
+    writer.plant(later).await?;
+    let planted = writer.stored().await?;
+    let pushed = replacing(&fresh).await;
+    assert!(matches!(pushed, Err(PushError::Fact(_))), "{pushed:?}");
+    assert_eq!(fresh.stored().await?, planted, "nothing written");
+
+    let (_, bytes) = damaged(&writer).await?.swap_remove(1);
+    writer.plant(bytes).await?;
+    assert_eq!(replacing(&fresh).await?, fresh.branch.revision());
+    let next = world.replica("next", volatile().await?).await?;
+    next.pull(0).await?;
+    assert_eq!(next.notes().await?, ["ours"]);
+    Ok(())
 }

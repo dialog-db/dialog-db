@@ -24,6 +24,7 @@ use futures_util::future::ready;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use parking_lot::Mutex;
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::iter::once;
 use std::ops::RangeInclusive;
 
@@ -51,6 +52,8 @@ pub struct Push<'a> {
     branch: &'a Branch,
     to: Option<Upstream>,
     confirm_upstream: bool,
+    /// Whether to replace a damaged head whose content was never held here.
+    replacing: bool,
     /// Whether the push carries the trees its head newly points durable
     /// layers at. Always, outside a test of a peer that does not.
     carrying: bool,
@@ -64,6 +67,7 @@ impl<'a> Push<'a> {
             branch,
             to: None,
             confirm_upstream: true,
+            replacing: false,
             carrying: true,
             served: None,
         }
@@ -120,6 +124,21 @@ impl<'a> Push<'a> {
         self
     }
 
+    /// Replace a damaged head of an upstream this branch never synced with.
+    ///
+    /// Such a push is refused with [`PushError::DamagedHead`] otherwise. What
+    /// the damaged head led to stays at the upstream, but once it is replaced
+    /// nothing there leads to it: unless some replica holds it and syncs, it is
+    /// lost. So this is for a person to choose, who knows that nobody holds
+    /// it, and not for a program to set by itself.
+    ///
+    /// A head this release cannot read because a later release wrote it is no
+    /// damaged one, and is not replaced with this either.
+    pub fn replacing_damaged_head(mut self) -> Self {
+        self.replacing = true;
+        self
+    }
+
     /// Push to the given branch alone, instead of every upstream.
     ///
     /// Accepts either a `&Branch` or a `&ConnectedBranch` — the same inputs as
@@ -152,6 +171,8 @@ impl Push<'_> {
     ///
     /// - `Ok(Some(revision))` — pushed; upstream now at `revision`.
     /// - `Ok(None)` — nothing to push (branch has no local revision).
+    /// - `Err(PushError::DamagedHead)`: the upstream's head is damaged, and
+    ///   this branch never synced with a sound one of it.
     /// - `Err(PushError::NonFastForward)` — upstream has moved since
     ///   the last sync, or our head does not hold the upstream's (a reset
     ///   moved it behind); pull to integrate before pushing again.
@@ -196,7 +217,7 @@ impl Push<'_> {
     {
         let branch = self.branch;
         let confirm = self.confirm_upstream;
-        let carrying = self.carrying;
+        let (carrying, replacing) = (self.carrying, self.replacing);
         let served = self.served;
         resolve(branch, env).await?;
 
@@ -219,7 +240,7 @@ impl Push<'_> {
                 (
                     target,
                     Box::pin(push_upstream(
-                        branch, upstream, confirm, carrying, served, env,
+                        branch, upstream, confirm, replacing, carrying, served, env,
                     ))
                     .await,
                 )
@@ -258,7 +279,7 @@ impl Push<'_> {
                 target.with_tree(tree)
             });
         Box::pin(push_upstream(
-            branch, upstream, confirm, carrying, served, env,
+            branch, upstream, confirm, replacing, carrying, served, env,
         ))
         .await
     }
@@ -429,6 +450,7 @@ async fn push_upstream<Env>(
     branch: &Branch,
     upstream_state: Upstream,
     confirm_upstream: bool,
+    replacing: bool,
     carrying: bool,
     served: Option<&Served>,
     env: &Env,
@@ -550,6 +572,20 @@ where
                     }
                     _ => upstream.fetch().examine_twice(env).await?,
                 };
+                //
+                // Unless this branch never synced with this upstream: what the
+                // head led to is not here, and may be nowhere else, so only a
+                // person who knows that replaces it.
+                let replaceable = |reason: &dyn Display| {
+                    if base.is_some() || replacing {
+                        return Ok(());
+                    }
+                    Err(PushError::DamagedHead {
+                        branch: branch.name().to_string(),
+                        upstream: upstream_state.target(),
+                        reason: reason.to_string(),
+                    })
+                };
                 let (theirs, damaged) = match examined {
                     Examined::Empty => (None, None),
                     // A pull found that what this very head says it has seen
@@ -564,6 +600,9 @@ where
                                 && Some(&aside.version) == version.as_ref()
                         }) =>
                     {
+                        if let Some(aside) = &aside {
+                            replaceable(&aside.reason)?;
+                        }
                         warn!(
                             upstream = ?upstream_state.target(),
                             ?version,
@@ -574,6 +613,7 @@ where
                     Examined::Sound { revision, .. } => (Some(revision), None),
                     Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
                     Examined::Damaged { version, error, .. } => {
+                        replaceable(&error)?;
                         warn!(
                             upstream = ?upstream_state.target(),
                             ?version,
@@ -653,6 +693,7 @@ where
                         branch,
                         upstream_state.clone(),
                         true,
+                        replacing,
                         carrying,
                         served,
                         env,
