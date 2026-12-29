@@ -19,6 +19,7 @@ use dialog_common::{Blake3Hash, Buffer, ConditionalSync, Priority};
 use dialog_effects::archive::prelude::ArchiveExt;
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::blob::{BlobError, BlobWriter, Import as BlobImport, Read as BlobRead};
+use futures_util::future::{join, join_all};
 use std::fmt::Display;
 
 use dialog_capability::Did;
@@ -456,18 +457,9 @@ where
         return Ok(Some(Arc::new(blob.into_vec())));
     }
 
-    let remote_blob = subject
-        .clone()
-        .reader()
-        .archive()
-        .blob()
-        .read(digest.clone())
-        .fork(&address)
-        .perform(env)
-        .await;
-    let bytes = match remote_blob {
-        Ok(reader) => read_all(reader).await.map_err(archive_error)?,
-        Err(BlobError::NotFound(_)) => {
+    let bytes = match remote_blob(env, &address, &subject, &digest).await? {
+        Some(bytes) => bytes,
+        None => {
             match subject
                 .reader()
                 .archive()
@@ -481,9 +473,34 @@ where
                 None => return Ok(None),
             }
         }
-        Err(error) => return Err(archive_error(error)),
     };
+    keep_blob(env, &catalog.archive(), &digest, &bytes).await;
+    Ok(Some(Arc::new(bytes)))
+}
 
+/// The blob `digest` that `subject` has at `address`: `None` where it has none.
+async fn remote_blob<Env>(
+    env: &Env,
+    address: &NetworkAddress,
+    subject: &Did,
+    digest: &Blake3Hash,
+) -> Result<Option<Vec<u8>>, ArchiveError>
+where
+    Env: Provider<Fork<RemoteSite, BlobRead>> + ConditionalSync + 'static,
+{
+    let blob = subject.clone().reader().archive().blob();
+    match blob.read(digest.clone()).fork(address).perform(env).await {
+        Ok(reader) => Ok(Some(read_all(reader).await.map_err(archive_error)?)),
+        Err(BlobError::NotFound(_)) => Ok(None),
+        Err(error) => Err(archive_error(error)),
+    }
+}
+
+/// Keep `bytes`, fetched as the blob `digest`, in the local blob store.
+async fn keep_blob<Env>(env: &Env, archive: &ArchiveScope, digest: &Blake3Hash, bytes: &[u8])
+where
+    Env: Provider<BlobImport> + ConditionalSync + 'static,
+{
     tracing::debug!(
         target: "dialog::sync::hydrate",
         blob = %digest,
@@ -493,7 +510,7 @@ where
     // The import verifies the bytes against the digest; a failed write-back
     // is not a failed read (the reader verifies what it loads), only a
     // future remote round trip, so it is traced rather than raised.
-    if let Err(error) = write_blob(env, &catalog.archive(), &digest, &bytes).await {
+    if let Err(error) = write_blob(env, archive, digest, bytes).await {
         tracing::debug!(
             target: "dialog::sync::hydrate",
             blob = %digest,
@@ -501,7 +518,50 @@ where
             "failed to cache hydrated spilled value locally"
         );
     }
-    Ok(Some(Arc::new(bytes)))
+}
+
+/// Fetch the block `digest` of `archive` from the remotes `routes` lead to, all
+/// asked at once, and keep it here: one round trip, whether any has it or
+/// none does. Where it is a spilled `value`, the blob stores are asked beside
+/// the block catalogs, which hold those spilled before values moved to blobs.
+///
+/// Nobody waits to read it, so what fails or is not there is left.
+pub(crate) async fn fetch_from<Env>(
+    env: &Env,
+    routes: &[HydrationRoute],
+    archive: &ArchiveScope,
+    digest: &Blake3Hash,
+    value: bool,
+) where
+    Env: Provider<Put>
+        + Provider<Fork<RemoteSite, Get>>
+        + Provider<BlobImport>
+        + Provider<Fork<RemoteSite, BlobRead>>
+        + Holds
+        + ConditionalSync
+        + 'static,
+{
+    let catalog = archive.index();
+    let asked = routes.iter().map(async |route| {
+        let HydrationRoute::Remote { address, subject } = route else {
+            return;
+        };
+        let blob = async {
+            if value && let Ok(Some(bytes)) = remote_blob(env, address, subject, digest).await {
+                keep_blob(env, archive, digest, &bytes).await;
+            }
+        };
+        let block = async {
+            let index = subject.clone().reader().archive().catalog("index");
+            let block = index.get(digest.clone()).fork(address).perform(env);
+            if let Ok(Some(bytes)) = block.await {
+                let kept = catalog.clone().put(Buffer::from(bytes));
+                let _ = kept.perform(env).await;
+            }
+        };
+        join(blob, block).await;
+    });
+    join_all(asked).await;
 }
 
 /// Write `bytes` into `catalog`'s archive's blob store under `digest`,
@@ -1039,12 +1099,18 @@ mod tests {
             branch.set_upstream(remote).perform(&operator).await?;
 
             let digest = Buffer::from(b"held nowhere".to_vec()).blake3_hash().clone();
+            let named = digest.to_string();
             let loaded = Load::new(branch.archive().index(), digest)
                 .perform(&operator)
                 .await;
             if let Some(serving) = serving {
                 serving.abort();
             }
+            // A save finds by this name the layer that lacks the block, so that
+            // the effect that asked for it waits (`Durables::missing_block`).
+            let said = loaded.as_ref().err().map(ToString::to_string);
+            assert!(named.starts_with("blake3#"), "{named}");
+            assert!(said.is_some_and(|said| said.contains(&named)), "{case}");
             match case {
                 "no listener" | "hangs up" => assert!(
                     matches!(

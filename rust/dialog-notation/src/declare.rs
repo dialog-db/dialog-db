@@ -295,7 +295,7 @@ fn fact_concept(
         }
     }
     let mut descriptors = Vec::new();
-    for claim in analyzer.relations().claims(name) {
+    for claim in analyzer.relations().settled(name) {
         let declared = DeclaredClaim::new(claim, at, written)?;
         let label = declared.descriptor.name().unwrap_or("entry").to_owned();
         descriptors.push(
