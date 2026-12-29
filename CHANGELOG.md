@@ -318,7 +318,7 @@ match is a mistake that showed only as an edit that did not stay.
 
 ### An `unless` over many rows asks for nothing the replica holds
 
-For [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
+[#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
 
 From 16 rows on, an `unless` reads its relation once for all of them. It did so
 too where the replica had just fetched, with each row, the fact the `unless`
@@ -3627,6 +3627,25 @@ come of two forms in one compile, and an error about one form would
 otherwise name a rule that fired for the other. A rule cannot conclude its
 own entity (the entity is the hash of its own form), so the compiler
 supplies it.
+
+### An effect on a derived relation looks its rows up together
+
+[#2243](https://github.com/dialog-db/dialog-db/pull/2243), for [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
+
+An effect can fire on a relation that a rule derives from other documents, such
+as a label that is the title of a linked one. When a title changes, the commit
+looks up who links to it, and past 64 of them it reads the relation whole. Each
+lookup waited for the one before it. They are now asked for together.
+
+What this changes for you:
+
+- The first commit after a pull waits less on a replica that holds little of the
+  space. Over 6,000 documents, where 50 link to the one that changed, it takes 4
+  to 6 round trips instead of 40, and where 100 do, 17 to 19 instead of 67. It
+  fetches the same blocks.
+- What an effect does is unchanged.
+
+Why: a round trip is what a person waits for.
 
 ### Breaking: a range of values under one attribute passes over blocks that hold only the others
 
