@@ -11,6 +11,7 @@ use dialog_common::Blake3Hash;
 use dialog_corpus::{
     Changes, DialogCorpusError, Entity, Selector, Statement as _, Update as _, Value, ValueDataType,
 };
+use dialog_effects::Rejection;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
@@ -1208,15 +1209,24 @@ async fn it_fails_for_a_record_only_where_it_mints() -> Result<()> {
                 let head = other.revision();
                 let landed = write(&other, &failing, is).await?;
                 assert!(failing.failed() > 0, "{context}: the record was asked for");
-                match lands {
-                    true => assert!(
+                match (lands, fault) {
+                    (true, Fault::Away) => assert!(
+                        matches!(
+                            &landed,
+                            Err(CommitError::Fact(DialogCorpusError::Rejected(
+                                Rejection::Unavailable { .. }
+                            )))
+                        ),
+                        "{context}: {landed:?}"
+                    ),
+                    (true, _) => assert!(
                         matches!(
                             &landed,
                             Err(CommitError::Fact(DialogCorpusError::Storage(_)))
                         ),
                         "{context}: {landed:?}"
                     ),
-                    false => assert!(landed.is_ok(), "{context}: {landed:?}"),
+                    (false, _) => assert!(landed.is_ok(), "{context}: {landed:?}"),
                 }
                 other.refresh(env).await?;
                 assert_eq!(other.revision(), head, "{context}");

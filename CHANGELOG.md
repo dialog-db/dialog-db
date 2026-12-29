@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept that may have no value says so on every device
+
+[#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+`(concept :shop/note :the app.shop/note :as (option text))` says that a shop may
+have no note. The database kept the concept without the `option`. So a program
+that knew the name from the database alone was let read it plainly,
+`(?shop :shop/note ?note)`, and shops with no note were left out in silence.
+
+What this changes for you:
+
+- A program that takes such a name from the database is refused the plain read,
+  as its author's is, and told to write `(option ?note)`: `Error::ReadUnmarked`.
+- It may also write `(option ?note)` under that name, which was refused.
+- A database may hold one name with `option` and without: from a build before
+  this one, or from a peer. The two are one concept, and `option` counts.
+  Uninstall the one that says `option` to go back to a value that is always there.
+- A document that declares the name itself is read by what it says, as before.
+  Only that document is. A program that declared the name as `text` in an
+  earlier one, and then takes a peer's `(option text)` from the database, is
+  refused its plain read from then on.
+
+#### Compatibility and migration
+
+- A concept typed `(option …)` is stored as another entity than before: its
+  `"type"` is `{"option" "text"}`, where it was `"text"`. No other concept's
+  entity changes, and no fact, rule or view does.
+- Nothing is rewritten. The author's program stores the new declaration the next
+  time its document is applied, beside the old one. Until then other programs
+  read the name as they did.
+- A build before this one sets the new declaration aside and says so. It knows
+  the name only where the old one is stored too, or where its own document
+  declares it.
+
+Why: a plain variable never leaves a row out in silence. That held in the
+author's program, and has to hold in every other.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
@@ -159,6 +196,25 @@ What this changes for you:
 Why: a definition is stored under a name made from its content, which says
 nothing to a person or an assistant who wants to change it. What they know is
 what it does.
+
+### Breaking: a branch fetches from the remote any of its handles connected
+
+[#2304](https://github.com/dialog-db/dialog-db/pull/2304), for [#2269](https://github.com/dialog-db/dialog-db/issues/2269).
+
+Every handle of a branch opened in one environment now shares one record of where the branch's blocks come from. Before, the handle opened last decided it alone, by what it had read when it was opened, and went on deciding after it was dropped.
+
+What this changes for you:
+
+- Open a branch twice, connect a remote and pull through the first handle, and reads and commits work through both. Before, they failed with "Block not found" wherever the pull had left blocks at the remote, until the branch was opened again.
+- A remote replaced or disconnected through one handle is replaced or disconnected for reads through all of them.
+- A handle's own view stays as it was: `pulls()`, `pushes()` and `upstreams()` answer what that handle last read, until it is refreshed.
+- `Cache` has one more field, `told`. Build one with `Cache::default()` in place of a literal.
+
+Why: which remote holds a block does not depend on which handle asks for it, and a handle dropped long ago should not decide it.
+
+#### Compatibility and migration
+
+- Nothing stored or sent changes. 0.5.0 has the fault: open the branch again there once the remote is connected, or start again.
 
 ### A missing value in a row is answered alike by every program
 
@@ -890,6 +946,43 @@ What this changes for you:
 
 Why: a collection with no `*` holds one value for each key.
 
+### A chain of effects that only Dialog answers ends
+
+[#2215](https://github.com/dialog-db/dialog-db/pull/2215), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
+
+A rule may answer the answer to a command with another command. One that
+answered `dialog.node.fetched/node` with another `dialog.node.fetch/node` never
+ended: a host whose loop is `while effect.remaining()` went on for ever and sent
+a request at every step, for a rule a peer wrote. So did a rule that invokes a
+command nobody claims for each `dialog.command/unhandled`, with no request, and
+one that commits at each step and asks for the root that makes.
+
+What this changes for you:
+
+- Within one chain, a fetch of a node the chain has fetched before, found or
+  not, is not performed, and neither is a probe of one it has probed and not
+  fetched since. The command fails with the reason: it gets a
+  `dialog.command/failed` row, and `EffectReport::failed` names it. Where a
+  command of an earlier step was told that already, only the report names it.
+- Commands that ask for one node in the same step are all answered, as before,
+  now by one read, which sends the requests of one. A command invoked anew
+  begins a chain that remembers nothing.
+- A chain in which no provider of the host's claims a command is `MAX_STEPS`
+  steps at most, 1,024. Rules may invoke `MAX_COMMANDS` commands in a chain,
+  4,096, that no provider of the host's claims, the first to ask for each node
+  not counted. The commands left are in `EffectReport::failed`, and nothing is
+  written for them.
+- So a rule that goes over a tree from node to node, a step for each, is cut
+  short after 1,024 of them. Ask for all the children of a node together: that
+  takes a step for each level, whatever the tree holds. The report names the
+  command that was left and, in its reason, the relations it was invoked with:
+  look for the rule whose head writes them.
+- A host's own providers are not bounded: give a loop over `remaining` that
+  runs any a bound of its own, on the commands (`Effect::commands`), as the
+  examples do now.
+
+Why: no rule a peer can write may loop.
+
 ### An import takes back what an export wrote, and says what it leaves out
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
@@ -939,6 +1032,29 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### A scan costs less for the rows whose value is in their entry
+
+[#2286](https://github.com/dialog-db/dialog-db/pull/2286).
+
+A scan fetches the long values, which are in blocks of their own, for up to 16
+entries ahead of the row that is due. It made a future of every row for that,
+and an allocation, though most rows have nothing to fetch. It now does so for
+the rows it fetches for alone.
+
+What this changes for you:
+
+- A read of many short values takes fewer instructions: 11% fewer over a range
+  of numbers of several types, 4% fewer over a whole relation. It asks the
+  allocator for 38 to 87% fewer bytes. A lookup of one fact takes 2% fewer
+  instructions and 7% fewer bytes.
+- The rows, their order and the round trips are the same.
+
+Why: a scan with nothing to fetch paid for each row as if there were.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and an embedder runs nothing.
+
 ### A join with a derived relation reads on while it waits for the rules
 
 [#2206](https://github.com/dialog-db/dialog-db/pull/2206), for [#2032](https://github.com/dialog-db/dialog-db/issues/2032).
@@ -978,6 +1094,28 @@ What this changes for you:
 - `dialog_corpus::base58btc` is what reads and writes them.
 
 Why: an export is a backup, and it held what no import could read.
+
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. None of the documents measured waits longer.
+- A write by a name that is looked up takes one round trip less too. A document
+  that only reads by such names waits and asks as before.
+- Over a stack of three layers a document makes a few requests more, beside the
+  others.
+
+Why: on a cold replica each round trip is a wait for the network.
 
 ### A constant that several claims of one name hold is refused with advice that works
 
@@ -2065,6 +2203,42 @@ could not pass along what it had not been given.
 #### Compatibility and migration
 
 - Nothing stored is rewritten. No release has stored a rule about syntax.
+
+### Breaking: a `max` or `min` in a head concludes only what its concept takes
+
+[#2235](https://github.com/dialog-db/dialog-db/pull/2235), for [#2195](https://github.com/dialog-db/dialog-db/issues/2195).
+
+```clj
+(concept :o/case :the app.o/case :as [:low :mid])
+(rule (deduce (?t :o/case (max ?p :by ?rank))) (?t :t/rec* {:p ?p :rank ?rank}))
+```
+
+The rule picks among all its premises find, and then asks whether the concept
+takes what it picked. With `:mid` ranked 1 and `:gone` ranked 9 it concludes
+nothing.
+
+What this changes for you:
+
+- Such a rule concluded `:gone`, a case its concept does not list, or a text
+  into a concept `:as natural`. It holds for a pick of a record too, `{:v ?p :rank
+  (max ?rank)}`, each member by its own type.
+- A number the type reads as another is concluded as the one it reads: 3.5 into
+  a concept `:as natural` is 3, in a record too, as a rule that picks nothing
+  concludes it.
+- The best of the values that do fit is not concluded in its place: it is not
+  the greatest. To leave a value out of the pick, read it by a concept of the
+  type wanted.
+- An embedder says it with `Fold::fitting`, a pattern that names no variable. A
+  rule that does not say it concludes whatever it picks, as before.
+
+Why: a reader of a concept gets the values the concept says, and a pick was the one
+way a rule could conclude another.
+
+#### Compatibility and migration
+
+- No release has stored a pick in a head, so nothing a release stored changes. A
+  rule saved by a build in between keeps concluding what it picks, whatever its
+  concept takes, until it is saved again.
 
 ### Breaking: a name with no slash is short for the same name under `dialog/`
 
@@ -6293,8 +6467,10 @@ What this changes for you:
   debug build, and take 3.5.
 - A save that wakes an effect, and writes a value that a rule concludes from a
   layer that is away, lands, and the effect waits for the layer as it does
-  where it reads the layer itself (#1782). Which value the effect is to read is
-  not known before. The effect fires at the first commit through a stack that
+  where it reads the layer itself (#1782). So does a save that wakes an effect
+  with an `unless` that a rule concludes and that names no layer: it was
+  refused while any layer was away. Which value the effect is to read is not
+  known before. The effect fires at the first commit through a stack that
   finds the layer back. Where it raises an error then, it is set aside under
   `dialog.rule/set-aside` and waits no more. The save is refused, as in #1782,
   where no later commit could make up for the effect.
