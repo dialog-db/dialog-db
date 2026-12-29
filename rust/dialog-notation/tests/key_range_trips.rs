@@ -23,7 +23,7 @@ use dialog_peer::{Peer, Session};
 use dialog_query::rule::statement::RuleFact;
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
-    Branch, CommitError, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _,
+    CommitError, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _,
     SiteAddress, contact,
 };
 use dialog_storage::provider::FileSystem;
@@ -202,18 +202,11 @@ fn crowded(name: &str) -> bool {
 /// and `pages` pages that each name a list by `:q/log`. The name of every
 /// entry and of every such page holds `content`.
 async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
-    site_with(layers, pages, content, "", true).await
+    site_with(layers, pages, content, "").await
 }
 
-/// The same with the rules of `more` beside those of the windows. Where they
-/// are not `formed`, no rule says which form it came of.
-async fn site_with(
-    layers: usize,
-    pages: usize,
-    content: &str,
-    more: &str,
-    formed: bool,
-) -> Result<Site> {
+/// The same with the rules of `more` beside those of the windows.
+async fn site_with(layers: usize, pages: usize, content: &str, more: &str) -> Result<Site> {
     let seed = Seed::new(1_380 + layers as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -271,9 +264,6 @@ async fn site_with(
     let checked = check(&author, &upstream, &document, &operator).await?;
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
-    if !formed {
-        forget_forms(&upstream, &operator).await?;
-    }
     let mut own = Changes::new();
     for at in 1..layers {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
@@ -315,8 +305,12 @@ async fn site_with(
     })
 }
 
-/// Take what says which form each rule of `branch` came of.
-async fn forget_forms(branch: &Branch, operator: &Operator) -> Result<()> {
+/// Take what says which form each rule of `site` came of, and serve that. The
+/// tree is then the one it is where no rule ever said so.
+async fn forget_forms(site: &Site) -> Result<()> {
+    let operator = &site.operator;
+    let branch = site.repository.branch("main").open();
+    let branch = branch.perform(operator).await?;
     let the: Relation = "dialog.source/form".parse()?;
     let forms = branch.claims().select(Selector::new().the(the.clone()));
     let forms = forms.perform(operator).await?;
@@ -334,6 +328,11 @@ async fn forget_forms(branch: &Branch, operator: &Operator) -> Result<()> {
     });
     forget.perform(operator).await?;
     branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    stack
+        .sync(Download::MinimalRanges)
+        .perform(operator)
+        .await?;
     Ok(())
 }
 
@@ -631,8 +630,11 @@ async fn it_waits_no_longer_for_which_form_a_rule_came_of() -> Result<()> {
                 ),
             })
             .collect();
+        let site = site_with(1, ENTRIES, &format!("{rules}-"), &more).await?;
         for (sum, formed) in sums.iter_mut().zip([true, false]) {
-            let site = site_with(1, ENTRIES, &format!("{rules}-"), &more, formed).await?;
+            if !formed {
+                forget_forms(&site).await?;
+            }
             for (at, (name, _)) in WINDOWS.iter().enumerate() {
                 let [cold, _] = cost(&site, 1, at, false, false)
                     .await
