@@ -1007,6 +1007,19 @@ fn nearest_float(number: &Value) -> Option<Value> {
     matches!(read, Value::Float(float) if float.is_finite()).then_some(read)
 }
 
+/// `number`, a decimal, as a number arithmetic computes with: the whole number
+/// it is, or the float nearest it.
+fn computed(number: Value) -> Value {
+    let Value::Decimal(decimal) = &number else {
+        return number;
+    };
+    match (decimal.to_u128(), decimal.to_i128()) {
+        (Some(natural), _) => Value::UnsignedInt(natural),
+        (None, Some(integer)) => Value::SignedInt(integer),
+        (None, None) => nearest_float(&number).unwrap_or(number),
+    }
+}
+
 /// `number` as a constant term, the float nearest it where `floats`.
 fn as_read(number: Value, floats: bool) -> Term<Any> {
     Term::Constant(match floats {
@@ -1067,22 +1080,28 @@ pub(crate) fn unless_tied(premise: Premise, tied: &[(String, Value)]) -> Premise
         }
         Proposition::Formula(formula) => {
             let cells = formula.cells();
-            let mut terms = Parameters::new();
-            for (cell, term) in formula.parameters().iter() {
-                // A cell of floats takes the float: a formula checks the
-                // constants it is given by their type.
-                let floats = cells
-                    .get(cell)
-                    .and_then(|cell| cell.content_type().as_ref())
-                    .is_some_and(Kind::reads_floats);
-                let term = match number(term) {
-                    Some(number) => as_read(number, floats),
-                    None => term.clone(),
-                };
-                terms.insert(cell.clone(), term);
-            }
-            // One that takes no such number is asked as it is written.
-            Proposition::Formula(formula.with_parameters(terms).unwrap_or(formula))
+            let given = |held: fn(Value) -> Value| {
+                let mut terms = Parameters::new();
+                for (cell, term) in formula.parameters().iter() {
+                    // A cell of floats takes the float: a formula checks the
+                    // constants it is given by their type.
+                    let floats = cells
+                        .get(cell)
+                        .and_then(|cell| cell.content_type().as_ref())
+                        .is_some_and(Kind::reads_floats);
+                    let term = match number(term) {
+                        Some(number) => as_read(held(number), floats),
+                        None => term.clone(),
+                    };
+                    terms.insert(cell.clone(), term);
+                }
+                formula.with_parameters(terms)
+            };
+            // Arithmetic takes no decimal, so a number tied as one is given to
+            // it as a number it computes with. One that takes no such number
+            // is asked as it is written.
+            let asked = given(|number| number).or_else(|_| given(computed));
+            Proposition::Formula(asked.unwrap_or(formula))
         }
         other => other,
     }))

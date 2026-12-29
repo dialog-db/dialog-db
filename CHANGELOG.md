@@ -1734,6 +1734,8 @@ What this changes for you:
   `1e30` are what they were, and so are the names of rules that hold them.
 - **Results differ**: a `deduce` map that ties what arithmetic makes to a whole
   number past 64 bits concludes what a select of the same premises answers.
+- **Results differ**: arithmetic under `unless` that makes a whole number past 64
+  bits leaves out the rows the same premise takes.
 - A number written into a `float` claim, or into arithmetic, is still the float
   nearest it, and `1e400` is still refused there. Under `any` it is stored, and a
   read as `float` does not see it.

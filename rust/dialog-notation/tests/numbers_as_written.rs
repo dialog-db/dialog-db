@@ -334,3 +334,141 @@ async fn it_meets_what_a_fold_picks_of_a_number_past_64_bits() -> Result<()> {
     }
     Ok(())
 }
+
+/// Whole numbers about and past 2^53, 2^64 and 2^128.
+const BIG: [&str; 7] = [
+    "9007199254740993",
+    "18446744073709551615",
+    "18446744073709551616",
+    "18446744073709551617",
+    "18446744073709551617.0",
+    "340282366920938463463374607431768211456",
+    "-170141183460469231731687303715884105729",
+];
+
+/// Arithmetic that makes a number written out, under `unless`, leaves the
+/// rows the same premise takes, in a select, in a rule and in a map, whatever
+/// the size of the number.
+#[dialog_common::test]
+async fn it_parts_the_rows_under_unless() -> Result<()> {
+    let mut wrong = Vec::new();
+    for number in BIG.into_iter().chain(["0.12345678901234567890"]) {
+        // A fraction, 2^128 and -2^127 - 1 are no natural and no integer.
+        let past = ["0.", "34", "-"]
+            .iter()
+            .any(|start| number.starts_with(start));
+        for read in match past {
+            true => &["s/f"][..],
+            false => &["s/f", "s/n", "s/i"][..],
+        } {
+            let facts = format!(
+                "(concept :s/i :the xyz.s/v :as integer)
+                 (assert (x:1 :s/v 5)) (assert (x:2 :s/v {number}))"
+            );
+            for formula in [
+                "({:of ?x :with 0} math-sum N)",
+                "({:of ?x :subtract 0} math-difference N)",
+                "({:of ?x :times 1} math-product N)",
+                "({:of ?x :by 1} math-quotient N)",
+                "({:of ?x :with 0} math-sum ?y)",
+                "({:of ?x :by 1} math-quotient ?y)",
+            ] {
+                let formula = formula.replace('N', number);
+                let read = match formula.contains("?y") {
+                    true => format!("(?p :{read} ?x) (?y = {number})"),
+                    false => format!("(?p :{read} ?x)"),
+                };
+                for body in [
+                    format!("{read} {formula}"),
+                    format!("{read} (unless {formula})"),
+                ] {
+                    let left = match body.contains("unless") {
+                        true => "x:1",
+                        false => "x:2",
+                    };
+                    for (form, rule) in [
+                        ("select", None),
+                        ("rule", Some(format!("(rule (deduce (?p :o/v 1)) {body})"))),
+                        (
+                            "map",
+                            Some(format!(
+                                "(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"
+                            )),
+                        ),
+                    ] {
+                        let (steps, ask) = match &rule {
+                            None => (vec![facts.as_str()], format!("(select {body})")),
+                            Some(rule) => (
+                                vec![facts.as_str(), rule.as_str()],
+                                "(select (?p :o/v ?v))".to_string(),
+                            ),
+                        };
+                        let rows = after(&steps, &ask).await.map_err(|error| error.to_string());
+                        let right = matches!(&rows, Ok(rows)
+                            if matches!(rows.as_slice(), [row] if row.starts_with(&format!("({left} "))));
+                        if !right {
+                            wrong.push(format!("{form}: {body}: {rows:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A whole number of any size stands in a list, a tuple's run, a record and a
+/// set in a rule, read and concluded, as it does in a select and a fact.
+#[dialog_common::test]
+async fn it_takes_a_big_number_inside_a_value_in_a_rule() -> Result<()> {
+    let mut wrong = Vec::new();
+    for number in BIG {
+        for held in [
+            "[N]",
+            "[1 ?w N]",
+            "{:m N}",
+            "{:m [N ?w]}",
+            "#{N}",
+            "[[N 1] 2]",
+        ] {
+            let held = held.replace('N', number);
+            let stored = held.replace("?w", "7");
+            let facts = format!("(assert (x:1 :s/v {stored})) (assert (x:2 :s/v 7))");
+            let tied = format!("(?p :s/v ?k) (?k = {stored})");
+            for (premise, concluded) in [
+                (format!("(?p :s/v {held})"), "1".to_string()),
+                (tied, "1".to_string()),
+                ("(?p :s/v ?w) (?w = 7)".to_string(), held.clone()),
+                (
+                    format!("(?p :s/v ?k) (unless (?k = {stored}))"),
+                    "1".to_string(),
+                ),
+            ] {
+                let found = match concluded == "1" && !premise.contains("unless") {
+                    true => "x:1",
+                    false => "x:2",
+                };
+                let expected = match concluded == "1" {
+                    true => format!("({found} :o/v 1)"),
+                    false => format!("({found} :o/v {stored})"),
+                };
+                for rule in [
+                    format!("(rule (deduce (?p :o/v {concluded})) {premise})"),
+                    format!("(deduce {{:when #{{{premise}}} :assert #{{(?p :o/v {concluded})}}}})"),
+                ] {
+                    let rows = after(&[&facts, &rule], "(select (?p :o/v ?v))")
+                        .await
+                        .map_err(|error| error.to_string());
+                    let same = matches!(&rows, Ok(rows) if matches!(rows.as_slice(), [row]
+                        if row.replace(".0", "") == expected.replace(".0", "")));
+                    if !same {
+                        wrong.push(format!("{rule}: {rows:?}, not {expected}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

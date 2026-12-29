@@ -3332,9 +3332,34 @@ fn variable(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
 
-/// The engine's spelling of a pattern, which a rule's cell holds.
+/// The engine's spelling of a pattern, which a rule's cell holds. A whole
+/// number past 64 bits in it is held by its digits, as one that is a cell of
+/// its own is ([`decimal`]).
 fn spelled(pattern: &Pattern) -> Result<Json, Error> {
-    serde_json::to_value(pattern).map_err(|error| refused("the pattern", error))
+    let pattern = pattern.map_terms(&|term| match term {
+        dialog_query::Term::Constant(value) => match past_64_bits(value) {
+            Some(number) => dialog_query::Term::Constant(number),
+            None => term.clone(),
+        },
+        _ => term.clone(),
+    });
+    serde_json::to_value(&pattern).map_err(|error| refused("the pattern", error))
+}
+
+/// `value` by its digits, where it is a whole number past 64 bits, which no
+/// JSON number is.
+fn past_64_bits(value: &Value) -> Option<Value> {
+    let held = match value {
+        Value::UnsignedInt(natural) => u64::try_from(*natural).is_ok(),
+        Value::SignedInt(integer) => {
+            i64::try_from(*integer).is_ok() || u64::try_from(*integer).is_ok()
+        }
+        _ => true,
+    };
+    match held {
+        true => None,
+        false => Value::decimal(value.number()?).ok(),
+    }
 }
 
 /// One Dialog-DB rule being put together: the names its variables go
