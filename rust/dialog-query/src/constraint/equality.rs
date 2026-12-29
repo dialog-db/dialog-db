@@ -83,17 +83,14 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 }
 
 /// `value` read as a value of `kind`, the type of the variable an
-/// equality carries it into: through its lens where `kind` holds
-/// `value`'s own type (a `natural:8` reads a peer's `300` as nothing), and only as the number it is where `kind` holds another
-/// number type, as a join of a read of one number type with a read of
-/// another matches by exact value (#1078): the float `3.0` is the
-/// integer `3`, the float `3.5` is no integer. `None` for a value
-/// `kind` does not read.
-fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
-    let read = meet.view(value.clone())?;
-    let foreign =
-        value.data_type().is_number() && !meet.primitive_part().contains(value.data_type());
-    (!foreign || read.same_number(value)).then_some(read)
+/// equality carries it into: a number only as the number it is, as a join of
+/// a read of one number type with a read of another matches by exact value
+/// (#1078). The float `3.0` is the integer `3`, the float `3.5` is no
+/// integer and no `natural:8`, and a `natural:8` reads a peer's `300` as
+/// nothing. `None` for a value `kind` does not read.
+fn read_in(kind: &Kind, value: &Value) -> Option<Value> {
+    let read = kind.view(value.clone())?;
+    (!value.data_type().is_number() || read.same_number(value)).then_some(read)
 }
 
 /// `value`, which the variable `from` holds, as the equality carries it
