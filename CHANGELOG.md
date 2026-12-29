@@ -106,9 +106,10 @@ What this changes for you:
   a rule of 35 premises over 15 variables in which every two variables meet once. The
   error says what to change: give one of the variables that look alike a premise the
   others do not have, or split the rule in two.
-- A rule that has alike parts, in which variables could trade places, may have another
-  identity than an unreleased build of 0.6 gave it. Of 22,712 rules the tests of
-  the notation store, the 16 that move are written to be symmetrical.
+- A rule in which variables could trade places may have another identity than an
+  unreleased build of 0.6 gave it: one that reads two things of a document by one
+  relation, say, and asks the same of both. Of 22,712 rules the tests of the notation
+  store, 16 move.
 - `rule::canonical::labelling` answers `Option<Vec<String>>`, the variables in order.
 
 Why: how long a rule is, is its writer's choice, and every replica the rule is synced

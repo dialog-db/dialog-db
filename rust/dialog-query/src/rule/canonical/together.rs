@@ -85,6 +85,10 @@ impl Together {
         slots: &mut Slots,
     ) -> Result<(), TypeError> {
         let parameters = premise.parameters();
+        // Nearly every premise is of neither kind.
+        if classes.is_none() && !parameters.has_shapes() {
+            return Ok(());
+        }
         let mut parts = BTreeMap::new();
         if parameters.has_shapes() {
             for (name, _) in parameters.iter() {
@@ -112,6 +116,9 @@ impl Together {
         pattern: &Pattern,
         slots: &mut Slots,
     ) -> Result<Vec<String>, TypeError> {
+        if let Pattern::Term(_) = pattern {
+            return Ok(Vec::new());
+        }
         let placed = pattern.placed();
         // The parts of each kind, and of each part the slots of its leaves.
         let mut kinds: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
