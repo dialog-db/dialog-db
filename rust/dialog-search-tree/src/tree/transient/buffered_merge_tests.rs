@@ -210,3 +210,53 @@ async fn it_holds_what_the_merges_brought() -> Result<()> {
     assert_eq!(canonical(&merged, &storage).await?, *expected.root());
     Ok(())
 }
+
+/// A run of look-ups that remembers its place answers each key as a look-up
+/// of its own does: over a stored tree with writes in its buffers, over one
+/// being edited, and for keys that go back. It walks down once for each leaf.
+#[dialog_common::test]
+async fn it_looks_a_run_of_keys_up_as_one_at_a_time() -> Result<()> {
+    let storage = ObservingBlocks::new();
+    let mut tree = base(&storage).await?;
+    for (round, step) in [31, 211, 997].into_iter().enumerate() {
+        let gone = (7..HELD).step_by(step * 3).map(|key| (key, None));
+        let new = (round as u32..HELD + 500)
+            .step_by(step)
+            .map(|key| (key, Some(vec![round as u8; 24])));
+        let ops = gone.chain(new);
+        let mut delta = Nodes::zero();
+        tree = tree
+            .edit()
+            .buffer(ops.map(|(key, op)| (key.to_be_bytes(), op)), &storage)
+            .await?
+            .persist(&mut delta)?;
+        storage.flush(&mut delta);
+    }
+    let edited = tree
+        .edit()
+        .insert(9_000u32.to_be_bytes(), vec![9], &storage)
+        .await?
+        .delete(&15_000u32.to_be_bytes(), &storage)
+        .await?
+        .buffer([(4u32.to_be_bytes(), None)], &storage)
+        .await?;
+
+    let back_and_forth = (0..HELD).step_by(701).flat_map(|key| [key + 40, key]);
+    let keys: Vec<u32> = (0..HELD + 600).chain(back_and_forth).collect();
+    for tree in [tree.edit(), edited] {
+        storage.reset();
+        let (mut place, mut held) = (None, Vec::with_capacity(keys.len()));
+        for key in &keys {
+            let key = key.to_be_bytes();
+            let found = tree.get_along(&key, Some(&mut place), &storage);
+            held.push(found.await?);
+        }
+        let asked = storage.read_log().len();
+        assert!(asked < 1_000, "{asked} nodes are asked for");
+        for (key, held) in keys.iter().zip(held) {
+            let alone = tree.get(&key.to_be_bytes(), &storage).await?;
+            assert_eq!(held, alone, "the entry at {key}");
+        }
+    }
+    Ok(())
+}

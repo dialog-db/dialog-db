@@ -40,6 +40,9 @@ struct Derived {
     summary: OnceLock<(Knobs, Arc<PieceSummary>)>,
 }
 
+/// The most bytes reserved for a leaf's decoded keys before they are decoded.
+const ARENA_AHEAD: usize = 1 << 18;
+
 /// A leaf segment's decoded keys in entry order, stored as one flat arena with
 /// per-entry end offsets rather than a `Vec<Vec<u8>>`.
 ///
@@ -618,9 +621,16 @@ where
         match self.body() {
             NodeBody::Segment(segment) => {
                 let mut keys = segment.keys::<Key>()?;
+                // An entry takes a byte of the node at least, so a count that
+                // is not true reserves no more than the node is large.
+                let count = segment.len().min(self.size());
                 let mut arena = Vec::new();
-                let mut ends = Vec::new();
+                let mut ends = Vec::with_capacity(count);
                 while let Some((_, key)) = keys.next_key()? {
+                    if arena.is_empty() {
+                        // The keys of a leaf are about as long as its first.
+                        arena.reserve((key.len() * count).min(ARENA_AHEAD));
+                    }
                     arena.extend_from_slice(key);
                     ends.push(arena.len());
                 }

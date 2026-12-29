@@ -14,6 +14,7 @@
 //! no shape decisions, because the shape was already established at edit time.
 
 use crate::nodes::{Preload, Read};
+use crate::tree::Place;
 use crate::{
     BOTTOM_RANK, Change, Delta, DialogSearchTreeError, Differential, Distribution, Entry,
     Geometric, Hashed, HitchhikerTree, IndexPieceOrigin, Key, Link, Manifest, Node, Novelty,
@@ -39,10 +40,7 @@ use rkyv::{
     validation::{Validator, archive::ArchiveValidator, shared::SharedValidator},
 };
 use std::{
-    collections::{
-        BTreeMap, HashMap, HashSet, VecDeque,
-        btree_map::Entry::{Occupied, Vacant},
-    },
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     marker::PhantomData,
     mem,
     ops::{Bound, RangeBounds, RangeInclusive},
@@ -80,7 +78,8 @@ const OPEN_WIDTH: usize = 32;
 /// more overlap; the bound keeps a pass from running away on a tall tree.
 const OPEN_LEVELS: usize = 4;
 
-/// What the changes of a batch come to, by key.
+/// What the changes of a batch come to, by key. A key the tree still answers
+/// for is not in it.
 type Resolved<Key, Value> = BTreeMap<Key, Slot<Value>>;
 
 /// The entry of one key while a batch is resolved.
@@ -89,6 +88,55 @@ struct Slot<Value> {
     stored: Option<Value>,
     /// What the changes so far leave there.
     now: Option<Value>,
+}
+
+/// The key of `change`, and what is there once it is applied to `now`.
+fn resulting<Key, Value>(
+    now: Option<Value>,
+    change: Change<Key, Value>,
+) -> Result<(Key, Option<Value>), DialogSearchTreeError>
+where
+    Value: self::Value + PartialEq,
+    Value: for<'a> Serialize<
+        Strategy<Serializer<AlignedVec, ArenaHandle<'a>, Share>, rkyv::rancor::Error>,
+    >,
+{
+    let entry = match change {
+        Change::Add(entry) => entry,
+        // Only the very entry is removed.
+        Change::Remove(entry) => {
+            let left = now.filter(|now| *now != entry.value);
+            return Ok((entry.key, left));
+        }
+    };
+    let Some(existing) = now else {
+        return Ok((entry.key, Some(entry.value)));
+    };
+    if existing == entry.value {
+        return Ok((entry.key, Some(existing)));
+    }
+    // Two different values contending for one key: ask the value type first (it
+    // can encode semantics the bytes cannot: a tombstone beating any
+    // concurrent assertion), and fall back to the deterministic
+    // last-write-wins hash race. Both paths are antisymmetric, so replicas
+    // integrating in opposite directions pick the same winner and converge.
+    // The loser is FUSED into the winner rather than dropped, so value types
+    // that aggregate (collapsed claim versions) survive the contest on both
+    // sides identically.
+    let replaces = match entry.value.prevails_over(&existing) {
+        Some(verdict) => verdict,
+        None => {
+            let existing_hash = value_identity(&existing)?;
+            let new_hash = value_identity(&entry.value)?;
+            new_hash.as_bytes() > existing_hash.as_bytes()
+        }
+    };
+    let winner = if replaces {
+        Value::fuse(entry.value, &existing)
+    } else {
+        Value::fuse(existing, &entry.value)
+    };
+    Ok((entry.key, Some(winner)))
 }
 
 /// The root of a [`TransientTree`].
@@ -674,10 +722,27 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
+        self.get_along(key, None, storage).await
+    }
+
+    /// [`get`](Self::get) for one of a run of keys in ascending order: those
+    /// that end in one stored leaf walk down to it once, and `place` is where
+    /// the last one ended.
+    async fn get_along<Env>(
+        &self,
+        key: &Key,
+        place: Option<&mut Option<Place<Key, Value>>>,
+        storage: &Env,
+    ) -> Result<Option<Value>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
         let mut node = match &self.root {
             TransientRoot::Empty => return Ok(None),
             TransientRoot::Unloaded(hash) => {
-                return self.persistent_get(hash, key, storage).await;
+                return self.persistent_get(hash, key, place, storage).await;
             }
             TransientRoot::Loaded(node) => node,
         };
@@ -701,7 +766,7 @@ where
                     }
                     match &index.children[at] {
                         Node::Persistent(link) => {
-                            return self.persistent_get(&link.node, key, storage).await;
+                            return self.persistent_get(&link.node, key, place, storage).await;
                         }
                         Node::Transient(child) => node = child,
                     }
@@ -726,6 +791,7 @@ where
         &self,
         hash: &Blake3Hash,
         key: &Key,
+        place: Option<&mut Option<Place<Key, Value>>>,
         storage: &Env,
     ) -> Result<Option<Value>, DialogSearchTreeError>
     where
@@ -735,7 +801,10 @@ where
     {
         let subtree: PersistentTree<Key, Value, D> =
             PersistentTree::seal(self.reading.clone(), hash.clone());
-        subtree.get(key, storage).await
+        match place {
+            Some(place) => subtree.get_along(key, place, storage).await,
+            None => subtree.get(key, storage).await,
+        }
     }
 
     /// Streams the entries of the in-flight transient tree whose keys fall in
@@ -1069,6 +1138,8 @@ where
         Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
         Value: PartialEq,
     {
+        // The changes come in key order, so many in a row land in one leaf.
+        let mut place = None;
         loop {
             // The next window opens when every change of the last one has
             // been applied.
@@ -1080,53 +1151,24 @@ where
                 break;
             };
 
-            let (Change::Add(entry) | Change::Remove(entry)) = &change;
-            let slot = match resolved.entry(entry.key.clone()) {
-                Occupied(slot) => slot.into_mut(),
-                Vacant(slot) => {
-                    let stored = self.get(slot.key(), storage).await?;
-                    slot.insert(Slot {
-                        now: stored.clone(),
-                        stored,
-                    })
-                }
+            if let Some(slot) = resolved.get_mut(change.key()) {
+                slot.now = resulting(slot.now.take(), change)?.1;
+                continue;
+            }
+            // Most changes of a merge can be ones the tree has already. Those
+            // are not kept: the tree goes on answering for their keys.
+            let stored = self.get_along(change.key(), Some(&mut place), storage);
+            let stored = stored.await?;
+            let told = match &change {
+                Change::Add(entry) => stored.as_ref() == Some(&entry.value),
+                Change::Remove(entry) => stored.as_ref() != Some(&entry.value),
             };
-            match change {
-                Change::Add(entry) => match slot.now.take() {
-                    None => slot.now = Some(entry.value),
-                    Some(existing) if existing == entry.value => slot.now = Some(existing),
-                    Some(existing) => {
-                        // Two different values contending for one key: ask
-                        // the value type first (it can encode semantics the
-                        // bytes cannot — a tombstone beating any concurrent
-                        // assertion), and fall back to the deterministic
-                        // last-write-wins hash race. Both paths are
-                        // antisymmetric, so replicas integrating in opposite
-                        // directions pick the same winner and converge — and
-                        // the loser is FUSED into the winner rather than
-                        // dropped, so value types that aggregate (collapsed
-                        // claim versions) survive the contest on both sides
-                        // identically.
-                        let replaces = match entry.value.prevails_over(&existing) {
-                            Some(verdict) => verdict,
-                            None => {
-                                let existing_hash = value_identity(&existing)?;
-                                let new_hash = value_identity(&entry.value)?;
-                                new_hash.as_bytes() > existing_hash.as_bytes()
-                            }
-                        };
-                        slot.now = Some(if replaces {
-                            Value::fuse(entry.value, &existing)
-                        } else {
-                            Value::fuse(existing, &entry.value)
-                        });
-                    }
-                },
-                Change::Remove(entry) => {
-                    if slot.now.as_ref() == Some(&entry.value) {
-                        slot.now = None;
-                    }
-                }
+            if told {
+                continue;
+            }
+            let (key, now) = resulting(stored.clone(), change)?;
+            if now != stored {
+                resolved.insert(key, Slot { stored, now });
             }
         }
         Ok(())
