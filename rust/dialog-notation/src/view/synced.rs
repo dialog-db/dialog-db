@@ -58,11 +58,17 @@ pub(crate) fn source(tree: &Syntax, shaped: &Shaped) -> Option<Value> {
     data::map([(FORM, tree.value().ok()?), (READS, reads)]).ok()
 }
 
+/// [`SHAPE`], as a relation.
+#[cfg(feature = "repository")]
+pub(crate) fn shape_attr() -> dialog_corpus::Relation {
+    SHAPE.parse().expect("a relation")
+}
+
 /// The fact that `source` is what `rule` was written as.
 #[cfg(feature = "repository")]
 pub(crate) fn beside(rule: &DeductiveRule, source: &Value) -> Meta {
     Meta {
-        the: SHAPE.parse().expect("a relation"),
+        the: shape_attr(),
         of: rule.this(),
         is: source.clone(),
     }
@@ -128,7 +134,7 @@ mod from_branch {
     use dialog_repository::Branch;
     use futures_util::future::{try_join, try_join_all};
 
-    use super::{SHAPE, Shaped, read};
+    use super::{Shaped, read, shape_attr};
     use crate::analyze::{read_attributes, read_values};
     use crate::live::Reader;
     use crate::phase::claim::{Claim, Type};
@@ -437,7 +443,7 @@ mod from_branch {
         rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
         let mut seen = BTreeSet::new();
         rules.retain(|rule| !gone.contains(&rule.of) && seen.insert(rule.of.clone()));
-        let the: Relation = SHAPE.parse().expect("a relation");
+        let the = shape_attr();
         // A form is drawn of a rule that stands: one whose body was taken
         // away answers nothing, and what was said of it says nothing.
         let sources = rules.iter().map(|rule| {
@@ -517,6 +523,8 @@ mod from_branch {
     ///
     /// Of several the one stored last is drawn, or the last before it that
     /// can be: a peer's view that this page refuses takes no other's place.
+    /// A read of the relation as data elects for each subject, so the two may
+    /// differ, and the warning says so (#2149).
     fn keep(
         relation: &str,
         found: &BTreeMap<String, Held>,
@@ -567,7 +575,10 @@ mod from_branch {
                 let first = match drawn {
                     Some(rule) => format!(
                         "{} rules conclude {relation}, and the view stored last is drawn, \
-                         {rule}. To keep it alone, {}",
+                         {rule}, for every subject. A read of {relation} as data chooses \
+                         among these rules for each subject, and not by which was stored \
+                         last, so for some it may answer what another of these rules says, \
+                         or a subject this view leaves out. To have one answer, and keep this view alone, {}",
                         rules.len(),
                         others.join(" and ")
                     ),

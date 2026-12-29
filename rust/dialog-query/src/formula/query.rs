@@ -88,6 +88,18 @@ macro_rules! define_formulas {
                 vec![ $( ($name, <$ty>::cells().into()), )* ]
             }
 
+            /// The formula `name` of `terms`: `None` where a rule can hold
+            /// none of the name.
+            pub(crate) fn named(
+                name: &str,
+                terms: Parameters,
+            ) -> Option<Result<Self, crate::error::TypeError>> {
+                match name {
+                    $( $name => Some(<$ty>::apply(terms).map(Self::$variant)), )*
+                    _ => None,
+                }
+            }
+
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
                 match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS }
@@ -175,6 +187,7 @@ define_formulas! {
     "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
     "collection/concatenate"  => CollectionConcatenate(super::collection::Concatenate, super::collection::ConcatenateQuery),
     "collection/firsts"       => CollectionFirsts(super::collection::Firsts, super::collection::FirstsQuery),
+    "collection/whole"        => CollectionWhole(super::collection::Whole, super::collection::WholeQuery),
 
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),
@@ -237,8 +250,25 @@ impl FormulaQuery {
     /// by value. Data values are never touched —
     /// only literals adapt, which is the strict-data /
     /// polymorphic-literal split (see notes/formula-schemes.md).
+    ///
+    /// A literal held by its digits, a whole number past 64 bits, is first
+    /// read as the number arithmetic computes with ([`Numeric::literal`]), so
+    /// it adapts as a smaller one does.
     fn adapt_literals(&self, row: &Match) -> Parameters {
         let mut parameters = self.parameters();
+        // Asked of every row, and hardly any formula holds one.
+        let held = parameters
+            .iter()
+            .any(|(_, term)| matches!(term, Term::Constant(Value::Decimal(_))));
+        if held {
+            for (slot, _) in self.cells().iter().filter(|(_, cell)| cell.computes()) {
+                if let Some(Term::Constant(value @ Value::Decimal(_))) = parameters.get(slot)
+                    && let Some(number) = Numeric::literal(value)
+                {
+                    parameters.insert(slot.to_string(), Term::Constant(Value::from(number)));
+                }
+            }
+        }
         let mut instantiation: HashMap<&str, (u8, ValueType)> = HashMap::new();
 
         // First pass: the row's instantiation per scheme group, from
