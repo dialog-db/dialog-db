@@ -2628,8 +2628,8 @@ pub(crate) fn unheld(
     })
 }
 
-/// The source of `premise`, a `coalesce`, without its mark, the fallback, and
-/// the variable it gives.
+/// The source and the fallback of `premise`, a `coalesce`, and the variable
+/// it gives.
 fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
     let Some((Syntax::Map(entries), "coalesce", Syntax::Variable(result))) = formula_parts(premise)
     else {
@@ -2641,8 +2641,7 @@ fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
             .find(|(key, _)| member(key) == Some(name))
             .map(|(_, value)| value)
     };
-    let source = super::optional::unmarked(part("source")?);
-    Some((source, part("fallback")?, result))
+    Some((part("source")?, part("fallback")?, result))
 }
 
 /// What a value written into a claim may be that the claim does not hold.
