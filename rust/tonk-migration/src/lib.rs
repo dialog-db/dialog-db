@@ -11,7 +11,9 @@
 //! facts came in.
 
 mod concept;
+mod html;
 mod names;
+mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,8 +25,8 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Space {
-    /// The addresses of the concepts, commands, rules, views and cells that
-    /// tonk's own library wrote and nobody changed. They are read, since a
+    /// The addresses of the concepts, commands, rules and cells that tonk's
+    /// own library wrote and nobody changed. They are read, since a
     /// person's own may name them, and have no outcome: the new library
     /// takes their place.
     pub library: BTreeSet<String>,
@@ -43,6 +45,8 @@ pub struct Space {
     /// Every stored rule, by its address.
     pub rules: BTreeMap<String, Rule>,
     /// What is stored of a view, by the address of the concept it shows.
+    /// A facet with the library's own text is left out of it: every one that
+    /// is here has an outcome.
     pub views: BTreeMap<String, View>,
     /// The notebook blocks that hold a cell, by the block's address.
     pub cells: BTreeMap<String, Cell>,
@@ -176,6 +180,14 @@ pub enum Note {
     Style(Option<String>),
     /// The named font.
     Font(String),
+    /// An attribute of a custom element with a hyphen in its name. The page
+    /// lists it for the element, or the text is refused.
+    Attribute {
+        /// `wa-copy-button`.
+        element: String,
+        /// `copy-label`.
+        name: String,
+    },
 }
 
 /// Why something has no text. It stays stored as it is.
@@ -213,9 +225,14 @@ pub enum Kept {
 /// that has no counterpart is kept by itself: its command and the command's
 /// other rules are converted.
 ///
+/// A view has an outcome for each facet. Its text makes one rule, and what
+/// it was in 0.5, the facts under its concept, is no rule to withdraw.
+///
 /// A rule that reads no command is not here: Dialog's own migration moves
 /// it as it is stored.
 pub fn convert(space: &Space) -> Vec<Outcome> {
     let names = names::Names::of(space);
-    concept::outcomes(space, &names)
+    let mut out = concept::outcomes(space, &names);
+    out.extend(view::outcomes(space, &names));
+    out
 }

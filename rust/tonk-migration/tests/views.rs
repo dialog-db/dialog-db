@@ -1,0 +1,286 @@
+//! What the views of a space become.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use tonk_migration::{
+    Attribute, Concept, Converted, Event, Kept, Note, Origin, Space, View, convert,
+};
+
+/// The space tonk 0.9.5 wrote of a concept with eight facets. The text was
+/// applied to 0.6 beside the same facts, and for three plants each facet
+/// made the elements and texts that `tonk render` did.
+#[test]
+fn it_converts_views() {
+    let space: Space = serde_json::from_str(include_str!("stores/plants.json")).expect("a space");
+    let text: String = convert(&space)
+        .into_iter()
+        .map(|outcome| outcome.result.expect("a text").text)
+        .collect();
+    assert_eq!(text, include_str!("stores/plants.clj"));
+}
+
+fn attribute(id: &str, kind: &str, pick: &str) -> Attribute {
+    Attribute {
+        id: id.into(),
+        kind: kind.into(),
+        pick: pick.into(),
+        ..Attribute::default()
+    }
+}
+
+/// A door with a name, and a bell that is rung by whom and how loud.
+fn doors(facet: &str, template: &str) -> Space {
+    let fields = |fields: &[(&str, &str)]| {
+        fields
+            .iter()
+            .map(|(label, address)| (label.to_string(), address.to_string()))
+            .collect()
+    };
+    Space {
+        names: BTreeMap::from([
+            ("door".into(), "concept:door".into()),
+            ("ring".into(), "concept:ring".into()),
+            ("on/ring".into(), "event:ring".into()),
+            ("on/listen".into(), "event:listen".into()),
+        ]),
+        concepts: BTreeMap::from([
+            (
+                "concept:door".into(),
+                Concept {
+                    fields: fields(&[("name", "the:name"), ("sign", "the:sign")]),
+                    ..Concept::default()
+                },
+            ),
+            (
+                "concept:ring".into(),
+                Concept {
+                    command: true,
+                    fields: fields(&[("door", "the:door"), ("loud", "the:loud")]),
+                    optional: vec!["loud".into()],
+                    ..Concept::default()
+                },
+            ),
+        ]),
+        attributes: BTreeMap::from([
+            (
+                "the:name".into(),
+                attribute("xyz.house.door/name", "text:", "last:"),
+            ),
+            (
+                "the:sign".into(),
+                attribute("xyz.house.door/sign", "text:", "all:"),
+            ),
+            (
+                "the:door".into(),
+                attribute("xyz.house.ring/door", "entity:", "last:"),
+            ),
+            (
+                "the:loud".into(),
+                attribute("xyz.house.ring/loud", "natural:", "last:"),
+            ),
+        ]),
+        events: BTreeMap::from([
+            (
+                "event:ring".into(),
+                Event {
+                    kind: "click".into(),
+                    sources: BTreeMap::from([("door".into(), "{this}".into())]),
+                    ..Event::default()
+                },
+            ),
+            (
+                "event:listen".into(),
+                Event {
+                    kind: "ring".into(),
+                    sources: BTreeMap::from([("door".into(), ".detail.door".into())]),
+                    ..Event::default()
+                },
+            ),
+        ]),
+        views: BTreeMap::from([(
+            "concept:door".into(),
+            View {
+                facets: BTreeMap::from([(facet.into(), template.into())]),
+                ..View::default()
+            },
+        )]),
+        ..Space::default()
+    }
+}
+
+fn shown(space: &Space) -> Result<Converted, Kept> {
+    convert(space)
+        .into_iter()
+        .find(|outcome| matches!(outcome.of, Origin::View(..)))
+        .expect("an outcome of the view")
+        .result
+}
+
+/// A handler of 0.6 gives every field of its command, so one that the event
+/// has no source for reads a relation that nothing writes.
+#[test]
+fn it_sends_a_command_without_its_optional_field() {
+    let text = shown(&doors("ui", "<b on:ring=ring>{name}</b>"))
+        .expect("a text")
+        .text;
+    assert_eq!(
+        text,
+        "(concept :unsaid/natural :the xyz.tonk.unsaid/natural :as natural)\n\
+         (concept :door-view/ui :the xyz.house.door.view/ui :as {:html any})\n\
+         (view/html (?this :door-view/ui ?markup-of-view)\n  \
+         (?this :house/door {:name ?name})\n  \
+         (?this :unsaid/natural (option ?unsaid-natural))\n  \
+         (?markup-of-view = [:b {:onclick (:house/ring! \
+         {:door ?this :loud (option ?unsaid-natural)})} ?name]))\n"
+    );
+}
+
+/// Two rows of the same markup are one row in 0.6, so each says its entity.
+#[test]
+fn it_keeps_rows_apart() {
+    let text = shown(&doors("directory", "<ul><li id={this}>{name}</li></ul>")).expect("a text");
+    assert!(
+        text.text
+            .contains("[:ul ... (distinct [:li {:id ?this} ?name])]"),
+        "{}",
+        text.text
+    );
+    let text = shown(&doors("directory", "<p>{name}</p>")).expect("a text");
+    assert!(
+        text.text
+            .contains("... (distinct [:p {:data-entity ?this} ?name])"),
+        "{}",
+        text.text
+    );
+}
+
+/// A directory of no field is there before the first entity is.
+#[test]
+fn it_shows_a_directory_without_rows() {
+    let text = shown(&doors("directory", "<tonk-display model=door />"))
+        .expect("a text")
+        .text;
+    assert!(
+        text.ends_with(
+            "(view/html (tonk:house/door :door-view/directory ?markup-of-view)\n  \
+             (?markup-of-view = [:tonk-display {:model :xyz.house/door}]))\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn it_keeps_a_view_it_can_not_say() {
+    let said = |said: &str| Kept::NoCounterpart { said: said.into() };
+    let missing = |name: &str| Kept::Missing { name: name.into() };
+    for (facet, template, kept) in [
+        ("ui", "<script>1</script>", said("<script> in a view")),
+        (
+            "ui",
+            "<b onclick='x()'>a</b>",
+            said("a script under `onclick`"),
+        ),
+        (
+            "ui",
+            "<b style='color: {name}'>a</b>",
+            said("a style that a value writes, `color: {name}`"),
+        ),
+        (
+            "ui",
+            "<b on:listen=ring>a</b>",
+            said("an entity read off the event, `.detail.door`"),
+        ),
+        (
+            "ui",
+            "<b title={dom.host/view}>a</b>",
+            said("{dom.host/view}, which reads the element around the view"),
+        ),
+        (
+            "ui",
+            "<b on:ring=ring on:ring=ring>a</b>",
+            said("two commands for one `click`"),
+        ),
+        (
+            "directory",
+            "<b>{name}</b><i>{name}</i>",
+            said("a directory whose rows are several elements side by side"),
+        ),
+        ("ui", "<b>{color}</b>", missing("{color}")),
+        ("ui", "<b on:knock=ring>a</b>", missing("on/knock")),
+        ("ui", "<b on:ring=knock>a</b>", missing("knock")),
+        ("ui", "<tonk-display model=window />", missing("window")),
+    ] {
+        assert_eq!(shown(&doors(facet, template)), Err(kept), "{template}");
+    }
+}
+
+/// A view of a concept that the space does not hold, and one of a concept
+/// that is kept itself.
+#[test]
+fn it_keeps_a_view_with_its_concept() {
+    let mut space = doors("ui", "<b>{name}</b>");
+    space.attributes.remove("the:name");
+    assert_eq!(
+        shown(&space),
+        Err(Kept::Needs {
+            origin: Origin::Concept("concept:door".into())
+        })
+    );
+    space.concepts.remove("concept:door");
+    assert_eq!(
+        shown(&space),
+        Err(Kept::Missing {
+            name: "concept:door".into()
+        })
+    );
+}
+
+/// What the text does not carry over is said beside it.
+#[test]
+fn it_notes_what_it_leaves_out() {
+    let mut space = doors(
+        "ui",
+        "<style>b { color: red }</style><wa-copy-button copy-label=a value={name} />",
+    );
+    let view = space.views.get_mut("concept:door").expect("the view");
+    view.styles
+        .insert("night".into(), "b { color: blue }".into());
+    let converted = shown(&space).expect("a text");
+    assert!(!converted.text.contains("color"), "{}", converted.text);
+    assert_eq!(
+        converted.notes,
+        [
+            Note::Style(None),
+            Note::Attribute {
+                element: "wa-copy-button".into(),
+                name: "copy-label".into()
+            },
+            Note::Style(Some("night".into())),
+        ]
+    );
+}
+
+/// A view that names the library's concepts names them as 0.6's library
+/// does.
+#[test]
+fn it_names_the_library() {
+    let mut space = doors("ui", "<tonk-display model=table entity={this} />");
+    space.names.insert("table".into(), "tonk:table".into());
+    space.library = BTreeSet::from(["tonk:table".to_string(), "the:table".to_string()]);
+    space.attributes.insert(
+        "the:table".into(),
+        attribute("xyz.tonk.table/name", "text:", "last:"),
+    );
+    space.concepts.insert(
+        "tonk:table".into(),
+        Concept {
+            fields: BTreeMap::from([("name".into(), "the:table".into())]),
+            ..Concept::default()
+        },
+    );
+    let text = shown(&space).expect("a text").text;
+    assert!(
+        text.contains("[:tonk-display {:model :xyz.tonk.table/name :entity ?this}]"),
+        "{text}"
+    );
+}

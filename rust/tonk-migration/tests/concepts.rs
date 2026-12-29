@@ -16,20 +16,20 @@ fn text(space: &Space) -> String {
         .collect()
 }
 
-/// The space tonk 0.6.16-rc.1 wrote of a document with four concepts, two
-/// commands and four rules. The text was applied to 0.6, and after the same
-/// facts and the same commands both held the same.
+/// The space that tonk 0.9.5, on Dialog 0.5.0, wrote of a document with four
+/// concepts, two commands and four rules. The text was applied to 0.6, and
+/// after the same facts and the same commands both held the same.
 #[test]
 fn it_converts_a_space() {
     let space = space(include_str!("stores/pets.json"));
     assert_eq!(text(&space), include_str!("stores/pets.clj"));
 }
 
-/// 0.5.0 stores a rule's effects under `assert!` and `retract!`, and
-/// `pick: all:` for a relation of many values.
+/// A build of 0.6 stores a rule's effects under `induce`, and 0.5.0 under
+/// `assert!` and `retract!`, with `pick: all:` for a relation of many values.
 #[test]
 fn it_reads_both_forms_of_a_stored_rule() {
-    let new = space(include_str!("stores/pets.json"));
+    let new = space(include_str!("stores/pets-6.json"));
     let mut old = new.clone();
     for rule in old.rules.values_mut() {
         let source = rule.source.to_string();

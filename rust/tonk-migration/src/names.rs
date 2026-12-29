@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{Concept, Kept, Space};
@@ -17,7 +18,7 @@ pub(crate) struct Claim {
     pub short: String,
     /// What it is parted from others by: its relation, or for a collection
     /// its domain and `at`.
-    long: String,
+    pub long: String,
     /// `text`, or `{position entity}`.
     pub kind: String,
     /// Whether an entity holds one value for each key.
@@ -45,6 +46,28 @@ pub(crate) struct Record {
     /// `xyz.tonk/todo`.
     pub full: String,
     pub fields: BTreeMap<String, Field>,
+    /// The fields the library's record of this name holds, where it is the
+    /// library's.
+    pub held: Option<BTreeSet<String>>,
+}
+
+/// What tonk's library is called in 0.6: a space's own views and rules name
+/// it by what 0.5's was.
+#[derive(Debug, Default, Deserialize)]
+struct Library {
+    /// The short name and the type of each relation, by its full name.
+    relations: BTreeMap<String, (String, String)>,
+    /// The concepts and commands by their name in 0.5.
+    concepts: BTreeMap<String, Known>,
+}
+
+/// A concept or a command of the library.
+#[derive(Clone, Debug, Deserialize)]
+struct Known {
+    short: String,
+    full: String,
+    /// What its record holds. Empty where it is one claim.
+    fields: BTreeSet<String>,
 }
 
 /// Every name of a space.
@@ -56,20 +79,34 @@ pub(crate) struct Names {
     pub concepts: BTreeMap<String, Result<Record, Kept>>,
     /// The commands by their address.
     pub commands: BTreeMap<String, Result<Record, Kept>>,
+    /// What a view is, by its concept's address and its facet.
+    pub views: BTreeMap<(String, String), Claim>,
 }
 
 impl Names {
     pub fn of(space: &Space) -> Self {
         let mut names = Names::default();
+        let library: Library =
+            serde_json::from_str(include_str!("library.json")).unwrap_or_default();
+        let known: BTreeMap<&String, &Known> = space
+            .names
+            .iter()
+            .filter(|(_, address)| space.library.contains(*address))
+            .filter_map(|(name, address)| Some((address, library.concepts.get(name)?)))
+            .collect();
+        let library = library.relations.clone();
         for (address, concept) in &space.concepts {
-            let record = record(space, address, concept);
+            let mut record = record(space, address, concept);
+            if let (Ok(record), Some(known)) = (&mut record, known.get(address)) {
+                record.short = known.short.clone();
+                record.full = known.full.clone();
+                record.held = Some(known.fields.clone());
+            }
             match concept.command {
                 true => names.commands.insert(address.clone(), record),
                 false => names.concepts.insert(address.clone(), record),
             };
         }
-        let library: BTreeMap<String, (String, String)> =
-            serde_json::from_str(include_str!("library.json")).unwrap_or_default();
         let sent: BTreeSet<String> = names
             .commands
             .values()
@@ -116,8 +153,37 @@ impl Names {
                 names.claim(&library, &relation, key, kind, None, &[]);
             }
         }
+        for (address, view) in &space.views {
+            let Some(Ok(record)) = names.concepts.get(address) else {
+                continue;
+            };
+            let (domain, name) = record.full.split_once('/').unwrap_or(("", &record.full));
+            for facet in view.facets.keys() {
+                let long = format!("{domain}.{name}.view/{}", plain(facet));
+                names.views.insert(
+                    (address.clone(), facet.clone()),
+                    Claim {
+                        short: tail(&long, 2),
+                        long,
+                        kind: "{:html any}".into(),
+                        keyed: false,
+                        description: None,
+                        among: Vec::new(),
+                    },
+                );
+            }
+        }
         names.part();
         names
+    }
+
+    /// The concept or the command that `name` says in a view: its name, or
+    /// its address.
+    pub fn address<'a>(space: &'a Space, name: &'a str) -> &'a str {
+        match space.names.get(name) {
+            Some(address) => address,
+            None => name,
+        }
     }
 
     fn claim(
@@ -172,7 +238,7 @@ impl Names {
     fn part(&mut self) {
         for parts in 2..8 {
             let mut held: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            for claim in self.claims.values() {
+            for claim in self.claims.values().chain(self.views.values()) {
                 held.entry(claim.short.clone())
                     .or_default()
                     .insert(claim.long.clone());
@@ -186,7 +252,7 @@ impl Names {
             if held.is_empty() {
                 return;
             }
-            for claim in self.claims.values_mut() {
+            for claim in self.claims.values_mut().chain(self.views.values_mut()) {
                 if held.contains_key(&claim.short) {
                     claim.short = tail(&claim.long, parts);
                 }
@@ -232,6 +298,26 @@ impl Names {
 }
 
 impl Record {
+    /// The fields a record of this name holds. One of many values, or a
+    /// collection, is read by its own claim instead.
+    pub fn plain(&self, names: &Names) -> BTreeMap<&String, &Field> {
+        let plain: BTreeMap<_, _> = self
+            .fields
+            .iter()
+            .filter(|(label, field)| match &self.held {
+                Some(held) => held.contains(*label),
+                None => names
+                    .claims
+                    .get(&field.relation)
+                    .is_none_or(|claim| !claim.keyed && !field.many),
+            })
+            .collect();
+        match plain.values().any(|field| !field.optional) {
+            true => plain,
+            false => BTreeMap::new(),
+        }
+    }
+
     pub fn label(&self, relation: &str) -> Option<&String> {
         self.fields
             .iter()
@@ -286,6 +372,7 @@ fn record(space: &Space, address: &str, concept: &Concept) -> Result<Record, Kep
         short: tail(&full, 1),
         full,
         fields,
+        held: None,
     })
 }
 

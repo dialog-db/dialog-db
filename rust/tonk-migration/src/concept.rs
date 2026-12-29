@@ -218,7 +218,7 @@ fn concept(
 }
 
 /// The variable of a field.
-fn variable(label: &str, optional: bool) -> String {
+pub(crate) fn variable(label: &str, optional: bool) -> String {
     let label = own(label);
     match optional {
         true => format!("(option ?{label})"),
@@ -227,7 +227,7 @@ fn variable(label: &str, optional: bool) -> String {
 }
 
 /// A field called `this` beside the subject.
-fn own(label: &str) -> String {
+pub(crate) fn own(label: &str) -> String {
     match label {
         "this" => "this-value".into(),
         label => label.into(),
@@ -354,7 +354,7 @@ fn constant(term: &Value) -> Result<String, Kept> {
 }
 
 /// `text` between quotes, as the notation reads it back.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
