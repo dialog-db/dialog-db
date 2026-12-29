@@ -16,7 +16,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Statement as _};
+use dialog_corpus::{
+    Cardinality, Changes, Composite, Entity, MAX_DEPTH, Statement as _, Update as _, Value,
+};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::store::Read;
@@ -25,7 +27,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::ConceptQuery;
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{Parameters, Term, the};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -119,7 +121,7 @@ async fn seen(branch: &Branch, session: &Operator) -> Result<Vec<Entity>> {
 
 /// What the read asks: `:test/p` (`xyz.test/p`), which the left-out rule is
 /// reached from.
-const READ: &str = "(claim (:test/p boolean) :xyz.test/p)\n(select (?x :test/p ?p))";
+const READ: &str = "(concept :test/p :the xyz.test/p :as boolean)\n(select (?x :test/p ?p))";
 
 /// T1. A select whose read reaches the left-out rule answers the rows the
 /// rest of its read gave, and reports the rule left out.
@@ -186,8 +188,8 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     Ok(())
 }
 
-/// A rule a peer wrote whose head names a layer variable, which no rule
-/// may, is said with the variable as its author wrote it: the stored body
+/// A rule a peer wrote whose head names a layer its body binds to a text,
+/// which is no layer, is said with the variable as its author wrote it: the stored body
 /// names it `?~1`, and the warning, the author's `?place`, as the source
 /// map kept beside the rule has it.
 #[dialog_common::test]
@@ -204,7 +206,7 @@ async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result
             "assert": { "with": { "base": { "the": "xyz.test/base", "as": "boolean:" } } },
             "where": { "this": { "?": { "name": "this" } }, "base": { "?": { "name": "p" } } }
         }, {
-            "assert": { "with": { "at": { "the": "xyz.test/at", "as": "entity:" } } },
+            "assert": { "with": { "at": { "the": "xyz.test/at", "as": "text:" } } },
             "where": { "this": { "?": { "name": "this" } }, "at": place }
         }]
     }))?;
@@ -239,13 +241,83 @@ async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result
     Ok(())
 }
 
+/// A rule of a peer that puts what `xyz.test/held` holds in a list, and one
+/// value held that already nests as deep as a value may: the read answers
+/// the other row, and says at its form which rule left a row out, and why.
+#[dialog_common::test]
+async fn it_says_which_rule_left_a_row_out_for_a_value_too_deep() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let held = json!({ "?": { "name": "held" } });
+    let listing: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "xyz.test/listed", "cardinality": "many" },
+            "of": { "?": { "name": "this" } },
+            "is": { "match": { "list": [held.clone()] } }
+        }],
+        "when": [{
+            "assert": { "the": { "symbol:": "xyz.test/held" }, "cardinality": "many" },
+            "where": { "of": { "?": { "name": "this" } }, "is": held }
+        }]
+    }))?;
+    let listing = listing.compile()?;
+    let rule = listing.this();
+    let mut changes = Changes::new();
+    listing.assert(&mut changes);
+    let mut deep = Value::String("core".into());
+    for _ in 0..MAX_DEPTH {
+        deep = Value::Composite(Composite::list([deep])?);
+    }
+    for (of, is) in [("id:alice", deep), ("id:bob", Value::String("flat".into()))] {
+        changes.associate("xyz.test/held".parse()?, of.parse()?, is, Cardinality::Many);
+    }
+    dialog_repository::arrive(&branch, &session, changes).await?;
+    branch.refresh(&session).await?;
+
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let text =
+        "(concept :test/listed :the xyz.test/listed :as any)\n(select (?x :test/listed* ?p))";
+    let checked = check(&analyzer, text);
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
+    let [asked] = applied.answers.forms.as_slice() else {
+        anyhow::bail!("one select answers: {:?}", applied.answers.forms);
+    };
+    let rows = asked.answered.as_ref().expect("rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let warnings: Vec<_> = applied
+        .answers
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.left_out.is_some())
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        anyhow::bail!("one warning: {warnings:?}");
+    };
+    assert_eq!(warning.severity(), Severity::Warning);
+    assert!(warning.refusal.is_none());
+    assert!(matches!(warning.path.first(), Some(Segment::Item(1))));
+    assert!(
+        warning.message.contains(&rule.to_string())
+            && warning.message.contains("nested deeper than 128"),
+        "{}",
+        warning.message
+    );
+    Ok(())
+}
+
 /// T4. A document with a refusal applies nothing, the read that reaches
 /// the left-out rule and the write beside it alike.
 #[dialog_common::test]
 async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Result<()> {
     let (session, branch, _) = seeded().await?;
     let text = format!(
-        "{READ}\n(claim (:out/seen boolean) :xyz.out/seen)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
+        "{READ}\n(concept :out/seen :the xyz.out/seen :as boolean)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
     );
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&analyzer, &text);
@@ -311,10 +383,12 @@ async fn it_reports_what_each_store_left_out_and_nothing_else() -> Result<()> {
 /// one reads only `xyz.test/base`, which reaches no rule, the other
 /// `xyz.test/p` too, which the left-out rule is reached from; and the
 /// select of each one's value, which its subscription answers.
-const SHAPED: &str = "(claim (:test/base boolean) :xyz.test/base)
-(claim (:test/p boolean) :xyz.test/p)
-(concept (?x :out/bases {:bases (distinct ?b)}) (?x :test/base _) (?x :test/base ?b))
-(concept (?x :out/ps {:ps (distinct ?p)}) (?x :test/base _) (?x :test/p ?p))
+const SHAPED: &str = "(concept :test/base :the xyz.test/base :as boolean)
+(concept :test/p :the xyz.test/p :as boolean)
+(concept :out/bases :the xyz.out/bases :as {:bases any})
+(rule (deduce (?x :out/bases {:bases (distinct ?b)})) (?x :test/base _) (?x :test/base ?b))
+(concept :out/ps :the xyz.out/ps :as {:ps any})
+(rule (deduce (?x :out/ps {:ps (distinct ?p)})) (?x :test/base _) (?x :test/p ?p))
 (select (?x :out/bases ?bases))
 (select (?x :out/ps ?ps))";
 

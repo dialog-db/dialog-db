@@ -16,7 +16,8 @@ use super::fixpoint::Continuation;
 use super::plan_cache::PlanCache;
 use crate::DeductiveRule;
 use crate::Entity;
-use crate::attribute::The;
+use crate::attribute::layer::HeadLayer;
+use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::CorpusRelation;
 use crate::environment::Environment;
@@ -27,6 +28,7 @@ use crate::recall::Recall;
 use crate::rule::deductive::Origin;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
+use crate::unmade::Maker;
 use std::collections::{BTreeSet, HashMap};
 use std::slice::from_ref;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -200,10 +202,10 @@ impl ConceptRules {
         let operands = rule.conclusion().sorted_operands();
         let adornment = Adornment::binding(&operands, scope);
         if adornment.into_environment(&operands) != *scope {
-            return rule.plan(scope);
+            return self.planned(rule, scope);
         }
         self.plan_cache
-            .get_or_plan(rule, adornment, || rule.plan(scope))
+            .get_or_plan(rule, adornment, || self.planned(rule, scope))
     }
 
     /// The covering rule's plan for the given binding pattern, through
@@ -331,7 +333,6 @@ impl ConceptRules {
         {
             self.exact = None;
         }
-        let before = self.installed.len();
         let kept: Vec<bool> = self
             .installed
             .iter()
@@ -340,22 +341,10 @@ impl ConceptRules {
                     .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
             })
             .collect();
-        if kept.iter().all(|kept| *kept) {
-            return self;
+        match kept.contains(&false) {
+            true => self.keeping(&kept),
+            false => self,
         }
-        let mut keep = kept.iter();
-        Arc::make_mut(&mut self.installed).retain(|_| *keep.next().expect("one verdict per rule"));
-        let mut keep = kept.iter();
-        Arc::make_mut(&mut self.installs).retain(|_| *keep.next().expect("one verdict per rule"));
-        if let Some(held) = &mut self.held {
-            let mut keep = kept.iter();
-            Arc::make_mut(held).retain(|_| *keep.next().expect("one verdict per rule"));
-        }
-        if self.installed.len() != before {
-            self.forget();
-            self.exact = None;
-        }
-        self
     }
 
     /// Drop what was made of the installed rules, which changed: the
@@ -458,15 +447,44 @@ impl ConceptRules {
             .filter(|rule| !rule.reduce().is_empty())
     }
 
-    /// This bundle for a read that finds facts stored in the layers it
-    /// names and nothing deduced ([`LayersRead::find_deduced`]): the
-    /// concept's own rule alone.
+    /// This bundle for a read in `layers`, without the rules that conclude
+    /// in none of them: the concept's own rule alone where none does.
+    pub(crate) fn concluding_in(self, layers: &LayersRead) -> Self {
+        let found = |rule: &DeductiveRule| layers.may_find(&HeadLayer::of(rule));
+        if self.installed.iter().all(found) {
+            return self;
+        }
+        let kept: Vec<bool> = self.installed.iter().map(found).collect();
+        match kept.contains(&true) {
+            true => self.keeping(&kept),
+            false => self.stored_alone(),
+        }
+    }
+
+    /// The concept's own rule alone, for a read of stored facts.
     pub(crate) fn stored_alone(&self) -> Self {
         Self::with_implicit(
             self.implicit.clone(),
             self.selecting,
             self.plan_cache.clone(),
         )
+    }
+
+    /// This bundle with the installed rules `kept` says, one verdict each,
+    /// and no covering rule, which may be one that is left out.
+    fn keeping(mut self, kept: &[bool]) -> Self {
+        fn retain<T>(list: &mut Vec<T>, kept: &[bool]) {
+            let mut kept = kept.iter();
+            list.retain(|_| *kept.next().expect("one verdict per rule"));
+        }
+        retain(Arc::make_mut(&mut self.installed), kept);
+        retain(Arc::make_mut(&mut self.installs), kept);
+        if let Some(held) = &mut self.held {
+            retain(Arc::make_mut(held), kept);
+        }
+        self.forget();
+        self.exact = None;
+        self
     }
 
     /// Install every rule from `other` into this `ConceptRules`.
@@ -567,7 +585,7 @@ impl ConceptRules {
                         Some(origin) => self.recall(rule, origin, &scope),
                         None => self
                             .plan_cache
-                            .get_or_plan(rule, adornment, || rule.plan(&scope)),
+                            .get_or_plan(rule, adornment, || self.planned(rule, &scope)),
                     }),
             )
             .collect();
@@ -614,7 +632,7 @@ impl ConceptRules {
                 Some(origin) => self.recall(rule, origin, &scope),
                 None => self
                     .plan_cache
-                    .get_or_plan(rule, adornment, || rule.plan(&scope)),
+                    .get_or_plan(rule, adornment, || self.planned(rule, &scope)),
             };
             Some((Some(*place), plan))
         });
@@ -623,6 +641,23 @@ impl ConceptRules {
 }
 
 impl ConceptRules {
+    /// The plan of the rule `rule` of these in `scope`, made by the rules
+    /// it is held as.
+    fn planned(&self, rule: &DeductiveRule, scope: &Environment) -> Conjunction {
+        rule.plan(scope).made_by(|| self.maker(rule))
+    }
+
+    /// Whose the premises of `rule`, one of these, are: the rules it is
+    /// held as ([`held_as`](Self::held_as)).
+    pub(crate) fn maker(&self, rule: &DeductiveRule) -> Maker {
+        match rule.compiled_identity() {
+            Some(identity) => {
+                Maker::held_as(self.held_as(&identity), rule.analysis()).about("this")
+            }
+            None => rule.maker(),
+        }
+    }
+
     /// The plan for a head split from `origin`: one [`Recall`] step over
     /// the source rule's body, planned with `this` bound iff `scope`
     /// binds it and cached by the source rule, so every head of the
@@ -669,8 +704,8 @@ impl ConceptRules {
             binds: binds.clone(),
             env: scope.clone(),
             ranges: None,
-            viewed: None,
             narrowing: None,
+            maker: None,
         };
         let recall = Recall {
             rule: source.memo_key(),
@@ -688,6 +723,7 @@ impl ConceptRules {
             binds,
             env: scope.clone(),
             checks: None,
+            conclusions: None,
             repeats: false,
         }
     }

@@ -60,9 +60,9 @@ const READ: [(&str, [Stored; 4]); 4] = [
 /// record with no `:m`.
 async fn holding(kind: &str, stored: &[&str]) -> Result<Notebook> {
     let mut text = format!(
-        "(claim (:w/n any) :xyz.c/n) (claim (:c/n {kind}) :xyz.c/n)
-         (claim (:w/r any) :xyz.c/r) (claim (:c/p {{:m {kind}}}) :xyz.c/r)
-         (claim (:c/r {{:m (option {kind})}}) :xyz.c/r) (claim (:c/out any) :xyz.c/out)
+        "(concept :w/n :the xyz.c/n :as any) (concept :c/n :the xyz.c/n :as {kind})
+         (concept :w/r :the xyz.c/r :as any) (concept :c/p :the xyz.c/r :as {{:m {kind}}})
+         (concept :c/r :the xyz.c/r :as {{:m (option {kind})}}) (concept :c/out :the xyz.c/out :as any)
          (assert (t:9 :w/r {{:k 1}}))"
     );
     for (at, value) in stored.iter().enumerate() {
@@ -76,7 +76,7 @@ async fn holding(kind: &str, stored: &[&str]) -> Result<Notebook> {
 /// What a rule concludes of `body`, `out`.
 async fn concluded(notebook: &mut Notebook, out: &str, body: &str) -> Result<Vec<String>> {
     notebook
-        .submit(&format!("(deduce (?p :c/out {out}) {body})"))
+        .submit(&format!("(rule (deduce (?p :c/out {out})) {body})"))
         .await?;
     Ok(notebook.submit("(select (?p :c/out ?v))").await?.0)
 }
@@ -114,7 +114,7 @@ async fn it_reads_a_sized_type_alike_wherever_it_is_written() -> Result<()> {
         let mut read = as_read(|is| format!("{{:v {is}}}"));
         read.push("(t:9 :c/out {})".into());
         assert_eq!(
-            concluded(&mut notebook, "{:v ?v}", option).await?,
+            concluded(&mut notebook, "{:v (option ?v)}", option).await?,
             read,
             "{kind}"
         );

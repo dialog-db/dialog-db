@@ -529,6 +529,28 @@ of each (`answers`). It was captured on a checkout of `v0.5.0`, by a test
 that installs each case's rules on a branch, commits its facts and reads
 both back.
 
+# Fixtures of rules whose head names a layer
+
+`v0.5.0-layer-heads.json` is what 0.5.0 (`875cc7f15`) stores for eight
+deductive rules that derive `x/v` from `x/s`, by what the head says of a
+layer: nothing, `memory:`, `session:`, `memory:b`, `mail:box`, `control:`, the
+variable its premise reads under (`:in ?l` on both), and a variable a fact
+names. 0.5.0 gives the first six one entity. Each was committed there and its
+`dialog.rule/` facts read back from the branch. `../layer_head_migration.rs`
+lands each as a peer's facts.
+
+# Fixtures of two rules under one entity, one of them retracted
+
+`v0.5.0-one-of-two-retracted.json` is what 0.5.0 (`875cc7f15`) stores of two
+rules that differ only in the layer they read, once as deductions and once as
+effects: `x/v` from `x/s`, in any layer and in `session:tab`. 0.5.0 gives both
+one entity and one set of index facts. They were committed there on a branch
+(`installed`), then the rule reading in any layer was retracted with
+`Transaction::retract` (`facts`): the other's body is left with no index. Both
+states are the facts of the entity read back from the branch, by a program added
+to a checkout of `v0.5.0`. `../../../../stack/layer_names_tests.rs` lands the
+second as a peer's facts.
+
 # Fixtures of rules typed by the order of their premises
 
 `notation-f678185cd.json` is what `feat/notation-integration` at
@@ -546,3 +568,12 @@ revision typed in the order their premises are written (#1718):
 Each was compiled there from its JSON, and its facts are the instructions
 `Statement::assert` made of it. `../../stored_premise_order_tests.rs` lands
 both as a peer's facts.
+
+# A file of the exporter of 0.5.0
+
+`v0.5.0-export.csv` is what `Branch::export` of `v0.5.0` (`875cc7f15`) wrote
+through its `CsvExporter`, with a `cause` column, run by a test added to a
+checkout of it. The branch held one commit: a deductive rule concluding `doc/label` from `doc/title`, and 14
+facts under `doc/`, one or two of every type 0.5.0 had, among them a text with
+quotes and line ends, an empty text, the greatest natural number, an infinity and
+1,000 bytes. `../../import_tests.rs` imports it and lists the facts.

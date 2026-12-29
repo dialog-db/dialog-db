@@ -115,7 +115,7 @@ macro_rules! rewrite_bases {
                     bases.record(
                         synced.target,
                         TreeReference::from([9; 32]),
-                        elsewhere,
+                        (elsewhere, None),
                         elsewhere,
                     );
                 }

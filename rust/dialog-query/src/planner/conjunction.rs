@@ -1,4 +1,5 @@
 use super::Plan;
+use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
@@ -11,6 +12,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
@@ -112,6 +114,9 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
+    /// The fields of the rule the plan is of that a sized number type reads
+    /// from what the steps bind ([`Conclusion`]). `None` for most plans.
+    pub conclusions: Option<Arc<Vec<Conclusion>>>,
     /// Whether two steps or more can answer one binding with several rows,
     /// once for each value a blank meets, and so multiply each other's rows. Said by the plan, which is evaluated far more
     /// often than it is made.
@@ -119,6 +124,19 @@ pub struct Conjunction {
 }
 
 impl Conjunction {
+    /// This plan, each step of it that makes a value told apart as
+    /// `maker`'s: what a row left out because the value is past a limit is
+    /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
+    /// where a step makes one.
+    ///
+    /// [`LeavesOut`]: crate::unmade::LeavesOut
+    pub fn made_by(mut self, maker: impl Fn() -> Maker) -> Self {
+        for step in self.steps.iter_mut().filter(|step| step.makes()) {
+            step.hold(maker());
+        }
+        self
+    }
+
     /// This plan with the kind of each named value narrowed on its scans:
     /// `bounds` names a scan's value variable and the kind a caller proved
     /// of it. A range reaches the scan through the kind, as in an attribute
@@ -304,11 +322,12 @@ impl Conjunction {
             .checks
             .as_deref()
             .and_then(|checks| checks.conclusion());
+        let conclusions = self.conclusions.clone();
         let rows = match self.merge_variable() {
             Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
             None => self.fold_within(selection, env, descent),
         };
-        fitting(rows, conclusion)
+        concluding(fitting(rows, conclusion), conclusions)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
@@ -2507,8 +2526,10 @@ mod tests {
                 }
             }
         }
-        // The five people, and fewer where a shared variable leaves some out.
-        assert!(kept.len() > 2 && kept.contains(&5), "{kept:?}");
+        // The five people, one of them with a written nick and a deduced one,
+        // also where the read binds the layer; and fewer where a shared
+        // variable leaves some out.
+        assert!(kept.len() > 2 && kept.last() == Some(&6), "{kept:?}");
         Ok(())
     }
 

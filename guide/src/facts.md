@@ -59,11 +59,11 @@ A relation is a name and nothing more. It does not say what type its values have
 - the **value type**, such as `text:` or `boolean:`;
 - a **cardinality**: how many of an entity's facts in the relation the attribute holds.
 
-The cardinality an attribute gets unless it says otherwise is one: a read returns the newest fact, so the attribute reads one value. Cardinality many reads every fact, so the attribute reads many. A grocery item has one name and one done flag, and any number of tags: the name and the done flag have cardinality one, the tags cardinality many. A read can also pick by rank, the greatest or the least (see [Queries](./queries.md#cardinality)).
+The cardinality an attribute gets unless it says otherwise is one: a read returns the newest fact, so the attribute reads one value. Cardinality many reads every fact, so the attribute reads many. A grocery item has one name and one done flag, and any number of tags: the name and the done flag have cardinality one, the tags cardinality many. A read can also pick by rank, the greatest or the least (see [Queries](./queries.md#one-value-or-every-one)).
 
 Two apps can declare different attributes over the same relation, one reading a quantity as a whole number and another as it is. The facts do not change. Most of this guide can say attribute for both, since the grocery list reads each relation one way. The indexes in the next chapter do too: the relation's place in a key is called the attribute, which is where EAV, AEV and VAE get their A.
 
-Domains that start with `dialog.` are reserved. An app must not assert or retract facts in them, and Dialog rejects a transaction that tries. They are reserved so that Dialog can keep its own things in the same tree as an app's data, as facts, with no risk that the two collide: rules and concepts, the record of each commit, stored assets, and other bookkeeping the later chapters describe.
+Domains that start with `dialog.` are reserved. An app must not assert or retract facts in them, and Dialog rejects a transaction that tries. They are reserved so that Dialog can keep its own things in the same tree as an app's data, as facts, with no risk that the two collide: rules, the record of each commit, stored assets, and other bookkeeping the later chapters describe.
 
 > ℹ️ If you are building something that Dialog itself might adopt one day, do not put it in a `dialog.` domain. Put your own name in front, as in `myorg.dialog.`, so the relation reads `myorg.dialog.presence/cursor`. The facts are yours and cannot collide with anything Dialog adds later, and the name still shows where the idea is meant to end up.
 
@@ -80,13 +80,35 @@ A value is one of eight types. Each type has a number, and that number is writte
 | `07` | `record:` | opaque structured bytes |
 | `08` | `symbol:` | a relation name used as a value |
 | `09` | `number:` | `2`, `-3`, `1.5` |
-| `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a list or a set of values |
+| `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a tuple, a list or a set of values |
 
 The types are themselves identified by entities. `text:` is a URI like `item:1`, one that happens to have nothing after its scheme, and it names the type everywhere a type is written down: in an attribute's declaration, in a rule, and in the hash that gives an attribute its identity. So a type is something facts can be about, like anything else. In Dialog's notation a type is written as a word, `text` for `text:` and `natural8` for `natural:8` (see [Definitions](./definitions.md)).
 
 Composite values are new in 0.6, and a replica on an older release cannot read a fact that holds one.
 
 An entity value is how facts link things together. If Bob adds `the demo.grocery/store of item:2 is store:corner-shop`, the item now points at a store, and the store can have facts of its own.
+
+### Forms
+
+Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a form can be a value. A backtick before it says so, under an attribute that takes `any` value:
+
+```clj
+(concept :shop/request :the demo.shop/request :as any)
+(concept :shop/wanted :the demo.shop/wanted :as entity)
+
+(assert (note:1 :shop/request `(shop/buy item:2 2)))
+```
+
+A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
+
+```clj
+(rule (deduce (?note :shop/wanted ?item))
+  (?note :shop/request `(shop/buy ?item ... _)))
+```
+
+A form is a list: `` `(1 2) `` is the list of `1` and `2`, and `[1 2]` is a tuple, another value. A name in a form, such as `shop/buy`, is a symbol.
+
+After a quote, `'(shop/buy ?item)`, a variable stands for itself. An answer shows a form this way: `(note:1 :shop/request '(shop/buy item:2 2))`.
 
 ### Numbers
 
@@ -134,13 +156,19 @@ The remainder `math-modulo` gives has the sign of the number that is divided:
 
 An integer has 128 bits and a sign, so it ends at 2^127 - 1. A result past either end is no result for that row, and neither is one of a natural above that end and an integer.
 
+The size of a type is how its numbers are read, and not how they are computed. The `300` of `200`, read as a `natural8`, and `100` is the number `300` wherever no sized field holds it: in the rows of a `select`, in a field of `any`, and in the next formula. What a formula makes is compared by its value with what another premise reads, so where `:a/n8` reads a stored `0.5` as `0`, `(?p :a/n8 ?r)` does not hold with a formula that makes `0.5`.
+
 Sized types do not mix this way yet: a `natural:8` and an `integer:` in one formula are refused when the rule is checked.
 
 Each read of a variable sees a number through its own attribute's lens, and two reads of one variable meet where what they see is one number. An attribute whose type is not declared, read as `any`, has no lens: it gives each number as it is stored, whatever else reads the variable. So where `:a/any` holds `4.3` and `:a/n`, a `natural:`, holds `4`, `(?p :a/any ?v) (?p :a/n ?v)` does not hold: `4.3` is not `4`. Where `:a/any` holds `4.0` it does. The type the other read gives still says which kinds of value `?v` can be: a text in `:a/any` matches nothing there. Two variables tied by `=` meet as one variable does. The order the premises are written in does not matter. Arithmetic of such a variable, and a number written out tied to it, are accepted beside a `float:`; beside an `integer:` or a `natural:` they are refused when the rule is checked, for now. A variable that nothing gives a lens reads values as they are stored. Uses that cannot share a lens, such as a variable read through `float:` and through `integer:` in one arithmetic formula, or `0.5` added to a variable read as an `integer:`, are refused when the rule is checked, before anything is stored.
 
-The type belongs to the variable, not to the premise it is written in. It chooses among the values an attribute holds before one of them is elected, wherever the rule reads the variable, except on the other side of an `unless`. Say `:c/one`, a one-valued attribute typed `any`, was given `"x"` and then `5`. `(?t :c/one ?v)` alone reads `5`. In `(deduce {:when #{(?t :c/any (text ?v)) (?t :c/one ?v)} :assert #{(?t :out/v* ?v)}})` the variable is text, so `:c/one` is read as text too and answers `"x"`, whichever premise comes first. Another variable tied by `(?v = ?w)` is the same value, so it is text as well. A premise within `unless` asks about facts of its own: a type written outside it does not reach inside, and one written inside does not reach out. A value does reach inside: `(?v = :a)` says which value `?v` is, so with it `(unless (?t :c/one ?v))` asks what `(unless (?t :c/one :a))` asks. To ask whether the current value is text, read the current value in a rule of its own, where nothing gives it a type, and read what that rule concludes: with `(deduce {:when #{(?t :c/one ?v)} :assert #{(?t :out/current* ?v)}})`, the premises `(?t :c/any (text ?v)) (?t :out/current* ?v)` answer nothing for `t`.
+The type belongs to the variable, not to the premise it is written in. It chooses among the values an attribute holds before one of them is elected, wherever the rule reads the variable, under `unless` too. Say `:c/one`, a one-valued attribute typed `any`, was given `"x"` and then `5`. `(?t :c/one ?v)` alone reads `5`. In `(deduce {:when #{(?t :c/any (text ?v)) (?t :c/one ?v)} :assert #{(?t :out/v* ?v)}})` the variable is text, so `:c/one` is read as text too and answers `"x"`, whichever premise comes first. Another variable tied by `(?v = ?w)` is the same value, so it is text as well. A type written outside an `unless` reaches inside it, so `(unless (?t :c/one ?v))` fails exactly where `(?t :c/one ?v)` in its place would hold: with `(?t :c/any (text ?v))` beside it, it asks whether `"x"` is the text of `:c/one`, though `5` is newer. One written inside does not reach out: it says nothing of the rows that are left. To ask whether the current value is text, read the current value in a rule of its own, where nothing gives it a type, and read what that rule concludes: with `(deduce {:when #{(?t :c/one ?v)} :assert #{(?t :out/current* ?v)}})`, the premises `(?t :c/any (text ?v)) (?t :out/current* ?v)` answer nothing for `t`.
 
-A variable can also be typed by the cases it may be, `(?t :todo/state ([:done :todo] ?state))`. This is a type like any other: the value is chosen among the listed cases before one is elected, and the cases mean the same in any order. A value written out is different: it has a type too, and is compared with the value elected among those of its type. If two replicas each set the state of a card, one to `:draft` and one to `:published`, and `:published` is elected, then `(?t :x/state ([:draft] ?v))` answers `:draft`, while `(?t :x/state :draft)` answers nothing. Had the other been the text `"draft"` instead, under an attribute typed `any`, each written out would be found, since a text and a keyword do not compete there. A type or a listing on a member of a record does not choose yet: `(?t :x/card {:state ([:draft] ?v)})` elects the record first, and answers nothing where the elected one's state is `:published`. The listing is part of the rule that is stored, so the rule answers only those cases on every replica, whatever another claim stores under the attribute.
+A variable can also be typed by the cases it may be, `(?t :todo/state ([:done :todo] ?state))`. This is a type like any other: the value is chosen among the listed cases before one is elected, and the cases mean the same in any order. A value written out is different: it has a type too, and is compared with the value elected among those of its type. If two replicas each set the state of a card, one to `:draft` and one to `:published`, and `:published` is elected, then `(?t :x/state ([:draft] ?v))` answers `:draft`, while `(?t :x/state :draft)` answers nothing. Had the other been the text `"draft"` instead, under an attribute typed `any`, each written out would be found, since a text and a keyword do not compete there. A type or a listing on a member of a record does not choose yet: `(?t :x/card {:state ([:draft] ?v)})` elects the record first, and answers nothing where the elected one's state is `:published`. The listing is part of the rule that is stored, so the rule answers only those cases on every replica, whatever another concept stores under the attribute.
+
+A rule that writes a variable into a concept listing its cases reads it by those cases, as if the listing were written on the read. Say the concept of `:out/state*` lists `[:done :todo]`. Then `(rule (deduce (?t :out/state* ?v)) (?t :todo/state ?v))` is the same rule as `(rule (deduce (?t :out/state* ?v)) (?t :todo/state ([:done :todo] ?v)))`, and concludes no other case, whatever a peer stores under `:todo/state` later. The same goes for what a rule asserts, and for a value of an attribute typed `any`. One read as an `entity` or a `keyword` is refused, though: it was given a type, and the type is wider than the listing. What a rule retracts is not narrowed for you: where the variable is read as `any`, or by a concept that lists more, the rule is refused. In both cases you write the listing on the read.
+
+A case the listing does not have counts as missing, so a `coalesce` gives its fallback for it. With `(?t :todo/state (option ?s)) ({:source ?s :fallback :todo} coalesce ?v)`, a card whose stored state is `:huge` is concluded as `:todo`. To tell such a card from one with no state, read the state in a rule that writes into no listing. A `select` answers what is stored, unlisted cases too.
 
 Dialog works this way so that apps using different lenses on the same relation can share it. An app with lower precision does not destroy detail that an app with higher precision cares about, because writing back what it read changes nothing. And the app with lower precision still observes the data at the level of precision it is able to handle, instead of failing on a number it did not expect.
 

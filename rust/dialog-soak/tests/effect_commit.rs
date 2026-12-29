@@ -4,8 +4,8 @@
 //!
 //! An effect fires on the relation in its head alone
 //! (dialog-db/dialog-db#1339). Where that relation is derived, a commit
-//! reads it as it stood before the commit too, and that read may put no
-//! round trip behind another. No scenario of the Replication gate commits
+//! reads it as it stood before the commit too, where the commit can have
+//! moved it, and that read may put no round trip behind another. No scenario of the Replication gate commits
 //! where an effect is stored, so this test is what holds the count.
 //!
 //! Native only, as the whole harness is: requests are served in lockstep
@@ -28,7 +28,7 @@ use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::rule::canonical::Label;
+use dialog_query::rule::canonical::{Label, Trigger};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_remote_fs::FsAddress;
 use dialog_remote_fs::simulation;
@@ -61,11 +61,11 @@ const PULLED: usize = 8;
 
 /// The round trips a commit takes after a pull that moved every layer, where
 /// its write triggers a derived head, whatever number of layers there is.
-const SETTLED: u64 = 6;
+const SETTLED: u64 = 2;
 
 /// The same where the write only marks the documents the pull changed: what
 /// the pull brought is read ahead for.
-const FORESEEN: u64 = 5;
+const FORESEEN: u64 = 2;
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -143,9 +143,10 @@ fn label_rule(at: usize) -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
-/// The effect `at`: on `trigger`, read in the layer `head` or in any, it
-/// copies the document's kind.
-fn effect(at: usize, trigger: &str, head: Option<&str>) -> Result<InductiveRule> {
+/// The effect `at`: on `trigger`, read in the layer `head` or in any, and on
+/// `doc/kind` as well where `each`, it copies the document's kind where the
+/// copy differs.
+fn effect(at: usize, trigger: &str, each: bool, head: Option<&str>) -> Result<InductiveRule> {
     let on = match head {
         Some(layer) => json!({ "the": trigger, "as": "text:", "in": layer }),
         None => json!({ "the": trigger, "as": "text:" }),
@@ -163,10 +164,15 @@ fn effect(at: usize, trigger: &str, head: Option<&str>) -> Result<InductiveRule>
                 "assert": { "with": { "kind": { "the": "doc/kind", "as": "text:" } } },
                 "where": { "this": { "?": { "name": "this" } }, "kind": { "?": { "name": "seen" } } }
             }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "seen": { "the": format!("log/seen-{at}"), "as": "text:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "seen": { "?": { "name": "seen" } } }
+        }]
     }))?;
+    let fires = [Some(trigger), each.then_some("doc/kind")];
     Ok(rule.labeled(Label {
-        trigger: Some(trigger.into()),
+        trigger: Trigger::new(fires.into_iter().flatten().map(String::from)),
     })?)
 }
 
@@ -176,6 +182,8 @@ struct Stored {
     /// How many effects, all on `trigger`.
     effects: usize,
     trigger: &'static str,
+    /// Whether they fire on the kind too, all they read.
+    each: bool,
     /// The layer they read it in; `None` is any.
     head: Option<&'static str>,
     /// How many durable layers it declares.
@@ -276,11 +284,11 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
     transaction.commit().publish().perform(&operator).await?;
     let mut transaction = upstream.transaction();
     for at in 0..stored.marked {
-        let command = effect(10_000 + at, stored.trigger, None)?;
+        let command = effect(10_000 + at, stored.trigger, false, None)?;
         transaction = transaction.assert(Transient(command.conclusion().this()));
     }
     for at in 0..stored.effects {
-        transaction = transaction.assert(effect(at, stored.trigger, stored.head)?);
+        transaction = transaction.assert(effect(at, stored.trigger, stored.each, stored.head)?);
     }
     transaction
         .integrate([fact("doc/body", "doc:0", "rules")?].into_iter().collect())
@@ -436,7 +444,8 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
         if stored.layers == 0 || alone {
             let mut transaction = branch.transaction().integrate(write);
             if commit == Commit::Effect {
-                transaction = transaction.assert(effect(99, stored.trigger, stored.head)?);
+                transaction =
+                    transaction.assert(effect(99, stored.trigger, stored.each, stored.head)?);
             }
             transaction.commit().publish().perform(&session).await?;
         } else {
@@ -468,6 +477,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     let on = |effects, trigger, layers, titled| Stored {
         effects,
         trigger,
+        each: false,
         head: None,
         layers,
         titled,
@@ -477,6 +487,10 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     let behind = |rules, titled| Stored {
         rules,
         ..on(1, "doc/label", 0, titled)
+    };
+    let each = |effects, trigger, layers, titled| Stored {
+        each: true,
+        ..on(effects, trigger, layers, titled)
     };
     let (stored, derived) = ("doc/title", "doc/label");
     let all = DOCUMENTS;
@@ -498,13 +512,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger",
             on(1, derived, 0, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a derived trigger, few titled",
             on(1, derived, 0, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "a derived trigger, the first titled",
@@ -516,31 +530,31 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "three rules behind the trigger",
             behind(3, all),
             Commit::Title,
-            [11, 11],
+            [5, 5],
         ),
         (
             "three rules behind the trigger, few titled",
             behind(3, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "ten rules behind the trigger",
             behind(10, all),
             Commit::Title,
-            [24, 24],
+            [7, 7],
         ),
         (
             "ten rules behind the trigger, few titled",
             behind(10, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "ten rules behind the trigger pulled, few titled",
             behind(10, 20),
             Commit::KindAfterPull,
-            [3, 3],
+            [2, 2],
         ),
         (
             "another premise, derived trigger",
@@ -558,13 +572,73 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger of eight",
             on(8, derived, 0, all),
             Commit::Title,
-            [8, 8],
+            [5, 5],
         ),
         (
             "a derived trigger of eight, few titled",
             on(8, derived, 0, 20),
             Commit::Title,
+            [5, 5],
+        ),
+        (
+            "the first of two triggers",
+            each(1, stored, 0, all),
+            Commit::Title,
+            [6, 6],
+        ),
+        (
+            "the second of two triggers",
+            each(1, stored, 0, all),
+            Commit::Kind,
+            [6, 6],
+        ),
+        (
+            "the derived one of two triggers",
+            each(1, derived, 0, all),
+            Commit::Title,
+            [6, 6],
+        ),
+        (
+            "the stored one of two triggers",
+            each(1, derived, 0, all),
+            Commit::Kind,
             [7, 7],
+        ),
+        (
+            "two triggers of eight",
+            each(8, stored, 0, all),
+            Commit::Title,
+            [5, 5],
+        ),
+        (
+            "two triggers of eight, the second",
+            each(8, stored, 0, all),
+            Commit::Kind,
+            [5, 5],
+        ),
+        (
+            "two triggers, three layers",
+            each(1, stored, 3, all),
+            Commit::Title,
+            [6, 6],
+        ),
+        (
+            "one of two triggers pulled",
+            each(1, stored, 0, all),
+            Commit::KindAfterPull,
+            [2, 2],
+        ),
+        (
+            "the derived one of two triggers pulled",
+            each(1, derived, 0, all),
+            Commit::KindAfterPull,
+            [2, 2],
+        ),
+        (
+            "an effect on two triggers",
+            each(0, stored, 0, all),
+            Commit::Effect,
+            [37, 37],
         ),
         ("an effect", on(0, stored, 0, all), Commit::Effect, [37, 37]),
         (
@@ -583,7 +657,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger, one layer",
             on(1, derived, 1, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a trigger, three layers",
@@ -595,13 +669,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger, three layers",
             on(1, derived, 3, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a derived trigger, three layers, few titled",
             on(1, derived, 3, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "a trigger pulled",
@@ -613,7 +687,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger pulled",
             on(1, derived, 0, all),
             Commit::KindAfterPull,
-            [4, 4],
+            [2, 2],
         ),
         (
             "a derived trigger pulled, few titled",
@@ -656,7 +730,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     // second at the earliest. None is more than it took there, the first
     // alone or the two together: 5, 11 and 32 round trips for the first
     // with a head of any layer, by one, three and ten layers, and 6, 12 and
-    // 33 with a derived one. The layers are read together (#1349), so the
+    // 33 with a derived one. A derived one read whole took 5 (#1398). The layers are read together (#1349), so the
     // bounds do not follow how many there are. Where a commit on the branch
     // alone comes first, it takes one, and the next takes what the first
     // would have.
@@ -734,6 +808,24 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 any(stored),
                 alone("doc/body"),
                 [1, 3],
+            ),
+        ]);
+    }
+    // After the others, as a case's place among them says which keys its
+    // site draws, and so where its trees split.
+    for layers in [1, 3, 10] {
+        moved.extend([
+            (
+                "two heads",
+                each(1, stored, layers, all),
+                pulled("doc/title"),
+                [2, 3],
+            ),
+            (
+                "two heads, one derived",
+                each(1, derived, layers, all),
+                pulled("doc/title"),
+                [FORESEEN, FORESEEN + 1],
             ),
         ]);
     }

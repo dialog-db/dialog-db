@@ -5,12 +5,11 @@
 //! map spreads its entries, `{... ?entries}`, and a read spreads the rest
 //! of a sequence, `?first ... ?more`:
 //!
-//! - `[:ul ... {?at [:li ?title]}]` holds a row for each entry of the
-//!   keyed collection or positional relation whose entry introduces it,
-//!   in the order of that entry's key `?at`; several rows at one
-//!   position all stand, none overrides another;
-//! - `[:ul ... #{[:li ?title]}]` holds a row for each match, a set with
-//!   no order its author gives: the rows stand in the order of their
+//! - `[:ul ... {?at [:li ?title]}]` holds the rows in the order of `?at`,
+//!   the key of the entry that introduces each or a value the row reads;
+//!   several rows at one position all stand, none overrides another;
+//! - `[:ul ... (distinct [:li ?title])]` holds a row for each match, a set
+//!   with no order its author gives: the rows stand in the order of their
 //!   identity.
 //!
 //! A row's identity is natural either way: the variables of its part
@@ -31,6 +30,51 @@ use super::ShapeError;
 
 /// The operator of a repeat node: a name no text reads as.
 pub(crate) const ROWS: &str = "spread ...";
+
+/// The operator of the node of an element drawn once where a value it shows is
+/// there ([`super::elided`]): a repeat no author wrote. What it shows tells
+/// apart the rows it stands in, as if it stood there plainly
+/// ([`super::assign`]).
+pub(super) const ELEMENT: &str = "spread element";
+
+/// The operator of the node of a part that is no element, `(option ?note)` in
+/// text or `(option ["by " ?who])` in an attribute, there once where what it
+/// needs is, in the shape a view is stored as. The page itself draws it as a
+/// part of the row it stands in, so what it shows tells that row apart.
+pub(super) const PART: &str = "spread part";
+
+/// The operators of an element and of a part [`super::elided`] has taken for
+/// one variable, until every variable is: told from a spread the page itself
+/// writes, whose row is the top of a layer of its own.
+pub(super) const LIFTED: [&str; 2] = ["lifted element", "lifted part"];
+
+/// Whether `tree` applies one of `words`, each a name no text reads as.
+fn applies(tree: &Syntax, words: &[&str]) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(name) if words.contains(&name.as_str())))
+}
+
+/// Whether `tree` is the repeat of an element or a part no author wrote as
+/// one.
+pub(super) fn is_element(tree: &Syntax) -> bool {
+    applies(tree, &[ELEMENT, PART])
+}
+
+/// Whether `tree` is the repeat of a part that is no element.
+pub(super) fn is_part(tree: &Syntax) -> bool {
+    applies(tree, &[PART])
+}
+
+/// Whether `tree` is an element or a part taken for one variable at least.
+pub(crate) fn is_lifted(tree: &Syntax) -> bool {
+    applies(tree, &LIFTED)
+}
+
+/// `tree`, taken, as the repeat it is laid out as.
+pub(super) fn as_repeat(operator: &Syntax) -> Syntax {
+    let element = matches!(operator, Syntax::Reference(name) if name == LIFTED[0]);
+    Syntax::Reference(if element { ELEMENT } else { PART }.into())
+}
 
 /// What a field gathers of the rows of its own level, written `(distinct
 /// ?x)` or `(count ?x)` where a value stands
@@ -107,6 +151,8 @@ impl Gather {
 /// gathering's.
 fn rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Reference(name) if name == ROWS
+        || name == ELEMENT
+        || name == PART
         || name == Gather::Distinct.operator()
         || name == Gather::Count.operator())
 }
@@ -132,24 +178,32 @@ pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
     }
 }
 
+/// Whether `tree` applies `distinct`, the set of rows a spread says.
+fn distinct(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(word) if word == Gather::Distinct.word()))
+}
+
 /// The spread `next` says after `...`: a keyed one, `{?at ROW}`, or a set,
-/// `#{ROW}`, as the node the shape reads.
+/// `(distinct ROW)`, as the node the shape reads.
 fn node(next: &Syntax) -> Option<Syntax> {
-    let Syntax::Map(entries) = next else {
-        return None;
-    };
-    let [(key, row)] = entries.as_slice() else {
-        return None;
-    };
-    // A row that is itself `... form` is no one row: `... #{... #{ROW}}`
+    // A row that is itself `... form` is no one row: `... (distinct
+    // ... (distinct ROW))`
     // spreads a spread.
-    if crate::pattern::rest_of(row).is_some() {
-        return None;
-    }
-    let items = match key {
-        Syntax::Variable(_) => vec![row.clone(), key.clone()],
-        // A set's member is under the empty name.
-        Syntax::Reference(name) if name.is_empty() && *row != Syntax::Blank => vec![row.clone()],
+    let one = |row: &Syntax| *row != Syntax::Blank && crate::pattern::rest_of(row).is_none();
+    let items = match next {
+        Syntax::Application(_, operand) if distinct(next) && operand.terms.is_empty() => {
+            match operand.items.as_slice() {
+                [row] if one(row) => vec![row.clone()],
+                _ => return None,
+            }
+        }
+        Syntax::Map(entries) => match entries.as_slice() {
+            [(key @ Syntax::Variable(_), row)] if crate::pattern::rest_of(row).is_none() => {
+                vec![row.clone(), key.clone()]
+            }
+            _ => return None,
+        },
         _ => return None,
     };
     Some(Syntax::Application(
@@ -165,7 +219,8 @@ fn node(next: &Syntax) -> Option<Syntax> {
 /// each item of a list is matched by, `[... {:sku ?skus}]`, and no
 /// spread of rows: every key of it is written out, the empty record's
 /// among them.
-/// A map a variable keys and a set stay the view's, a spread of rows.
+/// A map a variable keys stays the view's, a spread of rows, and a set is
+/// neither.
 fn each(next: &Syntax) -> bool {
     let Syntax::Map(entries) = next else {
         return false;
@@ -178,20 +233,20 @@ fn each(next: &Syntax) -> bool {
 }
 
 /// The spread a repeat node is, as an author writes it: `... {?at ROW}`
-/// or `... #{ROW}`, or the gathering, `(distinct ?x)`.
+/// or `... (distinct ROW)`, or the gathering, `(distinct ?x)`.
 pub(crate) fn said(tree: &Syntax) -> String {
     if let (Some(gather), Some((row, _))) = (Gather::of(tree), parts(tree)) {
         return format!("({} {row})", gather.word());
     }
     match parts(tree) {
         Some((row, Some(key))) => format!("... {{?{key} {row}}}"),
-        Some((row, None)) => format!("... #{{{row}}}"),
+        Some((row, None)) => format!("... (distinct {row})"),
         None => tree.to_string(),
     }
 }
 
 /// `tree` with each spread of rows in it, `... {?at ROW}` or `...
-/// #{ROW}`, read as the node the shape reads; a node already read stays
+/// (distinct ROW)`, read as the node the shape reads; a node already read stays
 /// as it is, so reading twice is reading once. A tuple keeps a spread in
 /// its place, as one of its parts; a field's tuple that is a spread
 /// alone is that spread's vector. `...` followed by a record, a map
@@ -206,13 +261,15 @@ pub(crate) fn said(tree: &Syntax) -> String {
 pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
     Ok(match tree {
         _ if is_rows(tree) => collapsed_rows(tree)?,
+        // A quoted form is data, as it is written.
+        _ if tree.applies() == Some(crate::primitive::QUOTE) => tree.clone(),
         Syntax::Tuple(items) => {
             let mut kept = Vec::with_capacity(items.len());
             let mut at = 0;
             while at < items.len() {
                 let item = &items[at];
                 if let Some(next) = crate::pattern::rest_of(item)
-                    && matches!(next, Syntax::Map(_))
+                    && (matches!(next, Syntax::Map(_)) || distinct(next))
                 {
                     if let Some(rows) = node(next) {
                         kept.push(collapsed_rows(&rows)?);
@@ -299,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn it_reads_a_keyed_spread_and_a_set_as_repeats() {
+    fn it_reads_a_keyed_spread_and_distinct_as_repeats() {
         let keyed = collapsed(&one("[:ul ... {?at [:li ?title]}]")).unwrap();
         let Syntax::Tuple(items) = &keyed else {
             panic!("{keyed}")
@@ -310,7 +367,7 @@ mod tests {
             Some(("[:li ?title]".into(), Some("at".into())))
         );
         assert_eq!(said(&items[1]), "... {?at [:li ?title]}");
-        let set = collapsed(&one("[:ul ... #{[:li ?title]}]")).unwrap();
+        let set = collapsed(&one("[:ul ... (distinct [:li ?title])]")).unwrap();
         let Syntax::Tuple(items) = &set else {
             panic!("{set}")
         };
@@ -318,7 +375,16 @@ mod tests {
             parts(&items[1]).map(|(row, key)| (row.to_string(), key.is_none())),
             Some(("[:li ?title]".into(), true))
         );
-        assert_eq!(said(&items[1]), "... #{[:li ?title]}");
+        assert_eq!(said(&items[1]), "... (distinct [:li ?title])");
+    }
+
+    #[test]
+    fn it_gathers_distinct_without_the_dots() {
+        let gathered = collapsed(&one("[:p (distinct ?t)]")).unwrap();
+        let Syntax::Tuple(items) = &gathered else {
+            panic!("{gathered}")
+        };
+        assert_eq!(Gather::of(&items[1]), Some(Gather::Distinct));
     }
 
     #[test]
@@ -334,10 +400,29 @@ mod tests {
 
     #[test]
     fn it_refuses_a_malformed_spread() {
-        assert!(matches!(
-            collapsed(&one("[:ul ... {?a [:li ?a] ?b [:li ?b]}]")),
-            Err(ShapeError::Malformed(_))
-        ));
+        for spread in [
+            "... {?a [:li ?a] ?b [:li ?b]}",
+            "... (distinct [:li ?a] [:li ?b])",
+            "... (distinct [:li ?a] by: ?a)",
+            "... (distinct)",
+            "... #{[:li ?a]}",
+            "... #{[:li ?a] [:li ?b]}",
+        ] {
+            assert!(
+                matches!(
+                    collapsed(&one(&format!("[:ul {spread}]"))),
+                    Err(ShapeError::Malformed(_))
+                ),
+                "{spread}"
+            );
+        }
+    }
+
+    #[test]
+    fn it_leaves_a_quoted_form_as_it_is_written() {
+        for text in ["'[1 ... #{2}]", "'[... (distinct ?t)]", "'{:n (count ?t)}"] {
+            assert_eq!(collapsed(&one(text)).unwrap(), one(text), "{text}");
+        }
     }
 
     #[test]

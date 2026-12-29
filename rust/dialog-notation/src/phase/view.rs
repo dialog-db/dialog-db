@@ -6,7 +6,7 @@
 //! ```clj
 //! (view/html (cfg:list :todo/list ?html)
 //!   (?todo :todo/title ?title)
-//!   (?html = [:ul ... #{[:li {:onclick (:todo/pick! {:item ?todo})} ?title]}]))
+//!   (?html = [:ul ... (distinct [:li {:onclick (:todo/pick! {:item ?todo})} ?title])]))
 //! ```
 //!
 //! Its head holds the markup itself, `[:ul …]`, or a variable a premise
@@ -16,9 +16,9 @@
 //! no markup, and a variable no premise binds to markup,
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
-//! `(concept (cfg:list :todo/list {:html ?html}) (?todo :todo/title
-//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)}
-//! ?title]}]))`, which the concept's `markup` rule puts in its head, and
+//! `(rule (deduce (cfg:list :todo/list {:html ?html})) (?todo :todo/title
+//! ?title) (?html = [:ul ... (distinct [:li {:on/click (todo/pick! {:item ?todo})}
+//! ?title])]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of
 //! cardinality one, and its value is kept as a shape
 //! ([`crate::view::shape`]) because it holds markup, not because a view
@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
@@ -80,11 +80,11 @@ impl Macro for Html {
         if let Some((at, error)) = stray {
             return Err((vec![Segment::Item(at)], error));
         }
-        // The markup stays where it is written: a concept puts a list an
+        // The markup stays where it is written: a rule puts a list an
         // `=` binds a field of its head to in the head (`syntax-bound`),
-        // a concept written by hand as much as this.
+        // a rule written by hand as much as this.
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference("concept".into())),
+            Box::new(Syntax::Reference(WHILE.into())),
             operand,
         ))
     }
@@ -152,6 +152,9 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
         ));
     };
     let at_value = vec![Segment::Item(0), Segment::Item(1)];
+    if let Some(refused) = crate::view::shape::outermost(value) {
+        return Err((at_value, refused.into()));
+    }
     match value {
         Syntax::Tuple(_) => {}
         Syntax::Variable(variable) => {
@@ -162,7 +165,7 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
                 from += 2;
             }
             let premises = operand.items.get(from..).unwrap_or_default();
-            if let Ok(None) = super::expand::word::concept::bound_at(variable, premises) {
+            if let Ok(None) = super::expand::word::conclude::bound_at(variable, premises) {
                 return Err((
                     at_value,
                     Error::Unmarked(
@@ -243,14 +246,14 @@ fn html_of(value: &Syntax) -> Option<&str> {
 /// `:html` of the head's record `value` to markup is, `(?html = [:ul
 /// …])`; `None` where none does, or the field is no variable. A second
 /// binding of it is refused as a concept's is, [`Error::BoundTwice`]
-/// (`super::expand::word::concept::bound_at`): the view expands to that
+/// (`super::expand::word::conclude::bound_at`): the view expands to that
 /// concept.
 pub(crate) fn markup_at(
     value: &Syntax,
     premises: &[Syntax],
 ) -> Result<Option<usize>, (usize, Error)> {
     match html_of(value) {
-        Some(html) => super::expand::word::concept::bound_at(html, premises),
+        Some(html) => super::expand::word::conclude::bound_at(html, premises),
         None => Ok(None),
     }
 }
@@ -487,7 +490,6 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         return Vec::new();
     };
     let mut optional = BTreeSet::new();
-    optionally(tree, false, &mut optional, &mut BTreeSet::new());
     // A variable a read binds outside any `(option …)` has a value in
     // every row, whatever else reads it optional.
     let mut required = BTreeSet::new();
@@ -496,6 +498,7 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         .map(|operand| &operand.items[1..])
         .unwrap_or_default()
     {
+        optionally(premise, false, &mut optional, &mut BTreeSet::new());
         let binds = fact_parts(premise).is_some()
             || formula_parts(premise).is_some_and(|(_, name, _)| name != "=");
         if binds {
@@ -779,22 +782,28 @@ pub(crate) fn values_made(
     premises
         .iter()
         .enumerate()
-        .filter_map(|(at, premise)| {
-            let (name, bound) = match formula_parts(premise)? {
-                (Syntax::Variable(_), "=", Syntax::Variable(_)) => return None,
-                (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    (name, Bound::Written(value.clone()))
+        .flat_map(|(at, premise)| {
+            let made = match formula_parts(premise) {
+                Some((Syntax::Variable(_), "=", Syntax::Variable(_))) => Vec::new(),
+                Some(
+                    (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)),
+                ) => vec![(name.clone(), Bound::Written(value.clone()))],
+                Some((input, formula, Syntax::Variable(name))) => {
+                    formula_results(formula, input, &types, true)
+                        .map(|bound| vec![(name.clone(), bound)])
+                        .unwrap_or_default()
                 }
-                (input, formula, Syntax::Variable(name)) => {
-                    (name, formula_results(formula, input, &types, true)?)
-                }
-                _ => return None,
+                Some((_, source, Syntax::Map(output))) => source_types(source, output),
+                _ => Vec::new(),
             };
+            made.into_iter().map(move |(name, bound)| (at, name, bound))
+        })
+        .filter_map(|(at, name, bound)| {
             let word = match word(&bound)? {
                 word if super::claim::number(&word) => NUMBER.to_string(),
                 word => word,
             };
-            Some((at, name.clone(), word))
+            Some((at, name, word))
         })
         .collect()
 }
@@ -854,18 +863,122 @@ fn formula_result(
                 Arithmetic::Number => Bound::Number,
             })
         }
-        "math-floor" | "math-round" | "math-truncate" => word("integer"),
+        name if number_type_made(name).is_some() => word(number_type_made(name)?),
         // `text-like` gives the text it matched, not whether it did.
         "text-concatenate" | "text-upper-case" | "text-lower-case" | "text-like" | "text-from"
         | "position" => word("text"),
-        "text-length" => word("natural"),
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
-        "float-parse" => word("float"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" => Some(Bound::Typed(Type::Any)),
+        "collection-member" | "collection-concatenate" | "collection-firsts" => {
+            Some(Bound::Typed(Type::Any))
+        }
         _ => None,
     }
+}
+
+/// The number type Dialog-DB's formula `name` makes, whatever its input is;
+/// `None` for one that makes no number, or one of its operands' type.
+pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
+    match name {
+        "math-floor" | "math-round" | "math-truncate" => Some("integer"),
+        "text-length" => Some("natural"),
+        "float-parse" => Some("float"),
+        _ => None,
+    }
+}
+
+/// Each formula among `premises`, one under `unless` too, whose result is a
+/// value it never makes: written there, `({:of ?x} text-length "a")`, or a
+/// number tied to it, `({:of ?x} text-length ?n) (?n = 3.5)`. Said as the
+/// author wrote it, where Dialog-DB's inference would name variables of the
+/// compile. A number arithmetic does not make is [`arithmetic_mixed`]'s. A
+/// value of another kind tied to a result is
+/// `super::resolve::read_as_disjoint_types`'s where the formula must hold,
+/// and refused here where it is under `unless`, which that check does not
+/// ask.
+pub(crate) fn made_of_no_such_value(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Vec<(Syntax, Error)> {
+    let root = tied_classes(premises);
+    let types = types_written(premises, relations);
+    let constants: Vec<(String, &Syntax)> = premises
+        .iter()
+        .filter_map(|premise| match formula_parts(premise)? {
+            (Syntax::Variable(tied), "=", constant @ Syntax::Constant(_))
+            | (constant @ Syntax::Constant(_), "=", Syntax::Variable(tied)) => {
+                Some((class_of(&root, tied), constant))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut found = Vec::new();
+    for premise in premises {
+        let negated = premise.applies() == Some("unless");
+        let unless = negated.then(|| premise.operand());
+        let formulas = match unless.flatten() {
+            Some(operand) => operand.items.as_slice(),
+            None => std::slice::from_ref(premise),
+        };
+        for formula in formulas {
+            let Some((input, name, is)) = formula_parts(formula) else {
+                continue;
+            };
+            let made = match (number_type_made(name), is_arithmetic(name)) {
+                (Some(word), _) => Some(word.to_string()),
+                (None, true) => Some(NUMBER.to_string()),
+                (None, false) => match formula_result(name, input, &types, true) {
+                    Some(Bound::Typed(Type::Word(word))) if word != "entity" => Some(word),
+                    _ => None,
+                },
+            };
+            let Some(made) = made else {
+                continue;
+            };
+            let makes = |constant: &Syntax| match constant {
+                Syntax::Constant(value) if numeric(value) => {
+                    is_arithmetic(name)
+                        || super::claim::number(&made)
+                            && super::claim::as_number(&made, value).is_some()
+                }
+                _ => {
+                    made != NUMBER
+                        && !super::claim::number(&made)
+                        && Type::Word(made.clone()).misfit(constant).is_none()
+                }
+            };
+            let given: Vec<&Syntax> = match is {
+                Syntax::Constant(_) => vec![is],
+                Syntax::Variable(result) => {
+                    let class = class_of(&root, result);
+                    let asked = |constant: &Syntax| {
+                        negated
+                            || super::claim::number(&made)
+                                && matches!(constant, Syntax::Constant(value) if numeric(value))
+                    };
+                    constants
+                        .iter()
+                        .filter(|(of, constant)| *of == class && asked(constant))
+                        .map(|(_, constant)| *constant)
+                        .collect()
+                }
+                _ => continue,
+            };
+            let wrong = given.into_iter().filter(|constant| !makes(constant));
+            if let Some(constant) = wrong.min_by_key(|constant| constant.to_string()) {
+                let made = match made.as_str() {
+                    NUMBER => made,
+                    word => format!("a value of the type {word}"),
+                };
+                let error = Error::Refused(format!(
+                    "{formula} makes {made}, and `{constant}` is none, so it holds of nothing"
+                ));
+                found.push((premise.clone(), error));
+            }
+        }
+    }
+    found
 }
 
 /// What Dialog-DB's arithmetic makes of its operands, as the check
@@ -1737,6 +1850,43 @@ fn mixed(
     if !mismatched.is_empty() {
         return mismatched;
     }
+    // A number tied to what arithmetic makes, `(?y = 3.5)` of an integer
+    // sum `?y`, is refused as the one written in its place is: no sum is it.
+    let mut found = Vec::new();
+    for (formula, written) in formulas {
+        let Some((input, _, Syntax::Variable(made))) = formula_parts(formula) else {
+            continue;
+        };
+        let operands: Vec<&Syntax> = operands(input)
+            .into_iter()
+            .map(|(_, operand)| operand)
+            .collect();
+        let class = class_of(&root, made);
+        for premise in premises {
+            let (tied, constant) = match formula_parts(premise) {
+                Some((Syntax::Variable(tied), "=", constant @ Syntax::Constant(value)))
+                | Some((constant @ Syntax::Constant(value), "=", Syntax::Variable(tied)))
+                    if numeric(value) =>
+                {
+                    (tied, constant)
+                }
+                _ => continue,
+            };
+            if class_of(&root, tied) != class {
+                continue;
+            }
+            let formula = super::compile::substitute(formula, made, constant);
+            for reads in choices(&operands, |variable| read(variable, &inferred)) {
+                if let Err(mismatch) = shape(&formula, &reads) {
+                    found.push(((*written).clone(), mismatch));
+                }
+            }
+        }
+    }
+    let mismatched = said(found);
+    if !mismatched.is_empty() {
+        return mismatched;
+    }
     // What arithmetic makes, written into a field of a number type, is of
     // that type: a natural sum is no integer, and a `natural8` sum no
     // natural (the maintainer, 2026-12-16: "if it contradicts we raise it
@@ -2124,9 +2274,16 @@ fn shape<'a>(
         "math-quotient" => kind.as_ref().map(|_| "float"),
         _ => kind.as_deref(),
     };
+    // What it makes is a number of that type whatever its size: the size of
+    // an operand is how it is read, so `255`, read as a `natural8`, and `1`
+    // make `256`.
     let mut written_out: Vec<(&Syntax, &str, &dialog_corpus::Value)> = Vec::new();
-    for (operand, read) in &operands {
+    for (at, (operand, read)) in operands.iter().enumerate() {
         if let (Read::Written(values), Some(word)) = (read, read_as) {
+            let word = match at < of {
+                true => word,
+                false => crate::primitive::sized(word).0,
+            };
             for value in values {
                 written_out.push((operand, word, value));
             }
@@ -2134,7 +2291,7 @@ fn shape<'a>(
     }
     if let (Read::Written(values), Some(makes)) = (&result, &makes) {
         for value in values {
-            written_out.push((is, makes, value));
+            written_out.push((is, crate::primitive::sized(makes).0, value));
         }
     }
     for (at, word, value) in written_out {
@@ -2217,7 +2374,7 @@ fn misfit(
                 }
             },
             Syntax::Constant(value) if numeric(value) => continue,
-            Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => {
+            written if matches!(written, Syntax::Constant(_)) || super::is_composite(written) => {
                 Some(Bound::Written(operand.clone()).said())
             }
             _ => continue,
@@ -2452,10 +2609,19 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 /// order, and more may come later, so no refusal rests on them. Each
 /// variable is typed by all that `=` ties it to ([`meet_ties`]).
 pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (mut types, _) = types_taken(premises, relations, Claim::written, rests);
+    let read = read_beside(premises, relations);
+    let (mut types, _) = types_taken(premises, relations, Claim::written, read);
     meet_ties(premises, &mut types);
     types
+}
+
+/// What the check of a write learns of `premises` beside what the claims
+/// they name say: what a pattern leaves of a record, and what a premise in
+/// the primitive form reads.
+fn read_beside(premises: &[Syntax], relations: &Relations) -> Vec<(String, Type)> {
+    let mut read = super::whole::rests(premises, relations);
+    read.extend(super::resolve::primitive_reads(premises, relations));
+    read
 }
 
 /// [`types_with`], with what an equality takes out of a record too,
@@ -2531,8 +2697,8 @@ pub(crate) fn types_checked(
     relations: &Relations,
     typed_by: fn(&Claim) -> &Type,
 ) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (nearest, taken) = types_taken(premises, relations, typed_by, rests);
+    let read = read_beside(premises, relations);
+    let (nearest, taken) = types_taken(premises, relations, typed_by, read);
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
@@ -2546,9 +2712,13 @@ pub(crate) fn types_checked(
     let floats_taken = taken
         .into_iter()
         .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
+    let floats_written = super::resolve::primitive_reads(premises, relations)
+        .into_iter()
+        .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
     for (name, kind) in super::resolve::float_reads(premises, relations, typed_by)
         .into_iter()
         .chain(floats_taken)
+        .chain(floats_written)
     {
         read(&name, Bound::Typed(kind));
     }
@@ -2611,8 +2781,28 @@ fn made(
                 .map(|bound| vec![(name.clone(), bound)])
                 .unwrap_or_default()
         }
+        Some((_, source, Syntax::Map(output))) => source_types(source, output),
         Some(_) => Vec::new(),
     }
+}
+
+/// The variables a read of one of the engine's sources of rows binds, `(?n
+/// tree-node {:kind ?kind})`, each with the type of its cell.
+fn source_types(name: &str, output: &[(Syntax, Syntax)]) -> Vec<(String, Bound)> {
+    let Some(cells) = crate::compile::cells(name) else {
+        return Vec::new();
+    };
+    output
+        .iter()
+        .filter_map(|(key, part)| match part {
+            Syntax::Variable(variable) => {
+                let word = cells.get(member(key)?)?;
+                let kind = Type::Word((*word).into());
+                Some((variable.clone(), Bound::Typed(kind)))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a fold in a premise is read through holds, its value or its
@@ -2758,7 +2948,7 @@ fn types_with(
                 // holding variables, `(?n = [:b ?t])`: a list or a record
                 // whatever its variables hold.
                 (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    if !has_variable(value) || matches!(value, Syntax::Tuple(_) | Syntax::Map(_)) {
+                    if !has_variable(value) || super::is_composite(value) {
                         learned.push((name.clone(), Bound::Written(value.clone())));
                     }
                 }
@@ -2772,6 +2962,7 @@ fn types_with(
                         learned.push((name.clone(), made));
                     }
                 }
+                (_, source, Syntax::Map(output)) => learned.extend(source_types(source, output)),
                 _ => {}
             }
         }
@@ -2953,7 +3144,7 @@ fn has_variable(tree: &Syntax) -> bool {
 }
 
 /// Whether every event the markup a primitive `deduce` writes in its
-/// head binds, `{:html [:li … {:on/change (grocery/toggle item: ?item)}
+/// head binds, `{:html [:li … {:on/change (grocery/toggle {:item ?item})}
 /// …]}`, the core form a view expands to, posts a command of
 /// `relations` with every field of it and no other, as a view's are
 /// ([`commands`]), each filled with what the field holds, as the form's
@@ -3139,10 +3330,14 @@ fn posted(
                 _ => BTreeSet::new(),
             })
             .collect();
+        if let Some(error) = relations.contested(command) {
+            refused.push(at(error));
+            continue;
+        }
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
-                ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
-                 channel by its `!` name, `(claim (:{bare} {{…}}) …)` sent as `(:{bare}! {{…}})`",
+                ":on{} posts {}, which is no concept in the channel: a page posts a concept in the \
+                 channel by its `!` name, `(concept :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,
                 bare = command.trim_end_matches('!'),
@@ -3251,10 +3446,16 @@ fn posted(
                 .fields
                 .iter()
                 .filter_map(|(label, input)| match input {
-                    crate::view::Input::Variable(name) if optional.contains(name) => claim
-                        .iter()
-                        .find(|(field, kind)| field == label && !kind.optional)
-                        .map(|_| (label, name)),
+                    // One the handler, or an element around it, is left out
+                    // without is there where it is sent.
+                    crate::view::Input::Variable(name)
+                        if optional.contains(name) && !event.sure.contains(name) =>
+                    {
+                        claim
+                            .iter()
+                            .find(|(field, kind)| field == label && !kind.optional)
+                            .map(|_| (label, name))
+                    }
                     _ => None,
                 });
             for (label, name) in empty {
@@ -3481,6 +3682,7 @@ fn read_fits(read: &str, kind: &Type) -> bool {
 /// an element's member by its place, an attribute by its entry.
 fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found: &mut Vec<Path>) {
     let posts = |entry: &Syntax| {
+        let entry = super::option(entry).unwrap_or(entry);
         let send = match entry {
             Syntax::Map(entries) => entries
                 .iter()
@@ -3488,7 +3690,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 .map(|(_, send)| send),
             other => Some(other),
         };
-        send.and_then(|send| match send {
+        send.and_then(|send| match super::option(send).unwrap_or(send) {
             Syntax::Application(relation, _) => match &**relation {
                 Syntax::Reference(name) => Some(name.as_str()),
                 other => other.as_label(),
@@ -3515,7 +3717,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 }
             }
         }
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST || word == "option") => {
             for (index, item) in operand.items.iter().enumerate() {
                 handlers_at(item, kind, command, &inside(Segment::Item(index)), found);
             }
@@ -3537,13 +3739,16 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// send beside what the page does with the event, `{:assert SEND
 /// :prevent-default true :stop-propagation true}`, or what the page does
 /// alone, posting nothing, `{:prevent-default true}`, written as the event
-/// of a template, `:on/<kind> (todo/rename! item: ?todo title:
-/// .target.value)`. A field is a variable of the row, a value, or a path
+/// of a template, `:on/<kind> (todo/rename! {:item ?todo :title
+/// .target.value})`. A field is a variable of the row, a value, or a path
 /// into the event of [`EVENT_READS`]. Anything else under an `on…`
 /// attribute is refused: a page would run it. A repeat is looked
 /// through.
 fn events(markup: &Syntax) -> Result<Syntax, Error> {
     match markup {
+        _ if let Some(held) = super::option(markup) => {
+            Ok(super::apply("option", vec![events(held)?]))
+        }
         Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(markup) => {
             Ok(Syntax::Application(
                 operator.clone(),
@@ -3600,6 +3805,10 @@ fn kind(name: &str) -> Result<&str, Error> {
 
 /// The event a handler under `:{name}` is, as a template writes it.
 fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
+    // One left out where a value it sends is missing.
+    if let Some(held) = super::option(value) {
+        return Ok(super::apply("option", vec![handler(name, held)?]));
+    }
     let refused = || {
         Error::Refused(format!(
             ":{name} {value}: a handler is a send, `:{name} (:todo/rename! {{:item ?todo :title \
@@ -3663,6 +3872,8 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     for (label, term) in &operand.terms {
         match term {
             Syntax::Variable(_) | Syntax::Constant(_) => {}
+            // `:note (option ?note)`: sent where it has a value.
+            _ if matches!(super::option(term), Some(Syntax::Variable(_))) => {}
             Syntax::Reference(path) if path.starts_with('.') => {
                 let steps: Vec<String> = path[1..].split('.').map(str::to_string).collect();
                 let instead = match steps.iter().any(String::is_empty) && path != "." {

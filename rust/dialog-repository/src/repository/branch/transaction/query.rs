@@ -239,8 +239,8 @@ impl<'a> TransactionQuery<'a> {
     }
 }
 
-/// `layers`, a transaction's writes, with each retraction through a number
-/// type as the commit makes it: one of the fact its type reads as the number
+/// `layers`, a transaction's writes, with each retraction as the commit
+/// makes it: one of each fact it takes
 /// (see [`name_retracted`]). A share so named is read as the layer of
 /// `composite` it lands in with the share applied, as any other is. Nothing
 /// is read where no write is such a retraction.
@@ -248,7 +248,7 @@ async fn named(
     layers: Vec<Staged>,
     composite: &mut Composite,
     overlay: &Ephemeral,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Vec<Staged>, DialogCorpusError> {
     let through = |layer: &Staged| !layer.cells_retracted_through().is_empty();
     if !layers.iter().any(through) {
@@ -449,6 +449,7 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 for await result in driven {
                     yield result?;
                 }
+                query_env.settle_left_out().await;
             },
             report,
         )

@@ -94,7 +94,7 @@
 //! reading the layer as empty would hide.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
@@ -112,10 +112,11 @@ use dialog_corpus::history::{
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
-    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKey, EntityKeyPart,
-    Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value,
-    make_reference,
+    AttributeKey, AttributeKeyPart, Cardinality, Changes, DialogCorpusError, Entity, EntityKey,
+    EntityKeyPart, Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _,
+    Value, make_reference,
 };
+use dialog_corpus::{FetchBudget, Preload, PreloadQueue, PreloadRequest, Speculation};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import, Put};
@@ -125,16 +126,19 @@ use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all, try_join};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
 use dialog_capability::identity::Fields;
 
 use crate::placement::{
-    Pointer, SetAsideLayer, branch_revision_attr, branch_tree_attr, layer_type_attr, tree_value,
+    Pointer, SetAsideLayer, branch_revision_attr, branch_rules_attr, branch_tree_attr,
+    layer_type_attr, revision_entity, tree_value,
 };
 use crate::repository::branch::context::{full_context, held};
+use crate::repository::branch::induction::Missing;
+use crate::repository::branch::session::Erased;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
@@ -300,8 +304,14 @@ pub(crate) async fn pointed(
     layer: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<Pointed>, DialogCorpusError> {
-    let revisions = cell(archive, root, &branch_revision_attr(), layer, store).await?;
-    let trees = cell(archive, root, &branch_tree_attr(), layer, store).await?;
+    // Neither depends on the other, and what else the tree holds may put
+    // them in different blocks, so they are asked for together.
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let (revisions, trees) = try_join(
+        cell(archive, root, &the_revision, layer, store),
+        cell(archive, root, &the_tree, layer, store),
+    )
+    .await?;
     let mut pointed = Vec::new();
     for (value, versions) in revisions {
         let Value::Entity(revision) = value else {
@@ -323,6 +333,108 @@ pub(crate) async fn pointed(
         }
     }
     Ok(pointed)
+}
+
+/// What a primary's tree says of one durable layer without the layer being
+/// read: the revisions the claims of its pointer name, and those its notes
+/// ([`branch_rules_attr`]) name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Noted {
+    revisions: BTreeSet<Entity>,
+    rules: BTreeSet<Entity>,
+    /// Whether a note names something other than a revision, which no
+    /// release writes.
+    strange: bool,
+}
+
+impl Noted {
+    /// Whether `now` says that the layer gained and lost no rule since this
+    /// was read of it.
+    ///
+    /// The notes are compared as a set: two replicas that each wrote a rule
+    /// leave two, so the merge of their primaries says it by itself. While
+    /// the claims of the pointer name two revisions the layer is read at one
+    /// of them, which may lack the rule the other wrote, so then the notes
+    /// say nothing, before or now.
+    pub(crate) fn vouches(&self, now: &Self) -> bool {
+        self.rules == now.rules
+            && !self.strange
+            && !now.strange
+            && self.revisions.len() <= 1
+            && now.revisions.len() <= 1
+            && self.revisions.len() <= now.revisions.len()
+    }
+}
+
+/// What `root`, a primary's tree, says of each layer it points somewhere or
+/// holds a note of ([`Noted`]). Two ranges of the primary's tree, which lie
+/// beside each other, whatever the number of layers; no layer is read.
+pub(crate) async fn noted(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) -> Result<HashMap<Entity, Noted>, DialogCorpusError> {
+    let (revision, rules) = (branch_revision_attr(), branch_rules_attr());
+    let (pointers, notes) = try_join(
+        claims(archive, root, &revision, None, store),
+        claims(archive, root, &rules, None, store),
+    )
+    .await?;
+    let mut noted: HashMap<Entity, Noted> = HashMap::new();
+    for (layer, value, _) in pointers {
+        if let Value::Entity(revision) = value {
+            noted.entry(layer).or_default().revisions.insert(revision);
+        }
+    }
+    for (layer, value, _) in notes {
+        let noted = noted.entry(layer).or_default();
+        match value {
+            Value::Entity(revision) => {
+                noted.rules.insert(revision);
+            }
+            _ => noted.strange = true,
+        }
+    }
+    Ok(noted)
+}
+
+/// Write into `changes` that `revision` wrote or took back a rule of
+/// `layer`. It stands for every note this replica read; where the pointer is
+/// written beside claims (`apart`, see [`point`]), it is written beside the
+/// notes too.
+pub(crate) fn note_rules(changes: &mut Changes, layer: &Entity, revision: &Revision, apart: bool) {
+    let cardinality = match apart {
+        true => Cardinality::Many,
+        false => Cardinality::One,
+    };
+    let revision = revision_entity(revision);
+    changes.associate(branch_rules_attr(), layer.clone(), revision, cardinality);
+}
+
+/// Read the first of the pointers `root` holds, of whatever layer, so that
+/// the block they lie in is held when [`pointed`] asks for a layer's. For a
+/// read that has to learn the layers from the same tree first: what else
+/// the tree holds may put the two in different blocks, and one would then
+/// wait for the other. A failure is left for [`pointed`] to say.
+pub(crate) async fn begin_pointed(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) {
+    let tree = Index::at(
+        Subject::from(archive.subject().clone()),
+        NodeHash::from(*root.hash()),
+    );
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let first = |the| {
+        let (tree, store) = (&tree, &store);
+        async move {
+            let entries = tree.stream_range(AttributeKey::claims(the, None), store);
+            futures_util::pin_mut!(entries);
+            let _ = entries.next().await;
+        }
+    };
+    join(first(&the_revision), first(&the_tree)).await;
 }
 
 /// The range of the attribute index every `dialog.branch/tree` claim of
@@ -530,6 +642,114 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
     }
 }
 
+/// The blocks a node of a tree names.
+#[derive(Default)]
+struct Names {
+    /// The nodes it links to.
+    links: Vec<NodeHash>,
+    /// The values too large for their rows that it holds a key of.
+    values: Vec<NodeHash>,
+}
+
+/// The nodes `node` links to. What does not decode names nothing.
+fn links(node: &CorpusNode) -> Names {
+    let NodeBody::Index(index) = node.body() else {
+        return Names::default();
+    };
+    let links = index.links().unwrap_or_default();
+    Names {
+        links: links.into_iter().map(|link| link.node).collect(),
+        values: Vec::new(),
+    }
+}
+
+/// What `node` links to, and the large values it holds a key of.
+fn links_and_values(node: &CorpusNode) -> Names {
+    let mut names = links(node);
+    let mut found = |key: Vec<u8>| {
+        let key = Key::from(key);
+        let hash = key.value_spill_hash();
+        let hash = hash.and_then(|hash| <[u8; 32]>::try_from(hash).ok());
+        names.values.extend(hash.map(NodeHash::from));
+    };
+    match node.body() {
+        NodeBody::Segment(segment) => {
+            let _ = segment.for_each_entry::<Key, _>(|key, _| {
+                found(key.to_vec());
+                Ok(())
+            });
+        }
+        NodeBody::Index(index) => {
+            let buffered = index.all_novelty::<Key>().unwrap_or_default();
+            buffered.into_iter().for_each(|entry| found(entry.key));
+        }
+    }
+    names
+}
+
+/// The block of `tree`, a tree of `subject`, that `text`, the text of a failed
+/// read, says could not be read ([`Durables::missing_block`]).
+pub(crate) async fn missing_block(
+    subject: &Subject,
+    tree: &TreeReference,
+    text: &str,
+    store: &dyn TreeEnv,
+) -> Option<NodeHash> {
+    finds(subject, tree, text, store, links).await
+}
+
+/// The name `text` holds that is the root of `tree`, or one `named_in` answers
+/// for a node of it this replica holds.
+async fn finds(
+    subject: &Subject,
+    tree: &TreeReference,
+    text: &str,
+    store: &dyn TreeEnv,
+    named_in: fn(&CorpusNode) -> Names,
+) -> Option<NodeHash> {
+    let missing: Vec<&str> = text
+        .split("blake3#")
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find(|character: char| !character.is_ascii_alphanumeric())
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .filter(|name| !name.is_empty())
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let named = |hash: &NodeHash| {
+        let name = hash.to_string();
+        missing.iter().any(|missing| name.ends_with(missing))
+    };
+    let local = Local(store);
+    let root = NodeHash::from(*tree.hash());
+    if named(&root) {
+        return Some(root);
+    }
+    let mut seen = HashSet::new();
+    let mut frontier = vec![root];
+    while let Some(hash) = frontier.pop() {
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+        let read = nodes::Read::new(subject.clone(), hash);
+        let Ok(Some(node)) = Provider::<nodes::Read<CorpusNode>>::execute(&local, read).await
+        else {
+            continue;
+        };
+        let Names { links, values } = named_in(&node);
+        if let Some(found) = links.iter().chain(&values).find(|hash| named(hash)) {
+            return Some(found.clone());
+        }
+        frontier.extend(links);
+    }
+    None
+}
+
 /// A store answering from the local archive alone: every node read, block
 /// load and blob load it performs is local, so a block this replica does
 /// not hold reads as absent instead of being fetched, and nothing is
@@ -655,6 +875,89 @@ impl Provider<BlobLoad> for Local<'_> {
 }
 
 impl dialog_common::Holds for Local<'_> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.0.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.0.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.0.held_or(key, make)
+    }
+}
+
+/// Everything a read performs, answered from the local store alone, as
+/// [`Local`] answers a tree's reads: how a rule that waits for a block no store
+/// answered is tried without asking a remote for it.
+pub(crate) struct Here<'a>(pub(crate) &'a Erased<'a>);
+
+impl Provider<nodes::Read<CorpusNode>> for Here<'_> {
+    fn execute(
+        &self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'_, <nodes::Read<CorpusNode> as Command>::Output> {
+        Provider::<nodes::Read<CorpusNode>>::execute(self.0, read.locally())
+    }
+}
+
+impl Provider<ArchiveLoad> for Here<'_> {
+    fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
+        Provider::<ArchiveLoad>::execute(self.0, load.locally())
+    }
+}
+
+impl Provider<BlobLoad> for Here<'_> {
+    fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
+        Provider::<BlobLoad>::execute(self.0, load.locally())
+    }
+}
+
+impl Provider<nodes::Preload<CorpusNode>> for Here<'_> {
+    fn execute(&self, _: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
+        Resume::now(())
+    }
+}
+
+impl Provider<Preload> for Here<'_> {
+    fn execute(&self, _: PreloadRequest) -> Resume<'_, bool> {
+        Resume::now(false)
+    }
+}
+
+impl Provider<Speculation> for Here<'_> {
+    fn execute(&self, _: ()) -> Resume<'_, Arc<PreloadQueue>> {
+        Resume::now(Arc::new(PreloadQueue::new(FetchBudget::ZERO)))
+    }
+}
+
+impl Provider<Fork<RemoteSite, Resolve>> for Here<'_> {
+    fn execute(
+        &self,
+        _: <Fork<RemoteSite, Resolve> as Command>::Input,
+    ) -> Resume<'_, <Fork<RemoteSite, Resolve> as Command>::Output> {
+        Resume::now(Ok(None))
+    }
+}
+
+/// Answer each command as the store beneath does, which asks no remote for it.
+macro_rules! as_beneath {
+    ($($command:ty),* $(,)?) => {$(
+        impl Provider<$command> for Here<'_> {
+            fn execute(
+                &self,
+                input: <$command as Command>::Input,
+            ) -> Resume<'_, <$command as Command>::Output> {
+                Provider::<$command>::execute(self.0, input)
+            }
+        }
+    )*};
+}
+
+as_beneath!(Get, Put, Resolve, BlobRead, nodes::Write<CorpusNode>);
+
+impl dialog_common::Holds for Here<'_> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {
         self.0.held(key)
     }
@@ -1363,54 +1666,54 @@ impl Durables {
         text: &str,
         store: &dyn TreeEnv,
     ) -> bool {
-        let missing: Vec<&str> = text
-            .split("blake3#")
-            .skip(1)
-            .map(|rest| {
-                let end = rest
-                    .find(|character: char| !character.is_ascii_alphanumeric())
-                    .unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .filter(|name| !name.is_empty())
-            .collect();
-        if missing.is_empty() {
-            return false;
+        self.finds(tree, text, store, links).await.is_some()
+    }
+
+    /// The block of `tree` that `text`, the text of a failed read, says could
+    /// not be read, as [`names`](Self::names) finds it.
+    pub(crate) async fn missing_block(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+    ) -> Option<NodeHash> {
+        self.finds(tree, text, store, links).await
+    }
+
+    /// The value too large for its row that `text`, the text of a failed read,
+    /// says could not be read, where a node of `tree` this replica holds has a
+    /// key of it. The tree itself reads. Asks the local archive alone.
+    pub(crate) async fn missing_value(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+    ) -> Option<NodeHash> {
+        self.finds(tree, text, store, links_and_values).await
+    }
+
+    /// The name `text` holds that is the root of `tree`, or one `named_in`
+    /// answers for a node of it this replica holds.
+    async fn finds(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+        named_in: fn(&CorpusNode) -> Names,
+    ) -> Option<NodeHash> {
+        finds(&self.subject, tree, text, store, named_in).await
+    }
+
+    /// Whether the local store holds what `missing` names. A read that fails
+    /// finds nothing.
+    pub(crate) async fn holds(&self, missing: &Missing, store: &dyn TreeEnv) -> bool {
+        if missing.value {
+            let load = BlobLoad::new(self.archive(), missing.block.clone());
+            return matches!(load.locally().perform(store).await, Ok(Some(_)));
         }
-        let named = |hash: &NodeHash| {
-            let name = hash.to_string();
-            missing.iter().any(|missing| name.ends_with(missing))
-        };
-        let local = Local(store);
-        let root = NodeHash::from(*tree.hash());
-        if named(&root) {
-            return true;
-        }
-        let mut seen = HashSet::new();
-        let mut frontier = vec![root];
-        while let Some(hash) = frontier.pop() {
-            if !seen.insert(hash.clone()) {
-                continue;
-            }
-            let read = nodes::Read::new(self.subject.clone(), hash);
-            let Ok(Some(node)) = Provider::<nodes::Read<CorpusNode>>::execute(&local, read).await
-            else {
-                continue;
-            };
-            let NodeBody::Index(index) = node.body() else {
-                continue;
-            };
-            let Ok(links) = index.links() else {
-                continue;
-            };
-            for link in links {
-                if named(&link.node) {
-                    return true;
-                }
-                frontier.push(link.node);
-            }
-        }
-        false
+        let read = nodes::Read::new(self.subject.clone(), missing.block.clone());
+        let read = Provider::<nodes::Read<CorpusNode>>::execute(store, read.locally());
+        matches!(read.await, Ok(Some(_)))
     }
 
     /// `claims` as read, with every readable claim naming a tree that
@@ -2049,14 +2352,66 @@ async fn rivals(
     Ok(Some(merges))
 }
 
+/// Whether `context` has seen every revision `other` has.
+fn covers(context: &Context, other: &Context) -> bool {
+    other.iter().all(|(origin, watermark)| {
+        context.observes(&Version {
+            origin: *origin,
+            edition: watermark.edition,
+        })
+    })
+}
+
+/// Integrate `theirs` into `ours`, two trees whose heads have seen something
+/// of one another, reading what the two do not share.
+///
+/// Comparing the trees rests on our head having seen every revision our
+/// tree holds, and a peer may sign a head that leaves one out. What both
+/// trees hold is then no change, and the merged head would not have seen a
+/// revision it descends from: a fact of it retracted there would come back
+/// with every merge of a side that still holds it. Two things tell, neither
+/// of which happens between honest heads: the merged head has not seen all
+/// that theirs has, or it takes in a claim of a revision it has not seen,
+/// where both heads left that out. The sides are then integrated again from
+/// every record their tree holds, once, as on a first contact. The merged
+/// head has seen the revision from there on, unless their tree holds the
+/// claim and no record of it: nothing here finds that.
+pub(crate) async fn integrate_difference(
+    subject: &Subject,
+    (ours, ours_context): (Index, &Arc<Context>),
+    (theirs, theirs_context): (&Index, &Context),
+    archive: ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Integrated, CommitError> {
+    let from = |base, local| {
+        integrate::<CommitError>(
+            (base, theirs, local),
+            ours_context.clone(),
+            false,
+            None,
+            archive.clone(),
+            store,
+        )
+    };
+    let integrated = from(None, ours.clone()).await?;
+    if !integrated.unseen && covers(&integrated.context, theirs_context) {
+        return Ok(integrated);
+    }
+    drop(integrated);
+    let empty = Index::empty_in(subject.clone());
+    from(Some(&empty), ours).await
+}
+
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
 /// branch pull merges an upstream head into its own: the side that has
 /// seen the other stands; otherwise every claim and record `theirs`
-/// holds is integrated onto `ours`'s tree, screened by what `ours` has
-/// seen, from the empty tree, since a layer keeps no sync base
-/// ([`integrate`]), and a merge revision is minted on `line` naming both
-/// as parents ([`record_merge`]). A merge that leaves either tree as it
-/// was takes that side instead, so mutual merges quiesce.
+/// holds that `ours`'s tree does not is integrated onto that tree, screened
+/// by what `ours` has seen ([`integrate`]), and a merge revision is minted
+/// on `line` naming both as parents ([`record_merge`]). A merge that leaves
+/// either tree as it was takes that side instead, so mutual merges quiesce.
+/// Of `ours` nothing is fetched to compare the two: a block of it this
+/// replica does not hold is passed over, and what `theirs` holds there is
+/// read whole.
 async fn merge_two<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     lineage: &Entity,
@@ -2076,7 +2431,6 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let rewrites = &durables.caches.rewrites;
     let at =
         |revision: &Revision| Index::at(subject.clone(), NodeHash::from(*revision.tree.hash()));
-    let base = Index::empty_in(subject.clone());
     let upstream = aligned_in(rewrites, at(&theirs), store, env).await?;
     let local = aligned_in(rewrites, at(&ours), store, env).await?;
     let strangers = unacquainted(&ours_context, &theirs_context);
@@ -2084,14 +2438,27 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         mut merged,
         mut delta,
         context,
-    } = integrate::<CommitError>(
-        (&base, &upstream, local),
-        ours_context.clone(),
-        strangers,
-        durables.archive(),
-        store,
-    )
-    .await?;
+        unseen: _,
+    } = if strangers {
+        integrate::<CommitError>(
+            (Some(&Index::empty_in(subject.clone())), &upstream, local),
+            ours_context.clone(),
+            true,
+            None,
+            durables.archive(),
+            store,
+        )
+        .await?
+    } else {
+        integrate_difference(
+            &subject,
+            (local, &ours_context),
+            (&upstream, &theirs_context),
+            durables.archive(),
+            store,
+        )
+        .await?
+    };
     let tree = TreeReference::from(*merged.root().as_bytes());
     if tree == theirs.tree {
         return Ok((theirs, theirs_context));

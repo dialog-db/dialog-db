@@ -9,8 +9,8 @@ use crate::formula::number::Numeric;
 use crate::hydration;
 use crate::matching::{Asked, Reach, by_places, reads_several};
 use crate::proposition::slots::Slot;
-use crate::query::Application;
 use crate::query::Output;
+use crate::query::{Application, distinct};
 use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
 use crate::type_system::{IntervalBound, Primitive, Type as Kind};
@@ -361,6 +361,11 @@ impl AttributeQueryAll {
     /// Get the 'is' (value) parameter.
     pub fn is(&self) -> &Term<Any> {
         &self.is
+    }
+
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        Self { is, ..self }
     }
 
     /// Return a copy of this query with the `is` term's type
@@ -1218,6 +1223,17 @@ impl Application for AttributeQueryAll {
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         AttributeQueryAll::bindings(self, claim)
     }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        Some(distinct([
+            self.the().name(),
+            self.of().name(),
+            self.is().name(),
+            self.cause().name(),
+            self.layer().name(),
+            self.deduced().name(),
+        ]))
+    }
 }
 
 impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
@@ -1557,9 +1573,7 @@ pub(crate) fn asked<'a>(
 /// is no claim it reads, and takes no part in the election (#1308).
 pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
     match is {
-        Term::Constant(value) if value.data_type().is_number() => {
-            Some(Kind::Primitive(Primitive::NUMBERS))
-        }
+        Term::Constant(value) => Some(Kind::of_equal(value)),
         term => term.kind(),
     }
 }

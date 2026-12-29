@@ -32,6 +32,13 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
             terms_of(is, false, &mut |term, _| near(term));
             settle(is);
         }
+        if let Written::Fold(Fold::Pick {
+            fits: Some(fits), ..
+        }) = &mut write.is
+        {
+            terms_of(fits, false, &mut |term, _| near(term));
+            ordered(fits);
+        }
         names_of_write(write, &mut written);
     }
     for held in when.iter_mut() {
@@ -170,7 +177,20 @@ fn names_of_write(write: &mut Write, names: &mut BTreeSet<String>) {
             each(of);
             each(by);
         }
+        Written::Fold(Fold::Pick { of, by, .. }) => {
+            each(of);
+            by.iter_mut().for_each(each);
+        }
     }
+}
+
+/// Whether a variable stands anywhere in `shape`.
+pub(super) fn names_a_variable(shape: &Shape) -> bool {
+    let mut named = false;
+    terms_of(&mut shape.clone(), false, &mut |term, _| {
+        named |= matches!(term, Term::Variable { .. });
+    });
+    named
 }
 
 /// Puts the entries of each record of `shape` in the order of their keys, and

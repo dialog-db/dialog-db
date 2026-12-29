@@ -20,11 +20,11 @@ mod session;
 use session::Notebook;
 
 /// One relation claimed as each type, and a command.
-const CLAIMS: &str = "(claim (:i/score integer) :demo.p/score)
-    (claim (:n/score natural) :demo.p/score)
-    (claim (:f/score float) :demo.p/score)
-    (claim (:a/score any) :demo.p/score)
-    (claim (:p/touch {:item entity :to any}) :demo.p/touch)";
+const CLAIMS: &str = "(concept :i/score :the demo.p/score :as integer)
+    (concept :n/score :the demo.p/score :as natural)
+    (concept :f/score :the demo.p/score :as float)
+    (concept :a/score :the demo.p/score :as any)
+    (concept :p/touch :the demo.p/touch :as {:item entity :to any})";
 
 /// The number stored, the claim it is written over through, the number
 /// written, and the number then stored.
@@ -47,7 +47,7 @@ fn ways(claim: &str, number: &str, layer: &str) -> [(&'static str, Vec<String>);
     let write = |of: &str, is: &str| format!("({of} {claim} {is}{layer})");
     let effect = |premises: &str, is: &str| {
         format!(
-            "(effect (_ :p/touch! {{:item ?p :to ?to}}) @name :demo.p/touched {premises}
+            "(rule (_ :p/touch! {{:item ?p :to ?to}}) @name :demo.p/touched {premises}
                (assert {}))",
             write("?p", is)
         )
@@ -137,7 +137,7 @@ async fn it_writes_the_number_where_its_round_retracts_what_it_reads() -> Result
         let four = write(":i/score", "4");
         let effects = |bodies: &[&str]| -> String {
             let named = bodies.iter().enumerate().map(|(at, body)| {
-                format!("(effect (_ :p/touch! {{:item ?p}}) @name :demo.e/e{at} {body})")
+                format!("(rule (_ :p/touch! {{:item ?p}}) @name :demo.e/e{at} {body})")
             });
             named.collect::<Vec<_>>().join(" ")
         };
@@ -188,7 +188,7 @@ async fn it_retracts_the_number_its_type_reads() -> Result<()> {
     for layer in ["", " :in :session"] {
         let fact = |of: &str, claim: &str, is: &str| format!("({of} {claim} {is}{layer})");
         let effect = |at: usize, body: &str| {
-            format!("(effect (_ :p/touch! {{:item ?p :to {at}}}) @name :demo.e/e{at} {body})")
+            format!("(rule (_ :p/touch! {{:item ?p :to {at}}}) @name :demo.e/e{at} {body})")
         };
         let touch = |at: usize| format!("(:p/touch! {{:item p:1 :to {at}}})");
         for (claim, number, after, rewritten) in [
@@ -319,8 +319,7 @@ async fn kept(notebook: &Notebook) -> Result<Vec<String>> {
 /// that command once, so it takes one of the two.
 #[dialog_common::test]
 async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
-    const COMMAND: &str =
-        "(effect (_ :p/touch! {:item ?p :to _}) (?p :i/score ?n) @name :demo.e/once
+    const COMMAND: &str = "(rule (_ :p/touch! {:item ?p :to _}) (?p :i/score ?n) @name :demo.e/once
          (retract (?p :i/score ?n)))";
     let touch = "(:p/touch! {:item p:1 :to 4})";
     let mut wrong = Vec::new();
@@ -350,20 +349,23 @@ async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
     Ok(())
 }
 
-/// With no command, the fact read is what fires. An `effect` fires on a fact
-/// that comes to hold and a retraction brings none, so it takes one of the
-/// two and rests, though the other still reads as 4. An `induce` with no
-/// `:on` is read again after a retraction too, and goes on until none is left.
+/// With no command, an effect takes every number its read answers. One that
+/// takes the last alone leaves the other, which reads as 4 as well: what it
+/// acted on holds as before, so the commit that installs it is refused, and
+/// takes neither. Synced by a peer, or of another commit, it is set aside.
 #[dialog_common::test]
-async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()> {
-    const EFFECT: &str = "(effect (?p :i/score ?n) @name :demo.e/all (retract (?p :i/score ?n)))";
+async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
+    const ONE: &str = "(rule (?p :i/score ?n) @name :demo.e/one (retract (?p :i/score ?n)))";
+    const EVERY: &str = "(rule (?p :i/score* ?n) @name :demo.e/all (retract (?p :i/score* ?n)))";
     const INDUCE: &str = "(induce {:when #{(?p :i/score ?n)} :retract #{(?p :i/score ?n)}})";
+    let both = || vec!["Float(4.3)".to_string(), "Float(4.7)".to_string()];
     let mut wrong = Vec::new();
-    for (rule, left) in [(EFFECT, vec!["Float(4.3)".to_string()]), (INDUCE, vec![])] {
+    for (rule, left) in [(ONE, both()), (EVERY, vec![]), (INDUCE, vec![])] {
         for pulled in [false, true] {
             let (mut ours, mut theirs) = Notebook::open_two().await?;
             ours.submit(CLAIMS).await?;
-            ours.submit("(claim (:t/label text) :demo.t/label)").await?;
+            ours.submit("(concept :t/label :the demo.t/label :as text)")
+                .await?;
             if pulled {
                 ours.submit(rule).await?;
                 theirs.submit(CLAIMS).await?;
@@ -372,7 +374,12 @@ async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()>
                 ours.branch.refresh(&ours.operator).await?;
             } else {
                 beside(&mut ours, &[4.3, 4.7]).await?;
-                ours.submit(rule).await?;
+                let submitted = ours.submit(rule).await;
+                match submitted.as_ref().map_err(|error| error.downcast_ref()) {
+                    Ok(_) => assert_ne!(rule, ONE),
+                    Err(Some(Error::Unending(_))) => assert_eq!(rule, ONE),
+                    refused => panic!("{rule}: {refused:?}"),
+                }
             }
             // What a pull brought fires at the next commit, whatever that
             // writes. Those after it touch nothing the rule reads, and run
@@ -408,8 +415,8 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// the stored rule says the type it writes through.
 #[dialog_common::test]
 async fn it_writes_through_the_type_a_stored_rule_says() -> Result<()> {
-    const THEIRS: &str = "(claim (:a/score any) :demo.p/score)
-        (claim (:p/touch {:item entity :to any}) :demo.p/touch)";
+    const THEIRS: &str = "(concept :a/score :the demo.p/score :as any)
+        (concept :p/touch :the demo.p/touch :as {:item entity :to any})";
     let mut wrong = Vec::new();
     for (held, claim, number, after) in WRITES {
         for (way, documents) in ways(claim, number, "") {
@@ -490,8 +497,8 @@ fn it_shows_the_type_a_number_is_written_through() -> Result<()> {
                     _ => format!("(?p {claim} ?n) (_ :p/touch! {{:item ?p :to _}})"),
                 };
                 let text = format!(
-                    "{CLAIMS} (claim (:s/score natural8) :demo.p/score)
-                     (claim (:o/score {}) :demo.p/other)
+                    "{CLAIMS} (concept :s/score :the demo.p/score :as natural8)
+                     (concept :o/score :the demo.p/other :as {})
                      ({kind} {{:when #{{{from}}} :{set} #{{(?p {} {is})}}}})",
                     match claim {
                         ":i/score" => "integer",
@@ -552,29 +559,30 @@ fn it_shows_the_type_a_number_is_written_through() -> Result<()> {
 
 /// The ways a rule concludes `is` through `relation` for each `p:1` that has
 /// a kind.
-fn conclusions(relation: &str, is: &str) -> [(&'static str, String); 5] {
+fn conclusions(relation: &str, is: &str) -> [(&'static str, String); 4] {
     let head = format!("(?p {relation} {is})");
     [
-        ("deduce", format!("(deduce {head} (?p :p/kind ?k))")),
         (
             "deduce as a map",
             format!("(deduce {{:when #{{(?p :p/kind ?k)}} :assert #{{{head}}}}})"),
         ),
-        ("concept", format!("(concept {head} (?p :p/kind ?k))")),
+        ("rule", format!("(rule (deduce {head}) (?p :p/kind ?k))")),
         (
-            "concept, its premises first",
-            format!("(concept {head} (?p :p/kind ?k) (?p :p/kind _))"),
+            "rule, a premise read twice",
+            format!("(rule (deduce {head}) (?p :p/kind ?k) (?p :p/kind _))"),
         ),
         (
-            "concept of a tied variable",
-            format!("(concept (?p {relation} ?n) (?p :p/kind ?k) (?n = {is}))"),
+            "rule of a tied variable",
+            format!("(rule (deduce (?p {relation} ?n)) (?p :p/kind ?k) (?n = {is}))"),
         ),
     ]
 }
 
 /// A claim of `:o/is` of each type of `types`, and what [`conclusions`] read.
 fn claimed(kind: &str) -> String {
-    format!("(claim (:p/kind entity) :demo.p/kind) (claim (:o/is {kind}) :demo.o/is)")
+    format!(
+        "(concept :p/kind :the demo.p/kind :as entity) (concept :o/is :the demo.o/is :as {kind})"
+    )
 }
 
 /// The rule `form` is under `claims`, or what it is refused for.
@@ -597,8 +605,7 @@ fn rule(claims: &str, form: &str) -> Result<Result<DeductiveRule, Vec<Error>>> {
 }
 
 /// What a rule concludes is a number of its claim's type, however the number
-/// is spelled: one rule, with one body, whether it is a `deduce` or a
-/// `concept`. Each answers the number, and the text it is shown as is the rule.
+/// is spelled: one rule, with one body, whichever way it is written. Each answers the number, and the text it is shown as is the rule.
 #[dialog_common::test]
 async fn it_concludes_a_number_of_its_claims_type() -> Result<()> {
     let mut wrong = Vec::new();
@@ -646,8 +653,8 @@ async fn it_concludes_a_number_of_its_claims_type() -> Result<()> {
                         continue;
                     }
                 };
-                // The fourth reads its premise twice, and is a rule of its own.
-                if at != 3 {
+                // The third reads its premise twice, and is a rule of its own.
+                if at != 2 {
                     stored.push((rule.this(), rule.encode()));
                 }
                 let body = DeductiveRule::read(&rule.encode())?.definition();
@@ -705,7 +712,7 @@ fn it_concludes_a_number_as_spelled_under_any() -> Result<()> {
 }
 
 /// A number the claim's type does not have is refused at the check, in a
-/// `deduce`, a `concept` and an effect alike, by itself, in a record and as an
+/// rule however it is written and in an effect alike, by itself, in a record and as an
 /// entry, and so is a list where a number stands. Nothing asks for a claim of
 /// another type.
 #[dialog_common::test]
@@ -737,47 +744,49 @@ fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
         // The last ties the number to a variable, which a record or a list
         // of a head is not closed to.
         let ways = conclusions(":o/is", is);
-        for (way, form) in &ways[..4] {
+        for (way, form) in &ways[..3] {
             let refused = rule(&claims, form)?.err();
             assert!(
                 matches!(refused.as_deref(), Some([Error::Refused(words)]) if *words == said),
                 "{way}: {form} under {kind}: {refused:?}"
             );
         }
-        // A number that is none of the claim's is none to take out either.
-        for write in ["assert", "retract"] {
-            let effect = format!(
-                "(claim (:p/touch {{:item entity}}) :demo.p/touch)
-                 (effect (_ :p/touch! {{:item ?p}}) ({write} (?p :o/is {is})))"
-            );
-            let refused = rule(&claims, &effect)?.err();
-            assert!(
-                matches!(refused.as_deref(), Some([Error::Refused(words)]) if *words == said),
-                "{write}, by an effect: {is} under {kind}: {refused:?}"
-            );
-        }
+        // An effect is refused in the same words. What it retracts may be
+        // what stood before the concept said otherwise, and is not judged so.
+        let effect = format!(
+            "(concept :p/touch :the demo.p/touch :as {{:item entity}})
+             (rule (_ :p/touch! {{:item ?p}}) (assert (?p :o/is {is})))"
+        );
+        let refused = rule(&claims, &effect)?.err();
+        assert!(
+            matches!(refused.as_deref(), Some([Error::Refused(words)]) if *words == said),
+            "by an effect: {is} under {kind}: {refused:?}"
+        );
     }
     Ok(())
 }
 
-/// A `concept` whose record holds a number derives into the claim whose
+/// A rule whose record holds a number derives into the claim whose
 /// member has it, beside variables, and of two claims of one name into the
 /// one that does; where both do, it is refused for that, as a write is.
 #[dialog_common::test]
-async fn it_finds_the_claim_of_a_number_a_concept_concludes() -> Result<()> {
+async fn it_finds_the_concept_of_a_number_a_rule_concludes() -> Result<()> {
     for is in ["1", "1.0"] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(&claimed("{:a integer :k entity}")).await?;
         notebook.submit("(assert (p:1 :p/kind k:1))").await?;
-        let concept = format!("(concept (?p :o/is {{:a {is} :k ?k}}) (?p :p/kind ?k))");
-        notebook.submit(&concept).await?;
+        let form = format!("(rule (deduce (?p :o/is {{:a {is} :k ?k}})) (?p :p/kind ?k))");
+        notebook.submit(&form).await?;
         let found = notebook
             .submit("(select (p:1 :o/is {:a ?a :k ?k}))")
             .await?
             .0;
-        assert_eq!(found, ["(p:1 :o/is {:a 1 :k k:1})"], "{concept}");
+        assert_eq!(found, ["(p:1 :o/is {:a 1 :k k:1})"], "{form}");
     }
-    let both = format!("{} (claim (:o/is float) :demo.o/real)", claimed("integer"));
+    let both = format!(
+        "{} (concept :o/is :the demo.o/real :as float)",
+        claimed("integer")
+    );
     for (way, form) in conclusions(":o/is", "1") {
         let refused = rule(&both, &form)?.err();
         assert!(
@@ -785,7 +794,7 @@ async fn it_finds_the_claim_of_a_number_a_concept_concludes() -> Result<()> {
             "{way}: {refused:?}"
         );
     }
-    let (_, half) = &conclusions(":o/is", "1.5")[2];
+    let (_, half) = &conclusions(":o/is", "1.5")[1];
     assert!(rule(&both, half)?.is_ok(), "one claim has a half");
     Ok(())
 }
@@ -804,9 +813,11 @@ async fn it_answers_beside_a_rule_stored_with_the_spelled_type() -> Result<()> {
         ("*", "natural", "float", "1.0", "1"),
     ] {
         let claims = |kind: &str| {
-            format!("(claim (:p/kind entity) :demo.p/kind) (claim (:o/is{star} {kind}) :demo.o/is)")
+            format!(
+                "(concept :p/kind :the demo.p/kind :as entity) (concept :o/is :the demo.o/is :as {kind})"
+            )
         };
-        let form = format!("(deduce (?p :o/is{star} {is}) (?p :p/kind ?k))");
+        let form = format!("(rule (deduce (?p :o/is{star} {is})) (?p :p/kind ?k))");
         // What the text was before: a number concluded as it is spelled.
         let (mut ours, mut theirs) = Notebook::open_two().await?;
         ours.submit(&claims(spelled)).await?;
@@ -825,7 +836,7 @@ async fn it_answers_beside_a_rule_stored_with_the_spelled_type() -> Result<()> {
         };
         let (older, newer) = (entity(spelled)?, entity(kind)?);
         assert_ne!(older, newer, "{form} under {kind}");
-        theirs.submit(&format!("(retract {older})")).await?;
+        theirs.submit(&format!("(uninstall {older})")).await?;
         assert_eq!(theirs.submit(&select).await?.0, one, "the rule left");
     }
     Ok(())
@@ -845,10 +856,10 @@ async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
         let mut found = Vec::new();
         for form in [
             format!("(assert (p:1 :o/is {is}))"),
-            format!("(deduce (?p :o/is {is}) (?p :p/kind ?k))"),
+            format!("(rule (deduce (?p :o/is {is})) (?p :p/kind ?k))"),
             format!(
-                "(claim (:p/touch {{:item entity}}) :demo.p/touch)
-                 (effect (_ :p/touch! {{:item ?p}}) (assert (?p :o/is {is})))
+                "(concept :p/touch :the demo.p/touch :as {{:item entity}})
+                 (rule (_ :p/touch! {{:item ?p}}) (assert (?p :o/is {is})))
                  (assert (touch:1 :p/touch! {{:item p:1}}))"
             ),
         ] {
@@ -868,8 +879,8 @@ async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
         for retract in [
             format!("(retract (p:1 :o/is {is}))"),
             format!(
-                "(claim (:p/touch {{:item entity}}) :demo.p/touch)
-                 (effect (_ :p/touch! {{:item ?p}}) (retract (?p :o/is {is})))
+                "(concept :p/touch :the demo.p/touch :as {{:item entity}})
+                 (rule (_ :p/touch! {{:item ?p}}) (retract (?p :o/is {is})))
                  (assert (touch:1 :p/touch! {{:item p:1}}))"
             ),
         ] {

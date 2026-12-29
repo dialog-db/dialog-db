@@ -130,6 +130,22 @@ impl Command for Unsettled {
     type Output = ();
 }
 
+/// Command telling the environment of a stored definition that a search of
+/// the definitions passed over, so that it can report it: the others are
+/// answered without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedOver {
+    /// The definition's entity.
+    pub of: crate::Entity,
+    /// Why it is not among the answers.
+    pub why: String,
+}
+
+impl Command for PassedOver {
+    type Input = PassedOver;
+    type Output = ();
+}
+
 /// Command asking the environment for the epoch of the rules it has set
 /// aside over cycles its analysis did not see ([`SetAside`]): a count
 /// that moves whenever that set changes, and stands while it does not.
@@ -153,6 +169,7 @@ pub(crate) mod test {
     use super::*;
     use crate::recall::{BodyMemo, Memo};
     use crate::session::RuleRegistry;
+    use crate::unmade::{LeavesOut, LeftOut};
     use dialog_capability::Provider;
     use dialog_capability::Resume;
     use dialog_corpus::selector::Constrained;
@@ -243,6 +260,12 @@ pub(crate) mod test {
         }
     }
 
+    /// A test of the evaluator alone reads its rows: what was left out is
+    /// tested where it is reported.
+    impl LeavesOut for TestEnv<'_> {
+        fn leave_out(&self, _row: LeftOut) {}
+    }
+
     impl BodyMemo for TestEnv<'_> {
         fn memo(&self) -> Option<&Memo> {
             Some(&self.memo)
@@ -324,6 +347,11 @@ pub(crate) mod test {
         async fn execute(&self, _: Unsettled) {}
     }
 
+    #[dialog_capability::provider]
+    impl Provider<PassedOver> for TestEnv<'_> {
+        async fn execute(&self, _: PassedOver) {}
+    }
+
     impl Provider<AsideEpoch> for TestEnv<'_> {
         fn execute(&self, _: ()) -> Resume<'_, u64> {
             Resume::now(0)
@@ -349,6 +377,13 @@ pub(crate) mod test {
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
         async fn execute(&self, _: Selector<Constrained>) -> bool {
+            self.at_hand
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::EachAtHand> for TestEnv<'_> {
+        async fn execute(&self, _: Vec<Selector<Constrained>>) -> bool {
             self.at_hand
         }
     }

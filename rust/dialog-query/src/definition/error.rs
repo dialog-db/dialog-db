@@ -64,8 +64,9 @@ impl fmt::Display for Part {
             Part::Rest => "`...` before the last item, with a variable or `_` after it, or `{?0 ?1}` in a map under a quasiquote",
             Part::Names => "what the names of a rule mean, `{:app/name #{{:the … :many … :type …}}}`: a map of at least one name, with no `*` and no `!`, to the set of its claims, and left out where there is none",
             Part::Fold => {
-                "a fold of a variable, `(count ?0)`, `(distinct ?0)` or `(list ?0 by ?1)`, and none \
-                 in a retraction"
+                "a fold of a variable, `(count ?0)`, `(distinct ?0)`, `(max ?0)`, `(min ?0)`, `(max ?0 \
+                 by ?1)`, `(min ?0 by ?1)` or `(list ?0 by ?1)`, a `max` or a `min` with `as` and \
+                 what it has to be, which names no variable, after it, and none in a retraction"
             }
         })
     }
@@ -322,9 +323,9 @@ pub enum Unsayable {
     /// A layer that is no entity.
     #[error("{0} is no layer")]
     Layer(String),
-    /// A layer of what a deductive rule concludes.
-    #[error("a conclusion is in no layer, and it names one")]
-    LayeredConclusion,
+    /// A channel, for what a deductive rule concludes.
+    #[error("it concludes a fact in a channel, which lasts one invocation")]
+    ChannelConclusion,
     /// A relation that is a variable.
     #[error("its relation is a variable")]
     VariableRelation,
@@ -346,9 +347,10 @@ pub enum Unsayable {
     /// The greatest or the least by an order the attribute lists.
     #[error("it takes one value by the order its attribute lists them in")]
     ListedOrder,
-    /// A fold but `count`, `distinct` and `list` of a variable.
+    /// A fold but `count`, `distinct`, `list`, `max` and `min` of a variable.
     #[error(
-        "it folds with `{0}`, and a rule writes a `count`, a `distinct` or a `list` of a variable"
+        "it folds with `{0}`, and a rule writes a `count`, a `distinct`, a `list`, a `max` or a `min` \
+         of a variable"
     )]
     Fold(String),
     /// The type of a part of a list, where a premise beside it would say
@@ -369,7 +371,7 @@ pub enum Unsayable {
     #[error("it needs a rule to derive {0}")]
     Needs(String),
     /// What an effect fires on that is no relation.
-    #[error("it fires on {0}, which is no relation")]
+    #[error("its `:on` names {0}, which is no relation")]
     Trigger(String),
 }
 

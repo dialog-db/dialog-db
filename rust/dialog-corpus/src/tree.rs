@@ -49,7 +49,9 @@ use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
+use crate::history::named::{ClaimName, Naming};
 use crate::history::{Cause, Claim, Record, RecordEntries, Version};
+use crate::key::claim_of_record;
 use crate::key::value_payload as build_value_payload;
 use crate::{
     ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
@@ -64,10 +66,14 @@ use crate::{
     value_predicates_admit,
 };
 use crate::{NUMBER_BAND, encode_key_value_owned};
+use ahead::fetched_ahead;
 
+mod ahead;
 pub mod distribution;
 pub mod rekey;
 mod replaced;
+mod under_attribute;
+pub use under_attribute::UnderAttribute;
 
 pub use replaced::Replaced;
 
@@ -113,7 +119,13 @@ impl TreeValue for State<Datum> {
         match self {
             State::Removed => 16,
             State::Added(datum) => {
-                40 + if datum.has_reserved() { 40 } else { 0 }
+                // The slot takes its bytes filled or not. A fact weighs it when
+                // filled, as every release has, so a tree that holds the
+                // per-fact cause keeps its shape. A record that names what it
+                // takes out does not: no release so far has stored one.
+                let names = !datum.supersedes.is_empty() && datum.named().is_some();
+                let cause = datum.has_reserved() && !names;
+                40 + if cause { 40 } else { 0 }
                     + datum.version.as_ref().map_or(0, |_| 48)
                     + 48 * (datum.collapsed.len() + datum.supersedes.len())
                     + datum.blob.as_ref().map_or(0, |blob| 16 + blob.len())
@@ -268,7 +280,7 @@ pub fn spill_cache() -> SpillCache {
 /// A single `parse_key` walk yields the value payload as an already-classified
 /// [`ValuePayload`] (inline vs reference), so this reads the spill flag and the
 /// reference bytes from one parse rather than re-splitting the key per accessor.
-fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
+pub fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
     let Some(parts) = varkey::parse_key(key.as_ref()) else {
         // A stored key that does not parse is not an inline value:
         // classifying it as "no spill" would read a wrong value. It is an
@@ -284,6 +296,13 @@ fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError>
         DialogCorpusError::InvalidKey("spilled value reference is not 32 bytes".to_string())
     })?;
     Ok(Some(reference))
+}
+
+/// What a read says of a spilled value no store holds. It names the value, as
+/// a read of a tree says which block it missed, so that whoever reads several
+/// trees can tell whose it is.
+fn missing_spill(name: &NodeHash) -> String {
+    format!("spilled value missing from store: {name}")
 }
 
 /// Fetches the raw bytes of a spilled value for `key` from `archive`'s blobs,
@@ -304,12 +323,38 @@ where
     let Some(reference) = spilled_reference(key)? else {
         return Ok(None);
     };
-    let blob = crate::load_spill(store, archive, &NodeHash::from(reference))
+    let name = NodeHash::from(reference);
+    let blob = crate::load_spill(store, archive, &name)
         .await?
-        .ok_or_else(|| {
-            DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
-        })?;
+        .ok_or_else(|| DialogCorpusError::InvalidValue(missing_spill(&name)))?;
     Ok(Some(blob.into_vec()))
+}
+
+/// The fact stored at `key`, or why this replica cannot read it: its value
+/// spilled to a block that is held nowhere or is another one than the key
+/// names, or it does not decode. A store that fails to answer is an error.
+async fn stored_record<S>(
+    store: &S,
+    archive: &ArchiveScope,
+    key: &Key,
+    datum: &Datum,
+) -> Result<Result<Fact, String>, DialogCorpusError>
+where
+    S: Provider<blob::Load> + ConditionalSync,
+{
+    let read = match fetch_spilled(store, archive, key).await {
+        Ok(spilled) => Fact::from_key_datum_with_value(key, datum, spilled),
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(fact) => Ok(Ok(fact)),
+        Err(
+            DialogCorpusError::CorruptEntry(reason)
+            | DialogCorpusError::InvalidKey(reason)
+            | DialogCorpusError::InvalidValue(reason),
+        ) => Ok(Err(reason)),
+        Err(error) => Err(error),
+    }
 }
 
 /// Like [`fetch_spilled`], but serves and populates a [`SpillCache`]: a hit
@@ -356,9 +401,7 @@ where
                 .map(|blob| blob.map(Buffer::into_vec))
         })
         .await?
-        .ok_or_else(|| {
-            DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
-        })
+        .ok_or_else(|| DialogCorpusError::InvalidValue(missing_spill(&NodeHash::from(reference))))
 }
 
 /// Filler length appended to a prefix to form its inclusive upper bound. Keys
@@ -718,6 +761,10 @@ pub trait CorpusExt {
 
     /// Look up data at `(the, of)` through the attribute-ordered index,
     /// the ordering revision records are stored in.
+    ///
+    /// One this replica cannot read, such as one whose value spilled to a
+    /// block that is held nowhere, is passed over
+    /// ([`pass_over`](crate::pass_over)).
     async fn select_record<S>(
         &self,
         store: S,
@@ -1027,17 +1074,17 @@ impl CorpusExt for Corpus {
         // key carries only its reference and the bytes live as an archive
         // block. Reconstruct through the same path a fact scan uses so both
         // the inline and spilled cases resolve.
+        let archive = ArchiveScope::new(self.subject().clone());
         let mut records = Vec::new();
         while let Some(entry) = stream.next().await {
             let entry = entry?;
             if let State::Added(datum) = &entry.value {
-                let spilled = fetch_spilled(
-                    &storage,
-                    &ArchiveScope::new(self.subject().clone()),
-                    &entry.key,
-                )
-                .await?;
-                records.push(Fact::from_key_datum_with_value(&entry.key, datum, spilled)?);
+                match stored_record(&storage, &archive, &entry.key, datum).await? {
+                    Ok(record) => records.push(record),
+                    Err(reason) => {
+                        crate::pass_over(Some(entry.key.as_ref()), reason);
+                    }
+                }
             }
         }
         Ok(records)
@@ -1174,7 +1221,7 @@ impl CorpusExt for Corpus {
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
 
-            let stream = tree.stream_range_handles(range, &storage);
+            let stream = tree.stream_range_handles(range, &storage, UnderAttribute::of(&selector));
             // Stage one, synchronous per entry: parse the key ONCE into
             // borrowed components for matching and spill resolution, and
             // finish every inline-valued row on the spot. Nothing else is
@@ -1199,7 +1246,7 @@ impl CorpusExt for Corpus {
                 }
                 if let ValueRef::Spilled { hash, .. } = &parts.value {
                     let hash = hash.to_vec();
-                    return Ok(Staged::Spilled { raw, layout, verdict, hash });
+                    return Ok(Staged::Spilled(SpilledRow { raw, layout, verdict, hash }));
                 }
                 // A NeedsValue verdict means some value predicate's answer
                 // lies beyond what the key decides; re-check semantically
@@ -1217,44 +1264,39 @@ impl CorpusExt for Corpus {
             });
             // Stage two: the spilled rows' block fetches, SPILL_LOOKAHEAD in
             // flight, in row order.
-            let fetched = staged
-                .map(|staged| {
-                    let raw_store = &storage;
-                    let archive = &archive;
-                    let cache = &cache;
-                    let selector = &selector;
-                    async move {
-                        let (raw, layout, verdict, hash) = match staged? {
-                            Staged::Spilled { raw, layout, verdict, hash } => (raw, layout, verdict, hash),
-                            finished => return Ok(staged_ready(finished)),
-                        };
-                        let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
-                        // The block is in hand now (it was fetched for the
-                        // view anyway), so the value predicates can be
-                        // answered past the in-key prefix.
-                        if verdict == SelectorMatch::NeedsValue {
-                            let parts = layout.view(raw.key.as_ref());
-                            if !value_admitted(
-                                selector,
-                                raw.key.as_ref(),
-                                &parts,
-                                Some(spilled.clone()),
-                            )? {
-                                return Ok(None);
-                            }
+            let fetched = fetched_ahead(staged, SPILL_LOOKAHEAD, |row| {
+                let raw_store = &storage;
+                let archive = &archive;
+                let cache = &cache;
+                let selector = &selector;
+                async move {
+                    let SpilledRow { raw, layout, verdict, hash } = row;
+                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    // The block is in hand now (it was fetched for the
+                    // view anyway), so the value predicates can be
+                    // answered past the in-key prefix.
+                    if verdict == SelectorMatch::NeedsValue {
+                        let parts = layout.view(raw.key.as_ref());
+                        if !value_admitted(
+                            selector,
+                            raw.key.as_ref(),
+                            &parts,
+                            Some(spilled.clone()),
+                        )? {
+                            return Ok(None);
                         }
-                        let State::Added(datum) = raw.value else {
-                            unreachable!("Added state checked above")
-                        };
-                        Ok::<_, DialogCorpusError>(Some(FactView::new(
-                            raw.key,
-                            layout,
-                            datum,
-                            Some(spilled),
-                        )))
                     }
-                })
-                .buffered(SPILL_LOOKAHEAD);
+                    let State::Added(datum) = raw.value else {
+                        unreachable!("Added state checked above")
+                    };
+                    Ok::<_, DialogCorpusError>(Some(FactView::new(
+                        raw.key,
+                        layout,
+                        datum,
+                        Some(spilled),
+                    )))
+                }
+            });
             tokio::pin!(fetched);
             for await item in fetched {
                 if let Some(view) = item? {
@@ -1289,7 +1331,7 @@ impl CorpusExt for Corpus {
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
 
-            let stream = tree.stream_range_handles_reverse(range, &storage);
+            let stream = tree.stream_range_handles_reverse(range, &storage, UnderAttribute::of(&selector));
             let fetched =
                 scanned_views(stream, &selector, &manifest, &storage, &archive, &cache);
             tokio::pin!(fetched);
@@ -1328,7 +1370,7 @@ impl CorpusExt for Corpus {
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
 
-            let stream = tree.stream_range_handles(range, &storage);
+            let stream = tree.stream_range_handles(range, &storage, UnderAttribute::of(&selector));
             // The two stages of `scan`, reconstructing whole facts: every
             // row is parsed once, and a spilled row is materialized from
             // that parse once its block has landed.
@@ -1348,33 +1390,28 @@ impl CorpusExt for Corpus {
                 };
                 if let ValueRef::Spilled { hash, .. } = &parts.value {
                     let hash = hash.to_vec();
-                    return Ok(Staged::Spilled { raw, layout, verdict, hash });
+                    return Ok(Staged::Spilled(SpilledRow { raw, layout, verdict, hash }));
                 }
                 Ok(match reconstruct(&selector, raw.key.as_ref(), &parts, datum, None, verdict)? {
                     Some(fact) => Staged::Ready(fact),
                     None => Staged::Skip,
                 })
             });
-            let fetched = staged
-                .map(|staged| {
-                    let raw_store = &storage;
-                    let archive = &archive;
-                    let cache = &cache;
-                    let selector = &selector;
-                    async move {
-                        let (raw, layout, verdict, hash) = match staged? {
-                            Staged::Spilled { raw, layout, verdict, hash } => (raw, layout, verdict, hash),
-                            finished => return Ok(staged_ready(finished)),
-                        };
-                        let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
-                        let parts = layout.view(raw.key.as_ref());
-                        let State::Added(datum) = &raw.value else {
-                            unreachable!("Added state checked above")
-                        };
-                        reconstruct(selector, raw.key.as_ref(), &parts, datum, Some(spilled), verdict)
-                    }
-                })
-                .buffered(SPILL_LOOKAHEAD);
+            let fetched = fetched_ahead(staged, SPILL_LOOKAHEAD, |row| {
+                let raw_store = &storage;
+                let archive = &archive;
+                let cache = &cache;
+                let selector = &selector;
+                async move {
+                    let SpilledRow { raw, layout, verdict, hash } = row;
+                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    let parts = layout.view(raw.key.as_ref());
+                    let State::Added(datum) = &raw.value else {
+                        unreachable!("Added state checked above")
+                    };
+                    reconstruct(selector, raw.key.as_ref(), &parts, datum, Some(spilled), verdict)
+                }
+            });
             tokio::pin!(fetched);
             for await item in fetched {
                 if let Some(fact) = item? {
@@ -1435,12 +1472,12 @@ where
             }
             if let ValueRef::Spilled { hash, .. } = &parts.value {
                 let hash = hash.to_vec();
-                return Ok(Staged::Spilled {
+                return Ok(Staged::Spilled(SpilledRow {
                     raw,
                     layout,
                     verdict,
                     hash,
-                });
+                }));
             }
             // A NeedsValue verdict means some value predicate's answer lies
             // beyond what the key decides; re-check semantically before
@@ -1459,33 +1496,28 @@ where
     );
     // Stage two: the spilled rows' block fetches, SPILL_LOOKAHEAD in
     // flight, in row order.
-    staged
-        .map(move |staged| async move {
-            let (raw, layout, verdict, hash) = match staged? {
-                Staged::Spilled {
-                    raw,
-                    layout,
-                    verdict,
-                    hash,
-                } => (raw, layout, verdict, hash),
-                finished => return Ok(staged_ready(finished)),
-            };
-            let spilled = fetch_spilled_reference(storage, archive, cache, &hash).await?;
-            // The block is in hand now (it was fetched for the view anyway),
-            // so the value predicates can be answered past the in-key
-            // prefix.
-            if verdict == SelectorMatch::NeedsValue {
-                let parts = layout.view(raw.key.as_ref());
-                if !value_admitted(selector, raw.key.as_ref(), &parts, Some(spilled.clone()))? {
-                    return Ok(None);
-                }
-            }
-            let State::Added(datum) = raw.value else {
+    fetched_ahead(staged, SPILL_LOOKAHEAD, move |row| async move {
+        let SpilledRow {
+            raw,
+            layout,
+            verdict,
+            hash,
+        } = row;
+        let spilled = fetch_spilled_reference(storage, archive, cache, &hash).await?;
+        // The block is in hand now (it was fetched for the view anyway),
+        // so the value predicates can be answered past the in-key
+        // prefix.
+        if verdict == SelectorMatch::NeedsValue {
+            let parts = layout.view(raw.key.as_ref());
+            if !value_admitted(selector, raw.key.as_ref(), &parts, Some(spilled.clone()))? {
                 return Ok(None);
-            };
-            Ok::<_, DialogCorpusError>(Some(FactView::new(raw.key, layout, datum, Some(spilled))))
-        })
-        .buffered(SPILL_LOOKAHEAD)
+            }
+        }
+        let State::Added(datum) = raw.value else {
+            return Ok(None);
+        };
+        Ok::<_, DialogCorpusError>(Some(FactView::new(raw.key, layout, datum, Some(spilled))))
+    })
 }
 
 /// How many spilled value blocks a scan keeps in flight ahead of the row
@@ -1499,22 +1531,16 @@ pub(crate) const SPILL_LOOKAHEAD: usize = 16;
 /// alone, waiting on its spilled value block, or filtered out.
 enum Staged<Raw, Ready> {
     Ready(Ready),
-    Spilled {
-        raw: Raw,
-        layout: KeyLayout,
-        verdict: SelectorMatch,
-        hash: Vec<u8>,
-    },
+    Spilled(SpilledRow<Raw>),
     Skip,
 }
 
-/// The finished row of a stage-one entry, if any. Only called for entries
-/// that are not [`Staged::Spilled`].
-fn staged_ready<Raw, Ready>(staged: Staged<Raw, Ready>) -> Option<Ready> {
-    match staged {
-        Staged::Ready(ready) => Some(ready),
-        Staged::Skip | Staged::Spilled { .. } => None,
-    }
+/// A scanned entry whose value is in a block of its own, at `hash`.
+struct SpilledRow<Raw> {
+    raw: Raw,
+    layout: KeyLayout,
+    verdict: SelectorMatch,
+    hash: Vec<u8>,
 }
 
 /// Passes over ([`pass_over`](crate::pass_over)) a scanned entry whose
@@ -1794,10 +1820,19 @@ pub const META: &str = "dialog.meta/";
 /// may be several definitions'.
 pub const META_NAME: &str = "dialog.meta/name";
 
+/// The attribute a claim is stored as, on the entity its short name is,
+/// `todo/title:`, and on the one its relation is, `app.todo/title:`: the
+/// relation in full and the type of a value, as one map. The claim itself is the entity the
+/// map's reference names (`concept:<reference>`), which nothing stores as a
+/// reader works it out. Written as [`META`]'s are: no transaction or rule
+/// names one.
+pub const CLAIM_VALUE: &str = "dialog.concept/value";
+
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
 /// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]), what is said of
-/// a definition ([`META`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// a definition ([`META`]), a claim ([`CLAIM_VALUE`]) or one of
+/// [`ENGINE_WRITTEN`]. An attribute's
 /// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
 /// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
@@ -1807,6 +1842,7 @@ pub fn is_engine_written(the: &str) -> bool {
     is_rule_storage(the)
         || is_source_storage(the)
         || the.starts_with(META)
+        || the == CLAIM_VALUE
         || ENGINE_WRITTEN.contains(&the)
 }
 
@@ -1858,6 +1894,20 @@ const DECLARED_DOMAIN: &str = "dialog.site.param/";
 /// `dialog.site.param/`.
 pub fn is_reserved(the: &str) -> bool {
     the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
+}
+
+/// The command asking whether a node is held, answered without fetching it:
+/// its value is the node.
+pub const NODE_PROBE: &str = "dialog.node.probe/node";
+
+/// The command asking for a node to be brought local: its value is the node.
+pub const NODE_FETCH: &str = "dialog.node.fetch/node";
+
+/// Whether `the` is a command the engine answers for whoever invokes it, though
+/// its name is one of the engine's own ([`is_reserved`]). It is written into
+/// a channel alone, which stores nothing; a store refuses it as any other.
+pub fn is_answered(the: &str) -> bool {
+    [NODE_PROBE, NODE_FETCH].contains(&the)
 }
 
 /// Which attribute namespaces an instruction stream may write.
@@ -2217,16 +2267,27 @@ where
     // a stale peer's copy while the graft path did. The fold keeps the
     // later record's polarity and unions the superseded versions: a
     // re-assert citing what it overrode.
+    //
+    // Beside each record goes what it is to say of the claims it takes out.
+    // The buffering answers whether the record would have to name two claims
+    // it replaced, which it cannot.
     let version = stamp.version();
-    let mut history_records: BTreeMap<Key, Record> = BTreeMap::new();
+    let mut history_records: BTreeMap<Key, (Record, Naming)> = BTreeMap::new();
     let mut changed = false;
-    let buffer_record = |records: &mut BTreeMap<Key, Record>, record: Record, version: &Version| {
+    let buffer_record = |records: &mut BTreeMap<Key, (Record, Naming)>,
+                         record: Record,
+                         naming: Naming,
+                         version: &Version| {
         let key = record.key(version, manifest);
-        let record = match records.remove(&key) {
-            None => record,
-            Some(earlier) => fold_record(earlier.claim().cause.versions(), record),
+        let (record, (naming, several)) = match records.remove(&key) {
+            None => (record, (naming, false)),
+            Some((earlier, before)) => (
+                fold_record(earlier.claim().cause.versions(), record),
+                before.then(naming),
+            ),
         };
-        records.insert(key, record);
+        records.insert(key, (record, naming));
+        several
     };
 
     tokio::pin!(instructions);
@@ -2266,7 +2327,7 @@ where
                         is: fact.is.clone(),
                         cause: Cause::genesis(),
                     });
-                    buffer_record(&mut history_records, record, version);
+                    buffer_record(&mut history_records, record, Naming::default(), version);
                 }
 
                 let mut datum = Datum::for_fact(&fact);
@@ -2422,6 +2483,11 @@ where
                 // is, and its versions become the new claim's cause, as a
                 // replacement's superseded versions do.
                 let mut superseded_versions: Vec<Version> = Vec::new();
+                // What the record says of them. The elected claim has a
+                // retraction of its own when the batch had written it, and
+                // is named otherwise.
+                let mut naming = Naming::default();
+                let mut several = false;
                 let written_key = entity_key.into_key();
                 if let Some(index) = elected {
                     let (key, versions, elected_value, _) = priors.swap_remove(index);
@@ -2439,14 +2505,20 @@ where
                             .filter(|withdrawn| *withdrawn != version)
                             .copied()
                             .collect();
+                        let covers = !withdrawn.is_empty();
+                        let retraction = Naming::withdrawing(covers);
+                        naming = Naming::succeeding(covers);
                         let record = Record::Retract(Claim {
                             the: fact.the.clone(),
                             of: fact.of.clone(),
                             is: elected_value,
                             cause: Cause::new(withdrawn),
                         });
-                        buffer_record(&mut history_records, record, version);
+                        buffer_record(&mut history_records, record, retraction, version);
                         replaced.withdraw(&key);
+                    } else if version.is_some() && !versions.is_empty() {
+                        let name = ClaimName::of_value(&key, &elected_value);
+                        naming = Naming::replacing(Some(name));
                     }
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
@@ -2466,7 +2538,10 @@ where
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
-                    if version.is_some() {
+                    if version.is_some() && !versions.is_empty() {
+                        let (both, two) = naming.then(Naming::replacing(ClaimName::of(&key)));
+                        naming = both;
+                        several |= two;
                         replaced.replace(
                             EntityKey::from_fact(&fact, manifest).into_key(),
                             key,
@@ -2489,7 +2564,10 @@ where
                         is: fact.is.clone(),
                         cause: Cause::new(superseded),
                     });
-                    buffer_record(&mut history_records, record, version);
+                    several |= buffer_record(&mut history_records, record, naming, version);
+                    if several {
+                        replaced.retract_each(&EntityKey::from_fact(&fact, manifest).into_key());
+                    }
                 }
 
                 // The assertion itself, as `Assert` writes one, folding in
@@ -2552,13 +2630,14 @@ where
                         .filter(|withdrawn| *withdrawn != version)
                         .copied()
                         .collect();
+                    let naming = Naming::withdrawing(!withdrawn.is_empty());
                     let record = Record::Retract(Claim {
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
                         cause: Cause::new(withdrawn),
                     });
-                    buffer_record(&mut history_records, record, version);
+                    buffer_record(&mut history_records, record, naming, version);
                     if standing.versions().any(|standing| standing == version) {
                         replaced.withdraw(&entity_key);
                     }
@@ -2592,26 +2671,48 @@ where
     // the same folded lineage.
     if let Some(version) = &version {
         let mut entries = Vec::with_capacity(history_records.len() * 2);
-        for (key, record) in history_records {
-            // An amended version already has history recorded under it:
-            // fold into the record at this key the way two writes of one
-            // batch fold, so amending a commit records exactly what one
-            // commit making both sets of writes would have.
-            let record = match stamp {
-                Stamp::Amend(_) => match transient.read(&key, storage).await? {
-                    Some(State::Added(stored)) => fold_record(&stored.supersedes, record),
-                    _ => record,
-                },
-                Stamp::Fresh(_) | Stamp::Unversioned => record,
-            };
-            let record = fold_record(&replaced.take(&key), record);
-            if let Some(coverage) = record.coverage_entry(version) {
-                entries.push(coverage);
+        // An amended version already has history recorded under it:
+        // fold into the record at this key the way two writes of one
+        // batch fold, so amending a commit records exactly what one
+        // commit making both sets of writes would have. All of them before
+        // any is written, as this may find claims to retract.
+        if matches!(stamp, Stamp::Amend(_)) {
+            for (key, (record, naming)) in &mut history_records {
+                let Some(State::Added(stored)) = transient.read(key, storage).await? else {
+                    continue;
+                };
+                let covers = !stored.supersedes.is_empty();
+                let before = Naming::stored(stored.retraction, covers, stored.named());
+                let (both, several) = before.then(*naming);
+                *naming = both;
+                if covers {
+                    *record = fold_record(&stored.supersedes, record.clone());
+                }
+                if several && let Some(claim) = claim_of_record(key) {
+                    replaced.retract_each(&claim);
+                }
+            }
+        }
+        for (key, (record, mut naming)) in history_records {
+            let withdrawn = replaced.take(&key);
+            if !withdrawn.is_empty() {
+                (naming, _) = Naming::withdrawing(true).then(naming);
+            }
+            let record = fold_record(&withdrawn, record);
+            let named = naming.settle(!record.is_assertion());
+            if let Some((key, mut entry)) = record.coverage_entry(version) {
+                if let State::Added(datum) = &mut entry {
+                    datum.set_named(named);
+                }
+                entries.push((key, entry));
             }
             // The map key IS the record's history key (that is what the fold
             // deduplicated on), so the write reuses it instead of rebuilding
             // it from the claim.
-            let entry = record.into_datum(version);
+            let mut entry = record.into_datum(version);
+            if let State::Added(datum) = &mut entry {
+                datum.set_named(named);
+            }
             entries.push((key, entry));
         }
         if !replaced.is_settled() {
@@ -3003,6 +3104,9 @@ mod range_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod under_attribute_tests;
 
 #[cfg(test)]
 mod attribute_below_tests;

@@ -32,7 +32,8 @@ channel:<name>   a channel, whose rows live one tick
 A session layer and a channel exist by name: the first write into one
 creates it, and before that it reads as empty, so a name never dangles.
 A name with any other scheme is no layer. A rule that names one is
-refused when it is installed (`CommitError::UnknownLayer`), and a layer
+refused when it is installed (`CommitError::UnknownLayer`, or
+`RuleError::Placed` for a deduction's head), and a layer
 a rule binds at run time to such a name reads nothing and takes no
 write.
 
@@ -413,8 +414,28 @@ answered, which failed and why, which no provider claimed, and whether
 the answer dispatch landed commands of its own
 ([`EffectReport::remaining`]). An answer placed `.at(channel_layer())` is
 such a command, and the next effect runs it. The embedder drives that
-chain and decides when to stop. A provider that fails answers with the
-[`Failure`] and does not stop the others. A command no provider claims
+chain and decides when to stop.
+
+A rule decides whether a chain goes on, and a peer may have written it, so
+one that answers an answer with the same command would have a host's loop
+over `remaining` run for ever. Dialog ends such a chain where only Dialog
+answers it: a node is fetched once in a chain, and probed again only when it
+was fetched since, and a chain none of the host's providers takes part in is
+[`MAX_STEPS`] steps at most, with [`MAX_COMMANDS`] commands that rules invoke,
+the first to ask for each node not counted. What is not performed for that is in
+[`EffectReport::failed`]: the command, and a reason with the node it asked
+for or, at the last step, the relations it was invoked with, which are the
+ones the rule's head writes. A walk over a tree is to ask for all the children
+of a node together. It takes a step for each level then, where one that goes
+from node to node takes a step for each node and is cut short.
+
+**A host's own providers are not
+bounded.** A host that registers any wants a bound of its own in that loop, on
+the commands and not on the steps: a rule can answer one command with two, and
+those are twice as many at each step.
+
+A provider that fails answers with the [`Failure`] and does not stop the
+others. A command no provider claims
 is answered `unhandled`, which is not an error.
 
 ```rust,no_run
@@ -466,8 +487,16 @@ let mut effect = report.effect().perform(&env).await?;
 for (command, reason) in effect.failed() {
     eprintln!("{command} failed: {reason}");
 }
+// Rules can invoke this provider again for each answer: how often it is
+// performed in one chain is the host's to say.
+let mut left = 1000usize;
 while effect.remaining() {
-    effect = effect.effect().perform(&env).await?;
+    let next = effect.effect();
+    let Some(rest) = left.checked_sub(next.commands().len()) else {
+        break;
+    };
+    left = rest;
+    effect = next.perform(&env).await?;
 }
 
 // A command no provider claims is answered `unhandled`.

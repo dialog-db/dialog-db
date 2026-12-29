@@ -11,25 +11,25 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:p/w entity) :xyz.p/w)
-    (claim (:k/a integer) :xyz.k/a) (claim (:m/b integer) :xyz.m/b)
-    (claim (:c/n any) :xyz.c/n) (claim (:c/m any) :xyz.c/m)
-    (claim (:s/p any) :xyz.s/p) (claim (:s/q any) :xyz.s/q)
-    (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
+const CLAIMS: &str = "(concept :p/w :the xyz.p/w :as entity)
+    (concept :k/a :the xyz.k/a :as integer) (concept :m/b :the xyz.m/b :as integer)
+    (concept :c/n :the xyz.c/n :as any) (concept :c/m :the xyz.c/m :as any)
+    (concept :s/p :the xyz.s/p :as any) (concept :s/q :the xyz.s/q :as any)
+    (concept :rule/quarantined :the dialog.rule/quarantined :as entity)";
 
 /// Two that close a cycle which does not settle, as one counts up from what it
 /// reads, and one that passes `:m/b` along.
 const PASSING: [&str; 3] = [
-    "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math-sum ?u))",
-    "(deduce (?p :m/b ?v) (?p :p/w ?q) (?q :k/a ?v))",
-    "(deduce (?p :m/b ?v) (?p :p/w ?q) (?q :m/b ?v))",
+    "(rule (deduce (?p :k/a ?u)) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math-sum ?u))",
+    "(rule (deduce (?p :m/b ?v)) (?p :p/w ?q) (?q :k/a ?v))",
+    "(rule (deduce (?p :m/b ?v)) (?p :p/w ?q) (?q :m/b ?v))",
 ];
 
 /// One that makes a cycle through its `unless` with each of the others.
 const SHARED: [&str; 3] = [
-    "(deduce (?x :s/p ?v) (?x :c/n ?v) (unless (?x :s/q ?v)))",
-    "(deduce (?x :s/q ?v) (?x :s/p ?v))",
-    "(deduce (?x :s/q ?v) (?x :s/p ?v) (?x :c/m ?v))",
+    "(rule (deduce (?x :s/p ?v)) (?x :c/n ?v) (unless (?x :s/q ?v)))",
+    "(rule (deduce (?x :s/q ?v)) (?x :s/p ?v))",
+    "(rule (deduce (?x :s/q ?v)) (?x :s/p ?v) (?x :c/m ?v))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [
