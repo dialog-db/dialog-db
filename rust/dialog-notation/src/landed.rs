@@ -468,10 +468,18 @@ impl Untold {
         names.retain(|name| !given.contains(name));
         of.retain(|the| !given.contains(the) && known.kept_under(the).is_empty());
         let (mut forms, mut calls) = (BTreeSet::new(), BTreeSet::new());
-        for (text, says) in readings.texts.iter().zip(&readings.says) {
+        // Beside those that use such a name, those that wait for one of them, as
+        // what nothing concludes yet refuses what reads it.
+        let looks = !names.is_empty() || !of.is_empty();
+        let documents = settled.documents.iter().filter(|_| looks);
+        let texts = readings.texts.iter().zip(&readings.says).zip(documents);
+        for ((text, says), document) in texts {
             for (at, form) in text.trees.iter().enumerate() {
-                let untold =
-                    || !used(form).is_disjoint(&names) || !relations(form).is_disjoint(&of);
+                let untold = || {
+                    document.landing.refused.contains(&at)
+                        || !used(form).is_disjoint(&names)
+                        || !relations(form).is_disjoint(&of)
+                };
                 if says.contains(&at) || !untold() {
                     continue;
                 }

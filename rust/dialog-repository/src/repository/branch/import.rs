@@ -236,6 +236,12 @@ impl Sorted {
         let mut installed = installed;
         if !said.iter().any(finds) {
             installed.retain(|written| !finds(written.fact()));
+            // What says which form it came of says that it is held.
+            let of_form = |fact: &Fact| fact.of == rule && fact.the.as_str() == SOURCE_FORM;
+            let (forms, meta) = take(&mut self.meta).into_iter().partition(of_form);
+            self.meta = meta;
+            let forms: Vec<Fact> = forms;
+            forms.into_iter().for_each(|fact| self.withhold(fact));
         }
         for fact in said {
             if !installed.iter().any(|written| *written.fact() == fact) {

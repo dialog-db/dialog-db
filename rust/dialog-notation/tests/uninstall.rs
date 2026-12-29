@@ -160,7 +160,9 @@ async fn stops_each_kind<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         let mut did = applied.report.forms.iter().flat_map(|form| &form.did);
         assert!(did.any(|did| matches!(did, Did::Uninstalled(of) if of.to_string() == *rule)));
         let mut left = before.clone();
+        // With its indexes goes which form it came of, by which it would be held.
         left.retain(|name| !name.starts_with("dialog.rule/") || name == "dialog.rule/source");
+        left.retain(|name| name != "dialog.source/form");
         assert!(left.contains(&"dialog.rule/source".to_string()));
         assert_eq!(desk.stored(rule).await?, left);
     }

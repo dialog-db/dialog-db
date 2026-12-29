@@ -38,6 +38,10 @@
 //!   via `DeductiveRule::decode`. (Bytes, not Record: `Value::Record`
 //!   isn't yet supported end-to-end through the index; the bytes are
 //!   opaque to the query layer either way.)
+//! - `dialog.source/form` `of` rule-entity `is` the first 16 bytes of the
+//!   reference of a form of a document the rule came of, one claim per form
+//!   ([`dialog_corpus::tree::SOURCE_FORM`]). No rule saved in Rust has one. A
+//!   host that opens a branch finds a rule by it; resolution does not read it.
 //!
 //! A rule about syntax is stored under the same attributes, its
 //! `dialog.rule/source` a composite, the definition itself, under an entity

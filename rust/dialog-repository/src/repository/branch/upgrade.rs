@@ -78,9 +78,9 @@
 //! the rule is inert until the upgrade reinstalls it, in format 6, under
 //! its identity, and withdraws its rule facts from the earlier entity.
 //!
-//! What is said of a rule under `dialog.meta/`, its names, moves with it:
-//! it is asserted of the rule's entity now and retracted from the earlier
-//! one. An effect whose body still holds its name, which no release wrote,
+//! What is said of a rule under `dialog.meta/`, its names, moves with it, as
+//! does which form it came of (`dialog.source/form`): it is asserted of the
+//! rule's entity now and retracted from the earlier one. An effect whose body still holds its name, which no release wrote,
 //! is a rule without it, and the `dialog.rule/name` it was stored with
 //! moves as a `dialog.meta/name`; one that no name can be made of is left
 //! out and reported ([`RulesUpgraded::misnamed`]). A fact of any other relation about the

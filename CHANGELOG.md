@@ -5195,10 +5195,8 @@ What this changes for you:
 - A form in the primitive form names no concept, and is held to those of its
   relation. It is in force as the rule its author stored, whether they knew none
   of those that the documents claim, one or all.
-- Tell the documents that claim a name with those that use it. A form that uses
-  a name no document told claims is set aside with the reason, though the
-  branch holds a claim of it: `landed` does not look claims up, as `check_on`
-  does.
+- A name that no document told claims is looked up in the branch, as `check_on`
+  does ([#2160](https://github.com/dialog-db/dialog-db/issues/2160)).
 - An author who writes a second claim knowing the first is refused as before.
 
 Why: a document accepted on one replica has to be usable on every one that

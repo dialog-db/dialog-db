@@ -5,12 +5,12 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::{Changes, Entity, Statement as _, Value};
-use dialog_notation::apply::ApplyError;
+use dialog_notation::apply::{ApplyError, Writer};
 use dialog_notation::compiler::check;
 use dialog_notation::live::Reader;
 use dialog_notation::store::Read as _;
@@ -20,7 +20,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::rule::statement::{RuleFact, derives_attr, on_attr, source_attr};
 use dialog_query::{DeductiveRule, Relation, Term};
-use dialog_repository::helpers::{Counting, arrive};
+use dialog_repository::helpers::{Counting, arrive, levels as levels_of};
 use dialog_repository::{Branch, CommitError, HeldCaches, RuleError};
 
 const CLAIMS: &str = "(concept :task/name :the app.task/name :as text)
@@ -620,6 +620,7 @@ async fn it_asks_for_the_rules_told_and_no_other() -> Result<()> {
         .map(|at| format!("(rule (deduce (?t :app.many/c{at} ?n)) (?t :task/name ?n))"))
         .collect();
     land(&branch, &[&[CLAIMS, &concepts.join("\n")]], &env).await?;
+    let levels = levels_of(&branch, &env).await? as u64;
     for told in [0, 1, 10, 100] {
         HeldCaches::of(&env).release(&repo.did());
         let branch = repo.branch("main").load().perform(&env).await?;
@@ -629,12 +630,11 @@ async fn it_asks_for_the_rules_told_and_no_other() -> Result<()> {
         for document in landed(&mut analyzer, &branch, &[&text, CLAIMS], &counting).await? {
             taken(document)?;
         }
-        // Each rule is three blocks deep in this branch, and every one is
-        // asked for at once: as many trips for 100 as for one. Its body and
-        // the fact that finds it mostly lie in one leaf, and else in two.
+        // Every rule is asked for at once: as many trips for 100 as for one. Its
+        // body and the fact that finds it mostly lie in one leaf, and else in two.
         let (reads, told) = (counting.block_reads(), told as u64);
         assert!(
-            (3 * told..=4 * told).contains(&reads),
+            (levels * told..=(levels + 1) * told).contains(&reads),
             "{told} told: {reads}"
         );
         let together = counting.peak_block_reads_in_flight() as u64;
@@ -1891,13 +1891,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 land(&main, &[&[text]], &owner).await?;
             }
             if !formed {
-                let facts = stored(&main, &owner, "dialog.source/form").await?;
-                let mut gone = main.transaction();
-                for (of, is) in facts {
-                    let the = "dialog.source/form".parse()?;
-                    gone = gone.retract(RuleFact { the, of, is });
-                }
-                gone.commit().perform(&owner).await?;
+                forget_forms(&main, &owner).await?;
             }
             main.push().perform(&owner).await?;
 
@@ -1943,7 +1937,8 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 let (documents, rounds) = counting.rounds(Order::Together, reading).await;
                 let documents = documents?;
                 let looked_up = told_by().looked_up;
-                if (looked_up == 0) != claimed {
+                // A primitive form names no claim, and its relation is looked up.
+                if ![PRIMITIVE, "every kind"].contains(&case) && (looked_up == 0) != claimed {
                     wrong.push(format!(
                         "{case}, {peers}, claims told {claimed}: {looked_up} names looked up"
                     ));
@@ -1968,10 +1963,17 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 }
                 (_, taken) => taken == [height, height],
             });
-            eprintln!("ZZ {case}, {peers}, {more}, {formed}: {taken:?} {untold:?} {height}");
-            // One more for the claims, and one where a name has more of them than
-            // the rules of are guessed.
-            let most = height + 1 + usize::from(peers == 70);
+            // None more, but where the form holds no rule, or the claims of its
+            // names are more than are guessed by; and one more of a rule stored
+            // without its form.
+            let crowded = match (peers, case) {
+                (_, GONE) => 1,
+                (_, PRIMITIVE) => 0,
+                (70, _) => 2,
+                (7, "effect on a command" | "every kind") => 1,
+                _ => 0,
+            };
+            let most = height + crowded + usize::from(!formed);
             if !right || untold.iter().any(|trips| *trips > most) {
                 wrong.push(format!(
                     "{case}, {peers} peers: {taken:?} and untold {untold:?} trips of {height} levels"
@@ -1995,6 +1997,20 @@ async fn stored<E: Reader>(branch: &Branch, env: &E, the: &str) -> Result<Vec<(E
     Ok(facts
         .map(|fact| (fact.of.clone(), fact.is.clone()))
         .collect())
+}
+
+/// Take what says which form each rule of `branch` came of, as of rules saved in
+/// Rust or by a release before.
+async fn forget_forms<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
+    let mut gone = branch.transaction();
+    for (of, is) in stored(branch, env, FORM).await? {
+        let the = FORM.parse()?;
+        gone = gone.retract(RuleFact { the, of, is });
+    }
+    gone.commit().publish().perform(env).await?;
+    branch.refresh(env).await?;
+    assert!(stored(branch, env, FORM).await?.is_empty());
+    Ok(())
 }
 
 /// The rules `checked` stores, each by its entity.
@@ -2989,7 +3005,7 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
     const CLAIMS: &str = "(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)
          (concept :k/end :the app.k/end :as {:item entity}) (concept :k/d :the app.k/d :as natural)";
     const SHOWN: &str = "(view/html (?t :k/row [:p ?n]) (?t :k/n ?n))";
-    const LATER: [&str; 7] = [
+    const LATER: [&str; 8] = [
         "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
         "(rule (deduce (?t :app.o/x ?n)) (?t :k/n ?n)) (rule (deduce (?t :app.o/y ?n)) (?t :app.o/x ?n))",
         r#"(rule (?t :k/n _) (?c :k/end! {:item ?t}) (assert (?t :k/u "b")) @name :app.e/n)"#,
@@ -2997,6 +3013,7 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
         "(rule (deduce (?t :app.o/shown ?r)) (?t :k/row ?r))",
         "(deduce {:when #{(?t :k/n _)} :assert #{(:memory claim-one {:the :app.k/d :of ?t :is 7})}})",
         "(rule (deduce (?t :app.o/count {:sum (count ?n)})) (?t :k/d _) (?t :k/n ?n))",
+        "(rule (deduce (?t :app.o/named ?n)) (app/named ?t ?n))",
     ];
     let new = || Ok::<_, Error>(Analyzer::new()?.with_policies(dialog_html::policies()));
     let mut wrong = Vec::new();
@@ -3009,7 +3026,7 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
             let mut author = new()?;
             let mut meant = Vec::new();
             let land = async |text: &str, whose: &mut Analyzer| -> Result<Vec<String>> {
-                let checked = taken(check(whose, text))?;
+                let checked = taken(check_on(whose, &branch, text, &env).await?)?;
                 let stored = rules(&checked);
                 apply(whose, &branch, &checked, &env).await?;
                 Ok(stored)
@@ -3019,7 +3036,7 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
                     land(text, &mut new()?).await?;
                 }
             }
-            for text in [CLAIMS, SHOWN] {
+            for text in [CLAIMS, SHOWN, NAMED] {
                 land(text, &mut author).await?;
             }
             for text in LATER {
@@ -3038,13 +3055,20 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
                 LATER.iter().rev().copied().collect(),
                 meant.iter().rev().collect(),
             ));
-            for (texts, meant) in told {
+            // As their authors stored them, and then with no rule that says which
+            // form it came of.
+            let formless = told.clone().into_iter().map(|told| (false, told));
+            let told = told.into_iter().map(|told| (true, told)).chain(formless);
+            for (formed, (texts, meant)) in told {
+                if !formed && !stored(&branch, &env, FORM).await?.is_empty() {
+                    forget_forms(&branch, &env).await?;
+                }
                 let documents = landed(&mut new()?, &branch, &texts, &env).await?;
                 for ((document, text), meant) in documents.iter().zip(&texts).zip(meant) {
                     let said = refusals(document);
                     if !said.is_empty() || rules(document) != *meant {
                         wrong.push(format!(
-                            "{peers} peers, first {first}, of {}: {text}: {said:?}",
+                            "{peers} peers, first {first}, forms {formed}, of {}: {text}: {said:?}",
                             texts.len()
                         ));
                     }
@@ -3053,6 +3077,210 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// The claims the forms of the tests below are read by.
+const HELD: &str = "(concept :k/n :the app.k/n :as text) (concept :k/u :the app.k/u :as text)";
+
+/// A word of an author's own for a premise.
+const NAMED: &str =
+    "(rule (deduce (?f :syntax-expansion* `(?t :k/n ?n))) (?f :syntax-form `(app/named ?t ?n)))";
+
+/// What says which form a rule came of.
+const FORM: &str = "dialog.source/form";
+
+/// A rule a document keeps is stored with the form of the document it came of,
+/// what its author wrote: a deduction, each conclusion of one rule, an effect
+/// and one written with a word of the author's. Two forms that come to one rule are two of it. Neither layout nor
+/// a comment makes another form, nor does what is said of it.
+#[dialog_common::test]
+async fn it_stores_with_a_rule_each_form_it_came_of() -> Result<()> {
+    let forms = [
+        ("(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))", 1),
+        (
+            "; the same\n(rule\n  (deduce (?t :k/u ?n)) ; as before\n  (?t :k/n ?n)\n  @description \"it\")",
+            1,
+        ),
+        ("(rule (deduce (?t :k/u ?m)) (?t :k/n ?m))", 2),
+        (
+            "(rule (deduce (?t :app.o/a ?n)) (deduce (?t :app.o/b ?n)) (?t :k/n ?n))",
+            4,
+        ),
+        (
+            r#"(rule (?t :k/n _) @name :app.e/n (assert (?t :k/u "b")))"#,
+            5,
+        ),
+        (r#"(rule (?t :k/n _) (assert (?t :k/u "b")))"#, 5),
+        ("(rule (deduce (?t :k/u ?n)) (app/named ?t ?n))", 6),
+    ];
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Analyzer::new()?;
+    for text in [HELD, NAMED] {
+        let checked = taken(check_on(&author, &branch, text, &env).await?)?;
+        apply(&mut author, &branch, &checked, &env).await?;
+    }
+    let mut rule = BTreeSet::new();
+    for (at, (form, expected)) in forms.into_iter().enumerate() {
+        let checked = taken(check_on(&author, &branch, form, &env).await?)?;
+        let kept = rules(&checked);
+        apply(&mut author, &branch, &checked, &env).await?;
+        let facts = stored(&branch, &env, FORM).await?;
+        assert_eq!(facts.len(), expected, "{form}: {facts:?}");
+        let sized = |is: &Value| matches!(is, Value::Bytes(form) if form.len() == 16);
+        assert!(facts.iter().all(|(_, is)| sized(is)), "{facts:?}");
+        for kept in &kept {
+            let of: Entity = kept.parse()?;
+            assert!(facts.iter().any(|(entity, _)| *entity == of), "{form}");
+        }
+        if at < 3 || form.contains("app/named") {
+            rule.extend(kept);
+        }
+    }
+    assert_eq!(rule.len(), 1, "one rule of three forms");
+
+    // A rule stored without its form, as one saved in Rust or before, has it once
+    // a document that keeps it is applied again.
+    let before = stored(&branch, &env, FORM).await?;
+    forget_forms(&branch, &env).await?;
+    let mut again = Analyzer::new()?;
+    for (form, _) in forms {
+        let checked = taken(check_on(&again, &branch, form, &env).await?)?;
+        apply(&mut again, &branch, &checked, &env).await?;
+    }
+    assert_eq!(stored(&branch, &env, FORM).await?, before);
+    Ok(())
+}
+
+/// What says which form a rule came of goes with the rule, however it goes:
+/// uninstalled, in the document that defines it too, or retracted in Rust. The
+/// form is then held no more, whichever documents are told.
+#[dialog_common::test]
+async fn it_holds_no_form_of_a_rule_that_is_gone() -> Result<()> {
+    for form in [
+        "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
+        r#"(rule (?t :k/n _) (assert (?t :k/u "b")))"#,
+    ] {
+        for way in ["uninstalled", "in one document", "in Rust"] {
+            let (env, peer) = test_session_with_peer().await;
+            let repo = test_repo(&env, &peer).await;
+            let branch = repo.branch("main").open().perform(&env).await?;
+            let mut author = Analyzer::new()?;
+            let claims = taken(check(&author, HELD))?;
+            apply(&mut author, &branch, &claims, &env).await?;
+            let checked = taken(check(&author, form))?;
+            let kept = rules(&checked);
+            let [entity] = &kept[..] else {
+                bail!("one rule: {kept:?}");
+            };
+            let gone = format!("(uninstall {entity})");
+            if way == "in one document" {
+                let both = taken(check(&author, &format!("{form}\n{gone}")))?;
+                apply(&mut author, &branch, &both, &env).await?;
+            } else {
+                apply(&mut author, &branch, &checked, &env).await?;
+                assert_eq!(stored(&branch, &env, FORM).await?.len(), 1, "{form}");
+            }
+            if way == "uninstalled" {
+                let gone = taken(check(&author, &gone))?;
+                apply(&mut author, &branch, &gone, &env).await?;
+            }
+            if way == "in Rust" {
+                let transaction = branch.transaction();
+                let transaction = match &checked.steps()[0] {
+                    Step::Deduce(rule) => transaction.retract((**rule).clone()),
+                    Step::Induce(rule) => transaction.retract((**rule).clone()),
+                    step => bail!("no rule: {step:?}"),
+                };
+                transaction.commit().publish().perform(&env).await?;
+            }
+            let left = stored(&branch, &env, FORM).await?;
+            assert!(left.is_empty(), "{way}: {form}: {left:?}");
+            for texts in [vec![HELD, form], vec![form]] {
+                let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+                let said = documents.last().map(refusals).unwrap_or_default();
+                assert!(
+                    matches!(said.as_slice(), [Error::Unheld(..)]),
+                    "{way}: {form}: {said:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A peer may write of a rule that it came of a form it did not. A form told
+/// without the claims it is read by is then taken to be in force, though the
+/// branch runs no rule of it, and one told with them is not. No answer changes,
+/// everything else is in force as before, and the fact can be asked for. One
+/// that is no form at all, or on what is no rule, changes nothing.
+#[dialog_common::test]
+async fn it_answers_as_before_beside_a_form_a_peer_made_up() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let (form, other) = (
+        "(rule (deduce (?t :k/u ?n)) (?t :k/n ?n))",
+        "(rule (deduce (?t :app.o/kept ?n)) (?t :k/n ?n))",
+    );
+    let mut author = Analyzer::new()?;
+    for text in [HELD, r#"(assert (t:1 :k/n "a"))"#, form, other] {
+        let checked = taken(check(&author, text))?;
+        apply(&mut author, &branch, &checked, &env).await?;
+    }
+    let entity = rules(&taken(check(&author, form))?);
+    let of: Entity = entity[0].parse()?;
+    let facts = stored(&branch, &env, FORM).await?;
+    let (_, is) = facts
+        .iter()
+        .find(|(entity, _)| *entity == of)
+        .context("its form")?
+        .clone();
+    let gone = taken(check(&author, &format!("(uninstall {of})")))?;
+    apply(&mut author, &branch, &gone, &env).await?;
+
+    let mut made_up = Changes::new();
+    for (of, is) in [
+        (of.clone(), is.clone()),
+        (of.clone(), Value::String("no form".into())),
+        ("no:rule".parse()?, Value::Bytes(vec![1; 16])),
+    ] {
+        let the = FORM.parse()?;
+        RuleFact { the, of, is }.assert(&mut made_up);
+    }
+    arrive(&branch, &env, made_up).await?;
+
+    let branch = repo.branch("main").load().perform(&env).await?;
+    let mut analyzer = Analyzer::new()?;
+    let documents = landed(&mut analyzer, &branch, &[form, other], &env).await?;
+    assert_eq!(refusals(&documents[0]), [], "taken at its word");
+    assert_eq!(refusals(&documents[1]), []);
+    let documents = landed(&mut analyzer, &branch, &[HELD, form, other], &env).await?;
+    let said = refusals(&documents[1]);
+    assert!(matches!(said.as_slice(), [Error::Unheld(..)]), "{said:?}");
+    assert_eq!(refusals(&documents[2]), []);
+
+    for (select, answer) in [
+        ("(select (?t :k/u ?n))", vec![]),
+        (
+            "(select (?t :app.o/kept ?n))",
+            vec![r#"(t:1 :app.o/kept "a")"#],
+        ),
+    ] {
+        assert_eq!(rows(&author, &branch, select, &env).await?, answer);
+    }
+    assert!(
+        stored(&branch, &env, FORM)
+            .await?
+            .contains(&(of.clone(), is))
+    );
+    // Uninstalling the rule takes what was made up of it, though it is not held.
+    let gone = taken(check(&author, &format!("(uninstall {of})")))?;
+    apply(&mut author, &branch, &gone, &env).await?;
+    let left = stored(&branch, &env, FORM).await?;
+    assert!(!left.iter().any(|(entity, _)| *entity == of), "{left:?}");
     Ok(())
 }
 

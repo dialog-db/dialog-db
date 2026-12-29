@@ -775,7 +775,12 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     did.push(Did::Uninstalled(rule.clone()));
                     break 'step transaction;
                 }
-                if found.is_empty() {
+                // What says which form it came of says that it is held. A release
+                // before left it when it uninstalled the rule.
+                let form = dialog_query::Relation::from(dialog_query::rule::source::form_attr());
+                let forms = facts.iter().filter(|claim| *claim.the() == form);
+                let forms: Vec<_> = forms.collect();
+                if found.is_empty() && forms.is_empty() {
                     return Err(refused(checked, *at, Error::NotInstalled(rule.to_string())));
                 }
                 // A rule the notation derives a fold by is named after
@@ -797,9 +802,6 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 }) {
                     return Err(ApplyError::Generated(rule.clone()));
                 }
-                // With what says which form it came of: here that says it is held.
-                let form = dialog_query::Relation::from(dialog_query::rule::source::form_attr());
-                let forms = facts.iter().filter(|claim| *claim.the() == form);
                 for claim in found.into_iter().chain(forms) {
                     transaction = withdraw(transaction, claim);
                 }

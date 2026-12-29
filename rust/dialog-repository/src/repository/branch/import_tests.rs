@@ -29,7 +29,8 @@ use dialog_query::attribute::{AttributeDescriptor, DeclarationError};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
-use dialog_query::rule::statement::index_attrs;
+use dialog_query::rule::source::form_attr;
+use dialog_query::rule::statement::{RuleFact, index_attrs};
 use dialog_query::{Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type};
 use futures_util::{TryStreamExt as _, stream};
 use parking_lot::Mutex;
@@ -136,6 +137,12 @@ impl Statement for Facts {
             update.dissociate(the, of, is);
         }
     }
+}
+
+/// Which form the rule `of` came of, as a document that keeps it writes.
+fn of_form(of: Entity) -> RuleFact {
+    let (the, is) = (form_attr(), Value::Bytes(vec![7; 16]));
+    RuleFact { the, of, is }
 }
 
 /// The name of the definition stored under an entity, as installing it writes.
@@ -262,6 +269,7 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
     commit(&space, session, effect.clone()).await?;
     commit(&space, session, Transient(command.clone())).await?;
     commit(&space, session, Named(effect.this())).await?;
+    commit(&space, session, of_form(deduced.this())).await?;
     commit(&space, session, expands("app/twice", "app/made")?).await?;
     let declaring = space.transaction().declare(&titled)?;
     declaring.commit().publish().perform(session).await?;
@@ -302,6 +310,7 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         "dialog.rule/operator",
         "dialog.concept/transient",
         "dialog.meta/name",
+        "dialog.source/form",
         "dialog.attribute/identifier",
         "dialog.attribute/type",
         "dialog.attribute/cardinality",
@@ -590,7 +599,8 @@ async fn it_writes_what_a_rule_is_found_by_from_its_body() -> Result<()> {
 }
 
 /// A rule uninstalled where the file was written is found by nothing there. It
-/// is taken in as it was: its body can be read, and it answers nothing.
+/// is taken in as it was: its body can be read, and it answers nothing. A file
+/// that says all the same which form it came of has that left out.
 #[dialog_common::test]
 async fn it_leaves_a_rule_out_of_force_that_was_out_of_force() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -600,8 +610,16 @@ async fn it_leaves_a_rule_out_of_force_that_was_out_of_force() -> Result<()> {
     facts.retain(|fact| !index_attrs().contains(&fact.the));
     let left = facts.len();
     facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let RuleFact { the, of, is } = of_form(rule.this());
+    let form = Fact { the, of, is };
+    facts.push(form.clone());
     let imported = import(&copy, &session, facts).await?;
-    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    assert!(
+        matches!(&imported.left_out[..], [LeftOut::Fact { fact, .. }] if *fact == form),
+        "{:?}",
+        imported.left_out
+    );
+    assert_eq!(held(&copy, &session, "dialog.source/form").await?, []);
     assert_eq!(rule_facts(&copy, &session, &rule.this()).await?.len(), left);
     assert_eq!(texts(&copy, &session, "doc/label").await?, []);
     Ok(())

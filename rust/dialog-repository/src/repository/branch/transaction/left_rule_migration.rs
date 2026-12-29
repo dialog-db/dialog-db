@@ -8,7 +8,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, Selector, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
@@ -17,6 +19,7 @@ use dialog_query::rule::statement::RuleFact;
 use dialog_query::{
     ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term, the,
 };
+use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 use std::slice::from_ref;
 
@@ -399,7 +402,8 @@ fn rule_writing_reserved() -> Result<Vec<u8>> {
 }
 
 /// A value no commit writes, NaN, that a peer said of a rule is left where it
-/// is: the rule moves, and what else is said of it moves with it.
+/// is: the rule moves, and what else is said of it moves with it, as does what
+/// says which form of a document it came of.
 #[dialog_common::test]
 async fn it_moves_a_rule_of_which_a_value_no_commit_writes_is_said() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -411,6 +415,9 @@ async fn it_moves_a_rule_of_which_a_value_no_commit_writes_is_said() -> Result<(
         let the = "dialog.meta/description".parse()?;
         changes.associate(the, sound.clone(), is, Cardinality::Many);
     }
+    let form = Value::Bytes(vec![7; 16]);
+    let the = "dialog.source/form".parse()?;
+    changes.associate(the, sound.clone(), form.clone(), Cardinality::Many);
     arrive(&branch, &session, changes).await?;
     land(&branch, &session, &[(sound, older(&relay("x/v"))?)]).await?;
 
@@ -421,5 +428,10 @@ async fn it_moves_a_rule_of_which_a_value_no_commit_writes_is_said() -> Result<(
     branch.refresh(&session).await?;
     let said = read(&branch, &session, "dialog.meta/description", Some(moved)).await?;
     assert_eq!(said, [(moved.clone(), "kept".to_string())]);
+    let forms = Selector::new().the("dialog.source/form".parse()?);
+    let forms = branch.claims().select(forms).to_owned();
+    let forms: Vec<Fact> = forms.perform(&session).await?.try_collect().await?;
+    let forms: Vec<_> = forms.into_iter().map(|fact| (fact.of, fact.is)).collect();
+    assert_eq!(forms, [(moved.clone(), form)]);
     Ok(())
 }
