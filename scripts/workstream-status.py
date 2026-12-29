@@ -76,13 +76,22 @@ def sections(body):
 
 def checks(sha):
     runs = api(f"repos/{REPO}/commits/{sha}/check-runs?per_page=100&filter=latest")
-    states = [r["conclusion"] or r["status"] for r in runs["check_runs"]]
+    return checked(runs["check_runs"])
+
+
+def checked(runs):
+    """What the check runs of a head come to, in a word or two."""
+    states = [r["conclusion"] or r["status"] for r in runs]
     if not states:
         return "no checks"
     if any(s in ("failure", "timed_out", "cancelled", "action_required") for s in states):
         return "failing"
     if any(s in ("queued", "in_progress", "pending", "waiting", "requested") for s in states):
         return "running"
+    # A draft runs none until it is marked ready, and nothing red is not the
+    # same as tested.
+    if not any(r["name"].startswith("Tests (") for r in runs):
+        return "tests not run"
     return "green"
 
 
