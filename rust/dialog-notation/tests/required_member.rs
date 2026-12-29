@@ -203,8 +203,8 @@ async fn it_requires_a_member_of_a_record_spread_into_another() -> Result<()> {
         assert_eq!(rows, [FIRST], "{spread:?}");
     }
     let mut built = optional.to_vec();
-    built.extend(["(?r = {:x ?x :y ?y})", r#"(?q = {:a "k" ... ?r})"#]);
-    assert_eq!(answers("{:x ?x :y ?y}", &built).await?, ALL);
+    built.extend(["(?r = {:x ?x :y (option ?y)})", r#"(?q = {:a "k" ... ?r})"#]);
+    assert_eq!(answers("{:x ?x :y (option ?y)}", &built).await?, ALL);
     Ok(())
 }
 
