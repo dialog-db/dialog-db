@@ -431,8 +431,6 @@ fn word(error: &Error) -> &str {
         Error::Unsettled(..) => "unsettled",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
-        Error::Unheld(..) => "unheld",
-        Error::Unfounded(..) => "unfounded",
         Error::Mistyped(..) => "mistyped",
         Error::EventType(..) => "event-type",
         Error::Starred(_) => "starred",
