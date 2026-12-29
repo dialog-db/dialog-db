@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an `induce` with no `:on` keeps what was written since
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375), for
 [#2128](https://github.com/dialog-db/dialog-db/issues/2128).
 
 ```clj
@@ -25,7 +25,8 @@ says how to cut a release.
 
 This rule labels a person by their name. It wrote the label of everybody again
 each time anybody was named, over labels that people had edited. It now writes
-the label of those whose conditions came to hold in the commit, as 0.5.0 did.
+the label of those whose conditions came to hold in the commit. 0.5.0 did so too,
+except where the rule read a deduced fact.
 
 What this changes for you:
 
