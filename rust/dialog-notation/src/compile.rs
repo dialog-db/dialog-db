@@ -2333,10 +2333,8 @@ fn refused(what: &str, error: impl std::fmt::Display) -> Error {
 /// `(?n = -0.0)` of a natural `?n` asks for the stored `0` as the
 /// pattern `(:a/n -0.0)` does.
 ///
-/// A stored rule holds no integer past 64 bits. One that is a natural of 64
-/// bits is given as that natural, and any other, `1e30`, as the float it can
-/// only be written as: either is that number exactly, and the field says the
-/// type.
+/// A whole number past 64 bits is given by its digits ([`decimal`]), and the
+/// field says the type.
 fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     let not = |kind: &str| Error::Refused(format!("{text} is not {kind}"));
     // The number written out as a value of the whole-number type `word`,

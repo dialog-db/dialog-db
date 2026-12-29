@@ -861,6 +861,7 @@ async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
         ("integer", "1e30"),
         ("natural", "1e30"),
         ("natural", "1.7014118346046923e38"),
+        ("integer", "1.7014118346046923e38"),
     ] {
         let mut found = Vec::new();
         for form in [
