@@ -610,8 +610,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
             ),
         ]
     );
-    // `:todo/card` answers each todo, asked by two of its members; neither
-    // has a due date (`tests/pages.rs` asks it with one).
+    // `:todo/card` answers each todo whole, asked by two of its members;
+    // neither has a due date (`tests/pages.rs` asks it with one).
     assert_eq!(
         rows(
             &mut notebook,
@@ -619,8 +619,10 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
         )
         .await?,
         [
-            format!(r#"({MILK} :todo/card {{:title "Buy milk" :status :todo}})"#),
-            format!(r#"({PLUMBER} :todo/card {{:title "Call the plumber" :status :todo}})"#),
+            format!(r#"({MILK} :todo/card {{:status :todo :tags #{{}} :title "Buy milk"}})"#),
+            format!(
+                r#"({PLUMBER} :todo/card {{:status :todo :tags #{{}} :title "Call the plumber"}})"#
+            ),
         ]
     );
     // Marking the milk done takes it off what is open.
