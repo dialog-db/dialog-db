@@ -703,7 +703,7 @@ pub(crate) async fn refuse_laid(
     (rule, body, reason): RefusedLaid,
     laid: Ephemeral,
     lines: Vec<Source>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> EvaluationError {
     let map = reason.stored_variable().and_then(|name| {
         let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
@@ -1022,7 +1022,7 @@ impl<T> Capabilities for T where
 
 /// A read's capabilities, erased: the type every query environment
 /// holds its environment as.
-pub(crate) type Erased = dyn Capabilities;
+pub(crate) type Erased<'a> = dyn Capabilities + 'a;
 
 pub(crate) struct QueryEnv<'a> {
     /// Owned (cheaply cloned: shared caches) so the env's only
@@ -1092,7 +1092,7 @@ pub(crate) struct QueryEnv<'a> {
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 }
 
 /// What a query asks for ahead of reading it.
@@ -1225,7 +1225,7 @@ impl<'a> QueryEnv<'a> {
     /// A runtime env over `sources` alone (see [`layered`](Self::layered)):
     /// what the tests build directly.
     #[cfg(test)]
-    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::layered(sources, None, overlay, env, Report::default(), false)
     }
 
@@ -1254,7 +1254,7 @@ impl<'a> QueryEnv<'a> {
         sources: Vec<Source>,
         layered: Option<Arc<SessionLayers>>,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -1293,7 +1293,7 @@ impl<'a> QueryEnv<'a> {
 
     /// A runtime env over `composite`: its lines and its memory layers
     /// (see [`layered`](Self::layered)).
-    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::composed(composite, overlay, env, Report::default(), false)
     }
 
@@ -1304,7 +1304,7 @@ impl<'a> QueryEnv<'a> {
     pub(crate) fn reporting(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         report: Report,
     ) -> Self {
         Self::composed(composite, overlay, env, report, true)
@@ -1313,7 +1313,7 @@ impl<'a> QueryEnv<'a> {
     fn composed(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -2103,7 +2103,7 @@ impl Clone for QueryEnv<'_> {
 /// built in its box ([`Select::execute_boxed`](crate::Select)).
 pub(crate) async fn select_from_source<'a>(
     source: &Source,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     input: Selector<Constrained>,
 ) -> Result<FactStream<'a>, DialogCorpusError> {
     let select = crate::Select::from_view(source.as_view(), input);
@@ -2141,7 +2141,7 @@ trait Walk: 'static {
     /// direction.
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2156,7 +2156,7 @@ impl Walk for Forward {
 
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2181,7 +2181,7 @@ impl<Env: ?Sized + 'static> Walk for Backward<Env> {
     #[allow(clippy::manual_async_fn)]
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where

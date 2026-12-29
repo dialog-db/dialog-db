@@ -85,6 +85,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+use dialog_common::r#async::detach;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use dialog_query::query::Application;
 use dialog_query::{Conclusion, EvaluationError};
@@ -92,6 +93,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::Notify;
 
+use crate::repository::branch::{Check, Rules};
 use crate::{Delta, OpenStackEnv, Stack, Subscription};
 
 pub use dialog_query::QueryHash;
@@ -126,6 +128,45 @@ type Polling<'a> = Pin<Box<dyn Future<Output = Result<Polled, EvaluationError>> 
 #[cfg(target_arch = "wasm32")]
 type Polling<'a> = Pin<Box<dyn Future<Output = Result<Polled, EvaluationError>> + 'a>>;
 
+/// The mark that a poll of a stack's subscriptions is scheduled, which can be
+/// waited for.
+#[derive(Debug, Default)]
+pub(crate) struct Scheduled {
+    set: AtomicBool,
+    /// Woken each time the mark is set.
+    woken: Notify,
+}
+
+impl Scheduled {
+    /// Schedule a poll.
+    pub(crate) fn set(&self) {
+        self.set.store(true, Ordering::Release);
+        self.woken.notify_waiters();
+    }
+
+    fn is_set(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+
+    /// Clear the mark. Answers whether it was set.
+    fn take(&self) -> bool {
+        self.set.swap(false, Ordering::AcqRel)
+    }
+
+    async fn wait(&self) {
+        loop {
+            let mut woken = pin!(self.woken.notified());
+            // Listening before the mark is read, so one set between the two
+            // is not missed.
+            woken.as_mut().enable();
+            if self.is_set() {
+                return;
+            }
+            woken.await;
+        }
+    }
+}
+
 /// The subscriptions a stack holds, and whether a poll of them is
 /// scheduled.
 #[derive(Default)]
@@ -133,7 +174,7 @@ pub(crate) struct Subscriptions {
     /// Set by a write that can move what a subscription reads, cleared
     /// by [`Stack::settle`]. Shared with every transaction through the
     /// stack, whose publish sets it.
-    scheduled: Arc<AtomicBool>,
+    scheduled: Arc<Scheduled>,
     /// Every subscription the stack holds, in the order they were
     /// registered, each held weakly: its readers keep it.
     entries: Mutex<Vec<Entry>>,
@@ -155,7 +196,7 @@ struct Entry {
 impl Subscriptions {
     /// The flag a transaction through the stack sets when its publish
     /// schedules a poll.
-    pub(crate) fn scheduled(&self) -> Arc<AtomicBool> {
+    pub(crate) fn scheduled(&self) -> Arc<Scheduled> {
         self.scheduled.clone()
     }
 
@@ -190,6 +231,12 @@ enum Polled {
 trait Poll: ConditionalSend + ConditionalSync + 'static {
     /// Poll the evaluation and deliver what moved.
     fn poll<'a>(&'a self, env: &'a Environment) -> Polling<'a>;
+
+    /// Start looking into what the last poll believed of the durable layers'
+    /// rules ([`Subscription::check`]), as a task nobody waits for. A rule it
+    /// finds schedules a poll of `stack`. Nothing where there is nothing to
+    /// look into, a look is under way, or no executor to run it.
+    fn look(self: Arc<Self>, stack: &Stack, env: &Environment);
 }
 
 /// One subscription: the evaluation, and what its readers have yet to
@@ -199,6 +246,10 @@ struct Shared<Q: Application> {
     /// The evaluation, taken out while a poll runs it, so no lock is held
     /// across the poll's awaits.
     engine: Mutex<Option<Subscription<Q>>>,
+    /// Whether a look into what a poll believed is under way.
+    looking: Mutex<Looking>,
+    /// What the last such look found, for the next poll to take.
+    looked: Mutex<Option<(Check, Rules)>>,
     state: Mutex<State<Q::Conclusion>>,
     /// Woken each time a poll delivers: what [`Subscriber::next`] waits
     /// on.
@@ -255,6 +306,10 @@ where
             let Some(mut engine) = self.engine.lock().take() else {
                 return Ok(Polled::Busy);
             };
+            let looked = self.looked.lock().take();
+            if let Some((check, found)) = looked {
+                engine.checked(&check, found);
+            }
             let polled = engine.poll(env).await;
             let results = match &polled {
                 Ok(Some(_)) => Some(engine.results().to_vec()),
@@ -284,6 +339,81 @@ where
             self.delivered.notify_waiters();
             Ok(Polled::Delivered)
         })
+    }
+
+    fn look(self: Arc<Self>, stack: &Stack, env: &Environment) {
+        {
+            let mut looking = self.looking.lock();
+            if *looking != Looking::Idle {
+                *looking = Looking::Again;
+                return;
+            }
+            if self.checking().is_none() {
+                return;
+            }
+            *looking = Looking::Once;
+        }
+        // Its last reader may close it meanwhile, and the look with it.
+        let (shared, stack, env) = (Arc::downgrade(&self), stack.clone(), env.clone());
+        let started = detach(async move {
+            while let Some(check) = shared.upgrade().and_then(|shared| shared.next_look()) {
+                let found = check.run(&env).await;
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                // One that could not be made is made after the next poll.
+                if let Ok(found) = found {
+                    let moved = matches!(found, Rules::Moved);
+                    *shared.looked.lock() = Some((check, found));
+                    if moved {
+                        stack.schedule_poll();
+                    }
+                }
+            }
+        });
+        if !started {
+            *self.looking.lock() = Looking::Idle;
+        }
+    }
+}
+
+/// How far the looks into what the polls of one subscription believed are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looking {
+    /// None is under way.
+    Idle,
+    /// One is asked for and not begun.
+    Once,
+    /// One is under way.
+    Under,
+    /// One is under way, and a poll has believed something since it began.
+    Again,
+}
+
+impl<Q> Shared<Q>
+where
+    Q: Application + Clone + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+{
+    /// What the polls so far believed; `None` while one runs, which asks for
+    /// a look itself once it is done.
+    fn checking(&self) -> Option<Check> {
+        self.engine.lock().as_ref().and_then(Subscription::checking)
+    }
+
+    /// The look to make next, or none, and then none is under way: a poll
+    /// that asks for one from here on starts it.
+    fn next_look(&self) -> Option<Check> {
+        let mut looking = self.looking.lock();
+        let check = match *looking {
+            Looking::Once | Looking::Again => self.checking(),
+            Looking::Idle | Looking::Under => None,
+        };
+        *looking = match check {
+            Some(_) => Looking::Under,
+            None => Looking::Idle,
+        };
+        check
     }
 }
 
@@ -347,6 +477,8 @@ impl Stack {
         let subscription = Arc::new(Shared {
             hash: hash.clone(),
             engine: Mutex::new(Some(self.subscription(query))),
+            looking: Mutex::new(Looking::Idle),
+            looked: Mutex::new(None),
             state: Mutex::new(State {
                 evaluated: false,
                 results: Vec::new(),
@@ -382,15 +514,25 @@ impl Stack {
     /// scheduled with this. Costs a flag: the polls a request schedules
     /// coalesce into one.
     pub fn schedule_poll(&self) {
-        self.subscriptions()
-            .scheduled
-            .store(true, Ordering::Release);
+        self.subscriptions().scheduled.set();
     }
 
     /// Whether a poll of the stack's subscriptions is scheduled (see
     /// [`schedule_poll`](Self::schedule_poll)).
     pub fn poll_scheduled(&self) -> bool {
-        self.subscriptions().scheduled.load(Ordering::Acquire)
+        self.subscriptions().scheduled.is_set()
+    }
+
+    /// Wait until a poll of the stack's subscriptions is scheduled (see
+    /// [`schedule_poll`](Self::schedule_poll)): at once where one is.
+    ///
+    /// For a host that settles only when something happens to it: what a
+    /// [`settle`](Self::settle) looks into once it has returned schedules a
+    /// poll when nothing else may happen for long. Such a host waits here in
+    /// a task of its own, and settles. After a `settle` that failed a poll is
+    /// still scheduled, so it pauses before it waits again.
+    pub async fn poll_due(&self) {
+        self.subscriptions().scheduled.wait().await;
     }
 
     /// Poll every subscription of the stack once if a poll is
@@ -404,6 +546,17 @@ impl Stack {
     /// polling at the same time is left to it, and scheduled again, so a
     /// write that landed after that poll began is not missed.
     ///
+    /// A poll believes the primary where it says that no rule of a durable
+    /// layer changed. Once every poll is done, `settle` starts a look into
+    /// that ([`Subscription::check`]) as a task of its own, and returns
+    /// without waiting for it. A rule the primary was wrong about schedules a
+    /// poll, so its rows are delivered by the `settle` after: a host that
+    /// settles only when something happens to it has to wait for that with
+    /// [`poll_due`](Self::poll_due) too, or it delivers them late. That is one a
+    /// faulty peer wrote, or a release from before there were such notes.
+    /// Where there is no executor to run the task (outside a tokio runtime
+    /// and the browser), nothing looks.
+    ///
     /// The environment is `Clone`: `settle` clones it once into a shared
     /// handle whose type it erases, so one poll serves subscriptions of
     /// every query type. Dialog's environments are cheap handles by
@@ -413,13 +566,14 @@ impl Stack {
         Env: OpenStackEnv + Clone + ConditionalSend + 'static,
     {
         let subscriptions = self.subscriptions();
-        if !subscriptions.scheduled.swap(false, Ordering::AcqRel) {
+        if !subscriptions.scheduled.take() {
             return Ok(0);
         }
         let env: Environment = Arc::new(env.clone());
         let mut delivered = 0;
         let mut failed = None;
-        for subscription in subscriptions.live() {
+        let live = subscriptions.live();
+        for subscription in &live {
             match subscription.poll(&env).await {
                 Ok(Polled::Delivered) => delivered += 1,
                 Ok(Polled::Unchanged) => {}
@@ -429,6 +583,10 @@ impl Stack {
                     failed.get_or_insert(error);
                 }
             }
+        }
+        // Once every poll has read what it reads.
+        for subscription in live {
+            subscription.look(self, &env);
         }
         match failed {
             Some(error) => Err(error),

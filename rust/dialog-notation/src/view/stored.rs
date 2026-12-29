@@ -495,19 +495,24 @@ impl Split<'_> {
         body.formula("under", "entity-from", record)
     }
 
-    /// The rows of `part`, as the row above it reads them.
-    fn rows(&self, part: usize, body: &mut Body) -> Result<Syntax, Error> {
-        let level = &self.named[&part];
-        let of = self.subject(&level.under, body)?;
-        let held = body.fresh("held");
-        body.push(&Premise::Fact(Box::new(Fact {
+    /// The read of what `level` folds of `of`, `held`, which may be nothing.
+    fn fold(&self, level: &Level, of: Syntax, held: &Syntax) -> Premise {
+        Premise::Fact(Box::new(Fact {
             layer: Syntax::Blank,
             selector: Selector::One,
             the: The::Attribute(level.the.clone()),
             of,
             is: apply("option", vec![held.clone()]),
             deduced: None,
-        })))?;
+        }))
+    }
+
+    /// The rows of `part`, as the row above it reads them.
+    fn rows(&self, part: usize, body: &mut Body) -> Result<Syntax, Error> {
+        let level = &self.named[&part];
+        let of = self.subject(&level.under, body)?;
+        let held = body.fresh("held");
+        body.push(&self.fold(level, of, &held))?;
         let none = match self.shaped.parts[part].gather {
             None => Syntax::Tuple(Vec::new()),
             Some(gather) => shape::as_gathered(gather, None),
@@ -517,6 +522,46 @@ impl Split<'_> {
             false => Ok(rows),
             true => body.formula("firsts", "collection-firsts", vec![("of".into(), rows)]),
         }
+    }
+
+    /// What the entry `key` of a record holds where it may be left out: the
+    /// variable of the value the one row of `part` holds under that key, and
+    /// of none where there is no row.
+    ///
+    /// The part is a level of rows as any other, `[{:title ["by " ?who]}]` or
+    /// `[]`; a record with no entry stands for none, and is taken apart by an
+    /// entry that may be missing.
+    fn held(&self, key: &Syntax, part: usize, body: &mut Body) -> Result<Syntax, Error> {
+        let level = &self.named[&part];
+        let of = self.subject(&level.under, body)?;
+        let held = body.fresh("held");
+        body.push(&self.fold(level, of, &held))?;
+        let none = Syntax::Tuple(vec![Syntax::Map(Vec::new())]);
+        let rows = body.or("rows", held, none)?;
+        let found = apply("option", vec![body.fresh("part")]);
+        body.push(&Premise::Constraint {
+            left: rows,
+            name: "=".into(),
+            right: Syntax::Tuple(vec![Syntax::Map(vec![(key.clone(), found.clone())])]),
+        })?;
+        Ok(found)
+    }
+
+    /// `event`, a handler's as a template writes it, with the variable of what
+    /// each part of it that may be left out holds in its place.
+    fn event(&self, key: &Syntax, event: &Shape, body: &mut Body) -> Result<Syntax, Error> {
+        if let Some(Shape::Repeat(part)) = shape::optional(event) {
+            return self.held(&attribute(key), *part, body);
+        }
+        Ok(match event {
+            Shape::Record(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.event(key, value, body)?)))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => shape::written(other),
+        })
     }
 
     /// The value `shape` is, over what `body` binds, the rows in it read
@@ -531,7 +576,22 @@ impl Split<'_> {
                 for (key, value) in entries {
                     held.push(match (key, value) {
                         (Syntax::Reference(name), _) if name.starts_with("on/") => {
-                            handler(name, &shape::written(value))
+                            let event = self.event(key, value, body)?;
+                            match shape::optional(value) {
+                                // The handler as a whole: the form, or none.
+                                Some(Shape::Repeat(_)) => (attribute(key), event),
+                                _ => handler(name, &event),
+                            }
+                        }
+                        // The send of a handler, a part of its own.
+                        (Syntax::Reference(name), Shape::Apply(..))
+                            if name == "assert" && shape::is_event(value) =>
+                        {
+                            let send = shape::authored(&shape::written(value));
+                            (key.clone(), apply(QUASIQUOTE, vec![send]))
+                        }
+                        _ if let Some(Shape::Repeat(part)) = shape::optional(value) => {
+                            (key.clone(), self.held(key, *part, body)?)
                         }
                         _ => (key.clone(), self.value(value, body)?),
                     });
@@ -591,6 +651,17 @@ fn built(literal: &Syntax) -> Syntax {
                 .collect(),
         ),
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(built).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `key`, an attribute's, as an author writes it: `onclick` for the event of
+/// a template `on/click`.
+fn attribute(key: &Syntax) -> Syntax {
+    match key {
+        Syntax::Reference(name) if name.starts_with("on/") => {
+            Syntax::Reference(format!("on{}", &name[3..]))
+        }
         other => other.clone(),
     }
 }

@@ -312,7 +312,7 @@ async fn it_draws_rows_of_a_member_that_may_be_missing() -> Result<()> {
             r#"
 (assert (l:1 :list/cards* {:t "Milk" :n "two"}))
 (assert (l:1 :list/cards* {:t "Eggs"}))
-(view/html (?l :list/view [:ul ... (distinct [:li ?t [:b ?n]])])
+(view/html (?l :list/view [:ul ... (distinct [:li ?t (option [:b ?n])])])
   (?l :list/name _) (?l :list/cards* {:n (option ?n) :t ?t}))
 "#,
         )
@@ -338,13 +338,14 @@ async fn it_draws_rows_of_a_member_that_may_be_missing() -> Result<()> {
 async fn it_draws_rows_that_may_lack_several_members() -> Result<()> {
     let mut wrong = Vec::new();
     for row in [
-        "[:li ?t [:b ?m] [:u ?n]]",
-        "[:li ?t [:b {:class ?m} ?n]]",
-        "[:li ?t ... (distinct [:p ?m ?n])]",
-        "[:li ?t ... (distinct [:p ?m]) ... (distinct [:q ?n])]",
-        "[:li ?t [:b ?m] ... (distinct [:p ?m ?n])]",
-        "[:li ?t ... (distinct [:p ?m ... (distinct [:q ?n])])]",
-        "[:li ?t [:i ?s] [:b ?m]]",
+        "[:li ?t (option [:b ?m]) (option [:u ?n])]",
+        "[:li ?t (option [:b {:class ?m} ?n])]",
+        "[:li ?t (option [:p ?m ?n])]",
+        "[:li ?t (option ?m) (option [:q {:class (option ?m)} ?n])]",
+        "[:li ?t (option [:b ?m]) (option [:p ?m ?n])]",
+        "[:li ?t (option [:p ?m (option [:q ?n])])]",
+        "[:li ?t [:i ?s] (option [:b ?m])]",
+        "[:li {:class (option [?m ?n]) :title (option ?m)} ?t]",
     ] {
         let (env, peer) = test_session_with_peer().await;
         let repo = test_repo(&env, &peer).await;
@@ -434,20 +435,16 @@ async fn it_draws_a_list_of_records_that_lack_a_member_after_a_sync() -> Result<
 "#;
     let views = [
         (
-            "[:ul ... (distinct [:li ?t [:b ?n]])]",
+            "[:ul ... (distinct [:li ?t (option [:b ?n])])]",
             r#"[:ul [:li "Eggs"] [:li "Milk"] [:li "Milk" [:b "fat"]]]"#,
         ),
         (
-            "[:ul [:p (count ?t)] ... (distinct [:li ?t [:b ?n]])]",
+            "[:ul [:p (count ?t)] ... (distinct [:li ?t (option [:b ?n])])]",
             r#"[:ul [:p 2] [:li "Eggs"] [:li "Milk"] [:li "Milk" [:b "fat"]]]"#,
         ),
         (
-            "[:ul [:p (count ?t)] ... (distinct [:li ?t ?n])]",
-            r#"[:ul [:p 2] [:li "Milk" "fat"]]"#,
-        ),
-        (
-            "[:ul [:p (count ?t)] ... (distinct [:li ?n])]",
-            r#"[:ul [:p 2] [:li "fat"]]"#,
+            "[:ul [:p (count ?t)] ... (distinct [:li ?t (option ?n)])]",
+            r#"[:ul [:p 2] [:li "Eggs"] [:li "Milk"] [:li "Milk" "fat"]]"#,
         ),
     ];
     for (view, shows) in views {
@@ -506,10 +503,26 @@ async fn it_draws_a_view_that_reads_members_in_any_order() -> Result<()> {
         "(?l :list/name _) (?l :list/notes* {:text ?t :note (option ?n) :by (option ?b)})",
         "(?l :list/name _) (?l :list/row {?at ?i}) (?i :row/card {:text ?t :note ?n :by ?b})",
     ];
+    // A member that may be missing is marked where it is shown, and tells no
+    // row alone.
+    let marked = [
+        "[:ul ... (distinct [:li ?t (option ?n)])]",
+        "[:ul ... (distinct [:li (option ?n) ?t])]",
+        "[:ul ... (distinct [:li ?t (option ?b) (option ?n)])]",
+        "[:ul ... (distinct [:li {:title ?t :class (option ?n)} (option ?b)])]",
+        "[:ul ... {?t [:li (option ?n)]}]",
+        "[:ul ... {?t [:li (option ?n) (option ?b)]}]",
+        "[:ul ... (distinct [:li ?t [:ul (option [:b ?n])]])]",
+        "[:ul ... (distinct [:li ?t [:ul (option [:b ?n (option ?b)])]])]",
+        "[:main [:p (count ?t)] ... (distinct [:li ?t (option ?n)])]",
+    ];
     let mut differ = Vec::new();
     let texts = premises.iter().flat_map(|premises| {
         let text = |view| format!("(view/html (?l :list/view {view}) {premises})");
-        views.map(text)
+        match premises.contains("(option") {
+            true => marked.map(text).to_vec(),
+            false => views.map(text).to_vec(),
+        }
     });
     for text in texts {
         let (env, peer) = test_session_with_peer().await;
@@ -1067,7 +1080,7 @@ async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
 async fn it_replaces_a_view_that_reads_a_member_as_always_there() -> Result<()> {
     let view = |by: &str| {
         format!(
-            "(view/html (?l :list/view [:ul ... (distinct [:li ?t [:b ?n ?b]])])
+            "(view/html (?l :list/view [:ul ... (distinct [:li ?t (option [:b ?n ?b])])])
                (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t)
                (?i :item/note (option ?n)) (?i :item/by* {by}))"
         )
