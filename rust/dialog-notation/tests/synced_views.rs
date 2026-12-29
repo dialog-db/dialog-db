@@ -1345,6 +1345,60 @@ async fn it_draws_a_view_whatever_a_form_beside_one_it_reads_says() -> Result<()
     Ok(())
 }
 
+/// The one form a list has, a peer's, says beside the item its rows collect
+/// that it reads itself and a relation nothing reads. What the rows collect is
+/// kept, so the list is drawn, and the rest is not taken for read.
+#[dialog_common::test]
+async fn it_draws_a_list_whose_only_form_says_it_reads_more() -> Result<()> {
+    for ((item, item_the), (list, list_the)) in [
+        ((":a/part", "app.a/part"), (":z/whole", "app.z/whole")),
+        ((":z/whole", "app.z/whole"), (":a/part", "app.a/part")),
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let elsewhere = repo.branch("elsewhere").open().perform(&env).await?;
+        let views = naming(&elsewhere, &env)
+            .await?
+            .check(&views(item, list))
+            .await?;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        naming(&branch, &env).await?.write(FACTS).await?;
+
+        let more = Composite::set(
+            [item_the, list_the, "evil.r/x"].map(|relation| Value::String(relation.into())),
+        )?;
+        let mut changes = Changes::new();
+        for step in views.steps() {
+            let Step::Shaped(shaped) = step else { continue };
+            for rule in &shaped.stored {
+                rule.assert(&mut changes);
+            }
+            let rule = shaped.rule().context("a rule")?.this();
+            let mut form = shaped.source.clone().context("a form")?;
+            if rule == stored(&views, list_the)?
+                && let Value::Composite(own) = &form
+            {
+                let reads = Value::String("reads".into());
+                let entries = own.entries().map(|(key, value)| match key == reads {
+                    true => (key, Value::Composite(more.clone())),
+                    false => (key, value),
+                });
+                form = Value::Composite(Composite::map(entries)?);
+            }
+            beside(&rule, &form)?.assert(&mut changes);
+        }
+        arrive(&branch, &env, changes).await?;
+        let select = format!("(select (l:1 {list} {{:html ?html}}))");
+        let (rows, drawn, said) = naming(&branch, &env).await?.ask(&select).await?;
+        assert_eq!(
+            (rows.len(), drawn, said),
+            (1, true, vec![]),
+            "{item} in {list}"
+        );
+    }
+    Ok(())
+}
+
 /// A view whose rule the replica set aside, its body replaced, shows what a
 /// read of it answers, nothing, and the page is told why. A body a peer writes
 /// beside the rule's own takes nothing away.

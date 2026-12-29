@@ -10,10 +10,10 @@
 //! A peer writes what it likes, so nothing read here is trusted for what it
 //! says of itself. A form counts only where it compiles to the very rule it
 //! is written beside, which the rule's entity, a hash of it, says; what it
-//! says it reads counts only where the rule's body reads it; and its
-//! markup is held to the policy of the page that asks, as a form written
-//! there is. One that fails either is said so in a warning, and the view is
-//! answered whole, as the engine answers the rule.
+//! says it reads counts only where that rule reads it, or one that collects a
+//! list for it; and its markup is held to the policy of the page that asks, as
+//! a form written there is. One that fails either is said so in a warning, and
+//! the view is answered whole, as the engine answers the rule.
 
 #[cfg(feature = "repository")]
 use std::cmp::Ordering;
@@ -618,23 +618,18 @@ mod from_branch {
             if sources.is_empty() {
                 continue;
             }
-            // What a view reads is in its rule's body. A form is taken at its
-            // word for none of it: one that names a relation its rule does not
-            // read asks for none, and closes no circle. A rule that reads what
-            // it concludes is no view, whatever else it reads.
+            // A form is taken at its word for nothing it says it reads: one that
+            // names a relation its rule does not read asks for none, and closes
+            // no circle. A rule that reads what it concludes is no view,
+            // whatever else it reads.
             let forms = body(&on, &rule, &bodies).and_then(|body| {
-                let body = reads_entities(&body);
-                let own = body.contains(&on);
-                let reads = |relation: &String| {
-                    let on = relation.parse().ok().and_then(|the| on_entity(&the));
-                    !own && on.is_some_and(|on| body.contains(&on))
-                };
+                let direct = reads_entities(&body);
                 let mut forms = Vec::new();
                 let mut unread = None;
                 for source in &sources {
                     match read(&source.is) {
                         Ok((form, mut says)) => {
-                            says.retain(reads);
+                            vouched(&form, &rule, &on, &direct, &mut says);
                             forms.push((form, says));
                         }
                         Err(error) => unread = Some(error),
@@ -656,6 +651,49 @@ mod from_branch {
             rules: standing,
             drawn: false,
         }))
+    }
+
+    /// Leave of `says`, the relations `form` says it reads, those the rule
+    /// stored under `entity` reads, whose body reads `direct`: none where it
+    /// reads `on`, what it concludes.
+    ///
+    /// A list a view holds is collected by a rule of its own, and the body
+    /// reads what that one concludes under a name that is a hash of it
+    /// ([`super::super::stored`]). So a form that compiles to the rule
+    /// compiles to those behind it too, and what they read the view reads.
+    /// What a rule is stored as does not follow from the shapes it places, so
+    /// none is needed for this.
+    fn vouched(
+        form: &Syntax,
+        entity: &Entity,
+        on: &Entity,
+        direct: &BTreeSet<Entity>,
+        says: &mut Vec<String>,
+    ) {
+        let index = |relation: &String| relation.parse().ok().and_then(|the| on_entity(&the));
+        let read = |by: &BTreeSet<Entity>, relation: &String| {
+            index(relation).is_some_and(|relation| by.contains(&relation))
+        };
+        if direct.contains(on) {
+            says.clear();
+        }
+        if says.iter().all(|relation| read(direct, relation)) {
+            return;
+        }
+        let steps = crate::compile::compiled_with(form, &Default::default()).unwrap_or_default();
+        let behind: BTreeSet<Entity> = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Shaped(shaped) => Some(shaped),
+                _ => None,
+            })
+            .filter(|shaped| shaped.rule().is_some_and(|rule| rule.this() == *entity))
+            .flat_map(|shaped| shaped.stored.iter().flat_map(reads_entities))
+            .collect();
+        match behind.contains(on) {
+            true => says.clear(),
+            false => says.retain(|relation| read(direct, relation) || read(&behind, relation)),
+        }
     }
 
     /// Each fact of `selector`.
