@@ -356,6 +356,8 @@ mod numbers_as_written;
 mod older_reports;
 #[path = "one_answer.rs"]
 mod one_answer;
+#[path = "one_identity.rs"]
+mod one_identity;
 #[path = "one_name.rs"]
 mod one_name;
 #[path = "one_rule.rs"]
