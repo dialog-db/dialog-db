@@ -1885,6 +1885,69 @@ mod tests {
         Ok(())
     }
 
+    /// What the line holds of a cell: `value`, written at `edition`.
+    fn claim(value: &str, edition: u64) -> super::Candidate {
+        super::Candidate {
+            value: Value::String(value.into()),
+            standing: Some(super::Standing::new(Some((
+                Edition::from(edition),
+                [0; 32],
+            )))),
+            claim: true,
+        }
+    }
+
+    /// Writing again the value stored is no change where a read returns it,
+    /// and lands where a rule deriving the cell raised an error: what a read
+    /// returns is then not known, and the write must not be lost.
+    #[dialog_common::test]
+    fn it_lands_a_stored_value_where_a_rule_raised() -> Result<()> {
+        let again = Change::Assert(Value::String("held".into()), Cardinality::One);
+        let write = |concluded: &super::Concluded| {
+            let mut cell = super::Cell::over(vec![claim("held", 1)]);
+            cell.write(&again, concluded, Edition::from(7u64))
+        };
+        assert_eq!(write(&super::Concluded::default()), vec![]);
+        let raised = super::Concluded {
+            candidates: Vec::new(),
+            raised: vec![super::Raised {
+                rules: vec!["rule:1".parse()?],
+                concludes: "doc/tag".parse()?,
+                error: super::EvaluationError::UnboundVariable {
+                    variable_name: "is".into(),
+                },
+            }],
+        };
+        assert_eq!(
+            write(&raised),
+            vec![Change::Assert(
+                Value::String("held".into()),
+                dialog_corpus::Cardinality::Many
+            )]
+        );
+        Ok(())
+    }
+
+    /// A claim an earlier write of the transaction took out of the cell is
+    /// not offered beside what is left: the cell holds an older "a" and a
+    /// newer "b", and once "b" is retracted a read returns "a", so writing "a"
+    /// is no change.
+    #[dialog_common::test]
+    fn it_offers_no_claim_the_transaction_took_out() -> Result<()> {
+        let edition = Edition::from(7u64);
+        let rows = || vec![claim("a", 1), claim("b", 2)];
+        let mut cell = super::Cell::over(rows());
+        let retract = Change::Retract(Value::String("b".into()));
+        cell.write(&retract, &super::Concluded::default(), edition);
+        let concluded = super::Concluded {
+            candidates: cell.beside(rows()),
+            raised: Vec::new(),
+        };
+        let write = Change::Assert(Value::String("a".into()), Cardinality::One);
+        assert_eq!(cell.write(&write, &concluded, edition), vec![]);
+        Ok(())
+    }
+
     /// A write of `org/salary` under cardinality one: the statement a
     /// field of that cardinality writes.
     fn salary(of: &Entity, value: u32) -> AttributeStatement {
