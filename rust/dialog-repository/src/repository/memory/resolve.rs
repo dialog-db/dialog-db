@@ -3,7 +3,7 @@
 use super::cell::Cache;
 use crate::ResolveError;
 use dialog_capability::{Capability, Fork, Provider, Site, SiteAddress};
-use dialog_common::ConditionalSync;
+use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_effects::memory;
 use dialog_effects::memory::prelude::ResolveExt as _;
 use dialog_storage::Encoder;
@@ -115,6 +115,48 @@ where
         let request = self.cache.request();
         let edition = self.fork.perform(env).await?;
         self.cache.apply(request, edition).await
+    }
+}
+
+/// What a cell holds that its reader did not take.
+pub(crate) struct Untaken<E> {
+    /// The version of it, for a write that replaces it.
+    pub(crate) version: memory::Version,
+    /// The hash of its bytes as they were read, to tell one read from another.
+    pub(crate) bytes: Blake3Hash,
+    /// Why it was not taken.
+    pub(crate) error: E,
+}
+
+impl<T: Clone, Codec: Clone> Resolve<T, Codec> {
+    /// [`perform`](Resolve::perform), with `read` in place of the codec. What
+    /// it refuses is answered with its version, and the cell keeps what it
+    /// held.
+    pub(crate) async fn perform_reading<Env, E>(
+        self,
+        env: &Env,
+        read: fn(&[u8]) -> Result<T, E>,
+    ) -> Result<Option<Untaken<E>>, ResolveError>
+    where
+        Env: Provider<memory::Resolve>,
+    {
+        let request = self.cache.request();
+        let Some(edition) = self.effect.perform(env).await? else {
+            request.read(None);
+            return Ok(None);
+        };
+        let version = edition.version;
+        match read(&edition.content) {
+            Ok(content) => {
+                request.read(Some(memory::Edition { content, version }));
+                Ok(None)
+            }
+            Err(error) => Ok(Some(Untaken {
+                version,
+                bytes: Blake3Hash::hash(&edition.content),
+                error,
+            })),
+        }
     }
 }
 

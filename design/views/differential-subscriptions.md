@@ -324,8 +324,8 @@ Examples, each a test:
   ?g)` the items are those that have a tag, and the tags those of an item
   (`it_reads_a_premise_between_two_repeats_beside_each_other_in_each`).
 
-The select `(select (b:1 :board/view ?v))` returns the rows of each
-repeat as a vector, in order:
+The select `(select (b:1 :board/view ?v))` asks what the rule is stored as
+(§3.12) and returns the rows of each repeat as a vector, in order:
 
 ```clojure
 {:name "Home"
@@ -940,6 +940,14 @@ storing and syncing. That includes views" (#2041). Built
   needs another way keeps this one beside it, and says which made a view by a
   version written with its form. A form with none is of this way, and one of
   a later version is answered whole with a warning that says so (#1346).
+- **A list or a record is read as any relation is**, on the device of its
+  author too (#2314). A select of one asks the rules it is stored as, so a
+  value asserted under its name, or another rule of it, is held against it by the
+  order every read elects by, and `*` gives each. The author's select was once
+  the fold of the shape alone, and gave the list where every other device gave the
+  later asserted value. The edits of §1 say what the author's rule alone
+  concludes: a program asks for them (`Subscription::edits`), and a view is
+  always drawn by them.
 - **Two views of one relation**, two programs' that did not know of each
   other, are both stored. The program that defines one draws its own; any
   other draws the one stored last that its page's policy takes, by the order
@@ -948,11 +956,15 @@ storing and syncing. That includes views" (#2041). Built
   replaced every other's would take a newer view back wherever an older copy
   of an app starts.
   This is short of §3.3 in one way. The engine elects a value for each
-  subject, the one whose newest fact is the latest, so a plain read may find
+  subject, the one whose newest fact is the latest, or by the hash of the
+  value where they stand equal, so a plain read may find
   one subject's value from one view and another's from the other, and an edit
   may turn either over. A drawn view is one view for every subject. Electing
   as the engine does takes a subscription that keeps every candidate and
-  replaces the subject's markup whole when the election turns.
+  replaces the subject's markup whole when the election turns. Until then
+  the page's warning says that a read as data may answer another of the
+  rules for some subjects (#2149,
+  `it_says_that_a_read_may_answer_another_view`).
 - **An open page follows its view** (#2148, `view/followed.rs`). The levels,
   the places and the mount of a view are fixed by its shape, so a page that is
   to show another view starts over: `Live::follow` keeps the select, watches

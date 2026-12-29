@@ -462,7 +462,7 @@ async fn it_keeps_a_quote_beside_a_fold_and_in_what_a_macro_makes() -> Result<()
     let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
     assert_eq!(rows, ["(note:1 :t/form '(todo 3))"]);
     let rows = answers(&mut notebook, "(select (?x :t/rest _))").await?;
-    assert_eq!(rows, ["(x:1 :t/rest {:n 2 :as '(f ?tag)})"]);
+    assert_eq!(rows, ["(x:1 :t/rest {:as '(f ?tag) :n 2})"]);
     Ok(())
 }
 
