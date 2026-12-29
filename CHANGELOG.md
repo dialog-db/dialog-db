@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A page that says which elements are its own takes other people's attributes
+
+PRLINK, for [#2389](https://github.com/dialog-db/dialog-db/issues/2389).
+
+A view was refused a hyphenated attribute of a custom element unless the page
+listed it. A page that shows elements other people define, `<my-card start-at>`,
+cannot list them. It says now which elements are its own:
+
+```rust
+let html = Html::default()
+    .owning(["tonk-", "wa-"])?
+    .listing("wa-copy-button", ["copy-label"])?
+    .listing("prose-editor", [])?;
+```
+
+What this changes for you:
+
+- Nothing, until you call `Html::owning`. `dialog_html::policies()` takes what it
+  did.
+- With it, an element that is not listed and begins with none of the prefixes
+  takes any hyphenated attribute, except `x-…`, `hx-…`, `v-…`, `ng-…` and `on-…`.
+  The page's own take what is listed, and HTML's elements what they did.
+- List every element you define under another name, one with no attributes too:
+  one you forget is taken for somebody else's.
+- A misspelled attribute of somebody else's element is not refused.
+
+Why: whoever writes the view can write the element's script, and a value reaches
+an element through a name with no hyphen already. The names refused are those a
+script library reads as code, and no list opens them.
+
+Compatibility and migration: nothing is stored or rewritten.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
