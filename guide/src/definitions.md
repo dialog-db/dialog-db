@@ -145,7 +145,7 @@ A rule that writes expands to an `induce`. A rule that deduces and a `view/html`
 
 `:on` is a set of relations: of those the premises read, the ones whose new facts have Dialog check the premises again. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
-The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
+The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them. A set there, `(unless #{fact fact …})`, holds when nothing matches all of its facts together. They are facts of one entity.
 
 Expanding is itself done by rules, and an app can write its own. [Metaprogramming](./metaprogramming.md) follows one.
 
@@ -310,7 +310,7 @@ rule       ::= (deduce {:when set :assert set})
             |  (induce {:when set :assert set? :retract set?
                         :on attribute?})
 set        ::= #{ member … }
-member     ::= premise | (unless premise)
+member     ::= premise | (unless premise) | (unless #{fact fact …})
 premise    ::= fact | formula | constraint
 
 fact       ::= (layer pick {:the attribute :of term :is value

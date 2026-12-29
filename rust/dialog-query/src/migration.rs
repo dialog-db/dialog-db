@@ -928,9 +928,9 @@ mod tests {
                 ],
                 "concept:AfWxzEqSu1uz9W9JsB6m2QXrQP2QeVo62SiyFRZsYVfh".to_string(),
                 [
-                    Some("deduce:1:GVHQf5a58hmuTruP5YMgi9QmCHdSTWScBG4K3yNWZE37".to_string()),
+                    Some("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv".to_string()),
                     Some("deduce:1:4RPV5a63Hour4nmws9mLR5buoDGF6JSKqn7rRqGY4HFY".to_string()),
-                    Some("induce:1:FwfPVcBJMqf5iWnTqdHFGt5yLkHq2GtwQo27TMheb5rv".to_string()),
+                    Some("induce:1:5ZKbzpTxPEHWdjjUYxwcpSV6fUqgMDF18Y5pDwKYj4zf".to_string()),
                 ],
             )
         );
@@ -965,9 +965,9 @@ mod tests {
                 rule(rule_identity_v2(&inductive()?)),
             ],
             [
-                Some("deduce:1:GVHQf5a58hmuTruP5YMgi9QmCHdSTWScBG4K3yNWZE37".to_string()),
+                Some("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv".to_string()),
                 Some("deduce:1:4RPV5a63Hour4nmws9mLR5buoDGF6JSKqn7rRqGY4HFY".to_string()),
-                Some("induce:1:FwfPVcBJMqf5iWnTqdHFGt5yLkHq2GtwQo27TMheb5rv".to_string()),
+                Some("induce:1:5ZKbzpTxPEHWdjjUYxwcpSV6fUqgMDF18Y5pDwKYj4zf".to_string()),
             ]
         );
         Ok(())

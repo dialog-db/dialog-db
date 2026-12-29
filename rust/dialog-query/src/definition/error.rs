@@ -299,10 +299,12 @@ pub enum BuildError {
 /// What a rule built in Rust can say and the grammar cannot.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum Unsayable {
-    /// A concept of several facts under `unless`, by their relations.
+    /// A concept under `unless` whose facts are of several entities, or may be
+    /// missing, by their relations.
     #[error(
-        "it is several facts that must not hold together, of {}, and an `unless` holds one. \
-         Conclude them as one relation with a rule of its own, and leave that out",
+        "it says of {} that they do not hold together, and one `unless` says so of facts of one \
+         entity, each with a value that is there. Conclude them as one relation with a rule of \
+         its own, and leave that out",
         .0.join(" and ")
     )]
     Together(Vec<String>),

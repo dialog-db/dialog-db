@@ -628,8 +628,10 @@ pub enum TypeError {
     },
 
     /// A rule that no definition says, so there is nothing to store it as.
-    #[error("{why}, so there is nothing it could be stored as")]
+    #[error("The rule that writes {rule} cannot be stored: {why}")]
     NoDefinition {
+        /// The relations the rule writes.
+        rule: String,
         /// What the rule says that no definition does.
         why: Box<BuildError>,
     },

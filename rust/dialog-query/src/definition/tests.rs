@@ -408,7 +408,7 @@ fn it_says_where_the_type_of_a_part_goes() {
             let Some(Member::Holds(held)) = rule.when.pop() else {
                 panic!("a premise");
             };
-            rule.when.push(Member::Unless(held));
+            rule.when.push(Member::Unless(vec![held]));
             let refused = Definition::Deduce(rule).write();
             assert_eq!(refused, Err(WriteError::AbsentQuotedType(found.into())));
         }
@@ -2204,12 +2204,57 @@ fn it_tells_one_absent_pair_from_two_absent_facts() {
     let two = holding(&format!("(unless {a}) (unless {c})"));
     let two = Definition::read(&two).expect("a definition");
     two.canonical().expect("a canonical value");
-    // One `unless` of both has no words yet, so it can not be taken for the two.
-    let one = holding(&format!("(unless #{{{a} {c}}})"));
-    assert!(matches!(
-        Definition::read(&one),
-        Err(ReadError::Expected { .. })
-    ));
+    let one = |held: &str| Definition::read(&holding(&format!("(unless #{{{held}}})")));
+    let both = one(&format!("{a} {c}")).expect("a definition");
+    let name = both.canonical().expect("a canonical value");
+    assert_ne!(Ok(&name), two.canonical().as_ref());
+    assert_eq!(
+        Definition::read(&name).expect("reads").canonical(),
+        Ok(name)
+    );
+    // Facts alone, and two: one is said without the set.
+    for held in [
+        "",
+        &a,
+        &format!("{a} (?0 dialog/= 5)"),
+        &format!("{a} (natural ?0)"),
+    ] {
+        assert!(
+            matches!(one(held), Err(ReadError::Expected { .. })),
+            "{held}"
+        );
+    }
+}
+
+/// Which variables one `unless` says, and in which order its facts are said, is
+/// nothing of the rule: one name. Facts that say the same are one, and of one
+/// alone the set is left out.
+#[dialog_common::test]
+fn it_says_the_facts_of_one_unless_in_one_way() {
+    let fact = |the: &str, of: &str, is: &str| {
+        format!("(_ dialog/claim-one {{:the {the} :of {of} :is {is}}})")
+    };
+    let name = |held: &str| {
+        let said = holding(&format!(
+            "(_ dialog/claim-one {{:the :x/y :of ?0 :is ?1}}) {held}"
+        ));
+        let said = Definition::read(&said).expect("a definition");
+        said.canonical().expect("a canonical value")
+    };
+    let set = |facts: &[String]| format!("(unless #{{{}}})", facts.join(" "));
+    let of = |of: &str| [fact(":m/a", of, "?1"), fact(":m/c", of, "_")];
+    let same = name(&set(&of("?5")));
+    let twice = format!("{} {}", set(&of("?5")), set(&of("?5")));
+    assert_eq!(name(&twice), same);
+    assert_eq!(name(&set(&of("?9"))), same);
+    let [a, c] = of("?5");
+    assert_eq!(name(&set(&[c.clone(), a.clone()])), same);
+    let more = fact(":m/c", "?5", "?7");
+    assert_eq!(name(&set(&[more, c, a])), same);
+    assert_ne!(name(&set(&of("?0"))), same);
+    let one = set(&[fact(":m/a", "?5", "?7"), fact(":m/a", "?5", "?8")]);
+    let one = name(&one);
+    assert_eq!(one, name(&format!("(unless {})", fact(":m/a", "_", "_"))));
 }
 
 /// The items of `{0}`, named from `from`, each of three tags that differ. With

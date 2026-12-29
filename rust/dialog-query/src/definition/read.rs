@@ -138,9 +138,9 @@ impl Definition {
 }
 
 fn set(value: &Value) -> Result<Vec<Value>, ReadError> {
-    match value {
-        Value::Composite(composite) if composite.is_set() => Ok(composite.items().collect()),
-        _ => expected(Part::Set, value),
+    match value_set(value) {
+        Some(items) => Ok(items),
+        None => expected(Part::Set, value),
     }
 }
 
@@ -152,9 +152,31 @@ fn member(value: &Value) -> Result<Member, ReadError> {
     if let Some([opens, absent]) = list(value).as_deref()
         && word(opens) == Some(word::UNLESS)
     {
-        return premise(absent).map(Member::Unless);
+        return match value_set(absent) {
+            Some(facts) => several(absent, &facts),
+            None => Ok(Member::Unless(vec![premise(absent)?])),
+        };
     }
     premise(value).map(Member::Holds)
+}
+
+/// The members of `value` where it is a set.
+fn value_set(value: &Value) -> Option<Vec<Value>> {
+    match value {
+        Value::Composite(composite) if composite.is_set() => Some(composite.items().collect()),
+        _ => None,
+    }
+}
+
+/// `(unless #{fact fact…})`. One premise is said without a set, so that it is
+/// said in one way, and none would be an `unless` of nothing.
+fn several(value: &Value, facts: &[Value]) -> Result<Member, ReadError> {
+    let read = facts.iter().map(premise);
+    let read = read.collect::<Result<Vec<_>, _>>()?;
+    match read.len() > 1 && read.iter().all(|one| matches!(one, Premise::Fact(_))) {
+        true => Ok(Member::Unless(read)),
+        false => expected(Part::Premise, value),
+    }
 }
 
 fn premise(value: &Value) -> Result<Premise, ReadError> {

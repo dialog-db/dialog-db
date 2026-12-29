@@ -239,12 +239,12 @@ impl Definition {
             return false;
         };
         let read = |member: &Member| {
-            let (Member::Holds(premise) | Member::Unless(premise)) = member;
-            let the = match premise {
-                Premise::Fact(Fact { the, .. }) | Premise::Gathered(Gathered { the, .. }) => the,
-                _ => return false,
-            };
-            relation(the).is_some_and(of_syntax)
+            member.premises().iter().any(|premise| match premise {
+                Premise::Fact(Fact { the, .. }) | Premise::Gathered(Gathered { the, .. }) => {
+                    relation(the).is_some_and(of_syntax)
+                }
+                _ => false,
+            })
         };
         let concluded = |write: &Write| matches!(&write.the, The::Relation(the) if CONCLUDED.contains(&the.as_str()));
         !names.is_empty() || when.iter().any(read) || assert.iter().any(concluded)
@@ -276,8 +276,11 @@ impl SyntaxRule {
         let mut reads = BTreeSet::new();
         let mut denies = BTreeSet::new();
         let mut opens = BTreeSet::new();
-        for member in when {
-            let (Member::Holds(premise) | Member::Unless(premise)) = member;
+        let said = when.iter().flat_map(|member| {
+            let premises = member.premises().iter();
+            premises.map(move |premise| (member, premise))
+        });
+        for (member, premise) in said {
             let (the, is) = match premise {
                 Premise::Fact(Fact { the, is, .. }) => (the, Some(is)),
                 Premise::Gathered(Gathered { the, .. }) => (the, None),

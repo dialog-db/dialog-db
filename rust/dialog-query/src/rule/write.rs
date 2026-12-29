@@ -504,6 +504,14 @@ pub struct Writes {
 }
 
 impl Writes {
+    /// The relations it writes, each once, for an author to know the rule by.
+    pub(crate) fn relations(&self) -> String {
+        let writes = self.assert.iter().chain(&self.retract);
+        let named = writes.map(|write| format!("`{}`", write.the()));
+        let named: BTreeSet<_> = named.collect();
+        named.into_iter().collect::<Vec<_>>().join(" and ")
+    }
+
     /// A head asserting `writes`.
     pub fn asserting(writes: impl IntoIterator<Item = Write>) -> Self {
         Writes {

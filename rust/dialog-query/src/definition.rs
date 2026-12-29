@@ -8,7 +8,7 @@
 //! ```text
 //! definition ::= (deduce {:when set :assert set :names names?})
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
-//! member     ::= premise | (unless premise)
+//! member     ::= premise | (unless premise) | (unless #{fact fact …})
 //! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
 //! fact       ::= (layer pick {:the relation :of term :is shape :deduced term?})
 //! gathered   ::= (layer pick {:the relation :of term :is (count ?0)})
@@ -123,6 +123,7 @@
 use crate::corpus::{Entity, Value};
 use dialog_corpus::{Relation, Symbol};
 use std::collections::BTreeSet;
+use std::slice::{from_mut, from_ref};
 
 mod built;
 mod canonical;
@@ -211,7 +212,26 @@ pub enum Member {
     /// A premise that must hold.
     Holds(Premise),
     /// `(unless premise)`: nothing matches the premise. It binds nothing.
-    Unless(Premise),
+    /// `(unless #{fact fact…})`: nothing matches all of the facts together.
+    Unless(Vec<Premise>),
+}
+
+impl Member {
+    /// What the member says, or says does not hold: one premise, or several
+    /// facts under one `unless`.
+    pub fn premises(&self) -> &[Premise] {
+        match self {
+            Member::Holds(premise) => from_ref(premise),
+            Member::Unless(premises) => premises,
+        }
+    }
+
+    pub(crate) fn premises_mut(&mut self) -> &mut [Premise] {
+        match self {
+            Member::Holds(premise) => from_mut(premise),
+            Member::Unless(premises) => premises,
+        }
+    }
 }
 
 /// A premise.

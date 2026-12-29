@@ -2049,7 +2049,7 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
         }))?;
         let compiled = descriptor.clone().compile();
         assert!(
-            matches!(&compiled, Err(dialog_query::TypeError::NoDefinition { why }) if why.to_string().contains("channel")),
+            matches!(&compiled, Err(dialog_query::TypeError::NoDefinition { why, .. }) if why.to_string().contains("channel")),
             "{name}: {compiled:?}"
         );
         let rule = descriptor.compile_unstored()?;

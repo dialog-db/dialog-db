@@ -6,7 +6,7 @@ use super::canonical::blanked;
 use super::lower::given_by_name;
 use super::once::once;
 use super::tie::untied;
-use super::write::{member_of_set, shape};
+use super::write::{member, member_of_set, shape};
 use super::{
     Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member, Pick,
     Premise, Shape, Term, The, Write, WriteError, Written,
@@ -25,7 +25,9 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     };
     untied(when, &mut writes)?;
     for held in when.iter_mut() {
-        terms(premise_of(held), &mut |term, _| near(term));
+        for premise in held.premises_mut() {
+            terms(premise, &mut |term, _| near(term));
+        }
     }
     let mut written = BTreeSet::new();
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
@@ -47,8 +49,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         }
         names_of_write(write, &mut written);
     }
-    for held in when.iter_mut() {
-        let premise = premise_of(held);
+    for premise in when.iter_mut().flat_map(Member::premises_mut) {
         match premise {
             Premise::Fact(Fact { is, .. }) => ordered(is),
             Premise::Constraint(Constraint { left, right, .. }) => {
@@ -75,20 +76,60 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
             entries.sort_by_cached_key(|(cell, _)| format!("{cell:?}"));
         }
     }
+    gathered(when)?;
     once(when, &written)?;
-    for held in when.iter_mut() {
-        if let Some((entries, _)) = given(premise_of(held)) {
+    // Two facts of one `unless` may be one once their variables are `_`, and
+    // what both named is then named once.
+    while gathered(when)? {
+        once(when, &written)?;
+    }
+    for premise in when.iter_mut().flat_map(Member::premises_mut) {
+        if let Some((entries, _)) = given(premise) {
             entries.retain(|(_, held)| !matches!(held, Shape::Term(Term::Blank { kind: None })));
         }
     }
     // Which side of an `=` is first goes by which of its variables are left.
-    for held in when.iter_mut() {
-        settle_premise(premise_of(held))?;
+    for premise in when.iter_mut().flat_map(Member::premises_mut) {
+        settle_premise(premise)?;
     }
     if let Definition::Deduce(rule) = &mut definition {
         super::names::settle(&mut rule.names, &rule.assert);
     }
     Ok(definition)
+}
+
+/// Puts the facts under one `unless` in one order, each once: that of what they
+/// say of any variable, and then of the variables. Whether some stood twice.
+fn gathered(when: &mut [Member]) -> Result<bool, WriteError> {
+    let mut twice = false;
+    for held in when.iter_mut() {
+        let Member::Unless(facts) = held else {
+            continue;
+        };
+        if facts.len() < 2 {
+            continue;
+        }
+        let mut keyed = Vec::with_capacity(facts.len());
+        for fact in facts.drain(..) {
+            let said = |fact: Premise| -> Result<_, WriteError> {
+                let said = member(&Member::Holds(fact))?.value()?;
+                Ok(*said.reference().as_bytes())
+            };
+            let mut bare = fact.clone();
+            terms(&mut bare, &mut |term, _| {
+                if let Term::Variable { kind, .. } = term {
+                    *term = Term::Blank { kind: kind.take() };
+                }
+            });
+            keyed.push(((said(bare)?, said(fact.clone())?), fact));
+        }
+        keyed.sort_by(|(one, _), (other, _)| one.cmp(other));
+        let all = keyed.len();
+        keyed.dedup_by(|(one, _), (other, _)| one == other);
+        twice |= keyed.len() < all;
+        facts.extend(keyed.into_iter().map(|(_, fact)| fact));
+    }
+    Ok(twice)
 }
 
 /// What is asked of the cells of a formula, by their names.
@@ -119,11 +160,6 @@ fn near(term: &mut Term) {
     {
         *value = held;
     }
-}
-
-pub(super) fn premise_of(member: &mut Member) -> &mut Premise {
-    let (Member::Holds(premise) | Member::Unless(premise)) = member;
-    premise
 }
 
 /// `each` of the terms of `premise`, and whether it stands in a set. The

@@ -1591,7 +1591,7 @@ fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
         quotient("natural", var("?2")),
     ] {
         let why = match rule.compile() {
-            Err(TypeError::NoDefinition { why }) => match *why {
+            Err(TypeError::NoDefinition { why, .. }) => match *why {
                 BuildError::Premise { why, .. } => why,
                 other => panic!("{other:?}"),
             },
@@ -2009,6 +2009,144 @@ async fn it_answers_by_the_types_of_the_cells_of_a_coalesce() -> anyhow::Result<
     Ok(())
 }
 
+/// A concept of several fields under `unless` leaves out what holds all of them,
+/// and not what holds one. The definition says it as one `unless`, and the rule
+/// it lowers to answers as the one built from the concept does.
+#[dialog_common::test]
+async fn it_leaves_out_what_holds_all_the_facts_of_one_unless() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    let held = [None, Some(3u128), Some(5)];
+    for (row, one, other) in held.iter().enumerate().flat_map(|(at, one)| {
+        held.iter()
+            .enumerate()
+            .map(move |(on, is)| (3 * at + on, one, is))
+    }) {
+        let of: Entity = format!("t:{row}").parse()?;
+        for (the, is) in [("a/e", Some(3)), ("a/s", *one), ("a/f", *other)] {
+            if let Some(is) = is {
+                transaction = transaction.assert(AttributeStatement {
+                    the: attribute::Relation::from(the.parse::<CorpusRelation>()?),
+                    of: of.clone(),
+                    is: Value::UnsignedInt(is),
+                    cardinality: Some(Cardinality::One),
+                });
+            }
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let answers = async |rule: DeductiveRule| {
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), EngineTerm::var("this"));
+        let predicate = serde_json::from_value(json!({ "with": { "d": { "the": "c/d" } } }))?;
+        let rows = ConceptQuery { terms, predicate }
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let this = EngineTerm::<Any>::var("this");
+        let rows = rows
+            .iter()
+            .map(|row| Ok(format!("{:?}", row.lookup(&this)?.content()?)));
+        rows.collect::<anyhow::Result<BTreeSet<_>>>()
+    };
+    let blank = || json!({ "?": {} });
+    let mut names = BTreeSet::new();
+    for (this, one, other, count) in [
+        (var("?0"), blank(), blank(), 5),
+        (var("?0"), var("?1"), blank(), 7),
+        (var("?0"), var("?1"), var("?1"), 8),
+        (var("?0"), json!(5), json!(3), 8),
+        (blank(), blank(), blank(), 0),
+        (blank(), var("?1"), json!(5), 0),
+    ] {
+        for (first, second) in [("x", "y"), ("y", "x")] {
+            let unless = json!([{
+                "assert": { "with": { first: { "the": "a/s" }, second: { "the": "a/f" } } },
+                "where": { "this": this, first: one, second: other },
+            }]);
+            let said = unless.to_string();
+            let rule = spelled(json!([read("a/e", "one", var("?0"), var("?1"))]), unless);
+            let form = Definition::try_from(&rule)?;
+            let restored = DeductiveRule::restore(&rule.stored())?;
+            let rows = answers(rule).await?;
+            assert_eq!(rows.len(), count, "{said}");
+            assert_eq!(answers(restored).await?, rows, "{said}");
+            names.insert(format!("{:?}", form.canonical()?));
+        }
+    }
+    assert_eq!(names.len(), 6);
+    Ok(())
+}
+
+/// What a rule writes is known by the concept it was written as: a command is
+/// found by it, and the rules of a cycle agree on the types it says. So the rule
+/// read back from what is stored has the same, whether a fact gives the variable
+/// a type or the relation has one, and with an optional field that no premise
+/// gives a value.
+#[dialog_common::test]
+fn it_restores_the_concept_a_rule_writes() -> anyhow::Result<()> {
+    let types = [None, Some("text:"), Some("natural:")];
+    let field = |the: &str, kind: Option<&str>, optional: bool| {
+        let mut field = json!({ "the": the });
+        if let Some(kind) = kind {
+            field["as"] = json!(kind);
+        }
+        if optional {
+            field["optional"] = json!(true);
+        }
+        field
+    };
+    let mut names = BTreeSet::new();
+    for (written, read, optional) in types.iter().flat_map(|written| {
+        let pairs = types.iter().map(move |read| (*written, *read));
+        pairs.flat_map(|(written, read)| [false, true].map(|optional| (written, read, optional)))
+    }) {
+        // A text into a natural is refused where the rule is compiled.
+        if written.is_some() && read.is_some() && written != read {
+            continue;
+        }
+        let head = || {
+            let mut with = json!({ "v": field("out/v", written, false) });
+            if optional {
+                with["w"] = field("out/w", written, true);
+            }
+            json!({ "with": with })
+        };
+        let when = json!([{
+            "assert": { "with": { "v": field("in/v", read, false) } },
+            "where": { "this": var("this"), "v": var("v") },
+        }]);
+        let said = format!("{written:?} {read:?} {optional}");
+        let rule: DeductiveRule =
+            serde_json::from_value(json!({ "deduce": head(), "when": when }))?;
+        let restored = DeductiveRule::restore(&rule.stored())?;
+        assert_eq!(
+            restored.conclusion().this(),
+            rule.conclusion().this(),
+            "{said}"
+        );
+        assert_eq!(restored.this(), rule.this(), "{said}");
+        names.insert(rule.this());
+        let rule: InductiveRule =
+            serde_json::from_value(json!({ "assert!": head(), "when": when }))?;
+        let restored = InductiveRule::restore(&rule.stored())?;
+        assert_eq!(
+            restored.conclusion().this(),
+            rule.conclusion().this(),
+            "{said}"
+        );
+        assert_eq!(restored.this(), rule.this(), "{said}");
+        names.insert(rule.this());
+    }
+    assert_eq!(names.len(), 28);
+    Ok(())
+}
+
 /// The types of the cells of a `coalesce` are said however its cells are bound:
 /// the source missing or always there, the fallback always there or missing, and
 /// one variable in two of the cells. Each rule answers as its definition does and
@@ -2134,7 +2272,7 @@ async fn it_answers_by_the_types_of_a_coalesce_however_it_is_bound() -> anyhow::
             let said = format!("{source} {fallback} {is} {missing_fallback} {must} {types:?}");
             let rule = match descriptor.compile() {
                 Ok(rule) => rule,
-                Err(TypeError::NoDefinition { why }) => {
+                Err(TypeError::NoDefinition { why, .. }) => {
                     let BuildError::Premise { why, .. } = *why else {
                         panic!("{said}: {why}");
                     };

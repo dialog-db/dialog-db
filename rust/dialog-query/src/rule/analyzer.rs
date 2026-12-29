@@ -280,13 +280,16 @@ pub struct Authored {
 
 impl AnalyzedRule {
     /// This analysis with the name of the definition `definition` gives, where
-    /// it has none yet; the refusal of a rule that no definition says.
+    /// it has none yet; the refusal of a rule that no definition says, which
+    /// names the rule by its `writes`.
     pub(crate) fn defined(
         &mut self,
         definition: Result<Definition, BuildError>,
     ) -> Result<(), TypeError> {
-        let definition =
-            definition.map_err(|why| TypeError::NoDefinition { why: Box::new(why) })?;
+        let definition = definition.map_err(|why| TypeError::NoDefinition {
+            rule: self.writes().map(Writes::relations).unwrap_or_default(),
+            why: Box::new(why),
+        })?;
         let named = definition.named().map_err(|error| TypeError::Unnamed {
             reason: error.to_string(),
         })?;

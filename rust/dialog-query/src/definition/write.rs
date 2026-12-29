@@ -102,10 +102,17 @@ pub(super) fn member(member: &Member) -> Result<Draft, WriteError> {
     match member {
         Member::Holds(held) => premise(held),
         Member::Unless(absent) => {
-            let absent = premise(absent).map_err(|error| match error {
-                WriteError::QuotedType(found) => WriteError::AbsentQuotedType(found),
-                error => error,
-            })?;
+            let said = absent.iter().map(premise);
+            let mut said = said
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| match error {
+                    WriteError::QuotedType(found) => WriteError::AbsentQuotedType(found),
+                    error => error,
+                })?;
+            let absent = match said.len() {
+                1 => said.remove(0),
+                _ => Draft::Set(said),
+            };
             list(vec![words(word::UNLESS)?, absent])
         }
     }

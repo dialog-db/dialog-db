@@ -4336,11 +4336,11 @@ mod tests {
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "deduce:1:8DoMVst7UGouRUiwpZK4J61DXtbm95N94631xZk7oHPS",
+                "deduce:1:BqCkqF2wABpWjqgqtVzAG6QJC9U9FiQoT4XJLLGYRSxc",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),
-                "deduce:1:9FvcK1dSAgoGJ6g2dF4THCAASsEgqpG51UoFJMjqtgng",
+                "deduce:1:ANxMiw9i9d8FHZGaFXUQwK6MmNRVp9vf5qzSKMhFTipP",
             ),
         ];
         let computed: Vec<String> = cases

@@ -87,6 +87,9 @@ impl TryFrom<&DeductiveRule> for Definition {
             Layer::Named(layer) if dialog_corpus::is_channel(&layer) => {
                 Err(Unsayable::ChannelConclusion)
             }
+            Layer::Named(layer) if !dialog_corpus::is_layer(&layer) => {
+                Err(Unsayable::Layer(layer.to_string()))
+            }
             layer => Ok(layer),
         })?;
         Ok(Definition::Deduce(Deduce {
@@ -110,7 +113,6 @@ impl TryFrom<&InductiveRule> for Definition {
             .and_then(|authored| authored.writes.as_deref())
             .unwrap_or(rule.writes());
         let mut body = Body::new(premises, writes, &[])?;
-        body.stores = true;
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         // A write that names no layer lands where `:memory` does.
@@ -148,9 +150,10 @@ impl TryFrom<&InductiveRule> for Definition {
 fn needing(needs: &[String], when: &[Member]) -> Result<(), BuildError> {
     let reads = |need: &str| {
         when.iter().any(|member| {
-            let (Member::Holds(premise) | Member::Unless(premise)) = member;
-            matches!(premise, Premise::Fact(Fact { the: The::Relation(the), .. })
-                if the.to_string() == need)
+            member.premises().iter().any(|premise| {
+                matches!(premise, Premise::Fact(Fact { the: The::Relation(the), .. })
+                    if the.to_string() == need)
+            })
         })
     };
     let unsaid = needs
@@ -170,9 +173,6 @@ struct Body {
     /// where two of them give it another: a type said elsewhere is then said,
     /// whichever fact is written first.
     given: BTreeMap<String, Option<Kind>>,
-    /// Whether what the rule writes is stored, as an effect's is, and not
-    /// concluded.
-    stores: bool,
     /// The patterns the compile took out of a premise over a concept, each by
     /// the variable it put there ([`parted`]).
     parted: BTreeMap<String, Pattern>,
@@ -199,7 +199,6 @@ impl Body {
         Ok(Body {
             taken,
             given: BTreeMap::new(),
-            stores: false,
             parted: parted(premises),
             divided: Divided::of(premises, &said)?,
             data: Vec::new(),
@@ -245,10 +244,10 @@ impl Body {
                     if read.is_empty() {
                         return Err(refused(Unsayable::Always));
                     }
-                    if read.len() > 1 {
+                    if read.len() > 1 && !together(&read) {
                         return Err(refused(Unsayable::Together(relations(&read))));
                     }
-                    read.into_iter().map(Member::Unless).collect::<Vec<_>>()
+                    vec![Member::Unless(read)]
                 }
             };
             members.extend(read);
@@ -284,10 +283,10 @@ impl Body {
             for (member, premise) in members.iter_mut().zip(&of) {
                 let held = match member {
                     Member::Unless(_) if room => continue,
-                    Member::Holds(held) | Member::Unless(held) => held,
+                    held => held.premises_mut(),
                 };
-                shapes(held)
-                    .into_iter()
+                held.iter_mut()
+                    .flat_map(shapes)
                     .try_for_each(|shape| self.lift(shape, room, &mut beside))
                     .map_err(|why| BuildError::Premise {
                         premise: premise.to_string(),
@@ -298,20 +297,21 @@ impl Body {
         members.extend(self.said_beside(beside));
         let mut once: Vec<Member> = Vec::with_capacity(members.len());
         for mut member in members {
-            let (Member::Holds(premise) | Member::Unless(premise)) = &mut member;
-            match premise {
-                Premise::Formula(formula) => {
-                    self.settle(&mut formula.input);
-                    self.settle(&mut formula.output);
+            for premise in member.premises_mut() {
+                match premise {
+                    Premise::Formula(formula) => {
+                        self.settle(&mut formula.input);
+                        self.settle(&mut formula.output);
+                    }
+                    Premise::Constraint(constraint) => {
+                        self.settle(&mut constraint.left);
+                        self.settle(&mut constraint.right);
+                    }
+                    Premise::Fact(_)
+                    | Premise::Typed(_)
+                    | Premise::Gathered(_)
+                    | Premise::Node { .. } => {}
                 }
-                Premise::Constraint(constraint) => {
-                    self.settle(&mut constraint.left);
-                    self.settle(&mut constraint.right);
-                }
-                Premise::Fact(_)
-                | Premise::Typed(_)
-                | Premise::Gathered(_)
-                | Premise::Node { .. } => {}
             }
             if !once.contains(&member) {
                 once.push(member);
@@ -722,14 +722,15 @@ impl Body {
                 if !write.retracts_cell() {
                     // A write is of the type of its relation, whatever the
                     // variable carries: its value is one the body gives.
+                    if let Shape::Term(Term::Variable { kind, .. }) = &mut is {
+                        *kind = None;
+                    }
                     typed_as(&mut is, write.attribute.content_type())?;
                 }
-                // What is stored is compared through the number type of the
-                // relation, `4` with a `4.3` an `integer` holds, and through
-                // none where the relation has none, so an effect says it even
-                // where a fact gives its variable that type.
-                let through = |kind: ValueType| self.stores && kind.is_number();
-                if !write.attribute.content_type().is_some_and(through) {
+                // Said even where a fact gives the variable that type: rules
+                // conclude a relation under a type, a command is known by it,
+                // and what an effect stores goes through it.
+                if !matches!(is, Shape::Term(_)) {
                     self.settle(&mut is);
                 }
                 Written::Each(match write.optional {
@@ -817,6 +818,20 @@ fn parted(premises: &[EnginePremise]) -> BTreeMap<String, Pattern> {
 }
 
 /// The relations `premises` read, for a message.
+/// Whether `(unless #{…})` holds `premises`: facts of one entity, each of which
+/// has a value where it holds.
+fn together(premises: &[Premise]) -> bool {
+    let mut of = None;
+    premises.iter().all(|premise| match premise {
+        Premise::Fact(fact) => {
+            *of.get_or_insert(&fact.of) == &fact.of
+                && !matches!(fact.is, Shape::Optional(_))
+                && fact.deduced.is_none()
+        }
+        _ => false,
+    })
+}
+
 fn relations(premises: &[Premise]) -> Vec<String> {
     let read = premises.iter().filter_map(|premise| match premise {
         Premise::Fact(fact) => Some(match &fact.the {
@@ -878,7 +893,7 @@ fn may_be_missing(held: Shape) -> Shape {
 }
 
 /// The terms of `shape` that give a variable its type.
-pub(super) fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
+fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
     match shape {
         Shape::Term(term) => see(term),
         Shape::Record {
@@ -1476,11 +1491,16 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
             Comparison::GreaterOrEqual,
             value(&held.with)?,
         ),
-        EngineConstraint::StartsWith(held) => compared(
-            value(&held.of)?,
-            Comparison::StartsWith,
-            value(&held.prefix)?,
-        ),
+        EngineConstraint::StartsWith(held) => {
+            let prefix = value(&held.prefix)?;
+            if let Shape::Term(Term::Constant(value)) = &prefix
+                && !matches!(value, Value::String(_))
+            {
+                let text = type_word(ValueType::String)?;
+                return Err(Unsayable::NotOfType(shown(value), text.to_string()));
+            }
+            compared(value(&held.of)?, Comparison::StartsWith, prefix)
+        }
         EngineConstraint::Coalesce(held) => {
             let cell =
                 |name: &str, term| Ok((Value::String(name.to_string()), Shape::Term(bare(term)?)));

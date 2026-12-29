@@ -138,7 +138,7 @@ fn deduced(conclusion: ConceptDescriptor, when: Vec<Premise>) -> Result<Definiti
 fn said(rule: Result<DeductiveRule, TypeError>) -> Result<Definition, BuildError> {
     match rule {
         Ok(rule) => Definition::try_from(&rule),
-        Err(TypeError::NoDefinition { why }) => Err(*why),
+        Err(TypeError::NoDefinition { why, .. }) => Err(*why),
         Err(other) => panic!("a rule: {other}"),
     }
 }
@@ -885,17 +885,23 @@ fn it_builds_a_concept_of_one_field_that_must_not_hold() {
 }
 
 #[dialog_common::test]
-fn it_refuses_a_concept_of_several_facts_that_must_not_hold() {
-    let several = Query::<Person> {
-        this: Term::var("this"),
-        name: Term::blank(),
-        age: Term::blank(),
-        tag: Term::blank(),
-    };
-    assert_eq!(
-        refused(!Premise::from(several)),
-        Unsayable::Together(vec!["demo.person/age".into(), "demo.person/name".into()])
+fn it_builds_a_concept_of_several_facts_that_must_not_hold_together() {
+    beside(
+        !Premise::from(Query::<Person> {
+            this: Term::var("this"),
+            name: Term::blank(),
+            age: Term::blank(),
+            tag: Term::blank(),
+        }),
+        "(unless #{(_ dialog/claim-one {:the :demo.person/age :of ?e :is (natural _)}) \
+                   (_ dialog/claim-one {:the :demo.person/name :of ?e :is (text _)})})",
     );
+}
+
+/// One `unless` is of facts of one entity. Those of a field's own concept are of
+/// another.
+#[dialog_common::test]
+fn it_refuses_a_concept_of_several_entities_that_must_not_hold() {
     let managed = Query::<Managed> {
         this: Term::var("this"),
         manager: Term::blank(),
@@ -1353,7 +1359,7 @@ fn it_refuses_a_constant_its_relation_does_not_have() {
                 retract: Vec::new(),
             };
             match InductiveRule::induce(writes, vec![named()]) {
-                Err(TypeError::NoDefinition { why }) => Err(*why),
+                Err(TypeError::NoDefinition { why, .. }) => Err(*why),
                 other => panic!("no definition says it: {other:?}"),
             }
         } else {
