@@ -126,7 +126,7 @@ This rule has no command among its conditions. It reads a stored fact, and a sto
 
 It stays because of the `unless`. The butter's shelf arrives with its name, so on Bob's phone the butter has a shelf already and there is nothing to do. A new name later leaves it there too. If Alice takes the shelf away, the butter has none, and the rule files it under "unsorted" again.
 
-Counting is the case to keep away from `assert`. A rule that reads a number, adds one and asserts it does so on each device, and one item is counted twice. A rule that deduces the count reads what is there and stores nothing, so it counts each item once wherever it runs:
+Counting is the case to keep away from `assert`. A rule that reads a number, adds one and asserts it does so on each device. One item can be counted twice, and two devices that count at once each store a total of their own, of which a read finds one. Dialog warns of such a rule and shows the one to write. A rule that deduces the count reads what is there and stores nothing, so it counts each item once wherever it runs:
 
 ```clj
 (concept :shop/size :the demo.shop/size :as natural)

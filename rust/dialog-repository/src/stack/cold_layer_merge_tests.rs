@@ -436,7 +436,9 @@ async fn sides_of(served: &Served, branches: [&Branch; 2]) -> Result<Sides> {
         let contexts = ContextCache::default();
         sides.push((
             Blake3Hash::from(*revision.tree.hash()),
-            context_of(&revision, &contexts, &subject, erased(&served.operator)).await?,
+            context_of(&revision, &contexts, &subject, erased(&served.operator))
+                .await?
+                .context,
         ));
     }
     sides.try_into().ok().context("two sides")
