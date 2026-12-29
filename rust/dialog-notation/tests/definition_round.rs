@@ -207,7 +207,7 @@ fn it_tells_apart_two_rules_by_the_type_a_coalesce_gives() {
             "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
              (concept :out/v :the xyz.out/v :as {kind})
              (rule (deduce (?t :out/v ?v))
-               (?t :c/a (option ?u)) (?t :c/b ?x) ({{:source ?u :fallback ?x}} coalesce ?v))"
+               (?t :c/a (option ?u)) (?t :c/b ?x) ({{:source (option ?u) :fallback ?x}} coalesce ?v))"
         );
         let checked = check(&Analyzer::new().expect("an analyzer"), &text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
