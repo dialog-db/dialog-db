@@ -5766,6 +5766,8 @@ What this changes for you:
   one after another, and for each of them under `unless`.
 - `(?p :a/v ?x) (?p :b/v (option ?f))` over 2,000 things takes 6 where it took
   19.
+- So does a thing read with many optional fields. With one that is required and
+  twelve that are not, 2,000 things take 7 where they took 42.
 - Two reads of one thing alone take the round trips they did.
 - Where few things have the relation a rule reads first, a rule that also
   computes may fetch one block more than it did, in no more round trips.

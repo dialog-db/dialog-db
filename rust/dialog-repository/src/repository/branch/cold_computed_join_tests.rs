@@ -78,10 +78,36 @@ fn sum(of: Json, with: Json, is: Json) -> Json {
     json!({ "assert": "math/sum", "where": { "of": of, "with": with, "is": is } })
 }
 
+/// The read of what the rule at `at` concludes.
+fn concluded(at: usize) -> Result<ConceptQuery> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "x": { "the": format!("r{at}/v"), "cardinality": "many" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("x".into(), Term::var("x"));
+    Ok(ConceptQuery { predicate, terms })
+}
+
 /// The blocks each round of requests brings to a replica that holds none of
 /// the tree and fetches nothing before a read asks for it, for each of `rules`,
 /// and how many rows it finds.
 async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<usize>, usize)>> {
+    let reads = (0..rules.len())
+        .map(concluded)
+        .collect::<Result<Vec<_>>>()?;
+    rounds_of(things, &NUMBERS, rules, &reads, false).await
+}
+
+/// [`rounds`] of `reads` where the things have the numbers `held`, fetching
+/// `ahead` of what a read asks for or not.
+async fn rounds_of(
+    things: usize,
+    held: &[(&str, usize)],
+    rules: &[DeduceDescriptor],
+    reads: &[ConceptQuery],
+    ahead: bool,
+) -> Result<Vec<(Vec<usize>, usize)>> {
     let seed = Seed::new(2048);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -110,7 +136,7 @@ async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<us
 
     let mut all = Changes::new();
     for of in 0..things {
-        for (nth, (the, every)) in NUMBERS.into_iter().enumerate() {
+        for (nth, (the, every)) in held.iter().copied().enumerate() {
             if (of * 31 + nth) % every == 0 {
                 AttributeStatement {
                     the: the.parse()?,
@@ -142,12 +168,14 @@ async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<us
     upstream.push().perform(&operator).await?.context("push")?;
 
     let mut found = Vec::new();
-    for at in 0..rules.len() {
+    for read in reads {
         let keys = Seed::new(1510);
         let (session, peer) = keys.session_with_peer().await;
-        Provider::<Speculation>::execute(&session, ())
-            .await
-            .set_budget(FetchBudget::ZERO);
+        if !ahead {
+            Provider::<Speculation>::execute(&session, ())
+                .await
+                .set_budget(FetchBudget::ZERO);
+        }
         peer.access()
             .save(
                 repository
@@ -175,15 +203,12 @@ async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<us
             .perform(&env)
             .await?
             .context("the replica adopts the head")?;
-        let env = env.on_demand().await;
-        let predicate: ConceptDescriptor = serde_json::from_value(json!({
-            "with": { "x": { "the": format!("r{at}/v"), "cardinality": "many" } }
-        }))?;
-        let mut terms = Parameters::new();
-        terms.insert("this".into(), Term::var("this"));
-        terms.insert("x".into(), Term::var("x"));
+        let env = match ahead {
+            true => env,
+            false => env.on_demand().await,
+        };
         let read = branch
-            .select(ConceptQuery { predicate, terms })
+            .select(read.clone())
             .perform(&env)
             .try_collect::<Vec<_>>();
         let (rows, rounds) = env.rounds(Order::Together, read).await;
@@ -234,6 +259,69 @@ async fn it_weighs_an_optional_relation_beside_the_others() -> Result<()> {
     for (found, rows) in rounds(2_000, &rules).await? {
         assert_eq!(rows, 40);
         assert!(found.len() <= 12, "{found:?}");
+    }
+    Ok(())
+}
+
+/// What a thing may have twelve of, as tonk's spaces do, and one in how many
+/// does: every one, some, few, or none.
+const FIELDS: [(&str, usize); 13] = [
+    ("t/a", 1),
+    ("t/b", 1),
+    ("t/c", 1),
+    ("t/d", 2),
+    ("t/e", 2),
+    ("t/f", 3),
+    ("t/g", 3),
+    ("t/h", 7),
+    ("t/i", 7),
+    ("t/j", 50),
+    ("t/k", 50),
+    ("t/l", usize::MAX),
+    ("t/m", usize::MAX),
+];
+
+/// Twelve fields that may be missing are read beside the one that is not, as a
+/// concept or by a rule, and each relation in order: none is looked up thing by
+/// thing.
+#[dialog_common::test]
+async fn it_reads_twelve_optional_fields_in_order() -> Result<()> {
+    let mut with = serde_json::Map::new();
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    let mut read = Vec::new();
+    for (the, _) in FIELDS {
+        let name = the.trim_start_matches("t/");
+        let mut field = json!({ "the": the, "as": "natural:", "cardinality": "one" });
+        if name != "a" {
+            field["optional"] = json!(true);
+        }
+        with.insert(name.into(), field);
+        terms.insert(name.into(), Term::var(name));
+        read.push(match name {
+            "a" => name.to_string(),
+            _ => format!("{name}?"),
+        });
+    }
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": with }))?;
+    let read: Vec<&str> = read.iter().map(String::as_str).collect();
+    let rules = [rule(0, &read, &[], &[])?];
+    let reads = [ConceptQuery { predicate, terms }, concluded(0)?];
+    // Looked up thing by thing they took 9 and 13 round trips, 8 and 13 where
+    // the replica fetches ahead, and one more by the rule on demand.
+    for (things, most) in [(600, 5), (2_000, 7)] {
+        for ahead in [false, true] {
+            let found = rounds_of(things, &FIELDS, &rules, &reads, ahead).await?;
+            for (at, (rounds, rows)) in found.iter().enumerate() {
+                assert_eq!(*rows, things);
+                // The rule itself is read first, on demand in a trip of its own.
+                let most = most + usize::from(at == 1 && !ahead);
+                assert!(
+                    rounds.len() <= most,
+                    "{things} things, ahead {ahead}, read {at}: {rounds:?}"
+                );
+            }
+        }
     }
     Ok(())
 }
