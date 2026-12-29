@@ -82,6 +82,7 @@ pub use open::*;
 
 mod merge;
 mod migrate;
+pub(crate) mod missing;
 pub use migrate::*;
 mod pull;
 pub use pull::*;
@@ -160,6 +161,8 @@ mod cold_report_tests;
 mod cold_retract_tests;
 #[cfg(test)]
 mod cold_scan_tests;
+#[cfg(test)]
+mod cold_unless_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
@@ -252,6 +255,8 @@ mod optional_field_tests;
 mod optional_layer_tests;
 #[cfg(test)]
 mod other_attribute_tests;
+#[cfg(test)]
+mod outgrown_value_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]

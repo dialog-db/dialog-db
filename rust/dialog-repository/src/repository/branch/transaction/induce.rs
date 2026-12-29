@@ -100,6 +100,7 @@ use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::type_system::Type as Kind;
+use dialog_query::unmade::Maker;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term, Type,
@@ -191,8 +192,8 @@ pub(crate) struct Reads<'a> {
     /// Whether the commit writes rules the line holds in another form
     /// ([`Staged::restates`]).
     pub(crate) restates: bool,
-    /// Where the commit names the rules it set aside for not settling, if
-    /// its author asked ([`Staged::report`]).
+    /// Where the commit names the rules it set aside for not settling, and
+    /// those that left rows out for a value past a limit, if its author asked ([`Staged::report`]).
     pub(crate) report: Option<&'a Report>,
 }
 
@@ -551,6 +552,9 @@ where
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
+    // What the rules left out for a value past a limit, for the commit's
+    // report.
+    let mut outgrown: Vec<Entry> = Vec::new();
     let mut asserted: Vec<Derived> = Vec::new();
     let mut every = Pass {
         own: None,
@@ -810,6 +814,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            outgrown = Vec::new();
             asserted = Vec::new();
             round = 0;
             continue;
@@ -880,6 +885,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            outgrown = Vec::new();
             asserted = Vec::new();
             acted = BTreeMap::new();
             round = 0;
@@ -1358,6 +1364,7 @@ where
                         .collect();
                     let holders: Vec<Entity> = holders.into_iter().collect();
                     (!holders.is_empty()).then(|| Postponed {
+                        rule: rule.this(),
                         holders,
                         stand: Stand::clone(stand),
                         moved: match pass.moved.contains(&entity) {
@@ -1624,6 +1631,29 @@ where
                 absorb(&mut emitted_transients, emitted);
             }
         }
+        // What a rule makes past a limit is no row, which stops nothing else
+        // the round derives, and is reported beside what was set aside: of
+        // the rules that fired, and of the rules they read.
+        view.settle_left_out().await;
+        for entry in view.left_out() {
+            if let Entry::RowsLeftOut {
+                rule: Some(rule),
+                limit,
+            } = &entry
+            {
+                // One that waits for a layer did not run: what it left out it
+                // leaves out, and says, once it does.
+                if postponed.values().any(|waits| waits.rule == *rule) {
+                    continue;
+                }
+                let reason = format!(
+                    "rule {rule} left out what it would derive of a value {limit}, which no \
+                     value may be"
+                );
+                aside.push((rule.clone(), reason));
+                outgrown.push(entry);
+            }
+        }
 
         // A round is one instant: its rules fire in no order the outcome
         // may depend on, so a claim one rule retracts and another asserts
@@ -1693,6 +1723,9 @@ where
         for rule in unsettled {
             report.record(Entry::Unsettled { rule });
         }
+        for entry in outgrown {
+            report.record(entry);
+        }
     }
     aside.extend(unsettled_reasons);
     owing.installed = installed_rules(changes);
@@ -1717,6 +1750,8 @@ where
 
 /// How a rule whose firing met a layer that does not read waits for it.
 struct Postponed {
+    /// Its identity, which a rule an earlier release stored is not held under.
+    rule: Entity,
     /// The layers that hold it.
     holders: Vec<Entity>,
     /// Where it stood before the commit.
@@ -3838,10 +3873,13 @@ async fn evaluate_seed<'a, 'r>(
             return Ok(None);
         };
         let analysis = rule.analysis();
-        let premises = premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
+        let body = || premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
+        // Made for a plan with a step that makes a value alone: a body is
+        // planned for each row that fires it, and few make one.
+        let maker = || Maker::new([rule.this()], body(), analysis.types.clone());
         let plan =
-            Planner::with_types(premises, analysis.types.clone()).plan_seeded(&scope, &matched)?;
-        Ok(plan.map(|plan| (plan, matched)))
+            Planner::with_types(body(), analysis.types.clone()).plan_seeded(&scope, &matched)?;
+        Ok(plan.map(|plan| (plan.made_by(maker), matched)))
     };
     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
     else {

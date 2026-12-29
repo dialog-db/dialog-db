@@ -33,7 +33,7 @@ use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
-use crate::formula::decimal::{bound, declaration};
+use crate::formula::decimal::{self, bound, declaration};
 use crate::pattern::Pattern;
 use crate::planner::categorize;
 use crate::premise::Negation;
@@ -174,16 +174,24 @@ impl DependencyGraph {
 
         // For each premise i, find every other premise j (j != i)
         // that binds something i needs.
-        let mut requires = vec![BTreeSet::new(); usage.len()];
-        for (i, vars) in usage.iter().enumerate() {
-            for need in &vars.needs {
-                for (j, other) in usage.iter().enumerate() {
-                    if j != i && other.binds.contains(need) {
-                        requires[i].insert(j);
-                    }
-                }
+        let mut binding: Vec<(&str, usize)> = Vec::new();
+        if usage.iter().any(|vars| !vars.needs.is_empty()) {
+            binding.reserve_exact(usage.iter().map(|vars| vars.binds.len()).sum());
+            for (j, vars) in usage.iter().enumerate() {
+                binding.extend(vars.binds.iter().map(|bind| (bind.as_str(), j)));
             }
+            binding.sort_unstable();
         }
+        let requires = usage.iter().enumerate().map(|(i, vars)| {
+            let binding = vars.needs.iter().flat_map(|need| {
+                let from = binding.partition_point(|(bind, _)| *bind < need.as_str());
+                binding[from..]
+                    .iter()
+                    .take_while(move |(bind, _)| bind == need)
+            });
+            binding.map(|(_, j)| *j).filter(|j| *j != i).collect()
+        });
+        let requires = requires.collect();
 
         Self { usage, requires }
     }
@@ -334,7 +342,8 @@ impl AnalyzedRule {
             .filter(|identity| identity.writes.is_some())
         else {
             return Err(TypeError::TypeInference {
-                reason: "only a rule whose head is a set of writes fires as an effect".to_string(),
+                reason: "only a rule whose head is a set of writes takes a trigger: leave it out"
+                    .to_string(),
             });
         };
         if identity.label == label {
@@ -843,12 +852,13 @@ pub(crate) fn analyze_head(
     // a tighter bound for an intermediate after its consumer was seen.
     // Only positive premises establish bounds for other premises.
     let mut scales = BTreeMap::new();
+    let declares = decimal::declares(&types);
     loop {
         let mut changed = false;
         let mut failure = None;
         for premise in &mut premises {
             if let Premise::Assert(Proposition::Formula(query)) = premise {
-                match query.check_decimal(&types, &head, &mut scales) {
+                match query.check_decimal(&types, declares, &head, &mut scales) {
                     Ok(tighter) => changed |= tighter,
                     Err(error) => failure = Some(error),
                 }
@@ -863,7 +873,7 @@ pub(crate) fn analyze_head(
     }
     for premise in &mut premises {
         if let Premise::Unless(Negation(Proposition::Formula(query))) = premise {
-            query.check_decimal(&types, &[], &mut scales.clone())?;
+            query.check_decimal(&types, declares, &[], &mut scales.clone())?;
         }
     }
     let mut entries = Vec::with_capacity(reduce.len());
