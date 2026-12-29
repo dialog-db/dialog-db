@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A comparison with a number beside a second value costs no round trip
+
+PR_LINK, for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
+
+A list that shows two values of each thing and keeps those where one of them is
+below or above a constant reads the two values as it does without the
+comparison, and drops the rows that do not pass. It read the compared value in
+the order of the values, and then looked the second one up thing by thing.
+
+What this changes for you:
+
+- `(select (?p :a/v ?x) (?p :b/v ?f) (?x < 4000))` over 20,000 things, of which
+  16,000 pass, takes a replica that holds none of them 3 round trips and 108
+  blocks where it took 41 and 205. Over three layers it is 3 where it was 59.
+- A comparison that few things pass is still read by the values, and fetches
+  only what those things need.
+- The rows are the same, and may come in another order.
+
+Why: how many things a comparison leaves is no reason to wait once for each
+stretch of them. Which of the two ways is taken is told by the index, before
+anything else is read.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no result differs.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
@@ -5193,8 +5219,7 @@ What this changes for you:
 - Two reads of one thing alone take the round trips they did.
 - Where few things have the relation a rule reads first, a rule that also
   computes may fetch one block more than it did, in no more round trips.
-- A rule that compares with a constant, `(?x < 4000)`, and one that computes
-  beside a relation another rule derives, read as before.
+- A rule that computes beside a relation another rule derives reads as before.
 - The rows are the same, and may come in another order.
 
 Why: what is computed of a row asks the store nothing, so it is no reason to

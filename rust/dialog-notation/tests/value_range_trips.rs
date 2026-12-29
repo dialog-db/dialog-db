@@ -677,6 +677,54 @@ async fn a_read_of_one_layer_asks_little_of_the_others() -> Result<()> {
     Ok(())
 }
 
+/// A wide comparison beside a second value of the same card waits as often as
+/// the two values alone and asks for no more blocks, whatever the order of the
+/// values. One that few cards pass is read by its own leaves (#2265).
+#[tokio::test(start_paused = true)]
+async fn a_comparison_beside_a_second_value_waits_for_no_more_than_the_values() -> Result<()> {
+    const CARDS: usize = 6_000;
+    let _alone = simulation::counting().await;
+    for (layers, step) in [(1, 1), (1, 1_009), (3, 1)] {
+        let site = site_of(Seed::new(1_698), CLAIMS, layers, |own, at| {
+            for number in (at..CARDS).step_by(layers) {
+                for (the, is) in [("eg.v/a", number * step % CARDS), ("eg.v/b", number % 977)] {
+                    let is = Value::UnsignedInt(is as u128);
+                    let (layer, the) = (layer(at)?, the.parse()?);
+                    own.associate_in(layer, the, entity(number)?, is, Cardinality::One);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        let both = "(?p :v/a ?a :in _) (?p :v/b ?b :in _)";
+        // The main layer alone is read another way than every layer is.
+        let both = [both.to_string(), both.replace(" :in _", "")];
+        for (both, every) in both.iter().zip([CARDS, CARDS / layers]) {
+            for ahead in [false, true] {
+                let whole = cold(&site, ahead, &format!("(select {both})"), every).await?;
+                let below = |most: usize| format!("(select {both} (?a < {most}))");
+                let rows = |most: usize| {
+                    (0..CARDS)
+                        .step_by(CARDS / every)
+                        .filter(|number| number * step % CARDS < most)
+                        .count()
+                };
+                let wide = cold(&site, ahead, &below(5_000), rows(5_000)).await?;
+                assert!(
+                    wide.trips <= whole.trips && wide.blocks <= whole.blocks,
+                    "{layers} {step} {ahead} {both}: {wide:?} for {whole:?}"
+                );
+                let few = cold(&site, ahead, &below(6), rows(6)).await?;
+                assert!(
+                    few.trips <= whole.trips && few.blocks < whole.blocks,
+                    "{layers} {step} {ahead} {both}: {few:?} for {whole:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A value that nothing holds is known to be missing once the leaf it would
 /// be in is read, however the relation would be read for one that is there.
 #[tokio::test(start_paused = true)]

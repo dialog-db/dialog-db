@@ -18,7 +18,8 @@ use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    AtHand, AtMost, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
+    AtHand, AtMost, Estimate, Likelihood, Measure, Measuring, Preload, PreloadRequest, Select,
+    Selector, Value,
 };
 use futures_util::future::{self, join_all, ready, try_join, try_join_all};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
@@ -56,6 +57,17 @@ const MERGE_NUMBER_BALANCE: usize = 20;
 /// bounded number of reads at once. With the leaves at hand the loop is many
 /// times the faster.
 const MERGE_FETCHING_BALANCE: usize = 256;
+
+/// The estimate of a compared range up to which the loop drives from it, though
+/// a merge could read the relation whole instead
+/// ([`unranged`](Conjunction::unranged)).
+///
+/// The cells of such a range are looked up side by side, 1,024 of them at once,
+/// and what else is read of their entities comes with them. So the loop waits
+/// no longer than a merge does, and reads nothing of the entities that the
+/// comparison leaves out. An estimate of a range by value says a few times what
+/// is in it.
+const LOOPED_RANGE: u64 = 4 * 1024;
 
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
@@ -1016,13 +1028,20 @@ impl Conjunction {
         // leaves, whether their cells are checked there or not.
         let range = driver.filter(|at| widened[*at]).map(|at| queries[at]);
         let within = |balance: usize| widest <= driven.saturating_mul(balance as u64);
-        if driven == 0 {
+        if driven == 0 || (range.is_some() && number.is_none() && driven <= LOOPED_RANGE) {
             return false;
         }
         if !within(MERGE_COST_BALANCE) {
             let fetching = match number.or(range) {
                 Some(_) if number.is_some() && within(MERGE_NUMBER_BALANCE) => true,
-                Some(narrow) if within(MERGE_FETCHING_BALANCE) => {
+                // The rows of a range are looked up side by side, so a merge
+                // saves it no wait before it is a good part of the relation.
+                Some(narrow)
+                    if within(match number {
+                        Some(_) => MERGE_FETCHING_BALANCE,
+                        None => MERGE_NUMBER_BALANCE,
+                    }) =>
+                {
                     !self.probes_at_hand(narrow, base, env).await
                 }
                 _ => false,
@@ -1112,6 +1131,13 @@ impl Conjunction {
             && merged.is_small_and_held(row, env).await
         {
             return Ok(Choice::Merge);
+        }
+        // The index over what either way reads tells the two apart before a
+        // leaf is read, where an estimate reads the leaves at the edges.
+        if let Some(merged) = merged
+            && let Some(balanced) = self.measured(merged, row, env).await
+        {
+            return Ok(chosen(balanced));
         }
         if merged.is_none() && !self.steps.iter().any(is_computed) {
             return Ok(chosen(estimates.await));
@@ -1220,7 +1246,8 @@ impl Conjunction {
 
     /// Whether the scan the loop drives from, given what `row` binds, gives
     /// fewer than [`READ_ON`] rows by what is held locally. Of a range that
-    /// `merged` reads whole, whether it is also too narrow for a merge.
+    /// `merged` reads whole, whether it is too narrow for a merge
+    /// ([`LOOPED_RANGE`]).
     async fn is_narrow<'a, Env>(
         &self,
         merged: Option<&Conjunction>,
@@ -1237,15 +1264,75 @@ impl Conjunction {
         let Some(rows) = most(self.first_scan()).await else {
             return false;
         };
-        if rows >= READ_ON as u64 {
-            return false;
+        match merged {
+            Some(_) => rows <= LOOPED_RANGE,
+            None => rows < READ_ON as u64,
         }
-        let Some(merged) = merged else {
-            return true;
+    }
+
+    /// Whether to read whole, as `merged` does, what this plan reads a
+    /// compared range of, by the index over them alone ([`Measure`]). `None`
+    /// where that does not say it: nothing can be fetched, a rule may derive
+    /// one of the relations, a read is optional, or one is of less than its
+    /// relation.
+    async fn measured<'a, Env>(
+        &self,
+        merged: &Conjunction,
+        row: &Match,
+        env: &'a Env,
+    ) -> Option<bool>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let first = self.first_scan()?;
+        let range = first.resolved_selector(row).ok()?;
+        let mut whole = Vec::new();
+        for step in merged.steps.iter().filter(|step| !is_computed(step)) {
+            let relation = merged_scan_of(step)?.resolved_selector(row).ok()?;
+            let narrowed = relation.entity().is_some()
+                || relation.value().is_some()
+                || relation.value_prefix().is_some()
+                || relation.value_lower().is_some()
+                || relation.value_upper().is_some();
+            if narrowed {
+                return None;
+            }
+            whole.push(relation);
+        }
+        if whole.first() == Some(&range) {
+            return None;
+        }
+        let measure = async |selector: Selector<Constrained>| {
+            let asked = Measuring { selector, nodes: 0 };
+            Provider::<Measure>::execute(env, asked)
+                .await
+                .ok()
+                .flatten()
         };
-        let first = merged.steps.iter().find(|step| !is_computed(step));
-        let whole = most(first.and_then(merged_scan_of)).await;
-        whole.is_some_and(|whole| whole > rows.saturating_mul(MERGE_FETCHING_BALANCE as u64))
+        let (derived, range, whole) = future::join3(
+            self.may_be_derived(true, env),
+            measure(range),
+            join_all(whole.into_iter().map(&measure)),
+        )
+        .await;
+        if derived {
+            return None;
+        }
+        let range = range?.entries;
+        let mut widest = 0;
+        for relation in whole {
+            widest = widest.max(relation?.entries);
+        }
+        // A range as large as the relation leaves nothing out, however small
+        // both are.
+        if range >= widest {
+            return Some(true);
+        }
+        let within = |balance: usize| widest <= range.saturating_mul(balance as u64);
+        if range <= LOOPED_RANGE || !within(MERGE_NUMBER_BALANCE) {
+            return Some(false);
+        }
+        Some(within(MERGE_COST_BALANCE) || !self.probes_at_hand(&first, row, env).await)
     }
 
     /// Whether each relation a merge reads, given what `row` binds, is held
@@ -1991,7 +2078,8 @@ impl MergeInput {
         let scan = DynamicAttributeQuery::new(
             Term::from(the.clone()),
             of,
-            query.terms.get(name)?.clone(),
+            // A value that nothing asks for has no term.
+            query.terms.get(name).cloned().unwrap_or_else(Term::blank),
             Term::blank(),
             Some(field.cardinality()),
         );
