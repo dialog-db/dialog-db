@@ -114,6 +114,17 @@ fn branches(branch: impl Fn(usize) -> String) -> Vec<String> {
     }))
 }
 
+/// A set that holds the pairs of `count` variables, each paired with the one
+/// `next` gives, and a read of each variable.
+fn paired(count: usize, next: impl Fn(usize) -> usize) -> Vec<String> {
+    let pairs: Vec<String> = (0..count)
+        .map(|at| format!("[?a{at} ?a{}]", next(at)))
+        .collect();
+    let set = format!("(?p :p/held* #{{{}}})", pairs.join(" "));
+    let reads = (0..count).map(|at| format!("(_ :p/kept* ?a{at})"));
+    rule([set].into_iter().chain(reads))
+}
+
 /// Rules that differ, by what each is.
 fn rules() -> Vec<(&'static str, Vec<String>)> {
     vec![
@@ -140,6 +151,15 @@ fn rules() -> Vec<(&'static str, Vec<String>)> {
             ring.push("(?a0 :p/by* ?a6)".into());
             ring
         }),
+        ("a set of pairs in a ring", paired(12, |at| (at + 1) % 12)),
+        (
+            "a set of pairs in two rings",
+            paired(12, |at| at / 6 * 6 + (at + 1) % 6),
+        ),
+        (
+            "a set of pairs in a chain",
+            paired(12, |at| (at + 1).min(11)),
+        ),
         (
             "branches apart",
             branches(|at| format!("(?a{at} :p/by* ?b{at})")),
