@@ -1067,14 +1067,7 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
-        let branch = self.commit.line;
-        let names = CellBeside {
-            owed: branch.owed(),
-            mark: branch.induction_cell(),
-            base: branch.revision().map(|head| head.tree),
-            env,
-        };
-        let staging: Untyped<'_, _> = Box::pin(self.commit.stage(Some(&names), env));
+        let staging: Untyped<'_, _> = Box::pin(self.commit.stage_to_publish(env));
         let batch = staging.await?;
         batch.publish().perform(env).await
     }
@@ -1183,6 +1176,46 @@ impl TransactionCommit<&Branch> {
         batch.snapshot.stage_on(branch);
         batch.read_session();
         Ok(batch)
+    }
+
+    /// Stage the commit for a caller that publishes it at once. What its rules
+    /// ran over is written beside its blocks, and the publish then has only the
+    /// head and the watermark to write.
+    pub(crate) async fn stage_to_publish<Env>(
+        self,
+        env: &Env,
+    ) -> Result<TransactionBatch, CommitError>
+    where
+        Env: Provider<BlobSize>
+            + Provider<BlobImport>
+            + Provider<Get>
+            + Provider<BlobRead>
+            + Provider<Put>
+            + Provider<Import>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<Resolve>
+            + Provider<Publish>
+            + Provider<Identify>
+            + Provider<Attest>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let branch = self.line;
+        let names = CellBeside {
+            owed: branch.owed(),
+            mark: branch.induction_cell(),
+            base: branch.revision().map(|head| head.tree),
+            env,
+        };
+        Box::pin(self.stage(Some(&names), env)).await
     }
 
     /// [`perform`](Self::perform), without handing the batch its branch: a
