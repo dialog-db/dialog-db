@@ -20,7 +20,6 @@ use super::{
 use crate::history::named::{ClaimName, Named};
 use crate::history::{Cause, Claim, Context, Edition, Origin, Record, Version};
 use crate::key::varkey::{ValuePayload, build_key, parse_key};
-use crate::model::encode_bytes;
 use crate::tree::{Corpus, CorpusExt as _};
 use crate::{
     ArchiveDelta, Cardinality, Datum, EntityKey, Fact, Instruction, Key, State, Value,
@@ -476,7 +475,7 @@ async fn a_record_that_names_no_claim_takes_out_all_at_its_versions() -> anyhow:
     Ok(())
 }
 
-/// A coverage record as a release before #1794 stores it holds the hash of
+/// A coverage record as 0.5.0 stores it holds the hash of
 /// the value and not its type. It parses, and a retraction takes out what it
 /// did: every value of the cell with that hash, and no other.
 #[dialog_common::test]
@@ -500,11 +499,10 @@ async fn a_coverage_record_without_a_type_is_told_by_its_hash() -> anyhow::Resul
             anyhow::bail!("a record is an added entry");
         };
         let mut parts = parse_key(key.as_ref()).ok_or_else(|| anyhow::anyhow!("it parses"))?;
-        let ValuePayload::Spilled { prefix, .. } = &mut parts.value else {
+        let ValuePayload::Spilled { hash, .. } = &mut parts.value else {
             anyhow::bail!("a coverage key holds a hash");
         };
-        prefix.clear();
-        encode_bytes(&[], prefix);
+        *hash = cell.values()?[0].to_reference().to_vec();
         let key = Key::from(build_key(&parts));
 
         let mut named = Vec::new();

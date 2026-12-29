@@ -51,9 +51,11 @@ use std::iter::repeat_n;
 
 use crate::history::{EDITION_LENGTH, ORIGIN_LENGTH, VERSION_LENGTH, Version};
 use crate::key::value_payload;
-use crate::key::varkey::{KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref};
-use crate::model::{decode_bytes, encode_bytes, encode_key_value_owned};
-use crate::{ENTITY_KEY_TAG, Entity, Key, Relation, ValueDataType, decode_value};
+use crate::key::varkey::{
+    KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref, value_spill_hash,
+};
+use crate::model::{encode_bytes, encode_key_value_owned};
+use crate::{Blake3Hash, ENTITY_KEY_TAG, Entity, Key, Relation, ValueDataType, decode_value};
 
 /// The leading tag byte of history region keys
 pub const HISTORY_KEY_TAG: u8 = 3;
@@ -98,7 +100,7 @@ pub fn history_key(
 
 /// The key at which the coverage entry mirroring a covering record is
 /// stored: the same layout as [`history_key`] under [`COVERAGE_KEY_TAG`],
-/// with a reference to the value in the place of the value.
+/// with the hash of the value, marked with its type, in the place of the value.
 ///
 /// `manifest` is the target tree's format, as for [`history_key`]: it says
 /// which numbers are one value.
@@ -118,7 +120,7 @@ pub fn coverage_key(
         None
     };
     let reference = reference.unwrap_or_else(|| ValueReference {
-        value_type: Some(value_type.into()),
+        value_type: value_type.into(),
         hash: value.to_reference(),
     });
     let parts = tagged_parts(
@@ -132,33 +134,25 @@ pub fn coverage_key(
     Key::from(build_key(&parts))
 }
 
-/// What a coverage key holds of a value: its type, and the hash of its bytes.
-/// Values of two types can have the same bytes, as a text and an entity
-/// spelled the same do.
+/// What a coverage key tells the value of a claim by: its type, and the hash
+/// of its bytes. Values of two types can have the same bytes, as a text and
+/// an entity spelled the same do, and so have the same hash.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ValueReference {
-    /// The byte of the type. `None` in a coverage key of a release before
-    /// #1794, which held the hash alone.
-    value_type: Option<u8>,
-    hash: [u8; 32],
+    value_type: u8,
+    hash: Blake3Hash,
 }
 
 impl ValueReference {
-    /// The reference to the value a key holds, read off the key: `None` when
-    /// the key or an inline value of it does not parse. Of a coverage key,
-    /// the reference it holds.
+    /// The reference to the value that the key of a claim holds, read off the
+    /// key: `None` when the key or an inline value of it does not parse.
     pub(crate) fn of(key: &Key) -> Option<Self> {
         let parts = parse_key_ref(key.as_ref())?;
         match parts.value {
-            ValueRef::Spilled { prefix, hash } => {
-                let value_type = if parts.tag == COVERAGE_KEY_TAG {
-                    decode_bytes(prefix)?.0.first().copied()
-                } else {
-                    Some(parts.value_type.into())
-                };
-                let hash = hash.try_into().ok()?;
-                Some(Self { value_type, hash })
-            }
+            ValueRef::Spilled { hash, .. } => Some(Self {
+                value_type: parts.value_type.into(),
+                hash: hash.try_into().ok()?,
+            }),
             ValueRef::Inline(bytes) => Self::inline(parts.value_type, bytes),
         }
     }
@@ -173,39 +167,56 @@ impl ValueReference {
             keyed => keyed,
         };
         rest.is_empty().then(|| Self {
-            value_type: Some(value_type.into()),
+            value_type: value_type.into(),
             hash: value.to_reference(),
         })
     }
 
-    /// Whether this is known to hold the type of the value.
-    pub(crate) fn is_typed(&self) -> bool {
-        self.value_type.is_some()
+    /// Whether the coverage record at `coverage` is of this value.
+    pub(crate) fn is_covered_by(&self, coverage: &Key) -> bool {
+        self.is_named_by(coverage)
+            // 0.5.0, and 0.6 before #1834, stored the hash alone.
+            || value_spill_hash(coverage.as_ref(), COVERAGE_KEY_TAG) == Some(&self.hash[..])
     }
 
-    /// Whether the two are of one value, as far as they say: one without a
-    /// type is told by its hash alone.
-    pub(crate) fn matches(&self, other: &Self) -> bool {
-        let typed = self.is_typed() && other.is_typed();
-        self.hash == other.hash && (!typed || self.value_type == other.value_type)
+    /// Whether the coverage record at `coverage` is of this value, by the
+    /// type of the value too.
+    pub(crate) fn is_named_by(&self, coverage: &Key) -> bool {
+        value_spill_hash(coverage.as_ref(), COVERAGE_KEY_TAG) == Some(&self.name()[..])
+    }
+
+    /// The hash, its first byte marked with the type.
+    ///
+    /// One byte is enough. What has to be told apart are values with the same
+    /// hash, which have the same bytes and differ in their type alone. Each type
+    /// changes the byte by a number of its own, so they get different names. None
+    /// changes it by zero, so no name is the hash alone, which is what 0.5.0
+    /// stored. Two values of different bytes are told apart by the 31 bytes left,
+    /// as they were by 32.
+    ///
+    /// The key keeps its length, and nothing is hashed for it.
+    fn name(&self) -> Blake3Hash {
+        let mut name = self.hash;
+        name[0] ^= self.value_type + 1;
+        name
     }
 
     /// The value slot of a coverage key. Coverage stays value-free, which
     /// keeps "every deletion or replacement since the sync base" a cheap
     /// scoped diff instead of one that streams values.
     ///
-    /// It has the form of a spilled value of type `Bytes`: the hash trails
-    /// the key, and what a spilled value has as its prefix is the type byte
-    /// of the covered value. The key's own type byte is not the covered
-    /// value's, since a prefix only ends itself in the encodings that have a
-    /// terminator: under the type of an integer or a float the parser would
-    /// take a slot of fixed width, and eat into the hash.
+    /// It has the form of a spilled value whose prefix is EMPTY: the slot
+    /// holds the encoding of zero raw bytes (a lone terminator), and the hash
+    /// trails the key. The type byte is FIXED at `Bytes`: an empty prefix only
+    /// ends itself in the encodings that have a terminator, and under the type
+    /// of an integer or a float the parser would take a slot of fixed width,
+    /// and eat into the hash.
     fn payload(&self) -> ValuePayload {
         let mut prefix = Vec::new();
-        encode_bytes(self.value_type.as_slice(), &mut prefix);
+        encode_bytes(&[], &mut prefix);
         ValuePayload::Spilled {
             prefix,
-            hash: self.hash.to_vec(),
+            hash: self.name().to_vec(),
         }
     }
 }
@@ -399,7 +410,9 @@ pub fn history_key_version(key: &Key) -> Result<Version, crate::DialogCorpusErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HASH_SIZE;
     use crate::key::varkey::parse_key;
+    use std::collections::BTreeSet;
     use std::str::FromStr;
     use std::str::from_utf8;
 
@@ -465,6 +478,23 @@ mod tests {
         let most = key(crate::Value::UnsignedInt(u128::MAX));
         assert_ne!(below, most);
         Ok(())
+    }
+
+    /// Of values with the same bytes, each type gets a name of its own, and
+    /// none gets the hash alone, which 0.5.0 stored.
+    #[test]
+    fn it_names_a_hash_differently_for_every_type() {
+        let types = ValueDataType::ALL.map(u8::from);
+        for first in [u8::MIN, 0x17, u8::MAX] {
+            let mut hash = [7; HASH_SIZE];
+            hash[0] = first;
+            let names: BTreeSet<_> = types
+                .iter()
+                .map(|&value_type| ValueReference { value_type, hash }.name())
+                .collect();
+            assert_eq!(names.len(), types.len(), "two types share a name");
+            assert!(!names.contains(&hash), "a type's name is the hash alone");
+        }
     }
 
     /// The coverage key of a claim is the same read off its key and made of

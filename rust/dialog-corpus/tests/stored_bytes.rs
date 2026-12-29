@@ -298,7 +298,7 @@ async fn it_pins_a_versioned_tree_root() -> Result<()> {
     );
     assert_eq!(
         hex(index.root().as_ref()),
-        "d5b7f8523d16f41579c27e12a9fadf746b7c9641254b5799a4a594bc13a25c41"
+        "57dfba4484465efdc08eb09a6b062fed97c4139ecf9d2ae99a2dec906e5fa31c"
     );
     Ok(())
 }

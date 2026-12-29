@@ -859,7 +859,7 @@ Why: such a rule was meant to be kept, and was where it reads a concept.
 
 ### Breaking: a merge tells two values that are spelled the same apart
 
-[#1834](https://github.com/dialog-db/dialog-db/issues/1834).
+[#2385](https://github.com/dialog-db/dialog-db/pull/2385), for [#1834](https://github.com/dialog-db/dialog-db/issues/1834).
 
 A cell holds the text `"id:a"` and the entity `id:a`. One replica retracts the
 text, another merges that. The merge could take the entity out as well, though
@@ -879,14 +879,15 @@ hash of the value's bytes, and not its type.
 
 #### Compatibility and migration
 
-- The key of a coverage record holds the type of the value beside its hash. It is
-  a byte longer, two for a value of type bytes, so a tree of the same commits has
-  another root than an earlier build of 0.6 gives it. Nothing stored is rewritten,
-  and there is nothing to run.
-- A record that an earlier build of 0.6 wrote is still read. It does not say the
-  type, so it takes out by the hash alone, as before.
-- Such a build reads the records of this one by their hash too, and still takes out
-  the other value. Do not mix the two.
+- The hash in the key of a coverage record has the type of the value mixed into its
+  first byte. The key is as long as before, but a tree of the same commits has
+  another root than an earlier build gives it. Nothing stored is rewritten, and
+  there is nothing to run.
+- A record of 0.5, or of an earlier build of 0.6, is still read. It holds the hash
+  alone, which this release tells from its own, so it takes out by the hash alone,
+  as before.
+- An earlier build of 0.6 does not know the new hash, and may keep a value that a
+  record of this one takes out. Do not mix the two.
 - 0.5 refuses the heads of this release already, so it never merges such a record.
 
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
