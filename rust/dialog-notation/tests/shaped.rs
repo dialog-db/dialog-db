@@ -856,21 +856,22 @@ async fn it_refuses_two_rules_that_gather_each_other() -> Result<()> {
             let refused = checked.refusals().next();
             refused.and_then(|said| said.refusal.clone())
         };
-        let recursive = |refused: &Option<Error>| {
+        // In one document the refusal is of whichever rule closes the cycle.
+        let recursive = |refused: &Option<Error>, of: &str| {
             matches!(
                 refused,
                 Some(Error::Shape(ShapeError::Recursive { relation, .. }))
-                    if relation == "app.shop/out"
+                    if relation.starts_with(of)
             )
         };
         let refused = refusal(&whole);
-        assert!(recursive(&refused), "{rules:?}: {refused:?}");
+        assert!(recursive(&refused, "app.shop/"), "{rules:?}: {refused:?}");
         let (last, before) = rules.split_last().unwrap();
         for rule in before {
             notebook.submit(rule).await?;
         }
         let refused = refusal(&notebook.check(last));
-        assert!(recursive(&refused), "{last}: {refused:?}");
+        assert!(recursive(&refused, "app.shop/out"), "{last}: {refused:?}");
         assert!(notebook.submit(last).await.is_err(), "{last}");
         let (rows, said) = notebook.submit("(select (?s :shop/out ?v))").await?;
         assert_eq!((rows.len(), said.len()), (0, 0), "{said:?}");
@@ -960,7 +961,10 @@ async fn it_finds_nothing_where_another_rule_holds_nothing() -> Result<()> {
             .submit(&format!("{CLAIMED} (assert (l:1 :list/name \"L\"))"))
             .await?;
         author
-            .submit("(rule (deduce (?l :list/shape {:r [... (distinct ?n)]})) (?l :list/name ?n))")
+            .submit(
+                "(rule (deduce (?l :list/shape {:r [... (distinct ?n)]}))
+                   (?l :list/name _) (?l :list/name ?n))",
+            )
             .await?;
         other.branch.refresh(&other.operator).await?;
         other.submit(CLAIMED).await?;

@@ -1535,7 +1535,7 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
 /// gathers, by the program that wrote the rule: it knows which rules the select
 /// goes through and what they read, and asks for all of it at once. One that
 /// never saw the rule finds them one after the other.
-#[dialog_common::test]
+#[tokio::test(start_paused = true)]
 async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
     let _alone = simulation::counting().await;
     let claim = "(concept :k400/loud :the app.k400/loud :as any)";
