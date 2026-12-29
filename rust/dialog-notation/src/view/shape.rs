@@ -717,6 +717,11 @@ pub(crate) fn elided(
     mut premises: Vec<Syntax>,
     to: For,
 ) -> (Syntax, Vec<Syntax>, BTreeSet<String>) {
+    // Only markup has parts that a rule can't build without a value.
+    let to = match is_view(value) {
+        true => to,
+        false => For::Page,
+    };
     let mut value = value.clone();
     let mut needed = BTreeSet::new();
     let written = premises.clone();
@@ -847,7 +852,7 @@ fn elements_of(
                 match crate::phase::option(item) {
                     Some(held) => {
                         let element = matches!(held, Syntax::Tuple(_));
-                        if element || to == For::Rules {
+                        if !plain && (element || to == For::Rules) {
                             let needs = crate::view::markup::needs(held);
                             if !element {
                                 parts.extend(needs.iter().cloned());
@@ -865,7 +870,7 @@ fn elements_of(
                 match crate::phase::option(entry) {
                     Some(Syntax::Variable(_)) => {}
                     Some(held) => {
-                        if to == For::Rules {
+                        if !plain && to == For::Rules {
                             let needs = crate::view::markup::needs(held);
                             parts.extend(needs.iter().cloned());
                             into.push(needs.into_iter().collect());
@@ -1448,6 +1453,13 @@ impl<'l> Lift<'l> {
         }
     }
 
+    /// What `part` of markup holds marked `(option …)`. In any other value a
+    /// marked part is a value the list or the record is built without, by the
+    /// rules as by the page, so nothing is taken out for it.
+    fn marked<'t>(&self, part: &'t Syntax) -> Option<&'t Syntax> {
+        crate::phase::option(part).filter(|_| self.markup)
+    }
+
     /// Whether `held`, what a mark holds, is left out where the variable is
     /// missing.
     fn needed_by(&self, held: &Syntax) -> bool {
@@ -1480,7 +1492,7 @@ impl<'l> Lift<'l> {
                 || (!self.markup && shows(item, self.variable));
             return shown.then(|| filled(item, self.renamed));
         }
-        let held = crate::phase::option(item).filter(|held| self.needed_by(held))?;
+        let held = self.marked(item).filter(|held| self.needed_by(held))?;
         let element = matches!(held, Syntax::Tuple(_));
         (element || self.to == For::Rules).then(|| self.repeated(held, element))
     }
@@ -1489,7 +1501,7 @@ impl<'l> Lift<'l> {
     /// a part, held as the record of that entry alone, so what builds it
     /// knows what it is the value of.
     fn entry(&self, key: &Syntax, entry: &Syntax) -> Option<Syntax> {
-        let held = crate::phase::option(entry)?;
+        let held = self.marked(entry)?;
         let part = match held {
             Syntax::Application(_, operand) if spread::is_lifted(held) => {
                 let [Syntax::Map(row)] = operand.items.as_slice() else {
@@ -4406,9 +4418,16 @@ impl ValueHost {
     /// it: a list has no such row. A record is held without a member that is
     /// missing, and markup with a blank in its place.
     fn render(&self, shape: &Shape, rows: &[&Row]) -> Option<Syntax> {
+        // A list ends before its last part where that is marked `(option …)` and
+        // missing.
+        let ended = |items: &[Shape]| {
+            let last = items.last().and_then(optional);
+            let last = last.map(|held| untyped(held).unwrap_or(held));
+            matches!(last, Some(Shape::Hole(name)) if Self::hole(name, rows).is_none())
+        };
         let spliced = |items: &[Shape]| {
             let mut out = Vec::new();
-            for item in items {
+            for item in &items[..items.len() - usize::from(ended(items))] {
                 match item {
                     Shape::Repeat(part) => out.extend(self.rows(*part, rows)),
                     // `(option ?note)`, and it is missing.
