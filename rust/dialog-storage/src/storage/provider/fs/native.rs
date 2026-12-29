@@ -558,6 +558,9 @@ fn place_now(tmp: &Path, path: &Path) -> io::Result<()> {
     #[cfg(test)]
     slow::reached(path);
     let renamed = std::fs::rename(tmp, path);
+    if flush::on() && flush::head(path) {
+        flush::dir(path)?;
+    }
     if renamed.is_err() {
         let _ = std::fs::remove_file(tmp);
     }
@@ -853,7 +856,42 @@ fn stage_now(path: &Path, contents: &[u8], kept: Kept) -> io::Result<PathBuf> {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
+    flush::WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if flush::on() {
+        file.sync_data()?;
+        flush::FLUSHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     Ok(tmp)
+}
+
+/// Measuring what a flush of what is written costs (#2387). Not to be merged.
+pub mod flush {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+    /// The files written.
+    pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
+    /// The files and directories flushed.
+    pub static FLUSHED: AtomicU64 = AtomicU64::new(0);
+    /// Whether to flush.
+    pub static ON: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn on() -> bool {
+        ON.load(Relaxed)
+    }
+
+    pub(crate) fn head(path: &Path) -> bool {
+        path.components().any(|part| part.as_os_str() == "memory")
+    }
+
+    /// Flush the directory of `path`.
+    pub(crate) fn dir(path: &Path) -> std::io::Result<()> {
+        FLUSHED.fetch_add(1, Relaxed);
+        match path.parent() {
+            Some(parent) => std::fs::File::open(parent)?.sync_all(),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Create the file a write of `path` is staged in: a sibling named by

@@ -466,7 +466,7 @@ async fn find<Env: PeersEnv>(
 /// given and records the addresses that DID resolves to. Only the upgrade,
 /// carrying remotes that were recorded by address alone, has nothing but
 /// an address to name a peer by.
-pub(crate) fn peer_did(address: &SiteAddress) -> Result<Did, PeerError> {
+pub fn peer_did(address: &SiteAddress) -> Result<Did, PeerError> {
     match address {
         // A virtual-hosted endpoint names the bucket in its host, so its
         // origin is the store. A path-style one shares its host with every

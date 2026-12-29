@@ -91,6 +91,14 @@ impl Provider<Import> for FileSystem {
             }
         }))
         .await?;
+        if super::backend::flush::on() {
+            let any = destination.resolve("x")?;
+            let path: std::path::PathBuf = (&any).try_into()?;
+            tokio::task::spawn_blocking(move || super::backend::flush::dir(&path))
+                .await
+                .unwrap()
+                .map_err(|e| ArchiveError::Storage(e.to_string()))?;
+        }
 
         Ok(())
     }

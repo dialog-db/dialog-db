@@ -64,7 +64,7 @@ pub use web::FileSystemDirectoryHandleExt;
 
 pub use error::FileSystemError;
 
-pub use backend::FileWriter;
+pub use backend::{FileWriter, flush};
 
 use dialog_common::ConditionalSend;
 use url::Url;
