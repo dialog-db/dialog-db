@@ -228,7 +228,369 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "large_picked.rs"]
+mod large_picked;
 #[path = "landed_together.rs"]
 mod landed_together;
 #[path = "landed_words.rs"]
 mod landed_words;
+#[path = "last_installed_goes.rs"]
+mod last_installed_goes;
+#[path = "layer_after_commit.rs"]
+mod layer_after_commit;
+#[path = "layer_cardinality.rs"]
+mod layer_cardinality;
+#[path = "layered_todo.rs"]
+mod layered_todo;
+#[path = "layers.rs"]
+mod layers;
+#[path = "left_out.rs"]
+mod left_out;
+#[path = "legacy3_review_probes.rs"]
+mod legacy3_review_probes;
+#[path = "legacy4_neighbours.rs"]
+mod legacy4_neighbours;
+#[path = "legacy4_review_probes.rs"]
+mod legacy4_review_probes;
+#[path = "legacy5_neighbours.rs"]
+mod legacy5_neighbours;
+#[path = "legacy5_review_probes.rs"]
+mod legacy5_review_probes;
+#[path = "legacy6_one_type.rs"]
+mod legacy6_one_type;
+#[path = "legacy6_review.rs"]
+mod legacy6_review;
+#[path = "legacy7_review.rs"]
+mod legacy7_review;
+#[path = "legacy8_review.rs"]
+mod legacy8_review;
+#[path = "legacy9_review.rs"]
+mod legacy9_review;
+#[path = "legacy_rereview.rs"]
+mod legacy_rereview;
+#[path = "legacy_review.rs"]
+mod legacy_review;
+#[path = "levels.rs"]
+mod levels;
+#[path = "lines.rs"]
+mod lines;
+#[path = "list_values.rs"]
+mod list_values;
+#[path = "listings.rs"]
+mod listings;
+#[path = "lists.rs"]
+mod lists;
+#[path = "live.rs"]
+mod live;
+#[path = "live_equal_rows.rs"]
+mod live_equal_rows;
+#[path = "live_in_layers.rs"]
+mod live_in_layers;
+#[path = "live_recursion_in_layers.rs"]
+mod live_recursion_in_layers;
+#[path = "lone_of_member.rs"]
+mod lone_of_member;
+#[path = "lower.rs"]
+mod lower;
+#[path = "made_numbers.rs"]
+mod made_numbers;
+#[path = "many_negated.rs"]
+mod many_negated;
+#[path = "match_bound.rs"]
+mod match_bound;
+#[path = "member_election.rs"]
+mod member_election;
+#[path = "merge_order.rs"]
+mod merge_order;
+#[path = "model.rs"]
+mod model;
+#[path = "mount.rs"]
+mod mount;
+#[path = "mutual_concepts.rs"]
+mod mutual_concepts;
+#[path = "narrowing.rs"]
+mod narrowing;
+#[path = "natural_and_integer.rs"]
+mod natural_and_integer;
+#[path = "negated_patterns.rs"]
+mod negated_patterns;
+#[path = "never_holds.rs"]
+mod never_holds;
+#[path = "node_commands.rs"]
+mod node_commands;
+#[path = "not_accepted.rs"]
+mod not_accepted;
+#[path = "notation.rs"]
+mod notation;
+#[path = "number_bounds.rs"]
+mod number_bounds;
+#[path = "number_grid.rs"]
+mod number_grid;
+#[path = "number_meet.rs"]
+mod number_meet;
+#[path = "number_verdicts.rs"]
+mod number_verdicts;
+#[path = "numbers.rs"]
+mod numbers;
+#[path = "numbers_as_written.rs"]
+mod numbers_as_written;
+#[path = "older_reports.rs"]
+mod older_reports;
+#[path = "one_answer.rs"]
+mod one_answer;
+#[path = "one_name.rs"]
+mod one_name;
+#[path = "one_rule.rs"]
+mod one_rule;
+#[path = "option_select.rs"]
+mod option_select;
+#[path = "option_typed.rs"]
+mod option_typed;
+#[path = "optional.rs"]
+mod optional;
+#[path = "optional_claim.rs"]
+mod optional_claim;
+#[path = "optional_layer.rs"]
+mod optional_layer;
+#[path = "optional_layer_live.rs"]
+mod optional_layer_live;
+#[path = "optional_reads.rs"]
+mod optional_reads;
+#[path = "optional_through_concept.rs"]
+mod optional_through_concept;
+#[path = "own_name.rs"]
+mod own_name;
+#[path = "paged_query.rs"]
+mod paged_query;
+#[path = "pages.rs"]
+mod pages;
+#[path = "passing_rule.rs"]
+mod passing_rule;
+#[path = "phases.rs"]
+mod phases;
+#[path = "pick_fits_its_claim.rs"]
+mod pick_fits_its_claim;
+#[path = "pick_of_one_value.rs"]
+mod pick_of_one_value;
+#[path = "places.rs"]
+mod places;
+#[path = "plan_order.rs"]
+mod plan_order;
+#[path = "policy.rs"]
+mod policy;
+#[path = "positional.rs"]
+mod positional;
+#[path = "positions.rs"]
+mod positions;
+#[path = "prelude_identities.rs"]
+mod prelude_identities;
+#[path = "premise_folds.rs"]
+mod premise_folds;
+#[path = "premise_layers.rs"]
+mod premise_layers;
+#[path = "premised.rs"]
+mod premised;
+mod primitive_writes;
+#[path = "query.rs"]
+mod query;
+#[path = "query_word.rs"]
+mod query_word;
+#[path = "quotient.rs"]
+mod quotient;
+#[path = "recursion_over_derived.rs"]
+mod recursion_over_derived;
+#[path = "recursive_retraction.rs"]
+mod recursive_retraction;
+#[path = "refreshed.rs"]
+mod refreshed;
+#[path = "refusal_codes.rs"]
+mod refusal_codes;
+#[path = "relations.rs"]
+mod relations;
+#[path = "required_member.rs"]
+mod required_member;
+#[path = "rereview_neighbours.rs"]
+mod rereview_neighbours;
+#[path = "reserved_names.rs"]
+mod reserved_names;
+#[path = "retract_derived.rs"]
+mod retract_derived;
+#[path = "retract_pattern.rs"]
+mod retract_pattern;
+#[path = "retract_rule.rs"]
+mod retract_rule;
+#[path = "review_port_a.rs"]
+mod review_port_a;
+#[path = "review_port_a_2.rs"]
+mod review_port_a_2;
+#[path = "review_port_a_3.rs"]
+mod review_port_a_3;
+#[path = "review_port_a_4.rs"]
+mod review_port_a_4;
+#[path = "review_port_a_5.rs"]
+mod review_port_a_5;
+#[path = "review_port_a_6.rs"]
+mod review_port_a_6;
+#[path = "revision_relations.rs"]
+mod revision_relations;
+#[path = "rewriting_rule.rs"]
+mod rewriting_rule;
+#[path = "round_trip.rs"]
+mod round_trip;
+#[path = "rule_identities.rs"]
+mod rule_identities;
+#[path = "rule_relations.rs"]
+mod rule_relations;
+#[path = "said_of_definitions.rs"]
+mod said_of_definitions;
+#[path = "said_of_forms.rs"]
+mod said_of_forms;
+#[path = "select_orders.rs"]
+mod select_orders;
+#[path = "select_trips.rs"]
+mod select_trips;
+#[path = "send.rs"]
+mod send;
+#[path = "set_pattern.rs"]
+mod set_pattern;
+#[path = "shaped.rs"]
+mod shaped;
+#[path = "shared_reads.rs"]
+mod shared_reads;
+#[path = "signature.rs"]
+mod signature;
+#[path = "sized.rs"]
+mod sized;
+#[path = "sized_conclusions.rs"]
+mod sized_conclusions;
+#[path = "sized_members.rs"]
+mod sized_members;
+#[path = "sized_numbers.rs"]
+mod sized_numbers;
+#[path = "star.rs"]
+mod star;
+#[path = "star_at_use.rs"]
+mod star_at_use;
+#[path = "store.rs"]
+mod store;
+#[path = "stored_pick.rs"]
+mod stored_pick;
+#[path = "stored_shapes.rs"]
+mod stored_shapes;
+#[path = "supplied.rs"]
+mod supplied;
+#[path = "synced_views.rs"]
+mod synced_views;
+#[path = "syntax_approval.rs"]
+mod syntax_approval;
+#[path = "syntax_differential.rs"]
+mod syntax_differential;
+#[path = "syntax_either.rs"]
+mod syntax_either;
+#[path = "syntax_identity.rs"]
+mod syntax_identity;
+#[path = "syntax_keyed.rs"]
+mod syntax_keyed;
+#[path = "syntax_layer.rs"]
+mod syntax_layer;
+#[path = "syntax_names.rs"]
+mod syntax_names;
+#[path = "syntax_origin.rs"]
+mod syntax_origin;
+#[path = "syntax_rule_told.rs"]
+mod syntax_rule_told;
+#[path = "syntax_rules_engine.rs"]
+mod syntax_rules_engine;
+#[path = "syntax_rules_synced.rs"]
+mod syntax_rules_synced;
+#[path = "syntax_select.rs"]
+mod syntax_select;
+#[path = "syntax_set_meaning.rs"]
+mod syntax_set_meaning;
+#[path = "syntax_value_cost.rs"]
+mod syntax_value_cost;
+#[path = "tied_constants.rs"]
+mod tied_constants;
+#[path = "tied_number_types.rs"]
+mod tied_number_types;
+#[path = "tied_shapes.rs"]
+mod tied_shapes;
+#[path = "ties_any_order.rs"]
+mod ties_any_order;
+#[path = "transaction.rs"]
+mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
+#[path = "type_hole.rs"]
+mod type_hole;
+#[path = "typed_blanks.rs"]
+mod typed_blanks;
+#[path = "typed_constants.rs"]
+mod typed_constants;
+#[path = "typed_listings.rs"]
+mod typed_listings;
+#[path = "uninstall.rs"]
+mod uninstall;
+#[path = "unless_any_key.rs"]
+mod unless_any_key;
+#[path = "unless_beyond_floats.rs"]
+mod unless_beyond_floats;
+#[path = "unless_missing.rs"]
+mod unless_missing;
+#[path = "unless_number_types.rs"]
+mod unless_number_types;
+#[path = "unranked_listing.rs"]
+mod unranked_listing;
+#[path = "view.rs"]
+mod view;
+#[path = "view_shapes.rs"]
+mod view_shapes;
+#[path = "views.rs"]
+mod views;
+#[path = "whole_record.rs"]
+mod whole_record;
+#[path = "within.rs"]
+mod within;
+#[path = "writes.rs"]
+mod writes;
+#[path = "written_constants.rs"]
+mod written_constants;
+#[path = "written_number_heads.rs"]
+mod written_number_heads;
+#[path = "written_through.rs"]
+mod written_through;
+#[path = "written_types.rs"]
+mod written_types;
+
+/// Each file of `tests` is a module above.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn it_names_every_file() -> anyhow::Result<()> {
+    // Read when the test runs: an archived test runs outside the
+    // directory it was built in, and its runner says where.
+    let tests = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("tests");
+    let named: Vec<&str> = include_str!("suite.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'))
+        .collect();
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(tests)? {
+        let path = entry?.path();
+        let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if path.extension().is_some_and(|kind| kind == "rs")
+            && name != "suite"
+            && !named.contains(&name)
+        {
+            missing.push(name.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "name each in tests/suite.rs, or its tests never run: {missing:?}"
+    );
+    Ok(())
+}
