@@ -742,7 +742,7 @@ fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
             Step::Shaped(shaped) => {
                 stored.extend(shaped.stored.iter().map(|rule| rule.rule.clone()))
             }
-            Step::Deduce(rule) => stored.push(*rule),
+            Step::Deduce(rule) => stored.push(rule.rule),
             _ => {}
         }
     }
