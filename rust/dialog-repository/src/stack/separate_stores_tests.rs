@@ -5107,12 +5107,12 @@ async fn it_refuses_a_pull_retiring_its_own_revision_that_does_not_read_through_
 /// holds its rule triggers in blocks of their own.
 const RULES: usize = 300;
 
-/// [`RULES`] deductive rules written into the layer, each deriving
+/// `count` deductive rules written into the layer, each deriving
 /// `doc/label<n>` from `doc/title<n>`: each indexes a trigger of its own
 /// under `dialog.rule/reads`.
-fn many_rules() -> Result<Changes> {
+fn many_rules(count: usize) -> Result<Changes> {
     let mut changes = Changes::new();
-    for index in 0..RULES {
+    for index in 0..count {
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": { "label": {
                 "the": format!("doc/label{index:03}"), "as": "text:", "cardinality": "one"
@@ -5202,7 +5202,7 @@ async fn triggers_unread<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     a.write("a1").await?;
     a.sync(Download::QueriedRanges).await?;
     b.sync(Download::QueriedRanges).await?;
-    b.commit(many_rules()?).await?;
+    b.commit(many_rules(4 * RULES)?).await?;
     b.write("b1").await?;
     b.sync(Download::QueriedRanges).await?;
     let theirs = b.stack.pointed(&notes()).expect("b points the layer");
@@ -5301,6 +5301,29 @@ async fn triggers_unread<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
             .perform(&a.operator)
             .await?;
     }
+    // All but one of them here, whichever that is: the read that finds it
+    // missing reads up to it, and the one after asks for it alone.
+    assert!(triggers.len() > 1, "the triggers are in several blocks");
+    for last in &triggers {
+        for found in [false, true] {
+            let waiting = Failing::new(a.operator.clone());
+            waiting.fault(last.clone(), Fault::Absent);
+            assert_eq!(
+                read(&stack, &waiting).await?,
+                both,
+                "beside a missing block"
+            );
+            assert!(stands_unread(&a_reports(&stack), &theirs.tree));
+            let asked = waiting.asked();
+            let asked: Vec<_> = triggers
+                .iter()
+                .filter(|block| asked.contains(block))
+                .collect();
+            assert!(asked.contains(&last), "it is looked for");
+            assert!(!found || asked == [last], "and it alone: {asked:?}");
+            assert_eq!(waiting.fetched(), 0, "no read asks a remote");
+        }
+    }
     failing.heal();
     assert_eq!(read(&stack, &failing).await?, both, "once they arrived");
     assert_eq!(a_reports(&stack), Vec::<String>::new());
@@ -5347,7 +5370,7 @@ async fn triggers_unread_at_sync<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Resul
     a.write("a1").await?;
     a.sync(Download::QueriedRanges).await?;
     b.sync(Download::QueriedRanges).await?;
-    b.commit(many_rules()?).await?;
+    b.commit(many_rules(RULES)?).await?;
     b.write("b1").await?;
     b.sync(Download::QueriedRanges).await?;
     let theirs = b.stack.pointed(&notes()).expect("b points the layer");

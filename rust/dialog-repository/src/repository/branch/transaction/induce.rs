@@ -2403,7 +2403,9 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
         };
         let local = Local(crate::erased(env));
         if let Err(why) = judge(error, state.triggers(&revision.tree, &local)).await? {
-            state.lacks(&revision.tree, Lacked::Triggers, why);
+            let missed = state.missing_block(&revision.tree, &why.reason, &local);
+            let lacked = Lacked::Triggers(missed.await);
+            state.lacks(&revision.tree, lacked, why);
             faulted = true;
         }
     }

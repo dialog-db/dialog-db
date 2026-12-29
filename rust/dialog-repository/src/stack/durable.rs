@@ -1521,8 +1521,11 @@ pub(crate) struct Durables {
 /// What a commit read of a layer's tree and found neither here nor on a remote.
 #[derive(Debug, Clone)]
 pub(crate) enum Lacked {
-    /// The rows the layer's rules are found by, which every commit reads.
-    Triggers,
+    /// The rows the layer's rules are found by, which every commit reads,
+    /// and the first block of them that was missed, where it is known. Only
+    /// that one is looked for until it is here: the rows can be many, and
+    /// every read and poll of the stack asks.
+    Triggers(Option<NodeHash>),
     /// What an effect's own read asked for.
     Read(Missing),
 }
@@ -1753,7 +1756,12 @@ impl Durables {
             let load = BlobLoad::new(self.archive(), missing.block.clone());
             return matches!(load.locally().perform(store).await, Ok(Some(_)));
         }
-        let read = nodes::Read::new(self.subject.clone(), missing.block.clone());
+        self.holds_block(&missing.block, store).await
+    }
+
+    /// Whether the local store holds the tree block `block`.
+    async fn holds_block(&self, block: &NodeHash, store: &dyn TreeEnv) -> bool {
+        let read = nodes::Read::new(self.subject.clone(), block.clone());
         let read = Provider::<nodes::Read<CorpusNode>>::execute(store, read.locally());
         matches!(read.await, Ok(Some(_)))
     }
@@ -2131,10 +2139,24 @@ impl Durables {
 
     /// Whether what a commit missed of `tree` is in the local archive by now.
     async fn holds_lacked(&self, tree: &TreeReference, lacked: &Lacked, local: &Local<'_>) -> bool {
-        match lacked {
-            Lacked::Triggers => self.triggers(tree, local).await.is_ok(),
-            Lacked::Read(missing) => self.holds(missing, local).await,
+        let block = match lacked {
+            Lacked::Triggers(block) => block,
+            Lacked::Read(missing) => return self.holds(missing, local).await,
+        };
+        if let Some(block) = block
+            && !self.holds_block(block, local).await
+        {
+            return false;
         }
+        let Err(error) = self.triggers(tree, local).await else {
+            return true;
+        };
+        // The one missed before is here, and another is not.
+        let next = self.missing_block(tree, &read_failure(&error), local).await;
+        if let Some(Lacked::Triggers(block)) = self.lacking.write().get_mut(tree) {
+            *block = next;
+        }
+        false
     }
 
     /// Read the rows the rules `tree` holds are found by.
