@@ -946,10 +946,6 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // Held until the body ends, by its last row or an error:
                 // then the report is done.
                 let _finishing = finishing;
-                // Under way from here on, though its rows are driven later: a
-                // recursion that begins meanwhile is not alone.
-                let queue = Provider::<Speculation>::execute(env, ()).await;
-                let evaluating = queue.evaluate(&asker);
                 let operator = Identify
                     .perform(env)
                     .await
@@ -966,6 +962,10 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                     let lines = views.iter().map(View::to_source).collect();
                     Err(Box::pin(refuse_laid(refused, overlay.clone(), lines, env)).await)?;
                 }
+                // Under way from here on, though its rows are driven later: a
+                // recursion that begins meanwhile is not alone.
+                let queue = Provider::<Speculation>::execute(env, ()).await;
+                let evaluating = queue.evaluate(&asker);
                 // Only a read through a stack resolves its layers, boxed
                 // so a read through none carries no state for it.
                 let composite = if layer.layout().is_some() {
