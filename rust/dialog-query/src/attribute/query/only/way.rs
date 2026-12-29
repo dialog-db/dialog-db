@@ -57,7 +57,7 @@ impl Way {
 /// holds: that many blocks asked for together come sooner than two or three
 /// that wait for one another. So many of a range are asked for together
 /// before the reader has taken a row, and more only then.
-const FEW: u64 = 8;
+pub(super) const FEW: u64 = 8;
 
 /// The relation is read whole where the range covers one in this many of its
 /// leaves. A smaller range is read by itself, however many rows it has: where
@@ -82,6 +82,9 @@ const LOOKED_AT: usize = 8;
 /// The most rows that are read for it. Where the cells looked for were at
 /// hand until there, the others are taken to be.
 const READ_AT_MOST: usize = 4096;
+
+/// Up to how many rows of a range are counted one by one.
+const COUNTED: u64 = 65;
 
 /// The most cells asked for at once, as many as an evaluation has under way.
 const TOGETHER: u64 = 1024;
@@ -241,7 +244,20 @@ where
         true => within.entries,
         false => {
             let counted = Provider::<Estimate>::execute(env, range).await;
-            counted.ok().flatten().unwrap_or(within.entries)
+            let counted = counted.ok().flatten().unwrap_or(within.entries);
+            // That counts what other relations have between the bounds too.
+            // The rows are at hand now, and a few of them are counted by
+            // themselves: how many there are says how many cells are asked
+            // for from the first on.
+            let read = found.take().or_else(|| rows.take().map(|rows| rows()));
+            match read {
+                Some(read) => {
+                    let (few, _, read) = few(read, COUNTED).await;
+                    found = Some(read);
+                    few.map_or(counted, |few| few as u64)
+                }
+                None => counted,
+            }
         }
     };
     let way = Way::Range {

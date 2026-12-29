@@ -202,6 +202,8 @@ pub(crate) mod test {
         selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
+        /// What it holds all the same where nothing else is at hand.
+        holds: Vec<Selector<Constrained>>,
         /// What it was asked to fetch ahead of the reads of it.
         asked: Mutex<Vec<Selector<Constrained>>>,
     }
@@ -236,6 +238,7 @@ pub(crate) mod test {
                 measured: AtomicUsize::new(0),
                 selects: Arc::default(),
                 at_hand: true,
+                holds: Vec::new(),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -244,6 +247,12 @@ pub(crate) mod test {
         pub fn holding_nothing(mut self) -> Self {
             self.at_hand = false;
             self
+        }
+
+        /// This env, saying that what each of `held` reads is all it holds locally.
+        pub fn holding_only(mut self, held: Vec<Selector<Constrained>>) -> Self {
+            self.holds = held;
+            self.holding_nothing()
         }
 
         /// What evaluation asked this env to fetch ahead since it was made,
@@ -413,9 +422,9 @@ pub(crate) mod test {
     /// is told to say otherwise.
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
-        async fn execute(&self, _: Selector<Constrained>) -> bool {
+        async fn execute(&self, input: Selector<Constrained>) -> bool {
             self.measured.fetch_add(1, Ordering::SeqCst);
-            self.at_hand
+            self.at_hand || self.holds.contains(&input)
         }
     }
 

@@ -475,6 +475,14 @@ What this changes for you:
   of 1,000 documents joined with their notes in three layers takes 5 round
   trips, where it took 8. 2,500 of 20,000 entities, found by a range and joined
   through the entity each refers to, take 23, where they took 39.
+- A recursion looks up a value for each row it derives. Where a replica holds
+  the relation and not its index by value, the relation is read twice, and what
+  it holds is then found by value in memory for the rest of the query. A number
+  is not: the relation is read whole for four such rows, and the index over its
+  values is then fetched together.
+- Many rows that each look a text or an entity up in a relation of eight blocks
+  or fewer fetch that relation, and not the index by value first and the cells
+  after.
 - The answers are the same. Their order may differ: a range read as the whole
   relation gives its rows by entity, not by value. Neither order was promised.
 - Nothing is measured or asked for ahead where no remote is read from.

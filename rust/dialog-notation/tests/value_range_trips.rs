@@ -732,12 +732,42 @@ async fn a_wide_range_is_joined_many_rows_at_once() -> Result<()> {
     .await?;
     let range = "(?p :v/near ?n) (10000 <= ?n) (?n < 12500)";
     for (more, trips) in [
-        ("(?p :v/to ?q) (?q :v/said ?s)", 30),
-        ("(?q :v/near ?n)", 13),
+        ("(?p :v/to ?q) (?q :v/said ?s)", 22),
+        ("(?q :v/near ?n)", 9),
     ] {
         let cost = cold(&site, false, &format!("(select {range} {more})"), 2_500).await?;
-        println!("JOINED {more} {cost:?}");
         assert!(cost.trips <= trips, "{more} {cost:?}");
+    }
+    Ok(())
+}
+
+/// A relation of a few blocks that many rows look entities up in, each its own,
+/// is fetched whole beside the range they come of. Were each looked up by its
+/// value, its cell would be a round trip after that, which a read of so little
+/// did not always wait for while it fetched everything of an entity at once.
+#[tokio::test(start_paused = true)]
+async fn a_small_relation_joined_by_value_waits_for_no_cell() -> Result<()> {
+    const FACTS: usize = 300;
+    let _alone = simulation::counting().await;
+    for seed in 0..6 {
+        let site = site_of(Seed::new(2_429 + seed), JOINED, 1, |own, at| {
+            for number in at..FACTS {
+                let near = Value::UnsignedInt(((number * 7_979) % FACTS) as u128);
+                let to = Value::Entity(entity((number * 13) % FACTS)?);
+                let said = Value::String(format!("{number:0>60}"));
+                for (the, is) in [("eg.v/near", near), ("eg.v/to", to), ("eg.v/said", said)] {
+                    let (layer, of) = (layer(at)?, entity(number)?);
+                    own.associate_in(layer, the.parse()?, of, is, Cardinality::One);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        for ahead in [false, true] {
+            let asked = "(select (?p :v/near ?n) (150 <= ?n) (?q :v/to ?p))";
+            let cost = cold(&site, ahead, asked, FACTS / 2).await?;
+            assert!(cost.trips <= 1, "{seed} {ahead} {cost:?}");
+        }
     }
     Ok(())
 }

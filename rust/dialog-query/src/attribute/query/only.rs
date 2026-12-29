@@ -32,7 +32,9 @@ use std::mem::take;
 use std::pin::Pin;
 use std::pin::pin;
 
+pub(crate) mod held;
 mod way;
+use held::{held, joined};
 use way::{Rows, Way, choose};
 
 /// An election winner: the fact and the standing it was stored with.
@@ -368,17 +370,8 @@ where
     }
 }
 
-/// The [`Way`] that `selector`, `resolved` with the row `base`, finds its rows,
-/// and those rows where they were read to tell ([`choose`]).
-async fn way_of<'a, Env>(
-    env: &'a Env,
-    selector: &AttributeQueryAll,
-    resolved: &AttributeQueryAll,
-    base: &Match,
-) -> Result<(Way, Option<Rows<'a>>), EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
+/// Every fact of the relation `resolved` scans, in its layer.
+fn relation_of(resolved: &AttributeQueryAll) -> Result<Selector<Constrained>, EvaluationError> {
     let relation = AttributeQueryAll::lookup(
         resolved.the().clone(),
         Term::blank(),
@@ -386,15 +379,40 @@ where
         resolved.cause().clone(),
     )
     .with_layer(resolved.layer().clone());
+    (&relation).try_into()
+}
+
+/// The [`Way`] that `selector`, `resolved` with the row `base`, finds its rows,
+/// and those rows where they were read to tell ([`choose`]). `many` rows each
+/// look for a value in a relation that is held, where that is known.
+async fn way_of<'a, Env>(
+    env: &'a Env,
+    selector: &AttributeQueryAll,
+    resolved: &AttributeQueryAll,
+    base: &Match,
+    many: bool,
+) -> Result<(Way, Option<Rows<'a>>), EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
     let range = selector.selecting(resolved, base)?;
     let relation = match selector.is_followed() {
         true => None,
-        false => Some((&relation).try_into()?),
+        false => Some(relation_of(resolved)?),
     };
+    if let Some(relation) = &relation
+        && let Some(found) = held(env, relation, &range, many, resolved, base).await
+    {
+        return Ok(found);
+    }
     let rows = || seek(env, selector, resolved.clone(), base);
     let layer = selector.elected_layer();
     let cell = |row: &Match| challenged(selector.source(), row, layer, false).ok();
-    Ok(choose(env, range, relation, rows, cell).await)
+    let (way, found) = choose(env, range, relation.clone(), rows, cell).await;
+    if let (Way::Whole { .. }, Some(relation), Some(memo)) = (way, relation, env.memo()) {
+        memo.read(relation);
+    }
+    Ok((way, found))
 }
 
 /// `input`, and it once more to keep where `more` of it is to be asked for.
@@ -951,6 +969,9 @@ impl AttributeQueryOnly {
         let mut choices: usize = 16;
         let mut way = Way::LOCAL;
         let looked_for = selector.is().is_constant();
+        // Whether many rows each look for a value in a relation that is held
+        // ([`joined`]).
+        let mut by_value = false;
         // Decided on the first row, not per invocation: a scan probed once
         // per row of the step before it often yields nothing at all.
         let mut placement: Option<Placement> = None;
@@ -997,19 +1018,30 @@ impl AttributeQueryOnly {
                     && !resolved.binds_layer()
                 {
                     choices = match Provider::<Fetches>::execute(env, ()).await {
+                        // No choice is made where the relation is held.
+                        true if by_value => choices,
                         true => choices - 1,
                         false => 0,
                     };
                     // Each of many rows with a value of its own reads a few
                     // cells. A choice for each would wait for those before
                     // it: they are asked for ahead, of many rows at once.
-                    if choices > 0 && value_known && !looked_for && !selection.is_last().await {
-                        choices = 0;
-                        let looked = looking_up(env, selector.clone(), selection.rows());
-                        selection = Pipelined::within(looked, env, first_lookup(None));
+                    if choices > 0 && value_known && !looked_for && !by_value && !selection.is_last().await {
+                        by_value = !selector.is_followed() && {
+                            let relation = relation_of(&resolved)?;
+                            let joining = pin!(joined(env, &relation, &resolved));
+                            selection.during(joining).await
+                        };
+                        selection = if by_value {
+                            Pipelined::within(selection.rows(), env, first_lookup(None))
+                        } else {
+                            choices = 0;
+                            let looked = looking_up(env, selector.clone(), selection.rows());
+                            Pipelined::within(looked, env, first_lookup(None))
+                        };
                     }
                     if choices > 0 {
-                        let choosing = Box::pin(way_of(env, &selector, &resolved, &base));
+                        let choosing = Box::pin(way_of(env, &selector, &resolved, &base, by_value));
                         (way, found) = selection.during(choosing).await?;
                     }
                     if way == Way::LOCAL {
