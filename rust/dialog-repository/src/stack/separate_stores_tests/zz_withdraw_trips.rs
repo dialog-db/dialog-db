@@ -72,20 +72,21 @@ async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> R
     WITHDREW_OFF.store(off, Ordering::SeqCst);
     WITHDREW_EARLY.store(early, Ordering::SeqCst);
     let ran = WITHDREW_RAN.load(Ordering::SeqCst);
+    let before = counting.count("hydrate::Hydrate");
     let work = stack.transaction().assert(changes).commit().publish().perform(&env);
     let (done, rounds) = counting.rounds(Order::Together, work).await;
     WITHDREW_OFF.store(false, Ordering::SeqCst);
     WITHDREW_EARLY.store(false, Ordering::SeqCst);
     done?;
     assert!(WITHDREW_RAN.load(Ordering::SeqCst) > ran, "a rule waits as this one is taken back");
-    Ok((rounds, failing.failed()))
+    Ok((rounds, counting.count("hydrate::Hydrate") - before))
 }
 
 #[tokio::test]
 async fn zz_trips_of_a_retraction_while_an_effect_waits() -> Result<()> {
-    for facts in [10, 300, 2000] {
-        for rules in [1, 40] {
-            for at in 0..6 {
+    for facts in [300] {
+        for rules in [40, 400, 1500] {
+            for at in 0..4 {
                 let with = trips(facts, rules, false, false, at).await?;
                 let without = trips(facts, rules, true, false, at).await?;
                 let early = trips(facts, rules, false, true, at).await?;
