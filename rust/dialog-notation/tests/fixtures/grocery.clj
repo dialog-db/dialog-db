@@ -1,8 +1,7 @@
 ; Bob's grocery list, as `guide/src/definitions.md` ("What Bob wrote")
-; writes it, a command's entity derived from what it says. A concept's
-; or a view's attribute is a concept declared for it, or its relation
-; spelled in full in its head: `item` and `row` each derive into a concept
-; declared for it, which the chapter's listing leaves out.
+; writes it, a command's entity derived from what it says. A rule needs
+; a concept for what it deduces, `:grocery/item`. A view brings its own,
+; so the chapter leaves out that of `:grocery/row`, which is written here.
 
 ; A grocery item's name.
 (concept :grocery/name :the demo.grocery/name :as text)
