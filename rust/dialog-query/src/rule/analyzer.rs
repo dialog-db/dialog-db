@@ -1091,7 +1091,10 @@ fn analyze_operands(
         };
         // The body holds the number as it is stored, and the field reads it
         // through its type once the premises met in it.
-        if declared.sized_view().is_none() && types.concluded_as(field).is_some() {
+        if declared.sized_view().is_none()
+            && declared.number_reading().is_some()
+            && types.concluded_as(field).is_some()
+        {
             continue;
         }
         let Some(inferred) = types.get(field) else {

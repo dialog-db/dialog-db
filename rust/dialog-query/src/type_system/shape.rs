@@ -104,6 +104,13 @@ impl ValueShape {
         self.blanks.unify(value, &mut Match::new()).unwrap_or(true)
     }
 
+    /// `value` with each part as the type this shape has there reads it.
+    /// `None` where it is not of this shape.
+    pub(crate) fn reading(&self, value: &Value) -> Option<Value> {
+        // An `Err` is a part this release cannot take apart, as above.
+        (self.blanks.reading(value)).unwrap_or_else(|_| Some(value.clone()))
+    }
+
     fn digest(&self) -> &Reference {
         self.digest
             .get_or_init(|| Value::String(format!("{:?}", self.blanks)).reference())

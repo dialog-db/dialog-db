@@ -4486,14 +4486,11 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
         let types = &rule.analysis().types;
         let read = write.value().name();
         let value = match read.and_then(|name| types.concluded_as(name)) {
-            Some(kind) if value.data_type().is_number() => match kind.view(value) {
+            Some(kind) => match kind.concluding(value) {
                 Some(value) => value,
                 None => return Ok(Vec::new()),
             },
-            Some(kind) if !kind.primitive_part().contains(value.data_type()) => {
-                return Ok(Vec::new());
-            }
-            _ => value,
+            None => value,
         };
         // A collection write lands under `domain/key`, the key being
         // what the body bound to the write's key.

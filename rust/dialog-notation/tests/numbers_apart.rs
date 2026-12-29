@@ -190,6 +190,30 @@ async fn it_sees_the_number_two_reads_meet_in_through_the_claim() -> Result<()> 
     {
         let found = concluded(&mut notebook, at, Some(head), body).await?;
         assert_eq!(found, BTreeMap::from([(0, number.to_string())]), "{head}");
+        // So does a member of a record and of a list in one, read back as stored.
+        for (made, kind, stored) in [
+            (
+                "{:a ?n :b [1 ?n]}",
+                "{:a % :b [natural %]}",
+                "{:a % :b [1 %]}",
+            ),
+            ("{:a (option ?n)}", "{:a (option %)}", "{:a %}"),
+        ] {
+            let (relation, kind) = (format!("r{at}{}", made.len()), kind.replace('%', head));
+            let rule = format!(
+                "(concept :r/{relation} :the fm.r/{relation} :as {kind})
+                 (concept :raw/{relation} :the fm.r/{relation} :as any)
+                 (rule (deduce (?b :r/{relation} {made})) {body})"
+            );
+            notebook.submit(&rule).await?;
+            let rows = notebook.submit(&format!("(select (?b :raw/{relation} ?v))"));
+            let stored = stored.replace('%', number);
+            assert_eq!(
+                rows.await?.0,
+                [format!("(b:0 :raw/{relation} {stored})")],
+                "{head}"
+            );
+        }
     }
     Ok(())
 }

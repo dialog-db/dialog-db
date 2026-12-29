@@ -41,6 +41,7 @@ use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::type_system::{Among, Primitive};
 use crate::types::Any;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -1728,9 +1729,26 @@ impl TypeEnv {
         decimals: bool,
     ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
+        let making = Self::made_for(premises, head);
+        let mut giving = Cow::Borrowed(premises);
+        if !making.is_empty() {
+            let mut at = 0..;
+            let made = |at| making.iter().any(|(made, ..)| Some(*made) == at);
+            giving.to_mut().retain(|_| !made(at.next()));
+        }
+        for (_, field, pattern) in making {
+            let mut members = pattern.terms().into_iter();
+            let read = members.any(|term| {
+                let typed = term.name().zip(term.kind());
+                typed.is_some_and(|(name, kind)| Self::meets_before(&giving, name, &kind))
+            });
+            if let Some(kind) = read.then(|| Kind::shaped(pattern)).flatten() {
+                concluded.insert(field.to_string(), kind);
+            }
+        }
         for (field, declared) in head {
             let sized = declared.sized_view().is_some();
-            if !sized && !Self::meets_before(premises, field, declared) {
+            if !sized && !Self::meets_before(&giving, field, declared) {
                 continue;
             }
             // One written into two fields is read through both types.
@@ -1774,6 +1792,33 @@ impl TypeEnv {
             mentions != 1 || !read || sized || fraction
         });
         concluded
+    }
+
+    /// The records and lists that `premises` make for `head` alone, each by its
+    /// place among them, its variable and what it is made of: an equality with a
+    /// pattern of a variable of the head that no other premise names. A number
+    /// in the pattern is concluded, not read.
+    fn made_for<'a>(
+        premises: &'a [Premise],
+        head: &[(String, Kind)],
+    ) -> Vec<(usize, &'a str, &'a Pattern)> {
+        let made = |at: usize| {
+            let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = &premises[at]
+            else {
+                return None;
+            };
+            let name = tie.this.as_term()?.name()?;
+            if !tie.is.is_composite() || !head.iter().any(|(field, _)| field == name) {
+                return None;
+            }
+            let mut others = (premises.iter().enumerate()).filter(|(other, _)| *other != at);
+            let named = others.any(|(_, premise)| {
+                let parameters = premise.parameters();
+                parameters.leaves().any(|term| term.name() == Some(name))
+            });
+            (!named).then_some((at, name, &tie.is))
+        };
+        (0..premises.len()).filter_map(made).collect()
     }
 
     /// Whether more than one of `premises` gives the number that a head writes
@@ -2432,8 +2477,10 @@ impl TypeEnv {
         self.tied.get(name)
     }
 
-    /// The variables the head reads through a sized number type, each with
-    /// that type, where the body does more with the number than read it once.
+    /// The variables the head reads through a number type, each with that
+    /// type, where the body does more with the number than read it once, and
+    /// those it makes a record or a list of such a number for, each with the
+    /// type of what it makes.
     /// The body compares numbers by value and is typed without the head's type:
     /// `0.5` is not the `0` a `natural:8` reads of it (#1785). So who
     /// concludes from a row of the body reads these through their types,

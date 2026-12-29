@@ -2800,7 +2800,7 @@ pub(crate) fn project_complete(
 fn conclude(types: &TypeEnv, mut row: Match) -> Option<Match> {
     for (name, kind) in types.concluded() {
         if let Some(value) = row.value_of(name) {
-            let read = kind.view(value.clone())?;
+            let read = kind.concluding(value.clone())?;
             row.rebind(name, read);
         }
     }
