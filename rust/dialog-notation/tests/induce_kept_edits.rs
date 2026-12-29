@@ -100,7 +100,7 @@ where
         desk.submit(&labels(body)).await?;
         desk.submit(&item("i:milk", "Milk")).await?;
         let written = label(&mut desk, "i:milk").await?;
-        assert_eq!(written, [r#"(i:milk :g/label "Milk")"#], "{reads}");
+        assert_eq!(written, [r#"(i:milk :g/label* "Milk")"#], "{reads}");
 
         desk.submit(r#"(assert (i:milk :g/label "Oat milk"))"#)
             .await?;
@@ -116,16 +116,16 @@ where
             let kept = label(&mut desk, "i:milk").await?;
             assert_eq!(
                 kept,
-                [r#"(i:milk :g/label "Oat milk")"#],
+                [r#"(i:milk :g/label* "Oat milk")"#],
                 "{reads}, after {commit}"
             );
         }
         let eggs = label(&mut desk, "i:eggs").await?;
-        assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}");
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
 
         desk.submit(&item("i:milk", "Skimmed milk")).await?;
         let renamed = label(&mut desk, "i:milk").await?;
-        assert_eq!(renamed, [r#"(i:milk :g/label "Skimmed milk")"#], "{reads}");
+        assert_eq!(renamed, [r#"(i:milk :g/label* "Skimmed milk")"#], "{reads}");
     }
     Ok(())
 }
@@ -170,9 +170,9 @@ where
 
         desk.submit("(retract (i:eggs :g/gone true))").await?;
         let eggs = label(&mut desk, "i:eggs").await?;
-        assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}");
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
         let milk = label(&mut desk, "i:milk").await?;
-        assert_eq!(milk, [r#"(i:milk :g/label "Oat milk")"#], "{reads}");
+        assert_eq!(milk, [r#"(i:milk :g/label* "Oat milk")"#], "{reads}");
     }
     Ok(())
 }
@@ -199,7 +199,7 @@ where
             Some(dialog_notation::Error::Unending(facts)) if facts.contains(":g/")
         );
         assert!(refused, "{reads}: {error:?}");
-        let milk = [r#"(i:milk :g/label "Oat milk")"#];
+        let milk = [r#"(i:milk :g/label* "Oat milk")"#];
         assert_eq!(label(&mut desk, "i:milk").await?, milk, "{reads}");
         assert!(label(&mut desk, "i:eggs").await?.is_empty(), "{reads}");
 
@@ -207,7 +207,7 @@ where
         desk.submit(&labels(&guarded)).await?;
         assert_eq!(label(&mut desk, "i:milk").await?, milk, "{reads}");
         let eggs = label(&mut desk, "i:eggs").await?;
-        assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}");
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
     }
     Ok(())
 }
@@ -231,14 +231,14 @@ where
         desk.submit(&format!(r#"(assert ({id} :g/shelf "3"))"#))
             .await?;
         let shelf = label(&mut desk, id).await?;
-        assert_eq!(shelf, [format!(r#"({id} :g/label "3")"#)]);
+        assert_eq!(shelf, [format!(r#"({id} :g/label* "3")"#)]);
     }
     desk.submit(r#"(assert (i:eggs :g/label "Mine"))"#).await?;
     desk.submit(r#"(retract (i:milk :g/shelf "3"))"#).await?;
     let milk = label(&mut desk, "i:milk").await?;
-    assert_eq!(milk, [r#"(i:milk :g/label "none")"#]);
+    assert_eq!(milk, [r#"(i:milk :g/label* "none")"#]);
     let eggs = label(&mut desk, "i:eggs").await?;
-    assert_eq!(eggs, [r#"(i:eggs :g/label "Mine")"#]);
+    assert_eq!(eggs, [r#"(i:eggs :g/label* "Mine")"#]);
     Ok(())
 }
 
@@ -302,7 +302,7 @@ async fn keeps_an_edit_a_pull_brings<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let edited = [r#"(i:milk :g/label "Oat milk")"#];
+    let edited = [r#"(i:milk :g/label* "Oat milk")"#];
     for (reads, body) in RULES {
         let mut first = notebook(&operator, &repository).await?;
         first.submit(&labels(body)).await?;
@@ -320,7 +320,7 @@ where
         assert_eq!(label(&mut new, "i:milk").await?, edited, "{reads}: new");
         new.submit(&item("i:eggs", "Eggs")).await?;
         let eggs = label(&mut new, "i:eggs").await?;
-        assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}: new");
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}: new");
         for _ in 0..2 {
             pull(&mut first, &second).await?;
             pull(&mut second, &new).await?;
@@ -329,7 +329,7 @@ where
         for desk in [&mut first, &mut second, &mut new] {
             assert_eq!(label(desk, "i:milk").await?, edited, "{reads}: all");
             let eggs = label(desk, "i:eggs").await?;
-            assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}: all");
+            assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}: all");
         }
     }
     Ok(())
@@ -352,23 +352,23 @@ where
         plain.submit(&item("i:milk", "Milk")).await?;
         pull(&mut desk, &plain).await?;
         let milk = label(&mut desk, "i:milk").await?;
-        assert_eq!(milk, [r#"(i:milk :g/label "Milk")"#], "{reads}");
+        assert_eq!(milk, [r#"(i:milk :g/label* "Milk")"#], "{reads}");
 
         plain.submit(&item("i:milk", "Oat milk")).await?;
         bring(&mut desk, &plain).await?;
         desk.submit(&item("i:eggs", "Eggs")).await?;
         let kept = label(&mut desk, "i:milk").await?;
-        assert_eq!(kept, [r#"(i:milk :g/label "Milk")"#], "{reads}");
+        assert_eq!(kept, [r#"(i:milk :g/label* "Milk")"#], "{reads}");
         let eggs = label(&mut desk, "i:eggs").await?;
-        assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}");
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
 
         plain.submit(&item("i:rice", "Rice")).await?;
         bring(&mut desk, &plain).await?;
         desk.submit(&item("i:milk", "Skimmed milk")).await?;
         let own = label(&mut desk, "i:milk").await?;
-        assert_eq!(own, [r#"(i:milk :g/label "Skimmed milk")"#], "{reads}");
+        assert_eq!(own, [r#"(i:milk :g/label* "Skimmed milk")"#], "{reads}");
         let rice = label(&mut desk, "i:rice").await?;
-        assert_eq!(rice, [r#"(i:rice :g/label "Rice")"#], "{reads}");
+        assert_eq!(rice, [r#"(i:rice :g/label* "Rice")"#], "{reads}");
     }
     Ok(())
 }
@@ -393,16 +393,16 @@ where
     plain.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
     pull(&mut desk, &plain).await?;
     let label = label(&mut desk, "i:milk").await?;
-    assert_eq!(label, [r#"(i:milk :g/label "Milk")"#]);
+    assert_eq!(label, [r#"(i:milk :g/label* "Milk")"#]);
     let milk = "(select (i:milk :g/shelf* ?shelf))";
-    assert_eq!(desk.submit(milk).await?.0, [r#"(i:milk :g/shelf "3")"#]);
+    assert_eq!(desk.submit(milk).await?.0, [r#"(i:milk :g/shelf* "3")"#]);
     let eggs = "(select (i:eggs :g/shelf* ?shelf))";
-    assert_eq!(desk.submit(eggs).await?.0, [r#"(i:eggs :g/shelf "Eggs")"#]);
+    assert_eq!(desk.submit(eggs).await?.0, [r#"(i:eggs :g/shelf* "Eggs")"#]);
 
     plain.submit(&item("i:rice", "Rice")).await?;
     bring(&mut desk, &plain).await?;
     desk.submit(&item("i:milk", "Oat milk")).await?;
-    let shelf = [r#"(i:milk :g/shelf "Oat milk")"#];
+    let shelf = [r#"(i:milk :g/shelf* "Oat milk")"#];
     assert_eq!(desk.submit(milk).await?.0, shelf);
     Ok(())
 }
@@ -425,7 +425,7 @@ where
         (
             "(induce {:when #{(?i :g/title ?t) (unless (?i :g/label ?t))}
                 :assert #{(?i :g/label ?t)}})",
-            vec![r#"(i:milk :g/title "Milk")"#],
+            vec![r#"(i:milk :g/title* "Milk")"#],
         ),
     ] {
         let mut desk = notebook(&operator, &repository).await?;
@@ -436,7 +436,7 @@ where
             .await?;
         pull(&mut desk, &plain).await?;
         let milk = label(&mut desk, "i:milk").await?;
-        assert_eq!(milk, [r#"(i:milk :g/label "Milk")"#], "{body}");
+        assert_eq!(milk, [r#"(i:milk :g/label* "Milk")"#], "{body}");
         let left = desk.submit("(select (i:milk :g/title* ?t))").await?.0;
         assert_eq!(left, title, "{body}");
     }
