@@ -57,7 +57,8 @@ use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{
     Here, Local, Noting, Pointed, Unread, Until, cell, claims as indexed, corrupt, first_standing,
-    judge, missing_block, on_entity, read_claim, read_failure, tree_named, unreadable_claim,
+    judge, missing_block, not_held, on_entity, read_claim, read_failure, tree_named,
+    unreadable_claim,
 };
 use crate::{Branch, CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
 
@@ -2017,11 +2018,19 @@ pub(super) async fn unindexed<Env: RuleEnv>(
         Ok(())
     };
     let locally: Result<(), CommitError> = locally.await;
-    if locally.is_ok() {
-        return Err(met(error));
-    }
-    let Err(why) = judge(error, async { locally }).await.map_err(met)? else {
-        return Err(CommitError::Induction("the rules read after all".into()));
+    let why = match locally {
+        // Another read of them may still have met a block that is not here.
+        Ok(()) => match not_held(&branch.subject(), &head.tree, &error, &local).await {
+            true => Unread {
+                reason: read_failure(&error),
+                later: true,
+            },
+            false => return Err(met(error)),
+        },
+        locally => match judge(error, async { locally }).await.map_err(met)? {
+            Err(why) => why,
+            Ok(()) => return Err(CommitError::Induction("the rules read after all".into())),
+        },
     };
     let mark = branch.owed();
     let mark = mark

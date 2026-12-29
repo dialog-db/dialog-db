@@ -620,7 +620,7 @@ pub(crate) fn read_failure(error: &CommitError) -> String {
     match error {
         CommitError::Fact(error) => error.to_string(),
         CommitError::Tree(error) => error.to_string(),
-        CommitError::Induction(reason) => reason.clone(),
+        CommitError::Induction(reason) | CommitError::RulesUnread { reason } => reason.clone(),
         error => error.to_string(),
     }
 }
@@ -696,6 +696,28 @@ pub(crate) async fn missing_block(
     store: &dyn TreeEnv,
 ) -> Option<NodeHash> {
     finds(subject, tree, text, store, links).await
+}
+
+/// Whether `error` names a block of `tree`, a tree of `subject`, or a value too
+/// large for its row there, that `local` answers it does not hold.
+pub(crate) async fn not_held(
+    subject: &Subject,
+    tree: &TreeReference,
+    error: &CommitError,
+    local: &Local<'_>,
+) -> bool {
+    if corrupt(error) {
+        return false;
+    }
+    let found = finds(subject, tree, &error.to_string(), local, links_and_values).await;
+    let Some(block) = found else {
+        return false;
+    };
+    let node = nodes::Read::new(subject.clone(), block.clone());
+    let node = Provider::<nodes::Read<CorpusNode>>::execute(local, node).await;
+    let value = BlobLoad::new(ArchiveScope::new(subject.clone()), block);
+    let value = value.locally().perform(local).await;
+    matches!((node, value), (Ok(None), Ok(None)))
 }
 
 /// The name `text` holds that is the root of `tree`, or one `named_in` answers
