@@ -10,7 +10,7 @@ use crate::Transient;
 /// Who comes next once a commit that woke the effect has moved the head and
 /// not the watermark.
 #[derive(Clone, Copy, Debug)]
-enum Next {
+pub(super) enum Next {
     /// Another commit.
     Commit,
     /// A commit that wakes no rule, and another after it.
@@ -23,7 +23,7 @@ enum Next {
     PullOfNews,
 }
 
-const NEXT: [Next; 5] = [
+pub(super) const NEXT: [Next; 5] = [
     Next::Commit,
     Next::Quiet,
     Next::Raw,
@@ -77,7 +77,7 @@ async fn pull<S: PeerSpace>(
 }
 
 /// Do what `next` says on `branch`.
-async fn go_on<S: PeerSpace>(
+pub(super) async fn go_on<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     branch: &Branch,
@@ -309,7 +309,7 @@ async fn behind_the_others<S: PeerSpace + 'static>(
 }
 
 /// A branch `name` with a fact nothing here reads.
-async fn minted_as<S: PeerSpace>(
+pub(super) async fn minted_as<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,
