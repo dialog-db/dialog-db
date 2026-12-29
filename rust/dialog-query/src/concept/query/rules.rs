@@ -124,16 +124,23 @@ pub(crate) struct Ranks(Vec<RuleSource>);
 impl Ranks {
     /// Those of `sources`, in any order and with repeats.
     pub(crate) fn of(sources: impl IntoIterator<Item = RuleSource>) -> Self {
-        let mut sources: Vec<RuleSource> = sources.into_iter().collect();
-        sources.sort();
-        sources.dedup();
-        Ranks(sources)
+        // Each source once: the rows of a read name few sources many
+        // times over, and a list of every mention would be as long as the
+        // rows.
+        let mut distinct: Vec<RuleSource> = Vec::new();
+        for source in sources {
+            if distinct.last() != Some(&source) && !distinct.contains(&source) {
+                distinct.push(source);
+            }
+        }
+        distinct.sort();
+        Ranks(distinct)
     }
 
     /// The rank of `source`, `None` for what is stored. A source that is
     /// not among these ranks with the last of them that does not come
-    /// after it, so the order of ranks never contradicts the order of
-    /// sources.
+    /// after it, and below them all where it comes before every one, so
+    /// the order of ranks never contradicts the order of sources.
     pub(crate) fn rank(&self, source: Option<&RuleSource>) -> Rank {
         let Some(source) = source else {
             return Rank::STORED;
@@ -174,6 +181,7 @@ pub(crate) fn newer_ranked(
 ) -> bool {
     one > other
 }
+
 /// All rules for a single concept, with adornment-keyed plan caching.
 ///
 /// Inspired by magic set optimization: each distinct binding pattern

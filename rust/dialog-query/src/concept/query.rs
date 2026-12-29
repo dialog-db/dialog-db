@@ -3785,8 +3785,8 @@ impl Election {
         let key_operand = The::key_operand(field);
         let mut order: Vec<Vec<u8>> = Vec::new();
         let mut groups: HashMap<Vec<u8>, Vec<Entry<fixpoint::Answer>>> = HashMap::new();
-        // The rows' own sources ranked among themselves: nothing where every
-        // row is stored or of one rule with no other to tie with.
+        // The rows' own sources ranked among themselves, each held once:
+        // nothing is allocated where every row is stored.
         let ranks = Ranks::of(rows.iter().filter_map(|answer| answer.installed.clone()));
         for answer in rows {
             let row = &answer.row;
