@@ -615,6 +615,45 @@ async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
     Ok(())
 }
 
+/// What is marked `(option …)` in markup draws nothing where it has no
+/// value, and as it is written where the value is empty text: an
+/// element, text, an attribute and an attribute of several parts.
+#[dialog_common::test]
+async fn it_draws_what_is_marked_only_where_it_has_a_value() -> Result<()> {
+    let marked = r#"
+        (concept :account/name :the xyz.account/name :as text)
+        (concept :account/note :the xyz.account/note :as (option any))
+        (concept :account/line :the xyz.account/line :as {:html any})
+        (view/html (?a :account/line
+            [:li {:title (option ?r) :data-note (option ["n:" ?r])}
+              ?n (option [:b ?r]) [:i (option ?r)]])
+          (?a :account/name ?n)
+          (?a :account/note (option ?r)))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, marked).await?;
+    write(
+        &mut notebook,
+        r#"(assert (account:ann :account/name "ann" :account/note "late"))
+           (assert (account:bob :account/name "bob"))
+           (assert (account:cat :account/name "cat" :account/note ""))"#,
+    )
+    .await?;
+    assert_eq!(
+        once(
+            &notebook,
+            marked,
+            "(select (?a :account/line {:html ?line}))"
+        )
+        .await?,
+        concat!(
+            r#"<li title="late" data-note="n:late">ann<b>late</b><i>late</i></li>"#,
+            r#"<li>bob<i></i></li>"#,
+            r#"<li title="" data-note="n:">cat<b></b><i></i></li>"#
+        )
+    );
+    Ok(())
+}
+
 /// A field an account may not have, holding empty text, is there: it
 /// draws the element that mentions it, with an empty attribute and empty
 /// text, where an absent one leaves the element out.

@@ -38,10 +38,7 @@ pub(crate) fn read_of(relation: &str, this: &Entity, value: &Value) -> Result<Cl
     if claim.the != relation {
         return Err(Aside::Elsewhere);
     }
-    Ok(Claim {
-        name: relation.to_string(),
-        ..claim
-    })
+    Ok(claim.called(relation.to_string()))
 }
 
 /// The form of the claim `value` is, by the short name `name`: `None`
@@ -52,13 +49,12 @@ fn form(name: &str, value: &Value) -> Option<Syntax> {
     };
     let the = the.as_str();
     let the = Syntax::Reference(the.strip_prefix('/').unwrap_or(the).to_string());
-    let items = vec![
-        keyword(name),
-        keyword("the"),
-        the,
-        keyword("as"),
-        kind_of(&kind)?.form(),
-    ];
+    // One around a record or a collection is no claim, which reading it says.
+    let kind = match member(&kind, "option") {
+        Some(kind) => apply("option", vec![kind_of(&kind)?.form()]),
+        None => kind_of(&kind)?.form(),
+    };
+    let items = vec![keyword(name), keyword("the"), the, keyword("as"), kind];
     Some(apply("concept", items))
 }
 

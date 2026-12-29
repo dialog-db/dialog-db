@@ -37,6 +37,7 @@ pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
 pub use transact::Transact;
+pub(crate) use withdraw::{concludes, installs_by};
 
 use crate::Channel;
 use crate::Moment;
@@ -51,6 +52,7 @@ pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::stack::registry::Registry;
+use crate::stack::subscribe::Scheduled;
 use crate::{
     Branch, CommitError, Ephemeral, PublishError, RemoteSite, Report, Revision, Snapshot, Staged,
 };
@@ -70,7 +72,6 @@ use dialog_search_tree::nodes;
 use futures_util::future::join;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 /// A transaction on a line of the repository.
 ///
@@ -182,7 +183,7 @@ pub(crate) struct StackContext {
     /// The stack's mark that a poll of its subscriptions is scheduled:
     /// set by a publish that moved the primary or wrote into a memory
     /// layer.
-    pub(crate) scheduled: Arc<AtomicBool>,
+    pub(crate) scheduled: Arc<Scheduled>,
 }
 
 /// What a [`Transaction`] runs on: a `&`[`Branch`], a `&`[`Snapshot`]
@@ -264,9 +265,11 @@ impl<L: Line> Transaction<L> {
         self
     }
 
-    /// Report into `report` what the commit could not check, and each rule
+    /// Report into `report` what the commit could not check, each rule
     /// it set aside because its firings did not settle
-    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)). The commit of
+    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)), and each that left
+    /// rows out for a value past a limit
+    /// ([`Entry::RowsLeftOut`](crate::Entry::RowsLeftOut)). The commit of
     /// a rule judges it with the rules it may recur through, fetching
     /// those this replica does not hold. One that cannot be fetched now
     /// refuses nothing: the commit lands, and `report` holds

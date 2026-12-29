@@ -334,7 +334,8 @@ impl AnalyzedRule {
             .filter(|identity| identity.writes.is_some())
         else {
             return Err(TypeError::TypeInference {
-                reason: "only a rule whose head is a set of writes fires as an effect".to_string(),
+                reason: "only a rule whose head is a set of writes takes a trigger: leave it out"
+                    .to_string(),
             });
         };
         if identity.label == label {
@@ -927,6 +928,7 @@ pub(crate) fn analyze_head(
         entry.listed = spec.listed;
         entry.by = spec.by;
         entry.with = spec.with;
+        entry.fits = spec.fits;
         let output = entry
             .output_type(&input_type)
             .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;

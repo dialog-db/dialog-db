@@ -33,7 +33,7 @@ It also takes a rule that writes. The toggle of [Commands](./commands.md#a-rule-
   (assert (?item :grocery/weekly ?flipped)))
 ```
 
-Bob marks the oat milk as bought weekly, `(assert (item:1 :grocery/weekly true))`, and taps its new checkbox. The flag flips, and flips back. But one idea is now written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
+Bob marks the oat milk as bought weekly, `(assert (item:1 :grocery/weekly true))`, and taps its new checkbox. The flag flips, and flips back. But one idea is now written down twice: *while there is this command, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
 
 Bob would rather write only what differs:
 
@@ -253,7 +253,7 @@ The message then names the part after the form: *`(app/toggle :grocery/toggle-we
 
 A form with an error is refused, and with it the whole text, as with any refusal. `:syntax-warning*` takes the same record and refuses nothing.
 
-A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, so the rule the line comes to reads two stored relations and no command, and writes one of the two. Dialog warns of it, in its own words: its own write fires it again.
+A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, so the rule the line comes to reads two stored relations and no command, and writes one of the two. Dialog warns of it, in its own words: its conditions are met again by its own write.
 
 ## The tap that does nothing
 
@@ -286,9 +286,9 @@ Here one rule is meant to replace the other. A rule is uninstalled by its name, 
 
 She applies the two lines again. They expand by her rule alone, and the warning is gone. A tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
 
-One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The rule that Bob's rule about syntax made of the weekly line was compiled and stored then, and it is a definition in its own right. Uninstalling the rule about syntax does not uninstall the rule it made. So the store now holds two rules for `:grocery/toggle-weekly!`, the old and the mended, and a tap runs both.
+One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The rule that Bob's rule about syntax made of the weekly line was compiled and stored then, and it is a definition in its own right. Uninstalling the rule about syntax does not uninstall the rule it made. So the store now holds two rules for `:grocery/toggle-weekly!`, the old and the mended, and a tap meets the conditions of both.
 
-That does no harm here. Both read the flag as it stood when the command arrived, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old one is uninstalled like the rule about syntax, by its name:
+That does no harm here. Both read the flag as it stood in the turn of the command, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old one is uninstalled like the rule about syntax, by its name:
 
 ```clj
 (uninstall rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
