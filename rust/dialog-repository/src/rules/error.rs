@@ -37,7 +37,6 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
 use crate::repository::branch::transaction::Withdrawn;
-use crate::repository::branch::upgrade::Left;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -657,8 +656,8 @@ impl RuleError {
 
     /// This, of a body of an earlier release, as `dialog.rule/error` says it:
     /// with what `Branch::upgrade_rules` does with the body, which it leaves
-    /// for `left`. Any other reads as it is displayed.
-    pub(crate) fn advised(&self, left: Option<&Left>) -> String {
+    /// for the reason `left`. Any other reads as it is displayed.
+    pub(crate) fn advised(&self, left: Option<&str>) -> String {
         match (self, left) {
             (RuleError::Older { format }, None) => format!(
                 "{}: the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}",

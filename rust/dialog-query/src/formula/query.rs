@@ -88,6 +88,18 @@ macro_rules! define_formulas {
                 vec![ $( ($name, <$ty>::cells().into()), )* ]
             }
 
+            /// The formula `name` of `terms`: `None` where a rule can hold
+            /// none of the name.
+            pub(crate) fn named(
+                name: &str,
+                terms: Parameters,
+            ) -> Option<Result<Self, crate::error::TypeError>> {
+                match name {
+                    $( $name => Some(<$ty>::apply(terms).map(Self::$variant)), )*
+                    _ => None,
+                }
+            }
+
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
                 match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS }
@@ -175,6 +187,7 @@ define_formulas! {
     "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
     "collection/concatenate"  => CollectionConcatenate(super::collection::Concatenate, super::collection::ConcatenateQuery),
     "collection/firsts"       => CollectionFirsts(super::collection::Firsts, super::collection::FirstsQuery),
+    "collection/whole"        => CollectionWhole(super::collection::Whole, super::collection::WholeQuery),
 
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),

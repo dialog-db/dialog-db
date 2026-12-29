@@ -365,3 +365,39 @@ fn it_narrows_an_open_number_from_the_head() {
         );
     }
 }
+
+/// One premise that says what several variables are is named alike in the
+/// refusal of each of them.
+#[dialog_common::test]
+fn it_names_the_premise_for_each_variable_it_narrows() {
+    for field in ["a", "b", "c"] {
+        let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
+            "assert!": {
+                "with": { field: { "the": format!("counter/{field}"), "as": "natural:" } }
+            },
+            "when": [{
+                "assert": { "with": {
+                    "a": { "the": "read/a", "as": "integer:" },
+                    "b": { "the": "read/b", "as": "integer:" },
+                    "c": { "the": "read/c", "as": "integer:" }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "a": { "?": { "name": "a" } },
+                    "b": { "?": { "name": "b" } },
+                    "c": { "?": { "name": "c" } }
+                }
+            }]
+        }))
+        .expect("descriptor parses");
+        let error = head_field_error(descriptor.compile());
+        let message = error.to_string();
+        let expected = format!(
+            "head field \"{field}\" is UnsignedInt, but ?{field} is SignedInt: it may be \
+             negative; narrow it with a comparison such as `?{field} >= 0`, or declare the field \
+             integer (bound by concept:4v3fTtVSatVNfUb3yztmL1n186RXwAh4N9xdpHMCivfV \
+             {{a: ?a<Value>,b: ?b<Value>,c: ?c<Value>,this: ?this<Value>,}})"
+        );
+        assert!(message.ends_with(&expected), "{message}");
+    }
+}

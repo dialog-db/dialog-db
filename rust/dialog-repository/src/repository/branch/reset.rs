@@ -178,10 +178,10 @@ where
         return Ok(seen);
     }
     let history = branch.history(env);
-    let context = full_context(revision, &branch.contexts(), &subject, &store, &history)
+    let known = full_context(revision, &branch.contexts(), &subject, &store, &history)
         .await
         .map_err(unreadable)?;
-    Ok(context.observes(&version))
+    Ok(known.context.observes(&version))
 }
 
 #[cfg(test)]

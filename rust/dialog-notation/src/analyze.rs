@@ -187,6 +187,7 @@ impl State {
         // it with every rule before it.
         let mut numbered: std::collections::HashMap<u64, Vec<usize>> =
             std::collections::HashMap::new();
+        let mut invoked = Invoked::default();
         for (at, rules) in done {
             // A select answers as it is written, by the relation its head
             // names, so one is a repeat only of the same select: two may
@@ -227,7 +228,7 @@ impl State {
                         primitives.push(rule);
                         self.origin.push(at);
                     }
-                    Some(first) if !writes(&rule) => {
+                    Some(first) if !writes(&rule) && !invoked.replaced(&primitives, first) => {
                         let earlier = self.origin[first];
                         if earlier != at && !self.repeats.contains(&(at, earlier)) {
                             self.repeats.push((at, earlier));
@@ -584,8 +585,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
 /// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
 /// or an `induce` with no premise. An `induce` with premises is a rule,
 /// installed once however often it is written, and a command of the
-/// entity its relation and payload derive is one invocation, sent once
-/// however often a document sends it. A command of any other entity is a
+/// entity its relation and payload derive is one invocation, made once
+/// however often a document writes it, unless another command to that
+/// entity came between ([`Invoked`]). A command of any other entity is a
 /// write like the rest: of several to one entity the last is the one
 /// that holds, so a repeat of the first is no repeat after another.
 fn writes(rule: &Syntax) -> bool {
@@ -603,6 +605,67 @@ fn writes(rule: &Syntax) -> bool {
                 || !crate::phase::subject::derives(fact)
         }),
     }
+}
+
+/// Which form of a document last invokes a command on each entity. It is
+/// read up to a tree only as a repeated command is met, so a document that
+/// repeats none pays nothing for it.
+#[derive(Default)]
+struct Invoked {
+    /// How many trees it has read.
+    read: usize,
+    /// The last tree that invokes a command on each entity.
+    last: std::collections::HashMap<Entity, usize>,
+}
+
+impl Invoked {
+    /// Whether another form of `trees` invoked a command on an entity
+    /// `trees[first]` invokes one on, after the last that is written as it
+    /// is. That one may stand now, so `trees[first]` written again is no
+    /// repeat. Only the entity is compared, not what is said of it: one
+    /// attribute is written in several ways, by its own relation, as a
+    /// member of a record and under a key of a collection, and a command
+    /// invoked once more than it need be changes no answer.
+    fn replaced(&mut self, trees: &[Syntax], first: usize) -> bool {
+        let entities = invoked_on(&trees[first]);
+        if entities.is_empty() {
+            return false;
+        }
+        for (at, tree) in trees.iter().enumerate().skip(self.read) {
+            for entity in invoked_on(tree) {
+                self.last.insert(entity, at);
+            }
+        }
+        self.read = trees.len();
+        entities.iter().any(|entity| {
+            self.last
+                .get(entity)
+                .is_some_and(|last| trees[*last] != trees[first])
+        })
+    }
+}
+
+/// The entities `tree` invokes commands on where it stands. A rule invokes
+/// none there.
+fn invoked_on(tree: &Syntax) -> Vec<Entity> {
+    use crate::phase::primitive::Definition;
+    let Ok(definition) = Definition::read(tree) else {
+        return Vec::new();
+    };
+    if definition.kind == crate::phase::core::Kind::Deduce
+        || !definition.when.is_empty()
+        || !definition.unless.is_empty()
+    {
+        return Vec::new();
+    }
+    let invoked = definition.assert.into_iter();
+    invoked
+        .filter(|fact| fact.layer.as_label() == Some(crate::primitive::CHANNEL))
+        .filter_map(|fact| match fact.of {
+            Syntax::Constant(dialog_query::Value::Entity(of)) => Some(of),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a document defines and retracts, as its check found it: what
@@ -1960,6 +2023,12 @@ impl Analyzer {
         self.stored
             .iter()
             .any(|(_, tree)| !read_values(tree, attribute).is_empty())
+    }
+
+    /// The analyzed trees of the rules kept on a branch through this
+    /// analyzer, and not retracted since.
+    pub(crate) fn kept(&self) -> impl Iterator<Item = &Syntax> {
+        self.stored.iter().map(|(_, tree)| &**tree)
     }
 
     /// What each attribute a rule kept concludes is concluded from: the

@@ -266,7 +266,9 @@ async fn it_fetches_the_node_opened_and_asks_after_those_it_names() -> Result<()
         assert!(known.values().all(|local| !local), "{known:?}");
         assert_eq!((asked.requests(), asked.unique_blocks()), (1, 1));
 
-        // Opening one of them brings that one alone.
+        // Opening one of them brings that one alone. It names nodes of its own
+        // where the tree has a third level: some of its facts have random keys,
+        // and about one such tree in a hundred has one.
         let child = known.keys().next().context("a child")?.clone();
         simulation::reset_tally();
         open(&stack, 3, &child, &reader).await?;
@@ -275,7 +277,8 @@ async fn it_fetches_the_node_opened_and_asks_after_those_it_names() -> Result<()
         later.remove(&root);
         assert_eq!(later.remove(&child), Some(true), "{order:?}");
         known.remove(&child);
-        assert_eq!(later, known, "{order:?}");
+        assert!(later.values().all(|local| !local), "{order:?}: {later:?}");
+        assert!(known.keys().all(|node| later.contains_key(node)));
         assert_eq!(simulation::get_ledger().requests(), 1, "{order:?}");
         assert_eq!(branch.revision(), before, "nothing is committed");
     }

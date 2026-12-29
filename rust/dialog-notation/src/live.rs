@@ -565,7 +565,9 @@ impl Live {
     /// subscription of each of its chains, whose frames a
     /// [`Mount`](crate::view::mount::Mount) turns into edits and a host,
     /// a [`ValueHost`](crate::view::shape::ValueHost) or a page, folds.
-    /// The one way a structured value is subscribed to.
+    /// The way a view is subscribed to. A select of a list or a record is kept
+    /// by [`Self::standing`], as any select is: this says what its rule alone
+    /// concludes, and nothing of a value asserted under its name.
     pub fn watch(
         &self,
         subscription: &crate::view::shape::Subscription,
