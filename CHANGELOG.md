@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### In a loop of rules, a head that names a type concludes that type alone
+
+[#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
+
+A rule that writes `p/a` as an `integer:` from a read of `p/c` that names no
+type hands on the integers of `p/c`. Where `p/c` is in turn made of `p/a`, it
+handed on the texts as well.
+
+What this changes for you:
+
+- A read of such a relation no longer answers values that the rule's head
+  cannot conclude. A live query does not either.
+- Of a relation of one value the answer was another value: `3`, the newest of
+  `p/c`, where the head takes texts. Now it is the newest text, as it is outside
+  a loop.
+- It takes rules that lead back to themselves, a head that names a type, and a
+  read of the loop that names none. A rule in the notation names the type at the
+  read, and answers as before.
+
+Why: a premise is read as the type that the whole rule gives its variable, and
+one that reads the loop itself was read as it was written.
+
+Compatibility and migration: nothing stored changes. A stored rule of this kind,
+your own or a peer's, answers right from the upgrade on, without being written
+again. 0.5.0 answers it with the values too many.
+
 ### A command invoked again after another one is the one that holds
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -257,6 +283,31 @@ for no round trip more.
 
 Why: a typed total can be right, so it is not refused. But the author has to be
 told that the count is hidden.
+
+### A write that is given up does not take back one that succeeded
+
+[#2403](https://github.com/dialog-db/dialog-db/pull/2403), for [#2390](https://github.com/dialog-db/dialog-db/issues/2390).
+
+An app may give up a write while it runs, by a timeout for one. In the file store
+the write's last step could still land later, over a commit that was answered with
+success in the meantime, and that commit was gone. A write now either has not
+begun when it is given up, and writes nothing, or it lands before the next write
+reads.
+
+What this changes for you:
+
+- Nothing to change. A write that follows one given up may be refused with a
+  `VersionMismatch`, as before, where the first one landed after all.
+- It takes a slow disk to meet: with each third rename slowed by 1 ms, a probe lost
+  about 2 of 100 such commits, and none with the disk as it was. 0.5.0 loses them
+  too.
+- This is the store of files, on a computer and in the browser's private file
+  system. The browser's database was not affected.
+
+Compatibility and migration: nothing stored changes.
+
+Why: the lock belonged to the future that an app may drop, and the rename to a
+thread that nothing stops. Both now belong to the thread.
 
 ### A deduction may read a command, and no message calls it a mistake
 
@@ -1043,6 +1094,30 @@ What this changes for you:
 Why: a view is a rule, and a query follows the rules that answer it as they
 sync. The page read its view once, when it was opened.
 
+### A page's first sync is walked once, not once for each live query
+
+[#2323](https://github.com/dialog-db/dialog-db/pull/2323), for [#2203](https://github.com/dialog-db/dialog-db/issues/2203).
+
+A live query of a branch that held nothing took the first sync as a change to
+maintain. It read every fact the sync brought, left out what it had not asked
+for, and then read each thing that was left once more. With ten queries open,
+all of it was read ten times. Now the first query polled reads it, which also
+brings the tree to the replica, and each one polled after it is asked anew.
+
+What this changes for you:
+
+- The first polls after a pull into an empty branch take 34 ms together
+  where they took 330, with 20,000 facts that none of ten open queries reads.
+- They take the round trips they took, and a save made offline after them is
+  accepted where it was.
+- Queries polled at the same moment each read it all, as before.
+  `Stack::settle` polls one after another.
+- `Subscription::recomputes` counts such a poll and `Subscription::maintenances`
+  does not. A poll that finds no row gives an empty change where it gave `None`.
+  A query that holds rows of the session is maintained as before.
+
+Why: a page opens its queries before its data has arrived.
+
 ### A rule that rewrites the value it reads is kept
 
 [#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
@@ -1218,6 +1293,46 @@ What this changes for you:
 Why: "you could write assert in the head and command it tail it should not
 matter". This replaces the choice of #1361, that the first relation alone fires
 an effect.
+
+### Breaking: a view draws SVG
+
+[#2434](https://github.com/dialog-db/dialog-db/pull/2434), for [#2115](https://github.com/dialog-db/dialog-db/issues/2115).
+
+A view may hold a drawing, `[:svg {:viewBox "0 0 16 16"} [:path {:d "M4 6l4 4 4-4"}]]`,
+anywhere an element stands. It was refused.
+
+What this changes for you:
+
+- A drawing is made of `svg`, `g`, `path`, `circle`, `ellipse`, `rect`, `line`,
+  `polyline`, `polygon`, `text`, `tspan`, `title`, `desc`, `defs`,
+  `linearGradient`, `radialGradient`, `stop`, `clipPath` and `mask`, with the
+  attributes SVG draws them by, spelled as SVG spells them, `viewBox`. A value
+  comes from a condition and an event invokes a command as in the rest of a view.
+- **Refused** in a drawing, each by name: `script`, `style`, `foreignObject`, an
+  element that animates, `use`, `image`, `a`, `href` and `xlink:href`, a handler
+  written as text, a `:style`, and a paint, a clip or a mask that would load
+  something, `url(…)` of anything but an element of the page, `url(#sky)`.
+- `:clip-path` and `:mask` take `none` or one element of the page, `url(#sky)`, and
+  nothing beside it. What is in a `mask` or a `clipPath` has neither.
+- A paint, a clip or a mask that comes from a fact and is none a drawing takes is
+  left out where the page draws it, and the rest of the drawing is drawn.
+  `HtmlMount::left_out` gives each one that is left out of the page as it stands,
+  with its row, and says why. It looks at those rows alone.
+- A row's view may be a shape, `[:rect {:xmlns "http://www.w3.org/2000/svg" …}]`, and
+  be shown inside another view's drawing. It was refused there for its `:xmlns`, which
+  may now stand on any element of a drawing. **Refused** is one that names HTML's
+  namespace in a drawing, and a shape outside one: a page shows neither.
+- **Breaking** for a renderer with a `Policy` of its own: `element` and `attribute`
+  are also given the `Namespace` the element is made in, and `namespace` is asked
+  first. A policy that doesn't say otherwise still refuses SVG.
+
+Why: an app's logo and icons are part of its views, and had to be shipped as
+elements of its page.
+
+#### Compatibility and migration
+
+- Nothing stored changes. A view that holds a drawing is stored as any view is, and
+  an older release sets it aside, saying why, and draws the others.
 
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
@@ -2726,6 +2841,39 @@ Why: no rule a peer can write may stop a replica from working.
 #### Compatibility and migration
 
 - Nothing stored is rewritten, and no rule changes its identity.
+
+### Breaking: a number written with its type is held to the claim, as the bare number is
+
+[#2357](https://github.com/dialog-db/dialog-db/pull/2357), for [#2204](https://github.com/dialog-db/dialog-db/issues/2204).
+
+`(natural 1)`, a number written with its type, is taken into a claim where the
+bare `1` is, and refused where that is refused. It was taken into a claim of
+any type when written by the relation's own name. In the primitive form it was
+refused wherever its type was not the claim's.
+
+What this changes for you:
+
+- `(assert (c:1 :c/v (natural 1)))` into a `text`, a `boolean`, an `entity`, a
+  `keyword` or a listing is refused, and so are `(integer -1)` into a `natural`,
+  `(natural 300)` into a `natural8` and `(float 1.5)` into a `natural`. Each was
+  stored. A read by the claim found nothing, or gave `1` for the `1.5`.
+- A read is held to the claim too: `(select (?e :c/v (float 1.5)))` of a
+  `natural` is refused as the bare `1.5` is, in a rule and under `unless` as
+  well. It was accepted. To find what was stored wrongly, claim the relation by
+  another name `:as any` and read it by that.
+- In the primitive form `(natural 1)` into a `float` or a `natural8`, and
+  `(integer 1)` into a `natural`, are taken. So a rule that is taken is taken in
+  the form it is stored in.
+- Of a name claimed for several types, the claim that takes the number is the
+  one that is written, as for the bare number.
+
+Why: what a check accepts has to be found afterwards, and to be the value that
+was written.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A fact written so before stays as it is stored: a
+  number in a claim of text is still found by no read of that claim.
 
 ### Breaking: what is said of a use of a macro is stored
 
@@ -9021,6 +9169,27 @@ What this changes for you:
 Why: the test needs a GET that has read and not answered, and it used to
 win that moment only by chance (#1103, #1146). Keeping the hold behind a
 feature keeps it out of the read path of every build that ships.
+
+### A decimal concluded from two reads of one number is one that both give
+
+[#2440](https://github.com/dialog-db/dialog-db/pull/2440), for
+[#2374](https://github.com/dialog-db/dialog-db/issues/2374).
+
+A rule may read one variable as an `integer:8` and as any number, and conclude
+it into a `decimal:`. Where the facts hold `4.5` and `4.5`, the first read gives
+`4` and the second `4.5`, which are two numbers, and the rule concludes nothing.
+Asked for that conclusion alone it gave a `4`.
+
+What this changes for you:
+
+- Such a rule gives the same rows whether you ask for one of its conclusions or
+  for all of them. It gave too many where the conclusion was a `decimal:`, one
+  read was of a sized type such as `natural:8`, and the other of any number.
+- A rule that writes what it read of such a conclusion may have stored a number
+  that is not concluded now. That fact stays until it is retracted.
+
+Why: a value read as two number types is one that both reads hold, whatever type
+it is concluded as.
 
 ### A listing in what is written is refused with a reason of its own
 

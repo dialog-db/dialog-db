@@ -1612,6 +1612,9 @@ where
             {
                 // One that waits for a layer did not run: what it left out it
                 // leaves out, and says, once it does.
+                // This is for the effect's own rule alone. A rule it read is
+                // reported now and again then: another effect may have read
+                // the same answer and fired, and nothing says which did.
                 if postponed.values().any(|waits| waits.rule == *rule) {
                     continue;
                 }
