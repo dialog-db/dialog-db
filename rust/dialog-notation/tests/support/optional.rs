@@ -197,7 +197,7 @@ pub async fn answers<E: Writer>(branch: &Branch, env: &E, case: &Case, word: &st
 
 /// What `text` compiles to in a program that refuses nothing that may be
 /// missing and takes no mark off.
-fn compiled(text: &str) -> Result<Vec<Step>> {
+pub fn compiled(text: &str) -> Result<Vec<Step>> {
     let mut relations = phase::Relations::new();
     let forms = phase::read(&format!("{CONCEPTS}{text}"))?;
     let refused = phase::declare(&forms, &mut relations);

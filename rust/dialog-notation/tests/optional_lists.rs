@@ -3,16 +3,16 @@
 //! that concludes, writes or retracts one such value alone does nothing where
 //! there is none, and a record inside a record leaves the member out.
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Changes, Statement as _};
-
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error, Step, check};
 use dialog_repository::helpers::arrive;
 
 #[path = "support/optional.rs"]
 mod support;
 use support::{
-    ANY, CONCEPTS, Case, FACTS, ITEM, LIST, Program, ROWS, answers, filled, refusals, unrefused,
+    ANY, CONCEPTS, Case, FACTS, ITEM, LIST, Program, ROWS, answers, compiled, filled, refusals,
+    unrefused,
 };
 
 #[path = "support/session.rs"]
