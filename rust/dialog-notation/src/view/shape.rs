@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dialog_corpus::Value;
+use dialog_query::DeductiveRule;
 use thiserror::Error;
 
 use super::lower::{Hole, Level, Line};
@@ -108,7 +109,11 @@ pub struct Part {
 }
 
 /// A rule's value whose shape is structured, laid out as levels.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// Two are equal where one form gives both. Each time one is compiled the
+/// variables its rules are planned with are named anew, so the rules are
+/// compared by what they are stored as.
+#[derive(Clone, Debug)]
 pub struct Shaped {
     /// The rule's relation, which names its chains.
     pub name: String,
@@ -135,9 +140,9 @@ pub struct Shaped {
     /// laid on the overlay while its levels are kept, as a standing
     /// select lays its own: a peer that takes the stored fold rule away
     /// never makes a view count `0` or gather nothing.
-    pub laid: Vec<dialog_query::DeductiveRule>,
+    pub laid: Vec<DeductiveRule>,
     /// The rules it is stored as, the author's last ([`super::stored`]).
-    pub stored: Vec<dialog_query::DeductiveRule>,
+    pub stored: Vec<DeductiveRule>,
     /// What [`stored`](Self::stored) was made of: its value and premises as
     /// written, a read of another shape a read, and the fact it concludes.
     pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Fact)>>,
@@ -146,7 +151,7 @@ pub struct Shaped {
     pub source: Option<Value>,
     /// The rule of the shape this one supersedes, taken back where this one
     /// is stored: one program keeps one shape of a relation.
-    pub replaced: Option<Box<dialog_query::DeductiveRule>>,
+    pub replaced: Option<Box<DeductiveRule>>,
     /// The relations of other shapes its premises read, whether as calls or
     /// not.
     pub(crate) reads: BTreeSet<String>,
@@ -154,7 +159,7 @@ pub struct Shaped {
 
 impl Shaped {
     /// The rule its author wrote, of the rules it is stored as.
-    pub fn rule(&self) -> Option<&dialog_query::DeductiveRule> {
+    pub fn rule(&self) -> Option<&DeductiveRule> {
         self.stored.last()
     }
 }
@@ -270,6 +275,21 @@ pub enum ShapeError {
          does not"
     )]
     Unread(String),
+    /// A repeat each of whose elements shows a value that may be missing, and
+    /// that shows nothing else: an element is left out where its value is
+    /// missing, so the row is told by none of them.
+    #[error(
+        "{row} shows only what may be missing, {shown}, each in an element that is left out where \
+         its value is, so nothing in the row says which rows there are: {instead}"
+    )]
+    Nameless {
+        /// The repeat, as written.
+        row: String,
+        /// The variables it shows.
+        shown: String,
+        /// What to write instead.
+        instead: String,
+    },
     /// A premise that neither the value nor a repeat of it reads. It is
     /// refused, not left out in silence.
     #[error("{premise} is read by no row of the value: leave it out, or show what it leads to")]
@@ -439,6 +459,15 @@ impl ShapeError {
             ShapeError::Unspread(gathered) => ShapeError::Unspread(say(&gathered)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
+            ShapeError::Nameless {
+                row,
+                shown,
+                instead,
+            } => ShapeError::Nameless {
+                row: say(&row),
+                shown: say(&shown),
+                instead,
+            },
             ShapeError::Crossed { premise } => ShapeError::Crossed {
                 premise: say(&premise),
             },
@@ -627,53 +656,45 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 ///
 /// Where the read is needed as it is written too, it stays optional, and
 /// what shows the value reads it again, required, under a name of its own,
-/// so nothing else is left out with it ([`Optional::is_shared`]). A missing
-/// value is met by no value, so the second read finds the value the first
-/// one does or nothing.
+/// so nothing else is left out with it ([`Optional::is_shared`]). The second
+/// read finds the value the first one does or nothing: a field of one value
+/// has no other, and of a field of many it is tied to what the first found,
+/// where a missing value meets no value.
 ///
 /// Each variable is taken by itself, on the page as it is written: what one
 /// repeats is still an element of its layer for the next ([`LIFTED`]). An
 /// element that shows two of them is left out where either has no value, in
 /// whatever order the premises stand and the members of a record are named.
 ///
-/// What it gives last are the variables of the reads it made required. Such
-/// a read says which elements are drawn, and nothing of what stands beside
-/// them: a count there counts the thing without the value too
-/// ([`Shaped::new`]).
+/// What it gives last are the variables of the reads it made required. Such a
+/// read says which elements are drawn, and nothing of the rows they stand in
+/// ([`assign`]).
 pub(crate) fn elided(
     value: &Syntax,
     mut premises: Vec<Syntax>,
 ) -> (Syntax, Vec<Syntax>, BTreeSet<String>) {
     let mut value = value.clone();
-    let mut required = BTreeSet::new();
+    let mut needed = BTreeSet::new();
     let written = premises.clone();
+    let again = read_again(&value, &written);
     for (at, premise) in written.iter().enumerate() {
         for read in Optional::of(premise) {
             let variable = &read.variable;
             if !mentions(&value, variable) {
                 continue;
             }
-            let ordered = orders(&value, variable);
-            let shared = read.is_shared(at, &written) || sends(&value, variable);
+            let shared = again.contains(variable);
             // The page's own element shows it: the page has no row without
             // it, whatever else reads it.
-            if !is_own(&value, variable) {
+            if (shared || orders(&value, variable)) && !is_own(&value, variable) {
                 let renamed = BTreeMap::from([(
                     variable.clone(),
                     Syntax::Variable(crate::syntax::tagged(variable, SHOWN)),
                 )]);
                 let (shown, touched) = lifted(&value, variable, true, &renamed);
-                // A record beside what shows it holds it too, missing or not.
-                let shared = shared || mentions(&shown, variable);
-                if (shared || ordered) && touched == Some(Touched::Repeated)
-                    || shared && touched.is_some()
-                {
+                if touched == Some(Touched::Repeated) || (shared && touched.is_some()) {
                     value = shown;
-                    premises.push(read.again(premise, &renamed));
-                    if read.is_told(premise) {
-                        premises.extend(renamed.iter().map(|(from, to)| same(from, to)));
-                    }
-                    required.extend(renamed.values().flat_map(names));
+                    premises.extend(read.again(premise, &renamed));
                     continue;
                 }
             }
@@ -683,10 +704,134 @@ pub(crate) fn elided(
             }
             value = shown;
             premises[at] = read.required(&premises[at], &BTreeMap::new());
-            required.insert(variable.clone());
+            needed.insert(variable.clone());
         }
     }
-    (laid(&value), premises, required)
+    (laid(&value), premises, needed)
+}
+
+/// The variables of `value` whose optional read is needed as it is written:
+/// something else needs it ([`Optional::is_shared`]), a handler sends it, or
+/// an element that shows it shows another of these too. An element is so
+/// either read again for all it may lack or for none of it ([`assign`]).
+fn read_again(value: &Syntax, written: &[Syntax]) -> BTreeSet<String> {
+    let mut read = BTreeSet::new();
+    let mut again = BTreeSet::new();
+    for (at, premise) in written.iter().enumerate() {
+        for optional in Optional::of(premise) {
+            let variable = &optional.variable;
+            // A record beside what shows it holds it too, missing or not.
+            let renamed = Syntax::Variable(crate::syntax::tagged(variable, SHOWN));
+            let renamed = BTreeMap::from([(variable.clone(), renamed)]);
+            let held = || mentions(&lifted(value, variable, true, &renamed).0, variable);
+            if optional.is_shared(at, written)
+                || sends(value, variable)
+                || orders(value, variable)
+                || held()
+            {
+                again.insert(variable.clone());
+            }
+            read.insert(optional.variable);
+        }
+    }
+    let mut elements = Vec::new();
+    elements_of(value, true, &mut elements);
+    for shown in &mut elements {
+        shown.retain(|name| read.contains(name));
+    }
+    loop {
+        let before = again.len();
+        for shown in &elements {
+            if !shown.is_disjoint(&again) {
+                again.extend(shown.iter().cloned());
+            }
+        }
+        if again.len() == before {
+            return again;
+        }
+    }
+}
+
+/// What each outermost element of each layer of `tree` shows, where `top`
+/// says that `tree` is the top of one, as [`lifted`] finds them.
+fn elements_of(tree: &Syntax, top: bool, into: &mut Vec<BTreeSet<String>>) {
+    match tree {
+        Syntax::Tuple(items) => {
+            for item in items.iter().skip(1).filter(|_| top) {
+                if matches!(item, Syntax::Tuple(_)) {
+                    let names = names(item).into_iter();
+                    into.push(names.filter(|name| shows(item, name)).collect());
+                }
+            }
+            items.iter().for_each(|item| elements_of(item, false, into));
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .for_each(|(_, entry)| elements_of(entry, top, into)),
+        Syntax::Application(_, operand) if is_repeat(tree) => operand
+            .items
+            .iter()
+            .for_each(|item| elements_of(item, true, into)),
+        _ => {}
+    }
+}
+
+/// Why `refused`, of the page `value` with `premises` as written, is what it
+/// is: where a row of the page shows only what may be missing, each in an
+/// element of its own, [`elided`] leaves the row nothing it is told by, and
+/// the refusal says that of the row the author wrote
+/// ([`ShapeError::Nameless`]). Any other refusal is given back.
+pub(crate) fn explained(refused: ShapeError, value: &Syntax, premises: &[Syntax]) -> ShapeError {
+    if !matches!(
+        refused,
+        ShapeError::Crossed { .. } | ShapeError::Unread(_) | ShapeError::Unbound(_)
+    ) {
+        return refused;
+    }
+    let read: Vec<Optional> = premises.iter().flat_map(Optional::of).collect();
+    nameless(value, &read).unwrap_or(refused)
+}
+
+/// The first repeat in `tree` that shows nothing but variables of `read`, and
+/// none of them in its own element.
+fn nameless(tree: &Syntax, read: &[Optional]) -> Option<ShapeError> {
+    if let Some((row, None)) = spread::parts(tree)
+        && spread::Gather::of(tree).is_none()
+    {
+        let mut shown = names(row);
+        shown.retain(|name| shows(row, name));
+        let found: Vec<&Optional> = shown
+            .iter()
+            .filter(|name| !is_own(row, name))
+            .filter_map(|name| read.iter().find(|read| read.variable == **name))
+            .collect();
+        if !shown.is_empty() && found.len() == shown.len() {
+            let instead = if found.iter().all(|read| read.member.is_some()) {
+                "show a member that is always there"
+            } else {
+                "show a value that is always there, or read one of these without `option`"
+            };
+            return Some(ShapeError::Nameless {
+                row: spread::said(tree),
+                shown: shown
+                    .iter()
+                    .map(|name| format!("?{name}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                instead: instead.into(),
+            });
+        }
+    }
+    match tree {
+        Syntax::Tuple(items) => items.iter().find_map(|item| nameless(item, read)),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, entry)| nameless(entry, read)),
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .find_map(|item| nameless(item, read)),
+        _ => None,
+    }
 }
 
 /// A field a premise reads optional, `(r {:of ?x :field (:optional (:one
@@ -744,35 +889,38 @@ impl Optional {
                 .any(|(other, premise)| other != at && names(premise).contains(&self.variable))
     }
 
-    /// Whether the record this is a member of is one of several its subject
-    /// has, so that what it holds says which it is. Two of them can be alike
-    /// in all but this member, and one that lacks it would find the other's.
-    fn is_told(&self, premise: &Syntax) -> bool {
-        let Syntax::Application(_, operand) = premise else {
-            return false;
-        };
-        self.member.is_some()
-            && operand
-                .terms
-                .get(&self.label)
-                .is_some_and(|term| !is_one(term))
-    }
-
     /// `premise`, read again for this value alone: required, its variable
-    /// named as `renamed` says. The subject of a record of a field of one
-    /// value tells which record it is, so its other members have names of
-    /// their own here, and tie nothing to the rows that show them. A record
-    /// of a field of many values is told by them, so there they stay.
-    fn again(&self, premise: &Syntax, renamed: &BTreeMap<String, Syntax>) -> Syntax {
+    /// named as `renamed` says.
+    ///
+    /// The subject of a field of one value tells which value it is, so the
+    /// other members of a record there have names of their own here, and tie
+    /// nothing to the rows that show them. A field of many has a value the
+    /// first read did not find, so there the second is held to the first's: a
+    /// record told by its other members alone would be any that agrees in
+    /// them, and lend this one the member it lacks.
+    fn again(&self, premise: &Syntax, renamed: &BTreeMap<String, Syntax>) -> Vec<Syntax> {
         let mut read = self.required(premise, renamed);
-        if self.member.is_some()
-            && let Syntax::Application(_, operand) = &mut read
-            && let Some(term) = operand.terms.get_mut(&self.label)
-        {
-            let shown = renamed.values().flat_map(names).collect::<Vec<_>>();
-            unshared(term, &shown, &format!("beside {}", self.variable));
+        let Syntax::Application(_, operand) = &mut read else {
+            return vec![read];
+        };
+        let Some(term) = operand.terms.get_mut(&self.label) else {
+            return vec![read];
+        };
+        let shown = renamed.values().flat_map(names).collect::<Vec<_>>();
+        if unshared(term, &shown, &format!("beside {}", self.variable)) {
+            return vec![read];
         }
-        read
+        let held = renamed.get(&self.variable).map(|shown| {
+            let first = Syntax::Variable(self.variable.clone());
+            Syntax::Application(
+                Box::new(Syntax::Reference("==".into())),
+                Parameters {
+                    items: vec![shown.clone()],
+                    terms: BTreeMap::from([("is".into(), first)]),
+                },
+            )
+        });
+        std::iter::once(read).chain(held).collect()
     }
 
     /// `premise` with this read required, its variable named as `renamed`
@@ -790,50 +938,6 @@ impl Optional {
         }
         read
     }
-}
-
-/// What tells the variable an element shows from the one its rows have,
-/// where the value may be missing.
-const SHOWN: &str = "shown";
-
-/// The premise that the variable `name` holds `value`, `(== ?name is: value)`.
-/// A missing value is the same as none.
-fn same(name: &str, value: &Syntax) -> Syntax {
-    Syntax::Application(
-        Box::new(Syntax::Reference("==".into())),
-        Parameters {
-            items: vec![Syntax::Variable(name.into())],
-            terms: BTreeMap::from([("is".into(), value.clone())]),
-        },
-    )
-}
-
-/// Whether `premise` is one [`same`] gives of one of `required`. It gives
-/// neither variable a value: a read of each does.
-fn is_same(premise: &Syntax, required: &BTreeSet<String>) -> bool {
-    let Syntax::Application(_, operand) = premise else {
-        return false;
-    };
-    match (
-        premise.applies(),
-        operand.items.as_slice(),
-        operand.terms.get("is"),
-    ) {
-        (Some("=="), [Syntax::Variable(name)], Some(Syntax::Variable(shown))) => {
-            required.contains(shown) && *shown == crate::syntax::tagged(name, SHOWN)
-        }
-        _ => false,
-    }
-}
-
-/// Whether `term` reads the one value of a field, `(:one …)`, under the layer
-/// it names where it names one.
-fn is_one(term: &Syntax) -> bool {
-    let Syntax::Application(operator, wrapper) = term else {
-        return false;
-    };
-    operator.as_label() == Some("one")
-        || matches!(wrapper.items.as_slice(), [inner] if is_one(inner))
 }
 
 /// `term`, a field read optional, read as required: `(:optional …)` taken
@@ -859,27 +963,36 @@ fn required(term: &Syntax) -> Option<Syntax> {
     }
 }
 
-/// Gives every name but `kept` of the record that `term` reads one of its
-/// own, told by `tag`, where it is of a field of one value, `(:one {…})`.
-fn unshared(term: &mut Syntax, kept: &[String], tag: &str) {
+/// What a value read again is named with ([`elided`]): `x[shown]`.
+const SHOWN: &str = "shown";
+
+/// The variable of the first read of what `again` reads again, `x` of
+/// `x[shown]`; `None` where it is no second read's.
+fn first(again: &str) -> Option<String> {
+    let first = again.strip_suffix(']')?.strip_suffix(SHOWN)?;
+    first.strip_suffix('[').map(str::to_string)
+}
+
+/// Whether `term` reads a field of one value, `(:one {…})`. Every name but
+/// `kept` of the value it reads is given one of its own there, told by `tag`.
+fn unshared(term: &mut Syntax, kept: &[String], tag: &str) -> bool {
     let Syntax::Application(operator, wrapper) = term else {
-        return;
+        return false;
     };
     let one = operator.as_label() == Some("one");
     let [inner] = wrapper.items.as_mut_slice() else {
-        return;
+        return false;
     };
     if !one {
         return unshared(inner, kept, tag);
     }
-    if matches!(inner, Syntax::Map(_)) {
-        let own = |name: String| {
-            let own = Syntax::Variable(crate::syntax::tagged(&name, tag));
-            (name, own)
-        };
-        let others = names(inner).into_iter().filter(|name| !kept.contains(name));
-        *inner = filled(inner, &others.map(own).collect());
-    }
+    let own = |name: String| {
+        let own = Syntax::Variable(crate::syntax::tagged(&name, tag));
+        (name, own)
+    };
+    let others = names(inner).into_iter().filter(|name| !kept.contains(name));
+    *inner = filled(inner, &others.map(own).collect());
+    true
 }
 
 /// The record a field's term reads, under the wrappers a read puts
@@ -993,7 +1106,7 @@ fn laid(tree: &Syntax) -> Syntax {
     match tree {
         Syntax::Application(operator, operand) => Syntax::Application(
             match is_lifted(tree) {
-                true => Box::new(Syntax::Reference(spread::ROWS.into())),
+                true => Box::new(Syntax::Reference(spread::ELEMENT.into())),
                 false => operator.clone(),
             },
             Parameters {
@@ -1409,12 +1522,21 @@ impl Reading {
     }
 }
 
-/// The variables a shape shows, outside the repeats in it, in the order they
-/// are written. A record has none: its members are in the order of their
-/// names, as in the form stored beside a rule, which has to come to the same
-/// rule.
-fn shown(shape: &Shape, into: &mut Vec<String>) {
+/// The variables a shape shows, outside the repeats in it but for those whose
+/// rows `within` gives, in the order they are written. A record has none: its
+/// members are in the order of their names, as in the form stored beside a
+/// rule, which has to come to the same rule.
+fn shown<'a>(
+    shape: &'a Shape,
+    within: &dyn Fn(usize) -> Option<&'a Shape>,
+    into: &mut Vec<String>,
+) {
     match shape {
+        Shape::Repeat(at) if within(*at).is_some() => {
+            within(*at)
+                .into_iter()
+                .for_each(|row| shown(row, within, into));
+        }
         Shape::Hole(name) if !into.contains(name) => into.push(name.clone()),
         Shape::Hole(_) | Shape::Literal(_) | Shape::Repeat(_) | Shape::Gathered(_) => {}
         Shape::Record(entries) => {
@@ -1423,25 +1545,76 @@ fn shown(shape: &Shape, into: &mut Vec<String>) {
                 .map(|(key, value)| (key.to_string(), value))
                 .collect();
             entries.sort_by(|(one, _), (other, _)| one.cmp(other));
-            entries.iter().for_each(|(_, value)| shown(value, into));
+            entries
+                .iter()
+                .for_each(|(_, value)| shown(value, within, into));
         }
-        Shape::Tuple(items) => items.iter().for_each(|item| shown(item, into)),
+        Shape::Tuple(items) => items.iter().for_each(|item| shown(item, within, into)),
         Shape::Apply(_, items, terms) => {
-            items.iter().for_each(|item| shown(item, into));
-            terms.values().for_each(|term| shown(term, into));
+            items.iter().for_each(|item| shown(item, within, into));
+            terms.values().for_each(|term| shown(term, within, into));
         }
+    }
+}
+
+impl PartialEq for Shaped {
+    fn eq(&self, other: &Self) -> bool {
+        // Each field by its name, so that one added is thought of here.
+        let Shaped {
+            name,
+            entity,
+            subject,
+            value,
+            premises,
+            parts,
+            layers,
+            chains,
+            warnings,
+            laid,
+            stored,
+            stored_of,
+            source,
+            replaced,
+            reads,
+        } = self;
+        let same = |one: &[DeductiveRule], other: &[DeductiveRule]| {
+            let (one, other) = (one.iter(), other.iter());
+            one.map(DeductiveRule::this)
+                .eq(other.map(DeductiveRule::this))
+        };
+        name == &other.name
+            && entity == &other.entity
+            && subject == &other.subject
+            && value == &other.value
+            && premises == &other.premises
+            && parts == &other.parts
+            && layers == &other.layers
+            && chains == &other.chains
+            && warnings == &other.warnings
+            && stored_of == &other.stored_of
+            && source == &other.source
+            && reads == &other.reads
+            && same(laid, &other.laid)
+            && same(stored, &other.stored)
+            && same(
+                replaced.as_deref().map_or(&[], std::slice::from_ref),
+                other.replaced.as_deref().map_or(&[], std::slice::from_ref),
+            )
     }
 }
 
 impl Shaped {
     /// Whether `other` is the same rule: of the same relation and
     /// subject, with the same value over the same premises, whatever is
-    /// said of it.
+    /// said of it. Its value and premises are those [`elided`] leaves, where
+    /// a member that may be missing can look like one that is always there;
+    /// the parts tell them apart, by what tells their rows apart.
     pub(crate) fn same_rule(&self, other: &Shaped) -> bool {
         self.name == other.name
             && self.subject == other.subject
             && self.value == other.value
             && self.premises == other.premises
+            && self.parts == other.parts
     }
 
     /// The premises of the parts it gathers whose holes `asked` does
@@ -1476,7 +1649,7 @@ impl Shaped {
         subject: &Syntax,
         value: &Syntax,
         premises: Vec<Syntax>,
-        required: &BTreeSet<String>,
+        needed: &BTreeSet<String>,
     ) -> Result<Self, ShapeError> {
         let entity = match subject {
             Syntax::Variable(name) => name.clone(),
@@ -1514,9 +1687,9 @@ impl Shaped {
         reading.parts[0].row = root;
         let mut parts = reading.parts;
         for part in &mut parts {
-            shown(&part.row.clone(), &mut part.holes);
+            shown(&part.row, &|_| None, &mut part.holes);
         }
-        assign(&mut parts, &reading.written, subject, &premises, required)?;
+        assign(&mut parts, &reading.written, subject, &premises, needed)?;
         let mut layers = Vec::new();
         for index in 0..parts.len() {
             let mut line = vec![index];
@@ -3011,6 +3184,174 @@ fn introduced(parts: &[Part], written: &[Syntax], premises: &[Syntax]) -> Vec<Ve
         .collect()
 }
 
+/// Whether `variable` stands for a whole value of a field of many `premise`
+/// reads, and for no member of a record one is.
+fn is_each(premise: &Syntax, variable: &str) -> bool {
+    fn is(term: &Syntax, variable: &str) -> bool {
+        match term {
+            Syntax::Variable(name) => name == variable,
+            Syntax::Application(operator, wrapper) if operator.as_label() != Some("one") => {
+                matches!(wrapper.items.as_slice(), [inner] if is(inner, variable))
+            }
+            _ => false,
+        }
+    }
+    matches!(premise, Syntax::Application(_, operand)
+        if read_parts(premise).is_some()
+            && operand.terms.values().any(|term| is(term, variable)))
+}
+
+/// Give out `premises` among `parts`, and tell each part's rows apart and
+/// order them ([`told`]), as if every value read were there and the page as its
+/// author wrote it: a value read again to be shown ([`SHOWN`]) is there the
+/// value it is of, and an element drawn where such a value is there
+/// ([`spread::ELEMENT`]) is part of the row it stands in, which shows what the
+/// element does. Then each part that shows a value read again is given that
+/// read.
+///
+/// So a page draws the same rows whether a member is read `(option …)` or not,
+/// where every record has it, and where one is missing, what shows it is left
+/// out and nothing else.
+///
+/// One value tells no row apart, though an element shows it: that of a field of
+/// many that may be missing. The element is drawn once for each, `[:li ?t [:em
+/// ?note]]` of a thing with two notes being one row with two (the maintainer,
+/// 2026-12-03). Nor does what is known by such a value alone. `needed` are those
+/// whose read [`elided`] made required.
+fn assign(
+    parts: &mut [Part],
+    written: &[Syntax],
+    subject: &Syntax,
+    premises: &[Syntax],
+    needed: &BTreeSet<String>,
+) -> Result<(), ShapeError> {
+    let (again, premises): (Vec<Syntax>, Vec<Syntax>) = premises
+        .iter()
+        .cloned()
+        .partition(|premise| names(premise).iter().any(|name| first(name).is_some()));
+    if again.is_empty() && !written.iter().any(spread::is_element) {
+        return told(parts, written, subject, &premises, needed);
+    }
+    let as_written = |name: &String| first(name).unwrap_or_else(|| name.clone());
+    let missing: BTreeSet<String> = again
+        .iter()
+        .flat_map(names)
+        .filter_map(|name| first(&name))
+        .collect();
+    let subject_names: BTreeSet<String> = names(subject).into_iter().collect();
+    let settled = determined(&subject_names, &premises);
+    // What an element shows alone, though it stands in a row.
+    let mut alone = needed.clone();
+    alone.extend(missing.iter().filter_map(|name| {
+        let shown = crate::syntax::tagged(name, SHOWN);
+        again
+            .iter()
+            .any(|premise| is_each(premise, &shown))
+            .then(|| name.clone())
+    }));
+    let known: BTreeSet<String> = premises
+        .iter()
+        .map(names)
+        .filter(|names| !names.iter().any(|name| alone.contains(name)))
+        .flatten()
+        .chain(
+            missing
+                .iter()
+                .filter(|name| !alone.contains(*name))
+                .cloned(),
+        )
+        .collect();
+    // The row each part's rows are drawn in: its own, or, an element's that
+    // shows nothing alone, the one it stands in. What another element shows
+    // beside that is of the row too. The page is one whatever it shows.
+    let mut row_of: Vec<usize> = Vec::new();
+    let mut shows: Vec<Vec<String>> = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        let holes: Vec<String> = part.holes.iter().map(as_written).collect();
+        shows.push(holes.clone());
+        let row = part.parent.map(|parent| row_of[parent]);
+        let Some(row) = row.filter(|_| spread::is_element(&written[at])) else {
+            row_of.push(at);
+            continue;
+        };
+        // An element inside one is of the row that holds the outermost.
+        let mut of = row;
+        while spread::is_element(&written[of]) {
+            of = row_of[parts[of].parent.expect("an element stands in a row")];
+        }
+        let (its, own): (Vec<String>, Vec<String>) = holes.into_iter().partition(|name| match of {
+            0 => settled.contains(name) && known.contains(name),
+            _ => known.contains(name) || parts[of].holes.contains(name),
+        });
+        row_of.push(if own.is_empty() { row } else { at });
+        if of > 0 || own.is_empty() {
+            shows[of].extend(its);
+        }
+    }
+    let rows: Vec<usize> = (0..parts.len()).filter(|at| row_of[*at] == *at).collect();
+    let place = |at: usize| rows.iter().position(|row| *row == at);
+    let mut read = Vec::new();
+    for at in &rows {
+        // Every element of the row may be left out, and it shows nothing else.
+        let is_set = matches!(spread::parts(&written[*at]), Some((_, None)));
+        if is_set
+            && parts[*at].holes.is_empty()
+            && !shows[*at].is_empty()
+            && shows[*at].iter().all(|name| missing.contains(name))
+        {
+            return Err(ShapeError::Unread(spread::said(&written[*at])));
+        }
+        // In the order the row writes them.
+        let mut order = Vec::new();
+        let element = |part: usize| spread::is_element(&written[part]).then(|| &parts[part].row);
+        shown(&parts[*at].row, &element, &mut order);
+        let order: Vec<String> = order.iter().map(as_written).collect();
+        let mut holes = shows[*at].clone();
+        holes.sort_by_key(|name| order.iter().position(|written| written == name));
+        let mut seen = BTreeSet::new();
+        holes.retain(|name| seen.insert(name.clone()));
+        read.push(Part {
+            parent: parts[*at].parent.and_then(|parent| place(row_of[parent])),
+            children: Vec::new(),
+            holes,
+            ..parts[*at].clone()
+        });
+    }
+    let as_rows: Vec<Syntax> = rows.iter().map(|at| written[*at].clone()).collect();
+    told(&mut read, &as_rows, subject, &premises, needed)?;
+    for (at, read) in rows.iter().zip(read) {
+        // A row that shows the value read again is told by that.
+        let holes = parts[*at].holes.clone();
+        let here = |name: String| {
+            let again = crate::syntax::tagged(&name, SHOWN);
+            if holes.contains(&again) { again } else { name }
+        };
+        parts[*at].premises = read.premises;
+        parts[*at].order = read.order;
+        parts[*at].identity = read.identity.into_iter().map(here).collect();
+        parts[*at].least = read.least.into_iter().map(here).collect();
+    }
+    for at in 0..parts.len() {
+        let shown_above = |name: &String| {
+            (0..parts.len()).any(|part| {
+                part != at && above(parts, part, at) && parts[part].holes.contains(name)
+            })
+        };
+        let shown: Vec<String> = parts[at]
+            .holes
+            .iter()
+            .filter(|name| first(name).is_some() && !shown_above(name))
+            .cloned()
+            .collect();
+        let reads = again
+            .iter()
+            .filter(|premise| names(premise).iter().any(|name| shown.contains(name)));
+        let reads: Vec<Syntax> = reads.cloned().collect();
+        parts[at].premises.extend(reads);
+    }
+    Ok(())
+}
+
 /// Give out `premises` among `parts`, and tell each part's rows apart and
 /// order them (`design/views/differential-subscriptions.md`, §2 and §3.1).
 ///
@@ -3028,7 +3369,7 @@ fn introduced(parts: &[Part], written: &[Syntax], premises: &[Syntax]) -> Vec<Ve
 /// of the entry that introduces its rows, left out of its identity but
 /// where the part gathers that key; two such entries are refused
 /// ([`ShapeError::Ordered`]).
-fn assign(
+fn told(
     parts: &mut [Part],
     written: &[Syntax],
     subject: &Syntax,
@@ -3072,7 +3413,6 @@ fn assign(
         .collect();
     let given = Ways::new(premises, &read, required).give(parts, &shown, &writes, &subject_names);
     if let Some(crossed) = (0..premises.len())
-        .filter(|premise| !is_same(&premises[*premise], required))
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
         return Err(ShapeError::Crossed {
