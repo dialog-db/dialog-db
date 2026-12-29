@@ -297,6 +297,17 @@ A record that a rule writes says it too. The same goes for a command that a rule
 
 The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.
 
+A list says it of its last part, and ends before it where there is nothing:
+
+```clj
+(concept :grocery/line :the demo.grocery/line :as any)
+
+(rule (deduce (?item :grocery/line [?name (option ?n)]))
+  (?item :grocery/name ?name :grocery/quantity (option ?n)))
+```
+
+The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last part can be left out, since anything behind it would move into its place. `[(option ?n) ?name]` is refused, and a record says it instead: `{:quantity (option ?n) :name ?name}`.
+
 A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
 
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
