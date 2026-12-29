@@ -47,6 +47,27 @@ struct Group {
     shows: Vec<String>,
 }
 
+/// What names a variable as it is seen: `x[seen1]`.
+const SEEN: &str = "seen";
+
+/// The variable that `name` is as it is seen, `x` of `x[seen1]`, and `name`
+/// where it is none such.
+pub(super) fn seen_of(name: &str) -> &str {
+    let tagged = name
+        .strip_suffix(']')
+        .and_then(|name| name.rsplit_once('['));
+    match tagged {
+        Some((of, tag))
+            if tag.strip_prefix(SEEN).is_some_and(|count| {
+                !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
+            }) =>
+        {
+            of
+        }
+        _ => name,
+    }
+}
+
 /// The variable of the first read of `name`, read again or not.
 fn as_written(name: &str) -> String {
     first(name).unwrap_or_else(|| name.to_string())
@@ -316,7 +337,7 @@ impl Telling<'_> {
     /// Binds what `group` shows as it is seen: each variable by its name.
     fn group(&mut self, group: &Group) -> Result<BTreeMap<String, Syntax>, Error> {
         self.count += 1;
-        let tag = format!("seen{}", self.count);
+        let tag = format!("{SEEN}{}", self.count);
         let variable = |name: &str| Syntax::Variable(tagged(name, &tag));
         let key = |at: usize| Syntax::Reference(format!("v{at}"));
         let may_miss = |term: Syntax| crate::phase::apply("option", vec![term]);

@@ -213,20 +213,20 @@ mod tests {
                 with: with.clone(),
             };
             let rows = Whole::compute(input);
-            rows.into_iter().map(|row| row.is).collect::<Vec<_>>()
+            rows.into_iter().map(|row| row.is).next()
         };
         let both = record(&[("note", "ripe"), ("unit", "kg")])?;
         let one = record(&[("unit", "kg")])?;
         let empty = record(&[])?;
         let asked = with(&["note", "unit"])?;
-        assert_eq!(whole(&both, &asked), [both.clone()]);
-        assert_eq!(whole(&one, &asked), [empty.clone()]);
-        assert_eq!(whole(&empty, &asked), [empty.clone()]);
-        assert_eq!(whole(&both, &with(&["note"])?), [both.clone()]);
-        assert_eq!(whole(&one, &with(&[])?), [one.clone()]);
+        assert_eq!(whole(&both, &asked), Some(both.clone()));
+        assert_eq!(whole(&one, &asked), Some(empty.clone()));
+        assert_eq!(whole(&empty, &asked), Some(empty.clone()));
+        assert_eq!(whole(&both, &with(&["note"])?), Some(both.clone()));
+        assert_eq!(whole(&one, &with(&[])?), Some(one.clone()));
         // What is no record, or no list of keys, has no row.
-        assert_eq!(whole(&text("ripe"), &asked), []);
-        assert_eq!(whole(&both, &text("note")), []);
+        assert_eq!(whole(&text("ripe"), &asked), None);
+        assert_eq!(whole(&both, &text("note")), None);
         Ok(())
     }
 

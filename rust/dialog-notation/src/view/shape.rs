@@ -4079,7 +4079,8 @@ fn told(
         // determines it (one row a layer, its value set in place), then
         // what the row shows, in the order of its holes, then what holds
         // that, by where the premises read it ([`placed`]). An entity goes before a value it may hold.
-        let entity = |name: &String| is_entity(&line_reads, name);
+        // What is seen of an entity stands where the entity would.
+        let entity = |name: &String| is_entity(&line_reads, seen::seen_of(name));
         let mut pending: Vec<String> = Vec::new();
         let hidden = given[at]
             .tells

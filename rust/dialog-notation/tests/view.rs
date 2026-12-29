@@ -4504,15 +4504,19 @@ async fn it_keeps_a_row_for_each_item_an_element_that_may_be_left_out_shows() ->
         if row.contains("?g") {
             continue;
         }
-        // A row that writes the item is one of the item, and one that does not
-        // is one of the text and the note.
+        // A row that writes the item is one of the item while the element that
+        // does is there, and one that does not is one of the text and the note.
         let of_item = row.contains("?i");
         let drawn = |[one, two, three]: [&str; 3]| {
             let mut rows = vec![("Milk", one), ("Milk", two), ("Eggs", three)];
-            if !of_item {
-                rows.sort();
-                rows.dedup();
+            match of_item {
+                true => rows.sort_by_key(|(text, element)| match element.is_empty() {
+                    true => (false, *text),
+                    false => (true, ""),
+                }),
+                false => rows.sort(),
             }
+            rows.dedup();
             let rows = rows
                 .iter()
                 .map(|(text, note)| format!("<li>{text}{note}</li>"));

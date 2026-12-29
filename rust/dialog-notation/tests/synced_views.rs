@@ -2137,6 +2137,8 @@ async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
         "[:li ?t (option [:em ?o ?p]) (option [:b ?p ?q])]",
         "[:li ?t (option [:em ?o ?p]) (option ?p)]",
         "[:li (option [:em ?o ?p]) ?t (option [:b ?q])]",
+        "[:li ?t (option [:em ?o ?p]) (option [:b ?o])]",
+        "[:li ?t (option [:i ?o (option [:em ?p ?q])])]",
         "[:li ?t [:i {:title ?i} (option [:em ?o ?p])]]",
     ];
     let (env, peer) = test_session_with_peer().await;
