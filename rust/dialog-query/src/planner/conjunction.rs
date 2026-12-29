@@ -19,11 +19,65 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AtHand, Estimate, Likelihood, Narrowest, Preload, PreloadRequest, Select, Selector, Value,
 };
-use futures_util::future::{self, join_all, try_join, try_join_all};
-use futures_util::{StreamExt, stream};
+use futures_util::future::{self, Either, join_all, try_join, try_join_all};
+use futures_util::stream::Fuse;
+use futures_util::{StreamExt, ready, stream};
 use std::collections::HashSet;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
+use std::vec::IntoIter;
+
+/// The rows given to a plan that may be left for another, which is then given
+/// the same ones: they are kept until it is told which plan goes on.
+struct Given<'a> {
+    rows: Fuse<Pin<Box<dyn Selection + 'a>>>,
+    /// The rows given so far, while they may have to be given again.
+    kept: Option<Vec<Result<Match, EvaluationError>>>,
+    /// What is given before more of `rows`.
+    next: IntoIter<Result<Match, EvaluationError>>,
+}
+
+impl<'a> Given<'a> {
+    /// `first` and then the `rest`.
+    fn new(first: Match, rest: Pin<Box<dyn Selection + 'a>>) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            rows: rest.fuse(),
+            kept: Some(vec![Ok(first.clone())]),
+            next: vec![Ok(first)].into_iter(),
+        }))
+    }
+
+    /// The rows that are still to be given.
+    fn rows(given: &Arc<Mutex<Self>>) -> impl Selection + use<'a> {
+        let given = given.clone();
+        stream::poll_fn(move |context| {
+            let mut given = lock(&given);
+            if let Some(row) = given.next.next() {
+                return Poll::Ready(Some(row));
+            }
+            let row = ready!(given.rows.poll_next_unpin(context));
+            if let (Some(kept), Some(row)) = (&mut given.kept, &row) {
+                kept.push(row.clone());
+            }
+            Poll::Ready(row)
+        })
+    }
+
+    /// Give every row again, once.
+    fn again(&mut self) {
+        self.next = self.kept.take().unwrap_or_default().into_iter();
+    }
+
+    /// Keep none any more: the plan they are given to goes on.
+    fn settle(&mut self) {
+        self.kept = None;
+    }
+}
+
+fn lock<'l, 'a>(given: &'l Mutex<Given<'a>>) -> MutexGuard<'l, Given<'a>> {
+    given.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Largest ratio of the widest to narrowest scan range estimate that still
 /// takes the merge path. Above it, one scan is selective enough that a nested
@@ -339,6 +393,13 @@ impl Conjunction {
     /// Every one of them finds the same rows. They differ in how many facts
     /// the first read gives, for each of which the others are looked up.
     ///
+    /// This plan runs while it is told which one that is, and goes on where it
+    /// is this one or where its first row is there before. So it waits for
+    /// nothing longer than if nobody had asked: over several layers a first
+    /// row may be looked up while the range is still read in another layer.
+    /// Where all that tells it is held it is told at once, and nothing is run
+    /// for nothing.
+    ///
     /// It is asked anew each time a plan runs: a live query that runs again
     /// reads the nodes that tell it from what is held.
     fn begun_narrowest<'a, Env>(
@@ -357,10 +418,29 @@ impl Conjunction {
                 return;
             };
             let first = first?;
-            let begun = Box::pin(self.narrowest_of(&others, &first, env)).await;
-            let plan = begun.and_then(|at| others.get(at)).unwrap_or(&self).clone();
-            let rows = stream::iter([Ok(first)]).chain(selection);
-            for await row in plan.evaluate_within(rows, env, descent) {
+            let given = Given::new(first.clone(), selection);
+            let mut rows = self
+                .clone()
+                .evaluate_within(Given::rows(&given), env, descent.clone());
+            let told = Box::pin(self.narrowest_of(&others, &first, env));
+            let (told, row) = match future::select(told, rows.next()).await {
+                Either::Left((told, _)) => (told, None),
+                Either::Right((None, _)) => return,
+                Either::Right((row, _)) => (None, row),
+            };
+            match told.and_then(|at| others.get(at)) {
+                Some(plan) => {
+                    // Dropped first: it is asked for nothing more.
+                    drop(rows);
+                    lock(&given).again();
+                    rows = plan.clone().evaluate_within(Given::rows(&given), env, descent);
+                }
+                None => lock(&given).settle(),
+            }
+            if let Some(row) = row {
+                yield row?;
+            }
+            for await row in rows {
                 yield row?;
             }
         })
@@ -1597,6 +1677,88 @@ mod tests {
                 assert_eq!(rows, &answers[0], "{a} {b}, begun with the read {at}");
             }
         }
+        Ok(())
+    }
+
+    /// The rows and their order are the same however late it is told which
+    /// read to begin with, and are there where that is never told: nothing
+    /// waits for it. Over several layers it is told late, once the last of
+    /// them is read.
+    #[dialog_common::test]
+    async fn it_waits_for_no_read_that_it_may_begin_with() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let registry = RuleRegistry::new();
+        let given = |count: i64| {
+            let rows = (0..count).map(|at| {
+                let mut row = Match::new();
+                row.bind(&Term::<Any>::var("given"), Value::from(at))?;
+                Ok(row)
+            });
+            rows.collect::<Result<Vec<_>, EvaluationError>>()
+        };
+        let mut told: Vec<Option<(usize, Option<usize>)>> = vec![None];
+        for polls in [0, 1, 2, 5, 40, 400] {
+            told.extend([None, Some(0), Some(1), Some(2)].map(|at| Some((polls, at))));
+        }
+        for (a, b, found) in [
+            ("most", "rare", 20),
+            ("rare", "rare", 20),
+            ("rare", "none", 0),
+        ] {
+            let plan = Planner::from(reads_by_value(a, b).to_vec()).plan(&Environment::new())?;
+            for count in [1, 3] {
+                let mut answers = Vec::new();
+                for told in &told {
+                    let env = TestEnv::new(&branch, &operator, registry.clone());
+                    let env = env.telling_narrowest(*told);
+                    let rows = stream::iter(given(count)?.into_iter().map(Ok));
+                    let rows: Vec<Match> = plan.clone().evaluate(rows, &env).try_collect().await?;
+                    let rows = rows.iter().map(|row| {
+                        let bound =
+                            ["given", "this"].map(|name| row.lookup(&Term::<Any>::var(name)));
+                        let [given, this] = bound;
+                        Ok((given?, this?))
+                    });
+                    answers
+                        .push(rows.collect::<Result<Vec<(Binding, Binding)>, EvaluationError>>()?);
+                }
+                assert_eq!(answers[0].len(), found * count as usize, "{a} {b}");
+                for (told, rows) in told.iter().zip(&answers) {
+                    assert_eq!(rows, &answers[0], "{a} {b} of {count}, told {told:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What was given to a plan that is left is given again, an error among
+    /// it, and then what was not given yet.
+    #[dialog_common::test]
+    async fn it_gives_the_rows_again_to_the_plan_that_goes_on() -> anyhow::Result<()> {
+        let row = |at: i64| {
+            let mut row = Match::new();
+            row.bind(&Term::<Any>::var("given"), Value::from(at))?;
+            Ok::<_, EvaluationError>(row)
+        };
+        let error = || EvaluationError::Store("lost".into());
+        let rest = || Box::pin(stream::iter([row(1), Err(error()), row(2)]));
+        let all = [row(0), row(1), Err(error()), row(2)];
+        for taken in 0..=4 {
+            let given = Given::new(row(0)?, rest());
+            let before: Vec<_> = Given::rows(&given).take(taken).collect().await;
+            assert_eq!(before, all[..taken]);
+            lock(&given).again();
+            let again: Vec<_> = Given::rows(&given).collect().await;
+            assert_eq!(again, all, "after {taken}");
+        }
+        let given = Given::new(row(0)?, rest());
+        lock(&given).settle();
+        let rows: Vec<_> = Given::rows(&given).collect().await;
+        assert_eq!(rows, all);
+        assert!(
+            lock(&given).kept.is_none(),
+            "nothing is kept once it is told"
+        );
         Ok(())
     }
 

@@ -199,6 +199,9 @@ pub(crate) mod test {
         selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
+        /// Which read of several finds fewest, where that is not read: what
+        /// it says, and after how many polls. None for never.
+        narrowest: Option<Option<(usize, Option<usize>)>>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -230,7 +233,15 @@ pub(crate) mod test {
                 streamed: Arc::default(),
                 selects: Arc::default(),
                 at_hand: true,
+                narrowest: None,
             }
+        }
+
+        /// This env, saying of any reads that `told` finds fewest, once it
+        /// was polled so many times, or never saying it.
+        pub fn telling_narrowest(mut self, told: Option<(usize, Option<usize>)>) -> Self {
+            self.narrowest = Some(told);
+            self
         }
 
         /// This env, saying that nothing it reads is held locally.
@@ -371,8 +382,19 @@ pub(crate) mod test {
             &self,
             input: Vec<Selector<Constrained>>,
         ) -> Result<Option<usize>, DialogCorpusError> {
-            let claims = self.branch.claims();
-            claims.narrowest(input, self.operator).await
+            match self.narrowest {
+                Some(Some((polls, told))) => {
+                    for _ in 0..polls {
+                        tokio::task::yield_now().await;
+                    }
+                    Ok(told)
+                }
+                Some(None) => std::future::pending().await,
+                None => {
+                    let claims = self.branch.claims();
+                    claims.narrowest(input, self.operator).await
+                }
+            }
         }
     }
 
