@@ -11,8 +11,9 @@ pub use conclusion::Conclusion;
 pub use conjunction::*;
 pub use disjunction::*;
 pub(crate) use feasibility::{Needs, categorize};
+use fit::Fit;
+pub(crate) use fit::Given;
 pub use fit::{Check, PlanChecks};
-use fit::{Fit, Given};
 use order::{Costs, Order, Taken};
 pub use plan::*;
 pub(crate) use plan::{apply_types, field_kind};
@@ -265,15 +266,10 @@ impl Planner {
             cost = cost.saturating_add(step_cost);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
-                // A negated premise takes no type from the rule. A listing
-                // is its own term's, and says which values it asks about, and
-                // so does the constant a variable of it is tied to
-                // ([`TypeEnv::tied`]).
-                Premise::Unless(Negation(Proposition::Concept(query)))
-                    if query.lists() || query.reads_any(|name| types.tied(name).is_some()) =>
-                {
-                    query.narrowing()
-                }
+                // Under `unless` too a read chooses among values of the type
+                // its variable has, by its own term or by the premises
+                // outside.
+                Premise::Unless(Negation(Proposition::Concept(query))) => query.narrowing(),
                 _ => None,
             };
             fit.step(&premise, |name| step_env.contains(name));
@@ -285,6 +281,7 @@ impl Planner {
                     env: step_env,
                     ranges: shared.clone(),
                     narrowing,
+                    maker: None,
                 },
             ));
         }
