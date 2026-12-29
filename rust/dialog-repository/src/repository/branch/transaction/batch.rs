@@ -197,23 +197,18 @@ pub struct TransactionBatch {
     /// How many ticks of [`shares`](Self::shares) the memory layers of
     /// [`stack`](Self::stack) hold.
     absorbed: usize,
-    /// What the last link through a stack dispatched and its rules wrote
-    /// into the channels, which the publish of the chain that far would
-    /// land on them: read by [`transaction`](Self::transaction) alone.
-    /// `None` after the first link, whose it is all of
-    /// [`dispatched`](Self::dispatched) and [`induced`](Self::induced).
-    landing: Option<Changes>,
+    /// What each link through a stack dispatched and its rules wrote into
+    /// the channels, link by link: the publish lands each as a tick of its
+    /// own, and [`transaction`](Self::transaction) the last one on the
+    /// channels the next link reads, so the revision a link reads of a
+    /// channel is one the channel stands at once the chain has published.
+    landings: Vec<Changes>,
     /// Where this chain left the stack's durable layers it moved, by
     /// layer: the revision each layer's writes left it at, or the one a
     /// pointer the chain wrote itself names (`None`: pointed nowhere),
     /// which the chain's primary commit points at. Nothing publishes
     /// them: the primary's publish is the layers' too.
     durables: Vec<Stood>,
-    /// The commands the chain's transactions dispatched themselves, the
-    /// writes into `channel:` among them, and their writes into the
-    /// other channels, named for each: with [`induced`](Self::induced),
-    /// what the publish lands on the stack's channels.
-    dispatched: Changes,
     /// How many ticks the chain's links ran, every link's induction
     /// rounds summed.
     ticks: u32,
@@ -428,13 +423,11 @@ impl TransactionBatch {
     /// The rows the publish lands on the outside end of the loopback,
     /// [`channel:`](crate::CHANNEL), as it lands them: the facts the
     /// chain's transactions dispatched and its rules dispatched, bound
-    /// for no layer, grouped by entity.
+    /// for no layer, link by link and grouped by entity in each.
     pub(crate) fn looped(&self) -> Vec<Fact> {
-        let mut written = self.dispatched.clone();
-        written.merge(self.induced.clone());
-        written.take_shares();
-        written
+        self.landings
             .iter()
+            .flat_map(Changes::iter)
             .filter_map(|(of, the, change)| match change {
                 Change::Assert(is, _) | Change::AssertThrough(is, _) => Some(Fact {
                     the: the.clone(),
@@ -541,8 +534,7 @@ impl TransactionBatch {
             stack.composite.absorb(layer, share, written);
         }
         stack.channels = stack.channels.iter().map(Channel::apart).collect();
-        let mut landing =
-            take(&mut self.landing).unwrap_or_else(|| landing(&self.dispatched, &self.induced));
+        let mut landing = self.landings.last().cloned().unwrap_or_default();
         let channelled = landing.take_shares();
         for (layer, _) in &channelled {
             if is_channel(layer) && !stack.composite.channels.contains(layer) {
@@ -672,7 +664,7 @@ impl BatchPublish {
             replaced: _,
             records,
             contexts,
-            induced,
+            induced: _,
             shares,
             commits,
             memories,
@@ -682,9 +674,8 @@ impl BatchPublish {
             stack,
             base: root,
             absorbed: _,
-            landing: _,
+            landings,
             durables,
-            dispatched,
             ticks: _,
             declared,
         } = self.batch;
@@ -702,7 +693,8 @@ impl BatchPublish {
         // Through a stack, what the chain wrote into its channels, the
         // commands its transactions dispatched and the ones its rules
         // dispatched in any tick among them, lands on each channel's
-        // outside end once the publish has won, as one tick of its log:
+        // outside end once the publish has won, each link's as one tick of
+        // its log, as publishing the links apart lands them:
         // a refused publish lands none, so a dispatch re-run from a moved
         // head re-runs no effect.
         // The stack's own layer then records the revision of every layer
@@ -712,9 +704,9 @@ impl BatchPublish {
         // created as it lands, and recorded with the rest.
         let land = || -> Result<(), CommitError> {
             if let Some(stack) = &stack {
-                let mut written = dispatched;
-                written.merge(induced);
-                land_in(&stack.registry, written);
+                for landing in landings {
+                    land_in(&stack.registry, landing);
+                }
                 let head = cell.content();
                 record_revisions(stack, head.as_ref().unwrap_or(&tip))?;
             }
@@ -1340,6 +1332,9 @@ impl TransactionCommit<&Branch> {
             ..branch.caches()
         };
 
+        let landings = stack.as_ref().map(|_| landing(dispatched, &induced));
+        let landings = landings.into_iter().collect();
+
         Ok(match outcome {
             Outcome::Unchanged(tip) => TransactionBatch {
                 snapshot: Snapshot::staged(branch.subject(), tip, caches, line),
@@ -1366,9 +1361,8 @@ impl TransactionCommit<&Branch> {
                 stack,
                 base: root,
                 absorbed: 0,
-                landing: None,
+                landings,
                 durables,
-                dispatched,
                 ticks,
                 declared,
             },
@@ -1410,9 +1404,8 @@ impl TransactionCommit<&Branch> {
                     stack,
                     base: root,
                     absorbed: 0,
-                    landing: None,
+                    landings,
                     durables,
-                    dispatched,
                     ticks,
                     declared,
                 }
@@ -1507,10 +1500,9 @@ impl TransactionCommit<TransactionBatch> {
         batch.owing.woke |= owing.woke;
         batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
-            batch.landing = Some(landing(&dispatched, &induced));
+            batch.landings.push(landing(dispatched, &induced));
         }
         induced.assert(&mut batch.induced);
-        batch.dispatched.merge(dispatched);
         batch.ticks += ticks;
         batch.declared.extend(declared);
         // An amended tip is one commit with the link it amends.
@@ -1560,8 +1552,8 @@ impl TransactionCommit<TransactionBatch> {
 
 /// What a link that dispatched `dispatched`, whose rules wrote `induced`,
 /// lands on the channels of its stack.
-fn landing(dispatched: &Changes, induced: &Changes) -> Changes {
-    let mut landing = dispatched.clone();
+fn landing(dispatched: Changes, induced: &Changes) -> Changes {
+    let mut landing = dispatched;
     landing.merge(induced.clone());
     landing
 }

@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### Commits published together move a channel as they do published apart
+
+For [#1263](https://github.com/dialog-db/dialog-db/issues/1263).
+
+A rule can read where a channel stands, `dialog.layer/revision` of
+`channel:mail`, and store it. In several commits staged one on another and
+published together, it stored a revision that the channel never stood at.
+
+What this changes for you:
+
+- Each of those commits that writes into a channel is a tick of its own there,
+  as when each is published by itself. `Channel::sequence` and
+  `Channel::revision` count them so.
+- A reader of the channel gets a fact that two of the commits send twice, as when
+  they are published apart, where it got it once.
+- A single commit is one tick, as before.
+
+Compatibility and migration: nothing already stored is rewritten. A revision
+stored wrongly before stays as it is.
+
+Why: a later commit read the channel with a tick for each commit before it, and
+publishing landed them all as one.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).

@@ -8,6 +8,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use base58::ToBase58 as _;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -284,6 +285,101 @@ async fn it_leaves_the_layers_as_its_links_published_apart_do() -> Result<()> {
 async fn it_leaves_the_layers_as_its_links_published_apart_do_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     as_one_at_a_time(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A rule that stores, for each `doc/ready`, the revision
+/// `channel:mail` stands at as `doc/moved` in `memory:notes`.
+fn moved_rule() -> Result<InductiveRule> {
+    let moved = json!({
+        "the": "doc/moved", "as": "text:", "in": "memory:notes", "cardinality": "many"
+    });
+    let this = json!({ "?": { "name": "this" } });
+    let at = json!({ "?": { "name": "moved" } });
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "moved": moved } },
+        "when": [
+            {
+                "assert": { "with": { "ready": {
+                    "the": "doc/ready", "as": "text:", "in": "memory:", "cardinality": "many"
+                } } },
+                "where": { "this": this, "ready": { "?": {} } }
+            },
+            {
+                "assert": { "with": { "at": {
+                    "the": "dialog.layer/revision", "as": "text:", "in": "session:"
+                } } },
+                "where": { "this": "channel:mail", "at": at }
+            }
+        ],
+        "unless": [{
+            "assert": { "with": { "moved": moved } },
+            "where": { "this": this, "moved": at }
+        }]
+    }))?)
+}
+
+/// The revision a later link reads of a channel, and a rule stores, is one
+/// the channel stands at once the chain has published: each link that wrote
+/// into the channel lands as a tick of its own, as its links published one at
+/// a time land (dialog-db/dialog-db#1263). A link that writes nothing into it
+/// lands no tick there.
+async fn stores_where_a_channel_stands<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let links: [Write; 4] = [
+        ("doc/tag", "m", "channel:mail", true),
+        ("doc/other", "p", "memory:", true),
+        ("doc/tag", "n", "channel:mail", true),
+        ("doc/ready", "yes", "memory:", true),
+    ];
+    let mut stood = Vec::new();
+    for chained in [false, true] {
+        let stack = fixture(&peers).await?;
+        let rule = stack.transaction().assert(moved_rule()?);
+        rule.commit().publish().perform(env).await?;
+        let mail = stack.channel(&"channel:mail".parse()?)?;
+        if chained {
+            let first = stack.transaction().assert(batch(&links[..1])?);
+            let mut chain = first.commit().perform(env).await?;
+            for link in &links[1..] {
+                let next = chain.transaction().assert(batch(&[*link])?);
+                chain = next.commit().perform(env).await?;
+            }
+            chain.publish().perform(env).await?;
+        } else {
+            for link in &links {
+                let link = stack.transaction().assert(batch(&[*link])?);
+                link.commit().publish().perform(env).await?;
+            }
+        }
+        let query = values_in("doc/moved", "memory:notes")?;
+        let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+        assert_eq!(
+            spelled("doc/moved", "memory:notes", &rows),
+            [format!(
+                "memory:notes doc/moved {}",
+                mail.revision().as_bytes().to_base58()
+            )],
+            "chained: {chained}"
+        );
+        stood.push((mail.revision(), mail.sequence()));
+    }
+    assert_eq!(stood[0], stood[1]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_stores_a_channel_revision_the_published_chain_stands_at() -> Result<()> {
+    stores_where_a_channel_stands(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stores_a_channel_revision_the_published_chain_stands_at_on_the_filesystem() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    stores_where_a_channel_stands(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// A chain whose publish loses the head writes nothing, whichever link
