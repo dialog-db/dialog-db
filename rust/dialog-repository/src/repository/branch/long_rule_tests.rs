@@ -339,7 +339,7 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
+#[dialog_common::test]
 fn it_runs_a_rule_of_many_premises_on_a_volatile_branch() -> Result<()> {
     on_a_small_stack(|| async {
         let (session, peer) = test_session_with_peer().await;
@@ -360,7 +360,7 @@ async fn it_runs_a_rule_of_many_premises_in_a_browser() -> Result<()> {
 /// `it_runs_a_rule_of_many_premises_in_a_browser` pins the same scenario
 /// there.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
+#[dialog_common::test]
 fn it_runs_a_rule_of_many_premises_on_a_filesystem_branch() -> Result<()> {
     on_a_small_stack(|| async {
         let root = tempfile::tempdir()?;
@@ -370,7 +370,7 @@ fn it_runs_a_rule_of_many_premises_on_a_filesystem_branch() -> Result<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
+#[dialog_common::test]
 fn it_reads_a_chain_of_long_rules_on_a_volatile_branch() -> Result<()> {
     on_a_small_stack(|| async {
         let (session, peer) = test_session_with_peer().await;
@@ -391,7 +391,7 @@ async fn it_reads_a_chain_of_long_rules_in_a_browser() -> Result<()> {
 /// `it_reads_a_chain_of_long_rules_in_a_browser` pins the same scenario
 /// there.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
+#[dialog_common::test]
 fn it_reads_a_chain_of_long_rules_on_a_filesystem_branch() -> Result<()> {
     on_a_small_stack(|| async {
         let root = tempfile::tempdir()?;

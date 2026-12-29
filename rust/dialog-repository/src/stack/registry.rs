@@ -266,7 +266,7 @@ mod tests {
     /// Native only: the browser runs a test on one thread, and
     /// `it_creates_each_layer_once_by_name` pins creation by name there.
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
+    #[dialog_common::test]
     fn it_creates_one_store_per_name_across_threads() -> anyhow::Result<()> {
         const THREADS: usize = 16;
         const ROUNDS: usize = 200;

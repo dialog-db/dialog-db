@@ -514,7 +514,7 @@ async fn it_leaves_a_refused_write_whole() -> Result<()> {
 /// between only at an await, which
 /// `it_lands_two_writes_in_the_order_of_their_heads` covers.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
+#[dialog_common::test]
 fn it_shows_the_writes_of_many_threads_whole() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
@@ -618,7 +618,7 @@ fn it_shows_the_writes_of_many_threads_whole() -> Result<()> {
 /// Native only: a web worker has one thread, where a poll comes between
 /// only at an await, which `it_shows_the_overlay_as_the_head_moves` covers.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
+#[dialog_common::test]
 fn it_shows_a_write_on_another_thread_whole() -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;

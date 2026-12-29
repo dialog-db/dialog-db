@@ -2134,7 +2134,7 @@ mod tests {
     /// rule's self-reference and routes evaluation through the
     /// fixpoint — a rules-shape regression here would surface as
     /// unbounded top-down recursion at query time.
-    #[test]
+    #[dialog_common::test]
     fn it_builds_recursive_ancestor_rules() {
         let ancestor = <schema::RevisionAncestor as Descriptor<ConceptDescriptor>>::descriptor();
         let entity = ancestor.this();
@@ -2155,7 +2155,7 @@ mod tests {
     /// and each refusal is remembered under its own key. Those keys hash
     /// apart, so the entries do not share a bucket, however many there
     /// are: the hash covers the entity, not the body alone.
-    #[test]
+    #[dialog_common::test]
     fn it_keeps_one_body_under_many_entities_in_buckets_of_their_own() {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
@@ -2212,7 +2212,7 @@ mod tests {
     /// is set aside, and it is told the rules moved rather than that it
     /// has no rule to set aside. A rule already aside under an epoch
     /// that stands is not set aside twice.
-    #[test]
+    #[dialog_common::test]
     fn it_sets_aside_only_the_choice_of_a_reader_that_began_at_this_epoch() {
         let cache = RuleCache::default();
         let began = cache.learned_epoch();
@@ -2236,7 +2236,7 @@ mod tests {
     /// is without the rule. A run that reads one concept's rules with the
     /// rule and another's without sees no cycle and answers as if the
     /// rule derived nothing.
-    #[test]
+    #[dialog_common::test]
     fn it_tells_a_run_the_rules_set_aside_by_the_epoch_it_began_at() {
         let cache = RuleCache::default();
         let (concept, rules) = rule_set();
@@ -2280,7 +2280,7 @@ mod tests {
     /// A rule set assembled while a reader set a rule aside may hold that
     /// rule: it is not recorded, so no later read is served it. One
     /// assembled since is.
-    #[test]
+    #[dialog_common::test]
     fn it_records_no_rule_set_assembled_while_a_rule_was_set_aside() {
         let cache = RuleCache::default();
         let (concept, rules) = rule_set();
@@ -2338,7 +2338,7 @@ mod tests {
     /// A line whose rules change and that is read at its head alone keeps
     /// one rule set, its newest. Where it held two, for a snapshot nothing
     /// reads any more, it is back to one after two changes.
-    #[test]
+    #[dialog_common::test]
     fn it_keeps_one_rule_set_for_a_head_whose_rules_change() {
         assert_eq!(read_states(&[0, 0, 1]).1, [1]);
         assert_eq!(read_states(&[0, 1, 1, 2, 2, 3]).1, [3]);
@@ -2349,7 +2349,7 @@ mod tests {
 
     /// A state read again after a newer one took its place keeps its rule
     /// set beside it, and never more than two are kept.
-    #[test]
+    #[dialog_common::test]
     fn it_keeps_the_rule_set_of_a_state_read_again() {
         let (assembled, kept) = read_states(&[0, 1, 0, 1, 0, 1]);
         assert_eq!(assembled, [true, true, true, false, false, false]);
@@ -2360,7 +2360,7 @@ mod tests {
     /// A snapshot, here state 0, read after each change of the head's rules
     /// assembles its set twice at most: at its first read, and at its first
     /// after a newer state took its place.
-    #[test]
+    #[dialog_common::test]
     fn it_keeps_the_rule_set_of_a_snapshot_while_the_head_changes() {
         let (assembled, kept) = read_states(&[1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
         let of_snapshot: Vec<bool> = assembled.into_iter().skip(1).step_by(2).collect();
@@ -2370,7 +2370,7 @@ mod tests {
 
     /// A rule set recorded for a state that already has one, as two reads
     /// assembling it at once do, takes the place of that one alone.
-    #[test]
+    #[dialog_common::test]
     fn it_replaces_only_the_rule_set_of_the_same_state() {
         let cache = RuleCache::default();
         let (concept, rules) = rule_set();
@@ -2385,7 +2385,7 @@ mod tests {
 
     /// A spelling past [`SPELLINGS`] takes the place of the one longest
     /// without a new set, every set of it with it, and no other's.
-    #[test]
+    #[dialog_common::test]
     fn it_drops_the_spelling_longest_without_a_new_rule_set() {
         let cache = RuleCache::default();
         let (_, rules) = rule_set();
@@ -2421,7 +2421,7 @@ mod tests {
     /// are without a rule no read under those rule facts is told of any
     /// more, and the next read assembles them again, meets the cycle and
     /// sets the rule aside again.
-    #[test]
+    #[dialog_common::test]
     fn it_drops_the_rule_sets_of_the_rule_facts_it_forgets() {
         let cache = RuleCache::default();
         let (concept, rules) = rule_set();

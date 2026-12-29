@@ -803,7 +803,7 @@ macro_rules! cases {
 
             /// Native only (see [`threaded`]).
             #[cfg(not(target_arch = "wasm32"))]
-            #[test]
+            #[dialog_common::test]
             fn it_answers_threaded_first_reads_of_a_short_cycle_as_a_lone_read() -> Result<()> {
                 let main = threaded::runtime();
                 let $root = $make;
@@ -815,7 +815,7 @@ macro_rules! cases {
 
             /// Native only (see [`threaded`]).
             #[cfg(not(target_arch = "wasm32"))]
-            #[test]
+            #[dialog_common::test]
             fn it_answers_threaded_first_reads_of_a_deep_cycle_as_a_lone_read() -> Result<()> {
                 let main = threaded::runtime();
                 let $root = $make;
@@ -827,7 +827,7 @@ macro_rules! cases {
 
             /// Native only (see [`threaded`]).
             #[cfg(not(target_arch = "wasm32"))]
-            #[test]
+            #[dialog_common::test]
             fn it_lands_a_commit_beside_a_threaded_read_on_every_path() -> Result<()> {
                 let main = threaded::runtime();
                 let $root = $make;

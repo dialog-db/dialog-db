@@ -11071,7 +11071,7 @@ mod laid_reach_tests {
     /// read and one whose range or prefix covers the namespace do; one
     /// whose prefix lies elsewhere, or whose range lies wholly below or
     /// above it, does not, and a read naming its relation never does.
-    #[test]
+    #[dialog_common::test]
     fn it_checks_rows_only_where_a_read_may_reach_a_laid_relation() -> anyhow::Result<()> {
         let entity: Entity = "doc:1".parse()?;
         let reaches = |selector: Selector<Constrained>| unnamed_may_reach_laid(&selector);

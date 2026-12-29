@@ -26,6 +26,9 @@
 //! - Wasm inner (`dialog_test_wasm_integration` cfg): deserializes the address the test
 //!   runner passed on from the outer test's env var, runs test
 
+mod parts;
+
+use parts::Place;
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
@@ -179,7 +182,7 @@ fn generate_unit_test(source: &ItemFn) -> TokenStream {
             #body
     };
 
-    TokenStream::from(expanded)
+    TokenStream::from(Place::of_unit_test().place(expanded))
 }
 
 /// Generate an integration test with service provisioning.
@@ -255,7 +258,10 @@ fn generate_integration_test(source: &ItemFn, settings: &ProviderSettings) -> To
         Err(e) => return e.to_compile_error().into(),
     };
 
-    test.generate()
+    match Place::of_integration_test() {
+        Place::Elsewhere => TokenStream::new(),
+        _ => test.generate(),
+    }
 }
 
 /// Context shared by all integration test generator functions.
