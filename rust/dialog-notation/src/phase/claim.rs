@@ -435,6 +435,10 @@ impl Type {
                     _ => "keyed collection's entry, `{key value}`,",
                 }
             )),
+            (Type::Enum(cases), Syntax::Map(_) | Syntax::Tuple(_)) => {
+                let cases: Vec<String> = cases.iter().map(|case| format!("`:{case}`")).collect();
+                Some(format!("{value} where one of {} stands", cases.join(", ")))
+            }
             (_, Syntax::Map(_) | Syntax::Tuple(_)) => {
                 Some(format!("{value} where {} stands", self.form()))
             }
@@ -445,7 +449,10 @@ impl Type {
                     (Type::Word(word), Value::Entity(_)) => word == "entity",
                     (
                         Type::Word(word),
-                        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_),
+                        Value::UnsignedInt(_)
+                        | Value::SignedInt(_)
+                        | Value::Float(_)
+                        | Value::Decimal(_),
                     ) => as_number(word, constant).is_some(),
                     (Type::Keyword, Value::Entity(_)) => true,
                     (Type::Enum(cases), Value::Entity(_)) => value
@@ -563,15 +570,16 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
         ("float", Value::UnsignedInt(natural)) => finite(*natural as f64),
         ("float", Value::SignedInt(integer)) => finite(*integer as f64),
         ("float", Value::Float(float)) => finite(*float),
+        ("float", Value::Decimal(decimal)) => finite(decimal.to_f64()),
         // A number written with a point is the number it is: `5.0` is 5,
         // one number with `5`, so a whole-number field holds it.
-        ("natural" | "integer", Value::Float(float))
-            if float.is_finite() && float.fract() == 0.0 =>
-        {
-            let whole = *float as i128;
-            (whole as f64 == *float)
-                .then(|| as_number(word, &Value::SignedInt(whole)))
-                .flatten()
+        ("natural" | "integer", Value::Float(_) | Value::Decimal(_)) => {
+            let number = value.number()?;
+            match (number.to_u128(), number.to_i128()) {
+                (Some(natural), _) => as_number(word, &Value::UnsignedInt(natural)),
+                (None, Some(integer)) => as_number(word, &Value::SignedInt(integer)),
+                (None, None) => None,
+            }
         }
         _ => None,
     }
@@ -3494,8 +3502,8 @@ impl Relations {
     /// whatever that is: a count a fold binds, `natural`, where no other
     /// premise binds its subject, as much as the value a group's fold
     /// gives, typed `any`.
-    pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.concept_claim(name, value).is_some()
+    pub fn has_concept(&self, name: &str, value: &Type, concluded: &Syntax) -> bool {
+        self.concept_claim(name, value, concluded).is_some()
     }
 
     /// The claim of `name` a concept whose record is `value` derives into,
@@ -3503,9 +3511,16 @@ impl Relations {
     /// claim whose value fits, or else the only one that does with a value
     /// the body leaves generic taken as the claim's, as a `deduce` takes it,
     /// a member that is always there one that may be missing, a listing one
-    /// of more cases, and any other type one that holds every value of it, as
-    /// `integer` holds a natural.
-    pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
+    /// of more cases, any other type one that holds every value of it, as
+    /// `integer` holds a natural, and a number written out in `concluded`, the
+    /// value of the concept's head, of whichever number type of the claim
+    /// holds it.
+    pub(crate) fn concept_claim(
+        &self,
+        name: &str,
+        value: &Type,
+        concluded: &Syntax,
+    ) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
                 (Type::Any, _) => true,
@@ -3541,10 +3556,45 @@ impl Relations {
         {
             return Some(claim);
         }
-        let mut fitting = declared
-            .iter()
-            .filter(|claim| fits(&claim.value, value, true));
+        let mut fitting = declared.iter().filter(|claim| {
+            fits(
+                &claim.value,
+                &numbered(&claim.value, value, concluded),
+                true,
+            )
+        });
         fitting.next().filter(|_| fitting.next().is_none())
+    }
+}
+
+/// `typed`, the type of what a concept concludes, `concluded`, with each
+/// number written out in it of the type `declared` says where that holds it:
+/// how a number is spelled types nothing, so `1` and `1.0` are each an
+/// `integer` and a `float`.
+fn numbered(declared: &Type, typed: &Type, concluded: &Syntax) -> Type {
+    match (declared, typed, concluded) {
+        (Type::Word(word), _, Syntax::Constant(constant))
+            if as_number(word, constant).is_some() =>
+        {
+            declared.clone()
+        }
+        (Type::Record(declared), Type::Record(typed), Syntax::Map(entries)) => {
+            let told = |name: &str| {
+                let (_, field) = declared.iter().find(|(known, _)| known == name)?;
+                let (_, value) = entries.iter().find(|(key, _)| member(key) == Some(name))?;
+                Some((&field.kind, value))
+            };
+            let members = typed.iter().map(|(name, field)| {
+                let kind = match told(name) {
+                    Some((declared, value)) => numbered(declared, &field.kind, value),
+                    None => field.kind.clone(),
+                };
+                let optional = field.optional;
+                (name.clone(), Field { kind, optional })
+            });
+            Type::Record(members.collect())
+        }
+        _ => typed.clone(),
     }
 }
 
