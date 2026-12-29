@@ -887,7 +887,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped: None,
-                verdict: Verdict::default(),
+                verdict: Verdict::met(&upstream_revision),
             })));
         }
 
@@ -1017,7 +1017,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped: None,
-                verdict: doubted.map(Verdict::doubting).unwrap_or_default(),
+                verdict: doubted
+                    .map_or_else(|| Verdict::met(&upstream_revision), Verdict::doubting),
             })));
         }
 
@@ -1075,7 +1076,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
-                    verdict: Verdict::default(),
+                    verdict: Verdict::met(&upstream_revision),
                 })));
             }
         }

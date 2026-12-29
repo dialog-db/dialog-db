@@ -358,6 +358,16 @@ impl Verdict {
         }
     }
 
+    /// `head` was met without a claim being compared: its signature tells how
+    /// far its own writer has written, and nothing of the others.
+    pub(super) fn met(head: &Revision) -> Self {
+        let own = head.own_watermark().map(|own| (head.origin(), own));
+        Self {
+            checked: own.map(|own| [own].into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
     /// `doubted` is not to be believed.
     pub(super) fn doubting(doubted: Doubted) -> Self {
         Self {
