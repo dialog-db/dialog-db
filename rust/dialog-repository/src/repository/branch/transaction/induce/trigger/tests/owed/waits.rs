@@ -1851,10 +1851,8 @@ async fn ends_another<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -
             assert_eq!((written, aside), (vec![], vec![]), "{case}: both wait");
             let listed = waiting(&repo, &operator, case, &away).await?;
             let listed: BTreeSet<_> = listed.into_iter().filter_map(|it| it.effect).collect();
-            // Whether a rule of the layer concludes what the first writes is not
-            // known while it does not read, so there the first waits for that.
-            let both = [Some(first.this()), (case != "layer").then(|| second.this())];
-            assert_eq!(listed, both.into_iter().flatten().collect(), "{case}");
+            let both = [first.this(), second.this()];
+            assert_eq!(listed, BTreeSet::from(both), "{case}");
             // A save beside them leaves them so.
             commit_without(&repo, &operator, case, &away, note("doc:61")?).await?;
         }
