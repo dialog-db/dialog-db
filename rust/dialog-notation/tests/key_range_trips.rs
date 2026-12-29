@@ -461,14 +461,19 @@ async fn cost(
 /// layer, and a window with a page's bounds took what it takes here. So did
 /// one whose bounds have nothing to do with the thousands of pages that name
 /// a list: the window of every list is read, and not once for each page.
+///
+/// `many` took 6 of one layer, in 28 requests, and 42 requests of three, until
+/// a rule stored which form it came of (#2160): with a fact more for each rule
+/// this content splits elsewhere. Over twenty contents the fact costs nothing
+/// ([`it_waits_no_longer_for_which_form_a_rule_came_of`]).
 fn most(name: &str, layers: usize) -> (u64, u64) {
     match (name, layers) {
         ("named" | "by-page", 1) => (4, 5),
         ("named" | "by-page", _) => (4, 11),
         ("by-name", 1) => (6, 7),
         ("by-name", _) => (6, 17),
-        ("many", 1) => (6, 28),
-        ("many", _) => (7, 42),
+        ("many", 1) => (7, 30),
+        ("many", _) => (7, 43),
         ("many-held", 1) => (8, 11),
         ("many-held", _) => (8, 27),
         (_, 1) => (7, 8),
