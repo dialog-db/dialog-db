@@ -27,7 +27,8 @@ goes on being wrong.
 
 ## A patch must not cost more than the cure
 
-Taking the old copies out waits until after 0.6. The maintainer, same day:
+Taking the old copies out may wait until after 0.6, unless joining two is
+cheaper now than patching both. The maintainer, same day:
 "I'm ok with deferring rewriting but lets make sure patching things doesn't
 cost us more". So before you patch one of the copies on #2476:
 
@@ -38,8 +39,9 @@ cost us more". So before you patch one of the copies on #2476:
   the cheaper.
 - A patch that adds a state, a flag or a special case to a copy counts as the
   dearer one, unless the release needs it and the join can't be in time.
-- If the fault neither loses data, nor changes what is stored, nor is met by
-  tonk, don't patch it. It is cured when the copies are joined.
+- If 0.5.1 has the fault too, and it neither changes what is stored nor is met
+  by tonk more than today, don't patch it. It is cured when the copies are
+  joined. A fault that is new in 0.6 stays listed on #1346 for the maintainer.
 
 A reviewer names a second place that a change adds, and where the first one
 is. It is judged like any other finding: it holds the change only where it
