@@ -957,7 +957,7 @@ impl Asking<'_> {
             })?;
         match side {
             Side::Holds => super::compile::engine_read(&self.keys.borrow_mut().apart(&fact)),
-            Side::Unless => super::compile::engine_absent(&fact),
+            Side::Unless => super::compile::written_absent(&fact),
         }
         .map_err(|error| (member.written(&[]), error))
     }

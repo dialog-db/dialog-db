@@ -74,6 +74,9 @@
 //!
 //! What applying promises, whichever layer an embedder calls:
 //!
+//! - A definition the branch stores already is not written again, and is
+//!   reported as [`Did::Stored`]: whether it is in force is another question,
+//!   [`not_in_force`]. Ask it wherever an author is shown what a document did.
 //! - [`stage`](stage()) stages a document into a transaction the caller
 //!   holds, on a branch or through a stack, and never commits. Its forms
 //!   are a sequence for what they read as for what they write: a write's
@@ -251,7 +254,7 @@ pub use analyze::{Analysis, Analyzer};
 #[cfg(feature = "repository")]
 pub use apply::{
     Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage, answer,
-    apply, stage,
+    apply, not_in_force, stage,
 };
 pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
@@ -447,7 +450,7 @@ impl Error {
             Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
-            Error::Bare(form) => Error::Bare(say(&form)),
+            Error::Bare(form, open) => Error::Bare(say(&form), open),
             Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -1845,13 +1848,15 @@ pub enum Error {
     /// A fact written on its own that is no command, the fact as written:
     /// only a command with no subject, a relation whose name ends in `!`,
     /// is sent so. Nothing says whether any other fact is asserted or
-    /// asked for.
+    /// asked for. The flag is whether a variable or `_` stands in it, which
+    /// an `assert` of its own does not take either.
     #[error(
         "{0} is a fact on its own, and only a command is written so, naming no entity, \
          `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: to write the fact once, with no variable in it, say `(assert {0})`"
+         sent: {advice}",
+        advice = written_once(.0, *.1)
     )]
-    Bare(String),
+    Bare(String, bool),
     /// A spelling an earlier release read and this one does not: what was
     /// written, and what is written instead.
     #[error("{0} is no longer written: {1}")]
@@ -1860,4 +1865,16 @@ pub enum Error {
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
     Shape(crate::view::shape::ShapeError),
+}
+
+/// How the bare `fact` is written once, which its `assert` is only where it
+/// is not `open`, no variable and no `_` standing in it.
+fn written_once(fact: &str, open: bool) -> String {
+    if open {
+        "to write the fact once, say `(assert FACT)` of it with its entity and its values written \
+         out, no variable and no `_` among them"
+            .into()
+    } else {
+        format!("to write the fact once, say `(assert {fact})`")
+    }
 }

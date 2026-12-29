@@ -360,7 +360,8 @@ fn shaped(
     // What it comes to follows from its value, its premises and the fact it
     // concludes alone, which is what `stored_of` holds.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
-        let (shown, reads, mut needed) = crate::view::shape::elided(value, premises.clone(), to);
+        let (shown, reads, mut needed) =
+            crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
         needed.extend(placed);
         crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
@@ -614,10 +615,7 @@ fn rules(
     }
     for fact in &definition.retract {
         if control(fact) {
-            return Err(Error::Unsupported(format!(
-                "{form} retracts a command: what that means is not decided, since a command \
-                 holds for one tick and nothing keeps it"
-            )));
+            return Err(retracts_a_command(&form));
         }
         heads.push(Written {
             retract: true,
@@ -678,10 +676,18 @@ fn label(definition: &Definition) -> Result<Label, Error> {
     }
 }
 
+/// The refusal of `form`, which retracts a command.
+pub(super) fn retracts_a_command(form: &impl std::fmt::Display) -> Error {
+    Error::Unsupported(format!(
+        "{form} retracts a command: what that means is not decided, since a command holds for \
+         one tick and nothing keeps it"
+    ))
+}
+
 /// Whether `fact` is on the channel, a command's: the channel or a
 /// named one, `channel:outbox`, which an inductive rule may assert a
 /// command into (the command contract of 2026-12-14).
-fn control(fact: &Fact) -> bool {
+pub(super) fn control(fact: &Fact) -> bool {
     fact.layer.as_label() == Some(primitive::CHANNEL)
         || matches!(&fact.layer, Syntax::Constant(Value::Entity(layer))
             if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
@@ -774,17 +780,25 @@ pub(crate) fn one_read(reads: Vec<Syntax>) -> Result<Syntax, Error> {
     ))
 }
 
-/// What must not hold, `premise`, as the engine reads it
-/// ([`engine_absent`]). A value that may be missing is refused: `(option …)`
-/// marks what a rule goes on without, and an `unless` goes on with nothing.
-fn absent_read(premise: &Premise) -> Result<Syntax, Error> {
-    match premise {
-        Premise::Fact(fact) if option(&fact.is).is_some() => Err(Error::Unsupported(format!(
+/// [`engine_absent`] of `fact`, as an author wrote it under `unless`. A value
+/// that may be missing is refused: `(option …)` marks what a rule goes on
+/// without, and an `unless` goes on with nothing.
+pub(crate) fn written_absent(fact: &Fact) -> Result<Syntax, Error> {
+    if option(&fact.is).is_some() {
+        return Err(Error::Unsupported(format!(
             "{} stands under `unless` and may be missing: name there only what has a value, or \
              conclude the fact by a rule of its own, and write that under `unless`",
             fact.form()
-        ))),
-        Premise::Fact(fact) => engine_absent(fact),
+        )));
+    }
+    engine_absent(fact)
+}
+
+/// What must not hold, `premise`, as the engine reads it
+/// ([`written_absent`]).
+fn absent_read(premise: &Premise) -> Result<Syntax, Error> {
+    match premise {
+        Premise::Fact(fact) => written_absent(fact),
         other => engine_premise(other),
     }
 }

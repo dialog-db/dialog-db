@@ -3800,6 +3800,17 @@ fn resolved(
                 relations.undeclared(name),
             ));
         }
+        // The entity named, the retract of a command is refused all the
+        // same, so that is what is said of it.
+        None if role == Role::Retract
+            && (relation.as_label().is_some_and(|name| name.ends_with('!'))
+                || super::applied_layer(form).is_some_and(is_channel)) =>
+        {
+            return Err((
+                member.written(&[Segment::Operator]),
+                super::compile::retracts_a_command(&format!("(retract {form})")),
+            ));
+        }
         None => {
             return Err((
                 member.written(&[Segment::Operator]),
@@ -4654,7 +4665,9 @@ pub(crate) fn tied_across_number_types(
     let numeric = |value: &Syntax| {
         matches!(
             value,
-            Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
+            Syntax::Constant(
+                Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
+            )
         )
     };
     let tied: Vec<(&Syntax, &str, &Syntax)> = premises
@@ -5231,7 +5244,10 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
 ) -> Vec<(Syntax, Error)> {
     let number = |value: &Syntax| match value {
         Syntax::Constant(
-            value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
+            value @ (Value::UnsignedInt(_)
+            | Value::SignedInt(_)
+            | Value::Float(_)
+            | Value::Decimal(_)),
         ) => Some(value.clone()),
         _ => None,
     };
@@ -5854,7 +5870,7 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
         Value::Entity(_) => Type::Word("entity".into()),
         Value::UnsignedInt(_) => Type::Word("natural".into()),
         Value::SignedInt(_) => Type::Word("integer".into()),
-        Value::Float(_) => Type::Word("float".into()),
+        Value::Float(_) | Value::Decimal(_) => Type::Word("float".into()),
         Value::Symbol(_) => Type::Word("symbol".into()),
         Value::Bytes(_) => Type::Word("bytes".into()),
         _ => Type::Any,

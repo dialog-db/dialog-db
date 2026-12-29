@@ -490,7 +490,7 @@ fn word(error: &Error) -> &str {
         Error::Ambiguous(..) => "ambiguous",
         Error::TwoMeanings(..) => "two-meanings",
         Error::PremisedWrite(_) => "premised-write",
-        Error::Bare(_) => "bare",
+        Error::Bare(..) => "bare",
         Error::Retired(..) => "retired",
     }
 }
