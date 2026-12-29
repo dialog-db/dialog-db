@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a keyed list of a record's member is the same whatever list stands beside it
 
-For [#2276](https://github.com/dialog-db/dialog-db/issues/2276).
+[#2458](https://github.com/dialog-db/dialog-db/pull/2458), for [#2276](https://github.com/dialog-db/dialog-db/issues/2276).
 
 Over the two records `{:t "T" :n "A" :m "B"}` and `{:t "T" :n "A" :m "D"}`, the
 list `[... {?t ?n}]` is `["A"]`. With a list or a count of `?m` beside it, it was
