@@ -1392,6 +1392,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use super::{Given, lock};
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
     use crate::formula::math::Sum;
@@ -1415,7 +1416,7 @@ mod tests {
     use dialog_peer::{Peer, Session};
     use dialog_repository::{Branch, Transaction};
     use dialog_storage::provider::storage::VolatileSpace;
-    use futures_util::{TryStreamExt, stream};
+    use futures_util::{StreamExt, TryStreamExt, stream};
     use std::collections::BTreeSet;
 
     /// A two-attribute conjunction over a shared entity is structurally merge
