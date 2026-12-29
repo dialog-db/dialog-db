@@ -2042,3 +2042,100 @@ fn it_takes_a_nonce_through_a_pages_json_and_back_as_it_was() -> Result<(), JsVa
     }
     Ok(())
 }
+
+/// A page draws tonk's logo and a fold's chevron: each path in SVG's
+/// namespace with its `viewBox` as written, so it has a size on the page. An
+/// edit beside them leaves each as the node it was, a click on the chevron
+/// fires its event, and a row's paint that would load something is left out.
+#[wasm_bindgen_test]
+fn it_draws_a_logo_and_a_chevron_and_leaves_them() -> Result<(), JsValue> {
+    const FOLD: &str = r#"
+        (concept :fold/title :the xyz.fold/title :as text)
+        (concept :fold/toggle :the xyz.fold/toggle :as {:fold entity})
+        (concept :fold/item :the xyz.fold/item :as {:html any})
+        (view/html (?f :fold/item ?item)
+          (?f :fold/title ?title)
+          (?item = [:div
+            [:svg {:viewBox "0 0 202 54" :width 202 :height 54 :fill "currentColor" :role "img" :aria-label "Tonk"}
+              [:path {:d "M0 0h50v50h-50z"}] [:path {:d "M60 0h50v50h-50z"}] [:path {:d "M120 0h50v50h-50z"}]]
+            [:svg {:viewBox "0 0 16 16" :aria-hidden "true" :onclick (:fold/toggle! {:fold ?f})}
+              [:path {:d "M4 6l4 4 4-4" :stroke ?title}]]
+            [:h2 ?title]]))"#;
+    let places = places_of(FOLD, "(select (?f :fold/item {:html ?item}))")?;
+    let [chain] = places.chains() else {
+        return Err(failed("one chain"));
+    };
+    let of = || -> Result<Value, JsValue> { Ok(Value::Entity("f:1".parse().map_err(failed)?)) };
+    let titled = |title: &str| ("title".to_string(), Some(Value::String(title.into())));
+    let (_, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut page = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let first = vec![Broadcast::Snapshot(LevelSnapshot {
+        chain: chain.id.clone(),
+        generation: 0,
+        lineage: None,
+        rows: vec![LevelRow {
+            key: RowKey::new([("f", Some(of()?))]),
+            holes: [("f".to_string(), Some(of()?)), titled("teal")]
+                .into_iter()
+                .collect(),
+            children: Vec::new(),
+        }],
+    })];
+    page.apply(&mount.apply(first).map_err(failed)?)
+        .map_err(failed)?;
+
+    let all = || -> Result<Vec<Element>, JsValue> {
+        let found = root.query_selector_all("svg, path")?;
+        (0..found.length())
+            .map(|at| {
+                let node = found.item(at).ok_or("a node")?;
+                node.dyn_into::<Element>().map_err(JsValue::from)
+            })
+            .collect()
+    };
+    let drawn = all()?;
+    assert_eq!(drawn.len(), 6, "{}", root.inner_html());
+    for element in &drawn {
+        assert_eq!(
+            element.namespace_uri().as_deref(),
+            Some("http://www.w3.org/2000/svg")
+        );
+    }
+    assert_eq!(
+        drawn[0].get_attribute("viewBox").as_deref(),
+        Some("0 0 202 54")
+    );
+    let size = drawn[1].get_bounding_client_rect();
+    assert!(size.width() > 0.0 && size.height() > 0.0, "a path is drawn");
+    assert_eq!(drawn[5].get_attribute("stroke").as_deref(), Some("teal"));
+
+    let click = web_sys::Event::new("click")?;
+    drawn[4].dispatch_event(&click)?;
+    assert_eq!(page.host_mut().take_fired().len(), 1);
+
+    let loads = "url(https://example.org/seen)";
+    let change = vec![Broadcast::Batch(LevelBatch {
+        chain: chain.id.clone(),
+        from: 0,
+        to: 1,
+        from_lineage: None,
+        lineage: None,
+        changes: vec![LevelChange::Changed {
+            parents: Vec::new(),
+            key: RowKey::new([("f", Some(of()?))]),
+            holes: [titled(loads)].into_iter().collect(),
+        }],
+    })];
+    page.apply(&mount.apply(change).map_err(failed)?)
+        .map_err(failed)?;
+    let title = root.query_selector("h2")?.ok_or("the title")?;
+    assert_eq!(title.text_content().as_deref(), Some(loads));
+    for (before, after) in drawn.iter().zip(all()?) {
+        assert!(before.is_same_node(Some(&after)), "a node was made again");
+    }
+    assert_eq!(drawn[5].get_attribute("stroke"), None);
+    root.remove();
+    Ok(())
+}
