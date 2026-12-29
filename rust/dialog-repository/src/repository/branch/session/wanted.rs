@@ -7,20 +7,26 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Relation, Selector};
 use parking_lot::Mutex;
 
-/// How many lookups of one relation wait at most: twice the thousand rows a
+/// How many lookups of one [kind](Kind) wait at most: twice the thousand rows a
 /// counted range holds at once, as a query can read the relation again beside
 /// the range, and asks for the same cells once more after they were taken.
 const OF_ONE: usize = 2048;
 
-/// How many wait at most between all relations: a thousand of each of eight.
+/// How many wait at most between all kinds: a thousand of each of eight.
 /// One takes some 700 bytes where the names in it are short, so a query that
 /// has all of them waits with about five and a half megabytes. That is no
 /// bound: the entity and the relation of each are held as they are written,
 /// and long ones take as much more as they are longer.
 const OF_ALL: usize = 8192;
 
-/// How many relations are told apart; those past them count as one.
-const RELATIONS: usize = 64;
+/// How many kinds are told apart; those past them count as one.
+const KINDS: usize = 64;
+
+/// The relation a lookup reads, and whether it is of an entity's cell. One by
+/// value is of a kind of its own: a range whose rows are joined by their value
+/// to the relation it is of asks for both, for each row, and would else lose
+/// the cells of rows it has not read to the lookups of those it has.
+type Kind = (Option<Relation>, bool);
 
 /// Lookups the query will make itself once its reader asks for their rows
 /// ([`Likelihood::Needed`](dialog_corpus::Likelihood::Needed)), in the order
@@ -29,7 +35,7 @@ const RELATIONS: usize = 64;
 /// They are taken only while the query waits for something. Until then one
 /// more is added for each row that passes, by each premise it passes, and
 /// nobody says which rows have been read since. So some have to be dropped,
-/// and of one relation those are the oldest, whose rows went first. They are
+/// and of one kind those are the oldest, whose rows went first. They are
 /// not the oldest of all: a premise that holds a thousand rows asks for them
 /// at once, before the premises after it ask for anything, and each of its
 /// lookups lost is a round trip of its own.
@@ -42,8 +48,8 @@ struct Waiting {
     next: u64,
     lookups: BTreeMap<u64, Arc<Selector<Constrained>>>,
     known: HashSet<Arc<Selector<Constrained>>>,
-    /// The numbers of each relation's, the oldest first.
-    of: Vec<(Option<Relation>, VecDeque<u64>)>,
+    /// The numbers of each kind's, the oldest first.
+    of: Vec<(Kind, VecDeque<u64>)>,
 }
 
 impl Wanted {
@@ -56,11 +62,11 @@ impl Wanted {
     pub(super) fn take(&self) -> Option<Selector<Constrained>> {
         let mut waiting = self.0.lock();
         let at = *waiting.lookups.first_key_value()?.0;
-        let relation = waiting
+        let kind = waiting
             .of
             .iter()
             .position(|(_, numbers)| numbers.front() == Some(&at))?;
-        waiting.drop_first(relation).map(Arc::unwrap_or_clone)
+        waiting.drop_first(kind).map(Arc::unwrap_or_clone)
     }
 }
 
@@ -69,32 +75,34 @@ impl Waiting {
         if !self.known.insert(lookup.clone()) {
             return;
         }
-        let relation = self.relation(lookup.attribute());
-        if self.of[relation].1.len() >= OF_ONE {
-            self.drop_first(relation);
+        let kind = self.kind(&lookup);
+        if self.of[kind].1.len() >= OF_ONE {
+            self.drop_first(kind);
         } else if self.lookups.len() >= OF_ALL {
             let most = (0..self.of.len()).max_by_key(|at| self.of[*at].1.len());
             most.and_then(|most| self.drop_first(most));
         }
-        self.of[relation].1.push_back(self.next);
+        self.of[kind].1.push_back(self.next);
         self.lookups.insert(self.next, lookup);
         self.next += 1;
     }
 
-    /// Where the numbers of `relation` are.
-    fn relation(&mut self, relation: Option<&Relation>) -> usize {
-        let held = self.of.iter().position(|(of, _)| of.as_ref() == relation);
+    /// Where the numbers of the lookups of `lookup`'s kind are.
+    fn kind(&mut self, lookup: &Selector<Constrained>) -> usize {
+        let (relation, cell) = (lookup.attribute(), lookup.entity().is_some());
+        let of_it = |(of, one): &Kind| of.as_ref() == relation && *one == cell;
+        let held = self.of.iter().position(|(of, _)| of_it(of));
         held.unwrap_or_else(|| {
-            if self.of.len() < RELATIONS {
-                self.of.push((relation.cloned(), VecDeque::new()));
+            if self.of.len() < KINDS {
+                self.of.push(((relation.cloned(), cell), VecDeque::new()));
             }
             self.of.len() - 1
         })
     }
 
-    /// Take the oldest of the relation at `relation`.
-    fn drop_first(&mut self, relation: usize) -> Option<Arc<Selector<Constrained>>> {
-        let at = self.of[relation].1.pop_front()?;
+    /// Take the oldest of the kind at `kind`.
+    fn drop_first(&mut self, kind: usize) -> Option<Arc<Selector<Constrained>>> {
+        let at = self.of[kind].1.pop_front()?;
         let lookup = self.lookups.remove(&at)?;
         self.known.remove(&lookup);
         Some(lookup)
@@ -104,6 +112,7 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dialog_corpus::Value;
     use std::iter::from_fn;
 
     #[cfg(target_arch = "wasm32")]
@@ -153,6 +162,27 @@ mod tests {
         assert_eq!(taken[..1024], range);
     }
 
+    /// A range asks for the cells of a thousand rows, and each row that passes
+    /// is looked for by its value in the same relation: none of the cells is
+    /// lost.
+    #[dialog_common::test]
+    fn it_loses_no_cell_to_the_lookups_by_value() {
+        let wanted = Wanted::default();
+        for row in 0..1024 {
+            wanted.add(lookup(0, row));
+        }
+        for row in 0..OF_ONE {
+            let by_value = Selector::new()
+                .the("a/r0".parse().expect("a relation"))
+                .is(Value::UnsignedInt(row as u128));
+            wanted.add(by_value);
+        }
+        let taken = taken(&wanted);
+        assert_eq!(taken.len(), 1024 + OF_ONE);
+        let cells: Vec<_> = (0..1024).map(|row| lookup(0, row)).collect();
+        assert_eq!(taken[..1024], cells);
+    }
+
     /// However many rows pass, and however many relations are read, no more
     /// wait than there is room for, and what goes is the oldest of the
     /// relation that has the most.
@@ -167,7 +197,7 @@ mod tests {
         assert_eq!(kept.first(), Some(&lookup(0, 2 * OF_ONE)));
 
         for row in 0..200 {
-            for relation in 0..3 * RELATIONS {
+            for relation in 0..3 * KINDS {
                 wanted.add(lookup(relation, row));
             }
         }

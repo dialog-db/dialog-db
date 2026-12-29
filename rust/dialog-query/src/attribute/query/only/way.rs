@@ -169,8 +169,9 @@ where
         Some(relation) => {
             let within = async {
                 let within = measure(&range, 0).await;
-                // It is read whichever way is chosen, and may show in this
-                // round trip that there is nothing to choose for.
+                // It saves this read no round trip where the relation is read
+                // instead. The next read of the range finds its leaves held,
+                // and does not go through the whole relation for a few rows.
                 if within.is_some_and(|within| within.within == 0) {
                     ahead(&range).await;
                 }

@@ -303,9 +303,12 @@ where
         })
     }
 
-    /// Say that `rows` are held, where those of this premise count.
+    /// Say that `rows` are held, where those of this premise count. Counted
+    /// ones ([`over`](Self::over)) do not: they come from the premise's own
+    /// scan, so none was taken from a premise before it, and a thousand of them
+    /// would keep the premises after it from looking ahead for as many rows.
     async fn says(&mut self, rows: usize) {
-        if self.counted {
+        if self.counted && self.rows.is_none() {
             self.held.hold(rows).await;
         }
     }

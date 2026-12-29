@@ -308,14 +308,16 @@ What this changes for you:
   those values at once: 1,200 take 8 round trips, where they took 10.
 - The lookups a query holds rows for wait in a queue that kept 1,024 of them
   and dropped the oldest, so a query of several relations lost the ones it
-  needed next, each then a round trip of its own. It now keeps 2,048 of each
-  relation and 8,192 of all. With short names that is about 5.5 MB for one
-  query while it runs, and with longer ones more.
+  needed next, each then a round trip of its own. It now keeps 2,048 lookups of
+  entities in each relation, as many by value, and 8,192 of all. With short
+  names that is about 5.5 MB for one query while it runs, and with longer ones
+  more.
 - In a join, the part that finds the rows looks further ahead once more rows
   were taken from it than the parts after it hold. They said how many they
   would hold at most, not how many they do, which could keep it at 16. A fifth
   of 1,000 documents joined with their notes in three layers takes 5 round
-  trips, where it took 8.
+  trips, where it took 8. 2,500 of 20,000 entities, found by a range and joined
+  through the entity each refers to, take 23, where they took 39.
 - The answers are the same. Their order may differ: a range read as the whole
   relation gives its rows by entity, not by value. Neither order was promised.
 - Nothing is measured or asked for ahead where no remote is read from.
