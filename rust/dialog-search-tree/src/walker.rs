@@ -170,11 +170,11 @@ fn merge_winners(shallow: Vec<PendingWinner>, deeper: Vec<PendingWinner>) -> Vec
 
 /// Which way a walk goes over its range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Towards {
-    /// To the greater keys, from the range's start.
-    End,
-    /// To the smaller keys, from the range's end.
-    Start,
+enum Towards<'a> {
+    /// To the greater keys, up to this end.
+    End(Bound<&'a [u8]>),
+    /// To the smaller keys, down to this start.
+    Start(Bound<&'a [u8]>),
 }
 
 /// The first child of `index` a walk from `start` can visit. Those before it
@@ -557,9 +557,8 @@ where
                 Bound::Unbounded => Bound::Unbounded,
             };
 
-            let bounds = (start_bytes, end_bytes);
             let Some((mut path, mut beside)) = self
-                .enter(bounds, Towards::Start, env, &reading, passing.as_deref_mut())
+                .enter(end_bytes, Towards::Start(start_bytes), env, &reading, passing.as_deref_mut())
                 .await?
             else {
                 return;
@@ -746,8 +745,8 @@ where
             };
             let Some((mut search_path, mut beside)) = self
                 .enter(
-                    (Bound::Included(start_key.as_ref()), end_bytes),
-                    Towards::End,
+                    Bound::Included(start_key.as_ref()),
+                    Towards::End(end_bytes),
                     env,
                     &reading,
                     passing.as_deref_mut(),
@@ -1033,9 +1032,9 @@ where
         }
     }
 
-    /// Goes down to the leaf a scan of the range from `start` to `end` begins
-    /// in: its first, or its last for one `towards` the start. Returns the path
-    /// to it, and the reads still out beside it.
+    /// Goes down to the leaf a scan begins in, which goes over the range that
+    /// begins `from` one bound and ends at the one it goes `towards`. Returns
+    /// the path to that leaf, and the reads still out beside it.
     ///
     /// Where the range goes on into the one leaf next to it and no further, the
     /// way to that leaf is read beside the way to the first, level by level:
@@ -1051,8 +1050,8 @@ where
     /// reader wants more than the first leaf.
     async fn enter<'a, Env, Sought>(
         &self,
-        (start, end): (Bound<&'a [u8]>, Bound<&'a [u8]>),
-        towards: Towards,
+        from: Bound<&'a [u8]>,
+        towards: Towards<'a>,
         env: &'a Env,
         reading: &'a Reading,
         mut passing: Option<&mut PassedOver<Sought>>,
@@ -1073,6 +1072,10 @@ where
     {
         let Some(root) = &self.root else {
             return Ok(None);
+        };
+        let (start, end) = match towards {
+            Towards::End(end) => (from, end),
+            Towards::Start(start) => (start, from),
         };
 
         const MAXIMUM_TREE_DEPTH: usize = 32;
@@ -1113,11 +1116,11 @@ where
             // The child to take, how many the range holds past it, whether the
             // node has any there, and the next of them.
             let (child, more, any, next) = match towards {
-                Towards::End => {
+                Towards::End(_) => {
                     let more = within.saturating_sub(first + 1);
                     (first, more, first + 1 < index.len(), first + 1)
                 }
-                Towards::Start => {
+                Towards::Start(_) => {
                     let last = within.saturating_sub(1);
                     let more = last.saturating_sub(first);
                     (last, more, last > 0, last.saturating_sub(1))
@@ -1154,14 +1157,7 @@ where
                             name: after.clone(),
                             narrow: narrow.clone(),
                             way: Box::pin(second_way(
-                                after,
-                                (start, end),
-                                towards,
-                                env,
-                                reading,
-                                narrow,
-                                sought,
-                                above,
+                                after, towards, env, reading, narrow, sought, above,
                             )),
                             started: false,
                             read: None,
@@ -1724,8 +1720,8 @@ impl<Way: Future> Beside<Way> {
 }
 
 /// Reads down to the leaf below the node `name` that a walk `towards` one end of
-/// the range from `start` to `end` comes to first, for as long as the range is
-/// `narrow` and holds no other leaf below it.
+/// its range comes to first, for as long as the range is `narrow` and holds no
+/// other leaf below it.
 /// Children that hold nothing `sought` are not read; `above` is the path to
 /// `name` to tell that by, and empty where all is sought.
 ///
@@ -1733,8 +1729,7 @@ impl<Way: Future> Beside<Way> {
 /// it, and fails there.
 async fn second_way<Key, Value, Env, Sought>(
     name: Blake3Hash,
-    (start, end): (Bound<&[u8]>, Bound<&[u8]>),
-    towards: Towards,
+    towards: Towards<'_>,
     env: &Env,
     reading: &Reading,
     narrow: Arc<AtomicBool>,
@@ -1768,8 +1763,8 @@ where
             return nodes;
         }
         let (child, alone) = match towards {
-            Towards::End => (0, matches!(index.children_within(end), Ok(0..=1))),
-            Towards::Start => {
+            Towards::End(end) => (0, matches!(index.children_within(end), Ok(0..=1))),
+            Towards::Start(start) => {
                 let last = index.len() - 1;
                 (
                     last,
