@@ -357,7 +357,7 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
         let trips = async |trigger| -> Result<Vec<(usize, usize)>> {
             let holds = Holds::Reads(trigger, copied);
             let (branch, env) = cold(holds, test_session_with_peer().await).await?;
-            let hidden = text("plain/gone", "id:9", "yes")?;
+            let hidden = text("plain/gone", "id:late", "yes")?;
             let Instruction::Assert(fact, _) = hidden.clone() else {
                 unreachable!("it is asserted")
             };
@@ -366,6 +366,7 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
                 text("plain/name", "id:first", "one")?,
                 text("plain/name", "id:7", "two")?,
                 hidden,
+                text("plain/name", "id:late", "three")?,
                 Instruction::Retract(fact),
             ] {
                 let commit = branch
@@ -382,7 +383,6 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
         };
         let with = trips(Some(copied.relation())).await?;
         let without = trips(None).await?;
-        eprintln!("TRIPS {order:?} {copied:?} {with:?} {without:?}");
         let more = without
             .iter()
             .zip(&with)
