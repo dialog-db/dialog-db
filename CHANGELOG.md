@@ -44,8 +44,9 @@ What this changes for you:
 - A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
   judged by no concept, as before. What it concludes of another type no longer
   reaches a reader of the concept.
-- A listed member read by its name, `{:state ?c}`, answers a case that is not
-  listed, as before. Read whole, the record is no match.
+- A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
+  as a member of any other type does. Only the members a pattern names are held to
+  their types: `{:rank ?r}` still answers a record whose `:state` is not listed.
 - You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
   as you can a word or a listing. In a head or a write it types nothing, and is
   refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
@@ -55,6 +56,9 @@ What this changes for you:
   refused and is now the rule with `({:a text} ?v)` on its read. The same goes
   through `=` and for the source of a `coalesce`. A fallback read as `any`, and a
   record that is retracted, are still refused.
+- A type written on what `=` takes out of a value, `(?w = {:a (text ?a)})`, counts
+  where a record made of it is written whole, `(?r = {:v ?a})`. Such a rule was
+  refused, though the refusal said to write the type.
 - In a stored rule and in the primitive form such a read is
   `({:rank natural :state [:a :b]} ?0)`. In the Rust API
   `dialog_query::definition::Kind` has a new variant, `Record`, with `RecordMember`.

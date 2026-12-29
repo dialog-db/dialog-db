@@ -496,7 +496,7 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
             record("(?f = {:a \"fb\"}) ({:source ?u :fallback ?f} coalesce ?v)"),
             vec!["{:a \"fb\"}", "{:a \"kept\"}"],
         ),
-        // As a source and as a fallback.
+        // A source read as any is narrowed, and a fallback is not.
         (
             record("(?t :rec/any* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
             "read ?f by its members and the type of each, `{:a (text ?a)}`, and tie a record of \
@@ -504,15 +504,6 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
             record(
                 "(?t :rec/any* {:a (text ?a)}) (?f = {:a ?a}) \
                  ({:source ?u :fallback ?f} coalesce ?v)",
-            ),
-            vec!["{:a \"word\"}"],
-        ),
-        (
-            record("(?t :rec/any* ?s) ({:source ?s :fallback ?u} coalesce ?v)"),
-            "read ?s by its members",
-            record(
-                "(?t :rec/any* {:a (text ?a)}) (?s = {:a ?a}) (?f = {:a \"fb\"}) \
-                 ({:source ?s :fallback ?f} coalesce ?v)",
             ),
             vec!["{:a \"word\"}"],
         ),

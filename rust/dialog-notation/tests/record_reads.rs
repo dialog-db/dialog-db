@@ -156,8 +156,7 @@ async fn it_leaves_out_what_a_head_in_full_concludes_of_another_type() -> Result
     for (head, rank, state, whole, by_name) in [
         ("{:rank ?r :state ?c}", "\"p\"", ":a", false, false),
         ("{:rank (min ?r) :state ?c}", "\"p\"", ":a", false, false),
-        // A member read by its name is of the listing's word, not its cases.
-        ("{:rank 1 :state ?c}", "\"p\"", ":z", false, true),
+        ("{:rank 1 :state ?c}", "\"p\"", ":z", false, false),
         ("{:rank 1 :state ?c}", "\"p\"", ":b", true, true),
         ("{:rank 1}", "\"p\"", ":a", false, false),
         ("?r", "\"p\"", ":a", false, false),
@@ -177,6 +176,15 @@ async fn it_leaves_out_what_a_head_in_full_concludes_of_another_type() -> Result
             ("(select (s:1 :s/pick ?v))", whole),
             ("(select (?s :s/pick* ?v))", whole),
             ("(select (?s :s/pick {:rank ?r :state ?c}))", by_name),
+            (
+                "(select (?s :s/pick {:state _}))",
+                state != ":z" && head.contains(":state"),
+            ),
+            // A member the pattern does not name is held to nothing.
+            (
+                "(select (?s :s/pick {:rank ?r}))",
+                head.starts_with("{:rank 1"),
+            ),
             ("(select (?s :s/any ?v))", true),
         ] {
             let found = rows(&mut notebook, read).await?;
@@ -248,5 +256,54 @@ async fn it_refuses_a_record_that_types_no_read() -> Result<()> {
             if why.contains("would hold of nothing")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A listed member read by its name is one of its cases. The record is elected
+/// first, and the member read of the one elected. Under `option` a member that is
+/// not there gives a row, and one of another case or another type none, whatever
+/// type it is read by.
+#[dialog_common::test]
+async fn it_reads_a_listed_member_by_its_cases() -> Result<()> {
+    const ELECTS: &str =
+        "(concept :s/note :the x.s/note :as {:state (option [:a :b]) :rank natural})
+        (concept :s/noted :the x.s/note :as {:state [:a :b] :rank natural})
+        (concept :s/note-any :the x.s/note :as any)
+        (concept :s/out :the x.s/out :as any)";
+    for (stored, rows, may) in [
+        (&["{:rank 1 :state :a}"][..], 1, ":a"),
+        (&["{:rank 1 :state :z}"], 0, ""),
+        (&["{:rank 1}"], 0, ":none"),
+        // The last is elected, listed or not.
+        (&["{:rank 1 :state :a}", "{:rank 1 :state :z}"], 0, ""),
+        (&["{:rank 1 :state :z}", "{:rank 1 :state :b}"], 1, ":b"),
+    ] {
+        let mut notebook = notebook().await?;
+        notebook.submit(ELECTS).await?;
+        notebook
+            .submit(
+                "(rule (deduce (?s :s/out ?v))
+                   (?s :s/note {:rank _ :state (option ?c)})
+                   ({:source ?c :fallback :none} coalesce ?v))",
+            )
+            .await?;
+        for value in stored {
+            notebook
+                .submit(&format!("(assert (s:1 :s/note-any {value}))"))
+                .await?;
+        }
+        let (found, _) = notebook
+            .submit("(select (?s :s/noted {:state ?c}))")
+            .await?;
+        assert_eq!(found.len(), rows, "{stored:?}: {found:?}");
+        let (found, _) = notebook.submit("(select (?s :s/noted {:rank ?r}))").await?;
+        assert_eq!(found.len(), 1, "{stored:?}: {found:?}");
+        let (found, _) = notebook.submit("(select (?s :s/out ?v))").await?;
+        let expected: Vec<String> = match may {
+            "" => Vec::new(),
+            may => vec![format!("(s:1 :s/out {may})")],
+        };
+        assert_eq!(found, expected, "{stored:?}");
+    }
     Ok(())
 }
