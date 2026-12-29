@@ -3287,6 +3287,45 @@ syntax meant every choice at once, which cost a form of forty effects two
 million tries. Parting says what each kind of member is once, costs one
 pass, and is the same on every replica.
 
+### A rule may read its own circle for what rules deduced alone
+
+Pull request pending, for [#2331](https://github.com/dialog-db/dialog-db/issues/2331).
+
+A rule whose conclusion leads back to it may now read a relation of that circle
+with `:deduced true`:
+
+```clojure
+(rule (deduce (?t :t/within* ?p)) (?t :t/parent ?p))
+(rule (deduce (?t :t/within* ?a))
+  (?t :t/parent ?p)
+  (_ claim-many {:the :app.t/within :of ?p :is ?a :deduced true}))
+```
+
+Say `t:1` is in `t:2`, that in `t:3`, and somebody stores
+`(t:3 :t/within* t:9)`. The stored fact is in no answer of a read with
+`:deduced true`, and leads to none: `t:1` is not in `t:9`. A read without it
+finds the stored fact where it is.
+
+What this changes for you:
+
+- `RuleError::Unkept` no longer refuses such a rule, and no longer sets it aside
+  after a pull. `:deduced ?d` where `?d` is used, a cause and a pick such as
+  `(max ?v)` stay refused in a circle, and so does `:deduced true` of an entry of
+  a keyed collection that its own rules read.
+- A read with `:deduced true` no longer reads the stored facts of the relation to
+  throw them away. It waits for no more round trips than the same read without
+  it, asks for no more blocks, and on a circle for fewer of both.
+- A fact stored under a relation that a live query reads so no longer wakes it.
+
+Why: "a stored value never counts" could be said of a relation only where its
+rules did not lead back to it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no rule has another identity: the rule is stored
+as it is written. A replica of 0.5 that is sent such a rule fails the reads of
+what the rule concludes, as it did before.
+
 ### Breaking: a rule that asks its own cycle what the rows do not keep is refused where it is saved
 
 [#1786](https://github.com/dialog-db/dialog-db/pull/1786), for

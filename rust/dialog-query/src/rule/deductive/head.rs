@@ -698,6 +698,38 @@ mod tests {
         Ok(())
     }
 
+    /// A read of deduced facts alone is rewritten as any other, into a rule
+    /// apart from the one that reads all there is, as its plans are kept by
+    /// its identity. The rule itself is spelled as its author wrote it.
+    #[dialog_common::test]
+    fn it_rewrites_a_read_of_deduced_facts_apart() -> anyhow::Result<()> {
+        use serde_json::{from_value, json};
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let rule = |deduced: Option<bool>| -> anyhow::Result<DeductiveRule> {
+            let mut terms = json!({ "of": var("this"), "is": var("value") });
+            if let Some(deduced) = deduced {
+                terms["deduced"] = json!(deduced);
+            }
+            Ok(from_value(json!({
+                "deduce": { "with": { "value": { "the": "doc/seen", "as": "text:" } } },
+                "when": [{
+                    "assert": { "the": { "symbol:": "doc/title" }, "cardinality": "many" },
+                    "where": terms
+                }]
+            }))?)
+        };
+        let derived = |_: &The| true;
+        let (plain, alone) = (rule(None)?, rule(Some(true))?);
+        assert_ne!(plain.this(), alone.this());
+        let read = |rule: &DeductiveRule| -> anyhow::Result<DeductiveRule> {
+            Ok(rule.reading_derived(&derived)?.expect("it reads one"))
+        };
+        assert_ne!(read(&plain)?.this(), read(&alone)?.this());
+        assert_ne!(read(&alone)?.this(), alone.this());
+        assert_eq!(rule(Some(false))?.reading_derived(&derived)?, None);
+        Ok(())
+    }
+
     #[dialog_common::test]
     fn it_returns_an_attribute_headed_rule_as_its_own_head() -> anyhow::Result<()> {
         let named = concept(&[("name", "person/name")]);

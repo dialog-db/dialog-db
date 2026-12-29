@@ -288,33 +288,34 @@ async fn it_reads_what_was_deduced_alone_in_no_trip_more() -> Result<()> {
     let _alone = simulation::counting().await;
     const ALONE: &str = "(_ claim-many {:the :app.n/e :of ?p :is ?v :deduced true})";
     const EVERY: &str = "(_ claim-many {:the :app.n/e :of ?p :is ?v})";
+    // Each with the rows it answers of every entity. `id:0001` alone holds the
+    // number 1, and two entities of three hold a number.
     let programs = [
-        ("off", r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1))"#.to_string()),
+        ("off", r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1))"#, 1),
         (
             "on",
-            r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1)) (rule (deduce (?p :n/any* "c")) (?p :n/any* "b"))"#
-                .to_string(),
+            r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1))
+               (rule (deduce (?p :n/any* "c")) INNER)"#,
+            2,
+        ),
+        // Every entity has a stored fact of the relation, and most a count.
+        (
+            "counted",
+            "(rule (deduce (?p :n/any* (count ?x))) (?p :a/e* ?x))",
+            HELD - HELD.div_ceil(3),
         ),
     ];
     let texts = ["(select (?p :n/o* ?v))", "(select (id:0001 :n/o* ?v))"];
     let mut dearer = Vec::new();
     for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
-        for (name, rules) in &programs {
+        for (name, rules, answered) in programs {
             let mut both = Vec::new();
             for read in [EVERY, ALONE] {
                 let inner = match read {
-                    ALONE => rules.replace(
-                        r#"(?p :n/any* "b"))"#,
-                        r#"(_ claim-many {:the :app.n/e :of ?p :is "b" :deduced true}))"#,
-                    ),
-                    _ => rules.clone(),
+                    ALONE => ALONE.replace("?v", "\"b\""),
+                    _ => r#"(?p :n/any* "b")"#.to_string(),
                 };
-                // The head of the first rule is no read.
-                let inner = inner.replacen(
-                    r#"(deduce (_ claim-many {:the :app.n/e :of ?p :is "b" :deduced true}))"#,
-                    r#"(deduce (?p :n/any* "b"))"#,
-                    1,
-                );
+                let inner = rules.replace("INNER", &inner);
                 let rules = format!(
                     "(concept :a/e :the app.a/e :as integer) {inner} (rule (deduce (?p :n/o* ?v)) {read})"
                 );
@@ -335,12 +336,14 @@ async fn it_reads_what_was_deduced_alone_in_no_trip_more() -> Result<()> {
             let [(waits, asks, _), (trips, requests, rows)] = &both[..] else {
                 unreachable!("two reads");
             };
-            // `id:0001` alone holds the number 1.
-            assert_eq!(*rows, [if *name == "on" { 2 } else { 1 }; 2]);
+            assert_eq!(
+                *rows,
+                [answered, answered.min(2 - usize::from(name == "counted"))]
+            );
             if trips.iter().zip(waits).any(|(one, other)| one > other)
                 || requests.iter().zip(asks).any(|(one, other)| one > other)
             {
-                dearer.push((layers, ahead, *name, both));
+                dearer.push((layers, ahead, name, both));
             }
         }
     }

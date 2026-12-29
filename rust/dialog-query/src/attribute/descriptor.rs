@@ -985,8 +985,8 @@ impl From<AttributeDescriptor> for CorpusRelation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ConceptFieldDescriptor;
     use crate::the;
+    use crate::{ConceptDescriptor, ConceptFieldDescriptor};
 
     fn ranked(values: Vec<Value>, content_type: Type) -> AttributeDescriptor {
         AttributeDescriptor::new(
@@ -1728,5 +1728,27 @@ mod collection_tests {
         let json = serde_json::to_string(&sequence).expect("serializes");
         let back: AttributeDescriptor = serde_json::from_str(&json).expect("deserializes");
         assert_eq!(back, sequence, "a collection survives the round trip");
+    }
+
+    /// That a read takes what rules deduce alone is told of the read as it
+    /// runs: the relation is the same one, and a stored attribute that says so
+    /// is not taken at its word.
+    #[dialog_common::test]
+    fn it_takes_no_word_of_a_stored_attribute_that_it_reads_deduced_facts_alone() {
+        let plain: AttributeDescriptor =
+            serde_json::from_str(r#"{"the":"todo.list/title"}"#).expect("it loads");
+        let alone = plain.clone().deduced_alone();
+        assert_ne!(alone, plain);
+        let spelled = serde_json::to_string(&alone).expect("serializes");
+        assert_ne!(spelled, serde_json::to_string(&plain).expect("serializes"));
+        let back: AttributeDescriptor = serde_json::from_str(&spelled).expect("it loads");
+        assert_eq!(back, plain);
+
+        let concept = |attribute: &AttributeDescriptor| {
+            ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(attribute.clone()))
+        };
+        assert_eq!(concept(&alone).this(), concept(&plain).this());
+        assert!(concept(&alone).reads_deduced_alone());
+        assert!(!concept(&back).reads_deduced_alone());
     }
 }

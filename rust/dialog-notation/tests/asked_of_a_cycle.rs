@@ -97,7 +97,7 @@ async fn it_accepts_a_named_layer_of_a_cycle_and_a_pick() -> Result<()> {
 
 const LINKS: &str =
     "(concept :d/link :the app.d/link :as entity) (concept :o/reach :the app.o/reach :as entity)
-(concept :o/via :the app.o/via :as entity)
+(concept :o/via :the app.o/via :as entity) (concept :d/was :the app.d/was :as boolean)
 (assert (n:1 :d/link* n:2)) (assert (n:2 :d/link* n:3))
 (rule (deduce (?x :o/reach* ?v)) (?x :d/link* ?v))";
 const REACH: &str = "(select (?x :o/reach* ?v))";
@@ -113,7 +113,7 @@ fn asking(relation: &str) -> Vec<String> {
     vec![
         format!("(?x :d/link* ?y) (?y :o/{relation}* (max ?v))"),
         format!(
-            "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced ?d}})"
+            "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced ?d}}) (_ :d/was* ?d)"
         ),
     ]
 }

@@ -253,3 +253,57 @@ async fn it_follows_what_was_deduced_and_not_what_is_stored() -> Result<()> {
     }
     Ok(())
 }
+
+/// What reads the rules' values alone answers as if nothing were stored: an
+/// optional read, a fold, a pick and an absence, on a circle and off it.
+#[dialog_common::test]
+async fn it_folds_picks_and_misses_what_was_deduced_alone() -> Result<()> {
+    let base = "(concept :v/from :the app.v/from :as integer) (concept :v/n :the app.v/n :as integer)
+(concept :v/up :the app.v/up :as entity) (concept :v/is :the app.v/is :as text)
+(concept :o/max :the app.o/max :as integer) (concept :o/count :the app.o/count :as natural)
+(concept :o/each :the app.o/each :as {:all any})
+(concept :o/none :the app.o/none :as text)
+(assert (v:1 :v/is \"one\")) (assert (v:2 :v/is \"two\")) (assert (v:1 :v/from* 1)) (assert (v:1 :v/from* 2))
+(rule (deduce (?x :v/n* ?n)) (?x :v/from* ?n))";
+    let read = "(_ claim-many {:the :app.v/n :of ?x :is ?n :deduced true})";
+    let reads = format!(
+        "(rule (deduce (?x :o/max (max ?n))) {read})
+(rule (deduce (?x :o/count (count ?n))) {read})
+(rule (deduce (?x :o/each {{:all (distinct ?n)}})) {read})
+(rule (deduce (?x :o/none ?s)) (?x :v/is ?s) (unless {read}))"
+    );
+    let circle = "(rule (deduce (?x :v/n* ?n)) (?x :v/up ?y)
+  (_ claim-many {:the :app.v/n :of ?y :is ?n :deduced true}))";
+    for closes in ["", circle] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{base} {closes} {reads}")).await?;
+        // What it answers while nothing is stored.
+        let mut distinct = None;
+        for step in [
+            "",
+            "(assert (v:1 :v/n* 99))",
+            "(assert (v:2 :v/n* 99))",
+            "(assert (v:1 :v/n* 1))",
+        ] {
+            notebook.submit(step).await?;
+            for (ask, expected) in [
+                ("(select (?x :o/max ?n))", "(v:1 :o/max 2)"),
+                ("(select (?x :o/count ?n))", "(v:1 :o/count 2)"),
+                ("(select (?x :o/none ?s))", "(v:2 :o/none \"two\")"),
+            ] {
+                assert_eq!(notebook.submit(ask).await?.0, [expected], "{closes} {step}");
+            }
+            let each = notebook.submit("(select (?x :o/each ?n))").await?.0;
+            let first = distinct.get_or_insert_with(|| each.clone());
+            assert_eq!((each.len(), &each), (1, &*first), "{closes} {step}");
+            let optional = "(select (?x :v/is ?s) (_ claim-many {:the :app.v/n :of ?x :is (option ?n) :deduced true}))";
+            let found = notebook.submit(optional).await?.0;
+            assert_eq!(found.len(), 3, "{closes} {step}: {found:?}");
+            assert!(
+                found.iter().all(|row| !row.contains("99")),
+                "{closes} {step}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
