@@ -300,6 +300,9 @@ struct Change<'f> {
 struct Heads {
     before: BTreeSet<Entity>,
     after: BTreeSet<Entity>,
+    /// Whether some rule derives the concept's rows, or what they are read
+    /// from: what is read of them is then derived whole.
+    derived: bool,
 }
 
 impl Heads {
@@ -354,9 +357,13 @@ where
     /// premise takes the two from opposite sides, as what it denied on one
     /// may stand on the other.
     ///
-    /// Both are read whole, as the last answer read them, and matched here.
-    /// Looking up the entity that moved, or its values, or joining the two
-    /// by either, reads blocks no answer did. `None` as for
+    /// The body is read whole, as the last answer read it. So is the premise
+    /// where rules derive its rows, as the last answer read that too, and the
+    /// two are matched here: looking up the entity that moved, or its values,
+    /// or joining the two by either, reads blocks no answer did. Where the
+    /// premise reads stored facts alone, an answer looked up in them the value
+    /// of each of its rows and read no others: a body of no more than
+    /// [`FEW`] heads is asked again for all of them. `None` as for
     /// [`joined`](Self::joined).
     async fn nameless(
         &self,
@@ -384,25 +391,35 @@ where
             return Ok(None);
         };
         let head = Term::<Any>::var(body.head());
+        let derived = moved.derived;
         let through = async |side: Side, entities: &BTreeSet<Entity>| {
             if entities.is_empty() {
                 return Ok(Some(BTreeSet::new()));
             }
             let mut moved = HashSet::new();
             let mut rows = Vec::new();
-            let read = try_join(
-                self.each_row(side, &alone, |row| {
-                    if entities.contains(&entity_of(row, &Term::var(MOVED))?) {
-                        moved.insert(held(row, &shared));
-                    }
-                    Some(())
-                }),
-                self.each_row(side.derivation(negated), &whole, |row| {
-                    rows.push((entity_of(row, &head)?, held(row, &shared)));
-                    Some(())
-                }),
-            );
-            let (Some(()), Some(())) = read.await? else {
+            let premise = self.each_row(side, &alone, |row| {
+                if entities.contains(&entity_of(row, &Term::var(MOVED))?) {
+                    moved.insert(held(row, &shared));
+                }
+                Some(())
+            });
+            let body = self.each_row(side.derivation(negated), &whole, |row| {
+                rows.push((entity_of(row, &head)?, held(row, &shared)));
+                Some(())
+            });
+            let read = if derived {
+                try_join(premise, body).await?
+            } else {
+                let body = body.await?;
+                let heads: BTreeSet<_> = rows.iter().map(|(entity, _)| entity).collect();
+                if body.is_some() && heads.len() <= FEW {
+                    let within = self.most.is_none_or(|most| heads.len() <= most);
+                    return Ok(within.then(|| heads.into_iter().cloned().collect()));
+                }
+                (premise.await?, body)
+            };
+            let (Some(()), Some(())) = read else {
                 return Ok(None);
             };
             // A row that holds nothing in a shared place may agree with any.
@@ -524,6 +541,10 @@ where
         }
     }
 }
+
+/// How many heads are asked again rather than a stored relation read whole to
+/// find which of them moved.
+const FEW: usize = 64;
 
 /// How many joins are asked for at once.
 const TOGETHER: usize = 64;
@@ -951,8 +972,13 @@ where
             return Ok(None);
         }
         for target in &ready {
-            let mut heads = Heads::default();
             let (rules, keeps_one) = &rules_of[target];
+            let mut heads = Heads {
+                derived: rules.len() > 1
+                    || rules.iter().any(|(_, reads)| !reads.is_empty())
+                    || targets_of[target].iter().any(|read| affected[read].derived),
+                ..Heads::default()
+            };
             for (rule, derived) in rules {
                 let mut found = Heads::default();
                 if rule.analysis().is_entity_local() && derived.is_empty() {
@@ -1927,7 +1953,8 @@ mod tests {
     /// reaches the heads that hold the values it moved between and none of
     /// the others, however many (#2233): read or negated, by its relation or
     /// by its concept, a text or a number, in a rule and in a body asked with
-    /// none.
+    /// none. A stored one that is negated is not read whole to tell them apart
+    /// for a few heads, which are all asked again.
     #[dialog_common::test]
     async fn it_reaches_by_value_what_a_nameless_derived_row_moves() -> anyhow::Result<()> {
         reaches_by_value(Type::String, |at| Value::String(at.to_string())).await?;
@@ -1993,10 +2020,16 @@ mod tests {
             let asserted = [moved_to(1)?];
             let retracted = [moved_to(0)?];
             let moved = BTreeSet::from([prizes[0].clone(), prizes[1].clone()]);
-            for read in [&by_relation, &by_concept, &by_stored] {
-                for premise_read in [
-                    Premise::Assert(read.clone()),
-                    Premise::Unless(Negation(read.clone())),
+            let few = prizes.len() <= FEW;
+            let all: BTreeSet<_> = prizes.iter().cloned().collect();
+            for (read, denied) in [
+                (&by_relation, &moved),
+                (&by_concept, &moved),
+                (&by_stored, if few { &all } else { &moved }),
+            ] {
+                for (premise_read, reached) in [
+                    (Premise::Assert(read.clone()), &moved),
+                    (Premise::Unless(Negation(read.clone())), denied),
                 ] {
                     let premises = vec![
                         premise(&prized, &[("this", "this"), ("at", "at")]),
@@ -2011,7 +2044,7 @@ mod tests {
                             affected_by_body(body, &asserted, &retracted, &after, || Some(&before));
                         assert_eq!(
                             found.await?,
-                            Some(moved.clone()),
+                            Some(reached.clone()),
                             "beside {others} others, {premise_read:?}"
                         );
                     }
