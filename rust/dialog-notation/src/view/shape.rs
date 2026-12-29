@@ -30,6 +30,7 @@
 //! of a shape's frames into the value, which the conformance test
 //! compares with what is expected of the rule.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -158,6 +159,9 @@ pub struct Shaped {
     /// The relations of other shapes its premises read, whether as calls or
     /// not.
     pub(crate) reads: BTreeSet<String>,
+    /// Whether a premise of it, or of a rule put in it, reads another
+    /// shape's value as it is stored where its rule could not be put in.
+    pub(crate) held: bool,
 }
 
 impl Shaped {
@@ -1957,6 +1961,7 @@ impl PartialEq for Shaped {
             source,
             replaced,
             reads,
+            held,
         } = self;
         let same = |one: &[DeductiveRule], other: &[DeductiveRule]| {
             let (one, other) = (one.iter(), other.iter());
@@ -1976,6 +1981,7 @@ impl PartialEq for Shaped {
             && stored_of == &other.stored_of
             && source == &other.source
             && reads == &other.reads
+            && held == &other.held
             && same(laid, &other.laid)
             && same(stored, &other.stored)
             && same(
@@ -2148,6 +2154,7 @@ impl Shaped {
             source: None,
             replaced: None,
             reads: BTreeSet::new(),
+            held: false,
         })
     }
 
@@ -2537,6 +2544,21 @@ pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> 
     })
 }
 
+/// The indexes of `premises` that read the value of a rule of `shapes` where
+/// `asked` says so of that rule.
+pub(crate) fn calls(
+    premises: &[Syntax],
+    shapes: &BTreeMap<String, Shaped>,
+    asked: impl Fn(&Shaped) -> bool,
+) -> BTreeSet<usize> {
+    let of = |premise: &Syntax| shapes.get(&read_of(premise)?.0);
+    let premises = premises.iter().enumerate();
+    premises
+        .filter(|(_, premise)| of(premise).is_some_and(&asked))
+        .map(|(at, _)| at)
+        .collect()
+}
+
 /// The first relation of `shapes` that `tree` writes: that it asserts,
 /// retracts or concludes. What it reads it reads of the rules a shape is
 /// stored as.
@@ -2626,40 +2648,36 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
     }
 }
 
-/// The rule of `relation`, whose value is `value` and which reads `read` of
-/// `shapes` by `premises`, as [`ShapeError::Recursive`] where one of those
-/// reads it in turn, through any others, and one on the way gathers: what it
-/// gathers would be known only once it was gathered. Every read of such a
-/// rule sets it aside.
+/// A rule of `relation` that reads `premise` as it is stored, as
+/// [`ShapeError::Recursive`] where the rule of `shapes` it reads comes, through
+/// any others, to read `relation` in turn: nothing would order the two.
 pub(crate) fn circular(
     relation: &str,
-    value: &Syntax,
-    premises: &[Syntax],
-    read: &BTreeSet<String>,
+    premise: &Syntax,
     shapes: &BTreeMap<String, Shaped>,
 ) -> Result<(), ShapeError> {
-    for first in read {
-        let mut open = vec![(first.as_str(), repeats(value))];
-        let mut seen = BTreeSet::new();
-        while let Some((at, gathers)) = open.pop() {
-            if at == relation {
-                if !gathers {
-                    continue;
-                }
-                let own = |name: &str| (name == first).then_some(first.as_str());
-                let premise = premises
-                    .iter()
-                    .find(|premise| relation_in(premise, &own).is_some());
+    let mut open = vec![premise];
+    let mut seen = BTreeSet::new();
+    while let Some(tree) = open.pop() {
+        let found = RefCell::new(Vec::new());
+        relation_in(tree, &|name| {
+            found.borrow_mut().push(name.to_string());
+            None
+        });
+        for name in found.into_inner() {
+            if name == relation {
                 return Err(ShapeError::Recursive {
-                    premise: premise.map_or_else(|| first.clone(), spoken),
-                    relation: relation.to_string(),
+                    premise: spoken(premise),
+                    relation: name,
                 });
             }
-            let Some(shaped) = shapes.get(at).filter(|_| seen.insert((at, gathers))) else {
-                continue;
-            };
-            let gathers = gathers || repeats(&shaped.value);
-            open.extend(shaped.reads.iter().map(|next| (next.as_str(), gathers)));
+            if let Some((_, reads, _)) = shapes
+                .get(&name)
+                .and_then(|shaped| shaped.stored_of.as_deref())
+                && seen.insert(name)
+            {
+                open.extend(reads);
+            }
         }
     }
     Ok(())
@@ -3049,10 +3067,13 @@ type Called = (Syntax, Vec<Syntax>, BTreeSet<String>);
 ///
 /// What a callee's marked elements need is given too: a row of the caller
 /// stands whether they are drawn or not, as the callee's own does.
+///
+/// A premise at an index of `held` is no call either.
 pub(crate) fn called(
     value: &Syntax,
     premises: Vec<Syntax>,
     shapes: &BTreeMap<String, Shaped>,
+    held: &BTreeSet<usize>,
 ) -> Result<Option<Called>, ShapeError> {
     let shown: BTreeSet<String> = names(value).into_iter().collect();
     let read_elsewhere = |at: usize, name: &String| {
@@ -3075,7 +3096,8 @@ pub(crate) fn called(
     let mut plain: BTreeMap<String, Syntax> = BTreeMap::new();
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
-        let call = read_of(premise).and_then(|(relation, subject, term, layer)| {
+        let read = read_of(premise).filter(|_| !held.contains(&at));
+        let call = read.and_then(|(relation, subject, term, layer)| {
             let callee = shapes.get(&relation)?;
             let placed = names(term);
             // A record asked by constants alone, `{:name "Home"}`, is a

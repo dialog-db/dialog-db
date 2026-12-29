@@ -52,10 +52,6 @@ What this changes for you:
   rule refused the second, or answered it from the first one's rows.
 - A value that is not a number is left out of a list or a set, as every other
   program did, and no longer empties the set where the engine reads it.
-- Two rules that need each other's value, one of them gathering it, are refused
-  where the second is written, `ShapeError::Recursive`, as a rule that reads its own
-  value is. One order of writing them was refused before and the other was accepted
-  with no answer.
 - An `assert` under the name of such a rule, by a program that knows the rule, is
   still refused.
 - The first select of such a value by the program that wrote the rule, on a replica

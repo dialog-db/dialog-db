@@ -1550,7 +1550,7 @@ async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
             "(?t :k7/v ?v) (?t :k8/v ?x)",
             "{:rows [] :v ",
         ),
-        ("[... (distinct ?x)]", "(?t :k7/v ?x)", "["),
+        ("[... (distinct ?x)]", "(?t :k7/v _) (?t :k7/v ?x)", "["),
     ] {
         let text = format!("{claim}(rule (deduce (?t :k400/loud {value})) {reads})");
         for ahead in [false, true] {
