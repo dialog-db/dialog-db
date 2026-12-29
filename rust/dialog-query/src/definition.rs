@@ -125,7 +125,9 @@ use std::collections::BTreeSet;
 
 mod built;
 mod canonical;
+mod divided;
 mod error;
+mod lower;
 mod named;
 mod names;
 mod number;
@@ -142,6 +144,7 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
+pub use lower::{LowerError, Lowered, OfSyntax, Place};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};
