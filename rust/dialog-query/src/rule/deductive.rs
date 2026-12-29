@@ -169,8 +169,10 @@ impl Compile for DeductiveRule {
     /// Making a head compiles a rule, so they are made only where one can
     /// fail ([`splits_by_renaming`](DeductiveRule::splits_by_renaming)).
     fn readable(self) -> Result<Self, TypeError> {
-        if !self.splits_by_renaming() {
-            self.heads()?;
+        if !self.splits_by_renaming()
+            && let Err(error) = self.heads()
+        {
+            return Err(self.refused_alone().unwrap_or(error));
         }
         Ok(self)
     }

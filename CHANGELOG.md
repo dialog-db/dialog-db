@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule with a write that can hold nothing is refused where it is written
+
+[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), for [#2320](https://github.com/dialog-db/dialog-db/issues/2320).
+
+A rule may write several relations, and one of them could be impossible: an entry
+whose key and value are one value by an `=`, with a value that is a number, since a
+key is text. That write alone was refused. Beside another write that said the value
+is text, the rule was taken, and the entry was never there to read.
+
+What this changes for you:
+
+- Such a rule is refused at the check with what the impossible write alone is
+  refused with. Take that write out, or give it another key or value.
+- Any other rule is taken and answers as before.
+
+Compatibility and migration: nothing stored is rewritten. A stored rule of this kind
+is set aside whole and reported. Before, its other relations still answered. Store
+the rule again without the impossible write to have them back.
+
+Why: a rule that is taken concludes each relation it writes.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and

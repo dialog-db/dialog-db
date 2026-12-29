@@ -188,24 +188,61 @@ async fn it_reads_beside_a_field_always_absent_on_a_filesystem_branch() -> Resul
     Ok(())
 }
 
-async fn misfit_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// A rule, and whether an error is what it is refused with.
+type Misfit = (Json, fn(&TypeError) -> bool);
+
+/// Rules of two writes of which the second can never be made: a number its
+/// relation does not hold, and an entry whose value, a number, is its key (#2320).
+fn misfits() -> [Misfit; 2] {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let text = json!({
+        "attribute": { "the": "out/text", "as": "text:" }, "of": var("this"), "is": var("text")
+    });
+    let number = json!({
+        "attribute": { "the": "out/v", "as": "natural:" }, "of": var("this"), "is": -4
+    });
+    let entry = json!({
+        "attribute": {
+            "the": { "domain": "out.v", "keyed": "dictionary" },
+            "as": "natural:",
+            "cardinality": "many"
+        },
+        "of": var("this"),
+        "key": var("text"),
+        "is": var("same")
+    });
+    // Read with no type: only the first write says it is text.
+    let titled = json!({
+        "assert": { "with": { "text": { "the": "doc/title" } } },
+        "where": { "this": var("this"), "text": var("text") }
+    });
+    let tie = json!({ "assert": "==", "where": { "this": var("same"), "is": var("text") } });
+    [
+        (
+            json!({ "deduce": [text, number], "when": [titled] }),
+            |error| matches!(error, TypeError::TypeInference { reason } if reason.contains("-4")),
+        ),
+        (
+            json!({ "deduce": [text, entry], "when": [titled, tie] }),
+            |error| matches!(error, TypeError::HeadField { field, .. } if field == "same/key"),
+        ),
+    ]
+}
+
+async fn misfit_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    (misfit, refusal): Misfit,
+) -> Result<()> {
     let titled = json!([{
         "assert": { "with": { "text": { "the": "doc/title", "as": "text:" } } },
         "where": { "this": { "?": { "name": "this" } }, "text": { "?": { "name": "text" } } }
     }]);
     let text = |the: &str| json!({ "the": the, "as": "text:" });
-    let var = |name: &str| json!({ "?": { "name": name } });
-    let misfit = json!({
-        "deduce": [
-            { "attribute": text("out/text"), "of": var("this"), "is": var("text") },
-            { "attribute": { "the": "out/v", "as": "natural:" }, "of": var("this"), "is": -4 }
-        ],
-        "when": titled
-    });
     let descriptor: DeduceDescriptor = serde_json::from_value(misfit.clone())?;
     let refused = descriptor.compile();
     assert!(
-        matches!(&refused, Err(TypeError::TypeInference { reason }) if reason.contains("-4")),
+        matches!(&refused, Err(error) if refusal(error)),
         "{refused:?}"
     );
 
@@ -283,21 +320,27 @@ async fn misfit_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
 }
 
 #[dialog_common::test]
-async fn it_sets_aside_a_rule_of_a_number_its_relation_does_not_hold_on_a_volatile_branch()
--> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
-    misfit_scenario(&session, &peer).await
+async fn it_sets_aside_a_rule_with_a_write_that_cannot_be_made_on_a_volatile_branch() -> Result<()>
+{
+    for misfit in misfits() {
+        let (session, peer) = test_session_with_peer().await;
+        misfit_scenario(&session, &peer, misfit).await?;
+    }
+    Ok(())
 }
 
-/// A browser has no filesystem: `it_sets_aside_a_rule_of_a_number_its_relation_does_not_hold_on_a_volatile_branch`
+/// A browser has no filesystem: `it_sets_aside_a_rule_with_a_write_that_cannot_be_made_on_a_volatile_branch`
 /// runs the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_sets_aside_a_rule_of_a_number_its_relation_does_not_hold_on_a_filesystem_branch()
--> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    misfit_scenario(&session, &peer).await
+async fn it_sets_aside_a_rule_with_a_write_that_cannot_be_made_on_a_filesystem_branch() -> Result<()>
+{
+    for misfit in misfits() {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        misfit_scenario(&session, &peer, misfit).await?;
+    }
+    Ok(())
 }
 
 /// The first rule reads an entry of the dictionary `doc.list` with no type,

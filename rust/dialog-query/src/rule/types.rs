@@ -1695,6 +1695,15 @@ impl TypeEnv {
         })
     }
 
+    /// Whether the equalities of `premises` tie any two of `names`, which are
+    /// different variables: a value holds both, and so is of both their types.
+    pub(crate) fn ties_any(premises: &[Premise], names: &[&str]) -> bool {
+        names.iter().enumerate().any(|(at, name)| {
+            let tied = Self::tied_names(premises, name);
+            names[at + 1..].iter().any(|other| tied.contains(other))
+        })
+    }
+
     /// `name`, and the variables the equalities of `premises` tie it to.
     pub(crate) fn tied_names<'a>(premises: &'a [Premise], name: &'a str) -> HashSet<&'a str> {
         let ties: Vec<(&str, &str)> = Self::ties(premises).collect();

@@ -319,6 +319,17 @@ impl Write {
                 .is_none_or(|key| key.name().is_some_and(|key| key != of && key != value))
     }
 
+    /// The variables among the entity, the value and the key.
+    pub(crate) fn operand_names(&self) -> Vec<&str> {
+        let value = self.is.as_term();
+        let operands = [Some(&self.of), value, self.key.as_ref()];
+        operands
+            .into_iter()
+            .flatten()
+            .filter_map(Term::name)
+            .collect()
+    }
+
     /// Whether the write retracts whatever its cell holds: a retraction
     /// whose value is a blank.
     pub fn retracts_cell(&self) -> bool {

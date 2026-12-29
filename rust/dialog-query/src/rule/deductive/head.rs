@@ -23,8 +23,9 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::rule::deductive::{DeductiveRule, Origin};
+use crate::rule::types::TypeEnv;
 use crate::rule::write::{Polarity, Write, Writes};
-use crate::rule::{compile_internal, compile_selective};
+use crate::rule::{compile_internal, compile_selective, compile_writes_internal};
 use crate::term::Term;
 use crate::type_system::{Primitive, Type as Kind, reads_concluded};
 use crate::types::Any;
@@ -128,6 +129,9 @@ impl DeductiveRule {
     /// asked too: a head requires fewer variables than the rule does, and
     /// what is required decides there what is present. So is one that writes a
     /// number into fields of several types, which the rule reads as none does.
+    /// And one with a write whose operands an equality ties, a key and its
+    /// value say: they are one value, which has to be of the type of each, and
+    /// a type that another write gives it hides that this one's are two.
     pub(super) fn splits_by_renaming(&self) -> bool {
         self.is_attribute_headed()
             || self.reduce().is_empty()
@@ -139,6 +143,33 @@ impl DeductiveRule {
                         .all(|write| !write.optional && write.has_operands_of_its_own())
                 })
                 && !self.analysis().premises().any(may_leave_missing)
+                && !self.ties_operands()
+    }
+
+    /// Whether an equality of the body ties two operands of one write.
+    fn ties_operands(&self) -> bool {
+        let premises = self.analysis().premises();
+        let equality = |premise: &&Premise| {
+            matches!(
+                premise,
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(_)))
+            )
+        };
+        let ties: Vec<Premise> = premises.filter(equality).cloned().collect();
+        let mut writes = self.writes().into_iter().flat_map(|writes| &writes.assert);
+        !ties.is_empty() && writes.any(|write| TypeEnv::ties_any(&ties, &write.operand_names()))
+    }
+
+    /// What the first write of this rule that cannot be made is refused with
+    /// where it stands alone, in the names its author gave: a head names its
+    /// operands itself. `None` where each compiles alone.
+    pub(super) fn refused_alone(&self) -> Option<TypeError> {
+        let premises: Vec<_> = self.analysis().premises().cloned().collect();
+        let writes = self.writes().filter(|_| self.reduce().is_empty())?;
+        writes.assert.iter().find_map(|write| {
+            let alone = Writes::asserting([write.clone()]);
+            compile_writes_internal::<DeductiveRule>(alone, premises.clone()).err()
+        })
     }
 
     /// This rule split into one rule per head attribute.
@@ -649,6 +680,103 @@ mod tests {
             matches!(refused, Err(TypeError::TypeInference { .. })),
             "{refused:?}"
         );
+        Ok(())
+    }
+
+    /// A rule that is taken has a head for each write, whichever operands an
+    /// `==` ties and whatever types the writes say, in either order. A type that
+    /// one write gives a value hid that another's key and value are of two
+    /// (#2320): the rule is refused with what that write alone is refused with.
+    #[dialog_common::test]
+    fn it_refuses_a_rule_with_a_write_that_is_refused_alone() -> anyhow::Result<()> {
+        use serde_json::{Value as Json, from_value, json};
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let write = |the: Json, kind: Option<&str>, of: &str, is: &str, key: Option<&str>| {
+            let mut write = json!({
+                "attribute": { "the": the, "cardinality": "many" }, "of": var(of), "is": var(is)
+            });
+            if let Some(kind) = kind {
+                write["attribute"]["as"] = json!(kind);
+            }
+            if let Some(key) = key {
+                write["key"] = var(key);
+            }
+            write
+        };
+        let read = |the: &str, is: &str| {
+            json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+                "where": { "of": var("s"), "is": var(is) }
+            })
+        };
+        let kinds = [None, Some("text:"), Some("natural:"), Some("entity:")];
+        let entries = json!({ "domain": "out.d", "keyed": "dictionary" });
+        let (mut taken, mut refused) = (0, 0);
+        for tied in [false, true] {
+            let mut when = vec![read("doc/a", "a"), read("doc/b", "b")];
+            if tied {
+                when.push(json!({ "assert": "==", "where": { "this": var("a"), "is": var("b") } }));
+            }
+            let compile = |deduce: &[&Json]| {
+                from_value::<DeduceDescriptor>(json!({ "deduce": deduce, "when": when }))
+                    .map(|rule| rule.compile())
+            };
+            let mut seconds = Vec::new();
+            for kind in kinds {
+                for of in ["s", "a"] {
+                    seconds.push(write(json!("out/g"), kind, of, "b", None));
+                    for (is, key) in [("a", "b"), ("b", "a")] {
+                        seconds.push(write(entries.clone(), kind, of, is, Some(key)));
+                    }
+                }
+            }
+            for (first, second) in kinds
+                .iter()
+                .map(|kind| write(json!("out/f"), *kind, "s", "a", None))
+                .flat_map(|first| seconds.iter().map(move |second| (first.clone(), second)))
+            {
+                let rule = compile(&[&first, second])?;
+                let turned = compile(&[second, &first])?;
+                match (&rule, &turned) {
+                    (Ok(rule), Ok(_)) => {
+                        assert_eq!(rule.heads()?.len(), 2, "{first} {second}");
+                        compile(&[second])??;
+                        taken += 1;
+                    }
+                    (Err(_), Err(_)) => refused += 1,
+                    _ => panic!("{first} {second}: {rule:?} or {turned:?}"),
+                }
+            }
+        }
+        assert!(taken > 60 && refused > 20, "{taken} {refused}");
+
+        // The rule of #2320: a value that is a key, and a number.
+        let when = [
+            json!({
+                "assert": { "the": { "domain": "doc", "keyed": "dictionary" }, "cardinality": "many" },
+                "where": { "of": var("d"), "key": var("k"), "is": var("x") }
+            }),
+            json!({ "assert": "==", "where": { "this": var("w"), "is": var("x") } }),
+        ];
+        let compile = |deduce: &[&Json]| {
+            from_value::<DeduceDescriptor>(json!({ "deduce": deduce, "when": when }))
+                .map(|rule| rule.compile())
+        };
+        let text = write(json!("out/f"), Some("text:"), "k", "x", None);
+        let number = write(entries, Some("decimal:2"), "k", "w", Some("x"));
+        compile(&[&text])??;
+        for deduce in [vec![&number], vec![&text, &number], vec![&number, &text]] {
+            let refused = compile(&deduce)?;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(TypeError::HeadField { field, variable, declared, .. })
+                        if field == "w/key" && variable == "w/key"
+                            && **declared == Kind::from(ValueType::String)
+                ),
+                "{refused:?}"
+            );
+        }
         Ok(())
     }
 
