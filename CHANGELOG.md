@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### In a loop of rules, a head that names a type concludes that type alone
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
+[#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
 
 A rule that writes `p/a` as an `integer:` from a read of `p/c` that names no
 type hands on the integers of `p/c`. Where `p/c` is in turn made of `p/a`, it
