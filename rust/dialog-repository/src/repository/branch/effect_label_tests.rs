@@ -20,7 +20,7 @@ use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError};
 
 /// A rule tagging a document by its title, as `transaction/induce.rs`
-/// tests write it.
+/// tests write it, where it has no such tag.
 fn tagger() -> InductiveRule {
     serde_json::from_value(json!({
         "assert!": {
@@ -33,6 +33,15 @@ fn tagger() -> InductiveRule {
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "tag" } }
+            }
+        }],
+        "unless": [{
+            "assert": {
+                "with": { "tag": { "the": "derived/tag", "as": "text:" } }
+            },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "tag": { "?": { "name": "tag" } }
             }
         }]
     }))
@@ -308,6 +317,111 @@ async fn an_upgrade_moves_an_effects_names_with_it_on_a_filesystem_branch() -> R
     use crate::helpers::filesystem_session_with_peer;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     upgrade_scenario(&session, &peer).await
+}
+
+/// What is said of a rule: its comment, its name, its source map, what an
+/// application and a peer say of it.
+const SAID: [&str; 5] = [
+    "syntax.meta/description",
+    "xyz.my/tag",
+    "dialog.meta/name",
+    "dialog.source/names",
+    "dialog.some/thing",
+];
+
+fn said(the: &str, by: &str) -> Value {
+    match the {
+        "dialog.meta/name" => keyword(by),
+        "dialog.source/names" => Value::Bytes(by.into()),
+        _ => Value::String(by.into()),
+    }
+}
+
+/// All that is said of a rule goes with it to the entity it has now, and a fact
+/// that names the rule names that one. Two rules stored under one entity each
+/// take what was said of it, and a fact that names it, which says neither, is
+/// left. A rule that keeps its entity keeps its facts.
+async fn said_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (flip, plain) = (tagger().labeled(label("doc/title"))?, tagger());
+    let mut stays = serde_json::to_value(tagger())?.to_string();
+    stays = stays.replace("doc/title", "doc/name");
+    let stays: InductiveRule = serde_json::from_str(&stays)?;
+    let install = branch.transaction().assert(stays.clone()).commit();
+    install.publish().perform(session).await?;
+    branch.refresh(session).await?;
+
+    let (one, two): (Entity, Entity) = ("rule:one".parse()?, "rule:two".parse()?);
+    let mut changes = Changes::new();
+    let mut record = |the: &str, of: &Entity, is: Value| -> Result<()> {
+        let many = dialog_corpus::Cardinality::Many;
+        changes.record(the.parse()?, of.clone(), is, many);
+        Ok(())
+    };
+    let source = "dialog.rule/source";
+    let body = |name: &str| with(&flip.encode(), "name", name);
+    record(source, &one, Value::Bytes(body("app/flip")?))?;
+    record(source, &two, Value::Bytes(body("app/turn")?))?;
+    record(source, &two, Value::Bytes(plain.encode()))?;
+    for the in SAID {
+        record(the, &one, said(the, "one"))?;
+        record(the, &two, said(the, "two"))?;
+        record(the, &stays.this(), said(the, "stays"))?;
+    }
+    let notes: [Entity; 3] = ["note:1".parse()?, "note:2".parse()?, "note:3".parse()?];
+    for (note, rule) in notes.iter().zip([&one, &two, &stays.this()]) {
+        record("about/rule", note, Value::Entity(rule.clone()))?;
+    }
+    arrive(&branch, session, changes).await?;
+
+    let migrated = branch.migrate().perform(session).await?;
+    assert_eq!(migrated.rules.reinstalled.len(), 3, "{migrated:?}");
+    let sorted = |mut held: Vec<Value>| {
+        held.sort_by_key(|value| format!("{value:?}"));
+        held
+    };
+    for the in SAID {
+        for from in [&one, &two] {
+            assert_eq!(values(&branch, session, the, from).await?, vec![], "{the}");
+        }
+        for (rule, by) in [
+            (flip.this(), &["one", "two"][..]),
+            (plain.this(), &["two"]),
+            (stays.this(), &["stays"]),
+        ] {
+            let held = sorted(values(&branch, session, the, &rule).await?);
+            let by = sorted(by.iter().map(|by| said(the, by)).collect());
+            assert_eq!(held, by, "{the} of {rule}");
+        }
+    }
+    for (note, rule) in notes.iter().zip([flip.this(), two, stays.this()]) {
+        let held = values(&branch, session, "about/rule", note).await?;
+        assert_eq!(held, vec![Value::Entity(rule)], "{note}");
+    }
+
+    let again = branch.migrate().perform(session).await?;
+    assert_eq!(again.revision, None, "{again:?}");
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn an_upgrade_moves_what_is_said_of_a_rule_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    said_scenario(&session, &peer).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `an_effect_is_stored_with_its_trigger_on_a_filesystem_branch` says: the web
+/// runs `an_upgrade_moves_what_is_said_of_a_rule_on_a_volatile_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn an_upgrade_moves_what_is_said_of_a_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    said_scenario(&session, &peer).await
 }
 
 /// A `dialog.rule/name` no name can be made of, which a peer wrote, stops

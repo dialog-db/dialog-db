@@ -48,13 +48,22 @@ fn labels() -> Result<InductiveRule> {
     }))?)
 }
 
-/// Writes one more than `from` holds into `to`, for whoever has a name.
+/// Writes one more than each number `from` holds into `to`, beside what is
+/// there, for whoever has a name. One that replaced what it counts from would
+/// be left by the migration at the first number.
 fn counts(from: &str, to: &str) -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
-        "assert!": { "with": { "next": { "the": to, "as": "natural:" } } },
+        "assert!": { "with": {
+            "next": { "the": to, "as": "natural:", "cardinality": "many" }
+        } },
         "when": [
             read("user/name", "text:", "name"),
-            read(from, "natural:", "before"),
+            {
+                "assert": { "with": {
+                    "is": { "the": from, "as": "natural:", "cardinality": "many" }
+                } },
+                "where": { "this": var("this"), "is": var("before") }
+            },
             {
                 "assert": "math/sum",
                 "where": { "of": var("before"), "with": { "natural:": 1 }, "is": var("next") }

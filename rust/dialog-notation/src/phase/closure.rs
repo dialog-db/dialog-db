@@ -10,9 +10,11 @@
 //! row, not a binding of it; and a variable only an optional field binds
 //! is never tied, so an equality does not make it required.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
+use crate::phase::place::Places;
 use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::spread::{Gather, is_rows, parts};
@@ -201,9 +203,6 @@ fn closed_keeping(
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
     let in_head: BTreeSet<String> = order.iter().cloned().collect();
-    for premise in body {
-        premise.variables(&mut order);
-    }
     let layers: BTreeSet<String> = body
         .iter()
         .filter_map(|premise| match premise {
@@ -250,6 +249,18 @@ fn closed_keeping(
             found.into_iter().map(|(name, _)| name).collect()
         })
         .collect();
+    if classes.parent.len() > 1 {
+        // The body's own variables by where they stand in it, so that which
+        // of those tied stands for the others does not follow the order the
+        // premises are written in.
+        let mut own = Vec::new();
+        for premise in body {
+            premise.variables(&mut own);
+        }
+        let places = Places::of(body);
+        own.sort_by_cached_key(|name| places.of_variable(name));
+        order.extend(own);
+    }
     let tied = classes.members(&order);
     fits(&tied, &classes, body)?;
     // A row a head repeats is told by a variable it is of, so one whose every
@@ -332,12 +343,19 @@ fn closed_keeping(
             }
             // A head parameter keeps its name; otherwise a variable
             // naming a read's layer does, so a refusal of that read's
-            // layer names the variable its author wrote there.
+            // layer names the variable its author wrote there: of several,
+            // the first by name, so that no order of the premises shows.
             None => Syntax::Variable(
                 heads
                     .first()
                     .map(|name| (*name).clone())
-                    .or_else(|| members.iter().find(|name| layers.contains(*name)).cloned())
+                    .or_else(|| {
+                        members
+                            .iter()
+                            .filter(|name| layers.contains(*name))
+                            .min()
+                            .cloned()
+                    })
                     .unwrap_or_else(|| members[0].clone()),
             ),
         };
@@ -540,7 +558,7 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
         }
         consumed[at] = true;
     }
-    classes.settle()?;
+    classes.settle(body)?;
     Ok((classes, consumed))
 }
 
@@ -989,7 +1007,7 @@ fn of_a_row(row: &Syntax, found: &mut Vec<String>) {
     }
 }
 
-/// Into `found`, the variables of each row `head` repeats, `... #{[:li ?v]}`,
+/// Into `found`, the variables of each row `head` repeats, `... (distinct [:li ?v])`,
 /// and the key of each it repeats in the order of one.
 fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
     match head {
@@ -1106,14 +1124,16 @@ impl Classes {
             .push(constant.clone());
     }
 
-    /// Give each class the one constant its ties make it, every tie being
-    /// read. A class tied to constants that are no one value is refused,
+    /// Give each class the one constant its ties in `body` make it, every tie
+    /// being read. A class tied to constants that are no one value is refused,
     /// naming all its variables and all its constants, so the refusal is
     /// the same in whatever order the ties are written. Each such class is
-    /// refused, by the words of its refusal.
-    fn settle(&mut self) -> Result<(), Vec<Error>> {
+    /// refused, by the words of its refusal, which name its variables by
+    /// where they stand in `body`.
+    fn settle(&mut self, body: &[Syntax]) -> Result<(), Vec<Error>> {
+        let places = LazyCell::new(|| Places::of(body));
         let mut refused = Vec::new();
-        for (root, members) in self.members(&[]) {
+        for (root, mut members) in self.members(&[]) {
             let Some(constants) = self.constants.get(&root) else {
                 continue;
             };
@@ -1131,7 +1151,10 @@ impl Classes {
                 [one] => {
                     self.constant.insert(root, one.clone());
                 }
-                several => refused.push(apart(&members, several)),
+                several => {
+                    members.sort_by_cached_key(|name| places.of_variable(name));
+                    refused.push(apart(&members, several));
+                }
             }
         }
         in_words(refused)
@@ -1201,12 +1224,11 @@ fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
     )
 }
 
-/// Why a class of the variables `members` is refused, tied to `values`,
+/// Why a class of the variables `members`, in this order, is refused, tied to `values`,
 /// constants of which no two are one value: in words that do not follow
 /// the order its ties are written in.
 fn apart(members: &[String], values: &[Syntax]) -> String {
-    let mut named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
-    named.sort();
+    let named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
     let mut said: Vec<String> = values.iter().map(ToString::to_string).collect();
     said.sort();
     let said = match said.as_slice() {
@@ -1221,7 +1243,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, an `(assert head …)`, closed over its body's equalities
+/// `definition`, a `(rule (deduce head) …)`, closed over its body's equalities
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
@@ -1335,14 +1357,14 @@ pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
     })
 }
 
-/// `(effect trigger :name name premise… (assert fact)… (retract fact)…)`
-/// closed over the equalities among its premises, its trigger one of
-/// them, as [`closed_core`] closes the `induce` it stands for.
+/// `(rule part :key value… part…)`, its premises and what it writes in
+/// whatever order, closed over the equalities among its premises, as
+/// [`closed_core`] closes the `induce` it stands for.
 pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
     let Syntax::Application(operator, operand) = effect else {
         return Ok(effect.clone());
     };
-    let Some((trigger, mut rest)) = operand.items.split_first() else {
+    let Some((first, mut rest)) = operand.items.split_first() else {
         return Ok(effect.clone());
     };
     let mut attributes = Vec::new();
@@ -1352,25 +1374,22 @@ pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
         attributes.extend([key.clone(), value.clone()]);
         rest = after;
     }
-    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = rest
-        .iter()
+    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = std::iter::once(first)
+        .chain(rest)
         .cloned()
         .partition(|part| matches!(part.applies(), Some("assert" | "retract")));
-    let mut body = vec![trigger.clone()];
-    body.extend(premises);
     let named = attributes.len();
     let head = Syntax::Tuple(attributes.into_iter().chain(writes).collect());
-    let (head, body) = closed_deduction(&head, &body)?;
-    // The trigger is a read and no equality, so it is still the first.
-    let (Syntax::Tuple(mut attributes), Some((trigger, premises))) = (head, body.split_first())
-    else {
+    let (head, premises) = closed_deduction(&head, &premises)?;
+    let Syntax::Tuple(mut attributes) = head else {
         return Ok(effect.clone());
     };
     let writes = attributes.split_off(named);
-    let mut items = vec![trigger.clone()];
+    // The attributes stand after the first part, whichever is left first.
+    let mut parts = premises.into_iter().chain(writes);
+    let mut items: Vec<Syntax> = parts.next().into_iter().collect();
     items.extend(attributes);
-    items.extend(premises.iter().cloned());
-    items.extend(writes);
+    items.extend(parts);
     Ok(Syntax::Application(
         operator.clone(),
         Parameters {

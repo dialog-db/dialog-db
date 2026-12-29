@@ -16,11 +16,12 @@ use crate::pattern;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::{Proposition, shaped};
-use crate::rule::refuse_blank_inputs;
 use crate::rule::types::TypeEnv;
+use crate::rule::{refuse_blank_inputs, refuse_outgrown};
 use crate::selection::{self, Match};
 use crate::term::Term;
 use crate::types::Any;
+use crate::unmade::Maker;
 use serde::ser::SerializeStruct as _;
 use serde::{Serialize, Serializer};
 
@@ -96,12 +97,7 @@ impl PremiseQuery {
     ) -> Result<Self, TypeError> {
         let select: Vec<String> = select.into_iter().map(Into::into).collect();
         if let Some(premise) = shaped::negated(&premises) {
-            return Err(TypeError::TypeInference {
-                reason: format!(
-                    "{premise} is negated: a read or a formula holding a pattern, or a read by \
-                     a key it binds, is more than one premise, and a negation is of one"
-                ),
-            });
+            return Err(TypeError::NegatedPattern { premise });
         }
         // Inferred over the premises as the planner lowers them, which is
         // what planning without types infers over, so the plan is the one
@@ -114,7 +110,10 @@ impl PremiseQuery {
                 })?,
             );
         refuse_blank_inputs(&lowered)?;
-        let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
+        refuse_outgrown(&lowered)?;
+        let plan = Planner::with_types(premises.clone(), types.clone())
+            .plan(&Environment::new())?
+            .made_by(|| Maker::new([], lowered.clone(), types.clone()));
         let query = Self {
             plan: Arc::new(plan),
             premises: Arc::new(premises),
@@ -133,6 +132,11 @@ impl PremiseQuery {
         Ok(query)
     }
 
+    /// Whose the premises are: the query's own.
+    fn maker(&self) -> Maker {
+        Maker::new([], (*self.lowered).clone(), self.types.clone())
+    }
+
     /// This query, its rows carrying also the entity `variable` binds:
     /// a row whose `variable` is bound to another value than an entity
     /// fails the query as it is answered.
@@ -141,6 +145,8 @@ impl PremiseQuery {
         if !self.binds(&variable) {
             return Err(TypeError::UnselectedVariable { variable });
         }
+        let plan = (*self.plan).clone();
+        self.plan = Arc::new(plan.made_by(|| self.maker().about(&variable)));
         self.this = Some(variable);
         self.pinned = None;
         self.scoped = Arc::new(OnceLock::new());
@@ -283,7 +289,7 @@ impl Application for PremiseQuery {
             Planner::with_types((*self.premises).clone(), self.types.clone())
                 .plan(&scope)
                 .ok()
-                .map(Arc::new)
+                .map(|plan| Arc::new(plan.made_by(|| self.maker().about(this))))
         });
         let Some(plan) = scoped.clone() else {
             return Restriction::Unsupported;

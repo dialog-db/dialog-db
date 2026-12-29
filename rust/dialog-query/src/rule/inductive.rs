@@ -26,16 +26,18 @@ use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::{Identity, Label};
+use crate::rule::canonical::{Identity, Label, Trigger};
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
 use crate::rule::statement::{self, Reach, direct_reach};
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
-use crate::{Environment, Parameters, Proposition, Term};
+use crate::unmade::Maker;
+use crate::{Environment, Parameters, Proposition, Term, Value};
 use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
@@ -125,6 +127,12 @@ impl InductiveRule {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
             .plan(scope)
             .expect("an analyzed rule is plannable by construction")
+            .made_by(|| self.maker())
+    }
+
+    /// Whose the premises of this rule are.
+    pub fn maker(&self) -> Maker {
+        Maker::held_as([self.this()], &self.analysis)
     }
 
     /// Required operand names of the head.
@@ -167,16 +175,16 @@ impl InductiveRule {
 
     /// This rule firing on `label.trigger`, as an effect is written: part
     /// of what it is, so the same body on another trigger is another rule.
-    /// The trigger is a relation's name, `domain/name`, and an attribute
-    /// the rule reads where it must hold, `when`.
+    /// Each relation of the trigger is one the rule reads where it must
+    /// hold, `when`.
     pub fn labeled(self, label: Label) -> Result<Self, TypeError> {
-        if let Some(trigger) = &label.trigger {
+        for trigger in label.trigger.iter().flat_map(Trigger::relations) {
             // A relation's name first: a trigger that is none is refused
             // as one, not as one the rule does not read.
             trigger
                 .parse::<Relation>()
                 .map_err(|_| TypeError::InvalidAttributeSyntax {
-                    actual: trigger.clone(),
+                    actual: trigger.to_string(),
                 })?;
             let read = trigger
                 .parse::<dialog_corpus::Relation>()
@@ -186,8 +194,8 @@ impl InductiveRule {
             if !read.is_some_and(|read| when.contains(&read)) {
                 return Err(TypeError::TypeInference {
                     reason: format!(
-                        "an effect fires on `{trigger}`, which no premise of it reads where \
-                         it must hold"
+                        "`:on` names `{trigger}`, which no premise of the rule reads where it \
+                         must hold"
                     ),
                 });
             }
@@ -198,9 +206,51 @@ impl InductiveRule {
         }
     }
 
-    /// The attribute this rule fires on, where it is written with one.
+    /// What this rule fires on, where it is written with a trigger.
     pub fn label(&self) -> &Label {
         &self.spelling().label
+    }
+
+    /// The attributes this rule is listed by: each it fires on, and,
+    /// where that is a command, every other command it reads, as it fires in
+    /// the one round that holds them all. None for a rule written
+    /// with no trigger.
+    pub fn triggers(&self) -> impl Iterator<Item = &str> {
+        let trigger = self.label().trigger.as_ref();
+        let commands: BTreeSet<&str> = match trigger {
+            Some(_) => self.commands(),
+            None => BTreeSet::new(),
+        };
+        let fires: BTreeSet<&str> = trigger.iter().flat_map(|on| on.relations()).collect();
+        let others = match fires.is_disjoint(&commands) {
+            true => BTreeSet::new(),
+            false => &commands - &fires,
+        };
+        fires.into_iter().chain(others)
+    }
+
+    /// The attributes this rule reads on a channel where they must hold.
+    fn commands(&self) -> BTreeSet<&str> {
+        let mut commands = BTreeSet::new();
+        for premise in &self.analysis.premises {
+            let Premise::Assert(Proposition::Attribute(query)) = premise else {
+                continue;
+            };
+            let on_channel = matches!(query.layer().as_constant(), Some(Value::Entity(layer))
+                if layer.as_str().starts_with("channel:"));
+            if let (true, Some(Value::Symbol(read))) = (on_channel, query.the().as_constant()) {
+                commands.insert(read.as_str());
+            }
+        }
+        commands
+    }
+
+    /// The relations this rule fires on, where it is written with a trigger;
+    /// none where it is not, as it fires on every premise.
+    pub fn fires_on(&self) -> Vec<dialog_corpus::Relation> {
+        let trigger = self.label().trigger.iter();
+        let relations = trigger.flat_map(Trigger::relations);
+        relations.filter_map(|name| name.parse().ok()).collect()
     }
 
     /// Which premises of [`analysis`](Self::analysis) read the trigger
@@ -212,21 +262,15 @@ impl InductiveRule {
     /// (`Writes::lowered`) is the engine's, not the writer's, and is not
     /// among them, though the cell be the trigger's.
     pub fn trigger_premises(&self) -> Vec<usize> {
-        let Some(trigger) = self
-            .label()
-            .trigger
-            .as_ref()
-            .and_then(|trigger| trigger.parse::<dialog_corpus::Relation>().ok())
-        else {
-            return Vec::new();
-        };
+        let fires = self.fires_on();
+        let covers = |reach: Reach| fires.iter().any(|the| reach.covers(the));
         let reads = |proposition: &Proposition| match proposition {
             Proposition::Concept(query) => query
                 .predicate
                 .with()
                 .iter()
-                .any(|(_, field)| Reach::of(field.the()).covers(&trigger)),
-            read => direct_reach(read).is_some_and(|reach| reach.covers(&trigger)),
+                .any(|(_, field)| covers(Reach::of(field.the()))),
+            read => direct_reach(read).is_some_and(covers),
         };
         self.analysis
             .premises

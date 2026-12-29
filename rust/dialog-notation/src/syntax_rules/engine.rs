@@ -12,7 +12,7 @@ use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::PremiseQuery;
 use dialog_query::session::{QuarantineReason, RuleRegistry};
 use dialog_query::{AttributeDescriptor, AttributeQuery, ConceptQuery, DeductiveRule, Term};
-use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
+use dialog_repository::{Entry, Ephemeral, KeptRules, QueryLayer, Report};
 use serde_json::json;
 
 use super::apart::{ONE, OTHER, apart};
@@ -47,7 +47,7 @@ const SEGMENT: usize = 6;
 
 /// What to do about two rules that conclude different things of a form,
 /// where one of them is to stand.
-const ADVICE: &str = "retract one of the rules, rename the operator one of them takes, or \
+const ADVICE: &str = "uninstall one of the rules, rename the operator one of them takes, or \
                       have one leave this shape to the other with an `unless`";
 
 /// The most rules one written form may come to by premises that mean either
@@ -459,6 +459,21 @@ fn together(
                 format!(
                     "they read what they conclude in a circle, and give the values of \
                      :{relation} different types there"
+                ),
+            )
+        }
+        // No rule about syntax asks this of a relation today: it takes no
+        // `:deduced`, and it gathers where an ordinary rule picks.
+        QuarantineReason::Unkept {
+            relation, asked, ..
+        } => {
+            let relation = relation.as_str();
+            let relation = relation.strip_prefix("on:").unwrap_or(relation);
+            (
+                vec![relation],
+                format!(
+                    "they conclude :{relation} in a circle, and one of them asks {asked}, which \
+                     no fact concluded in a circle keeps"
                 ),
             )
         }
@@ -875,6 +890,16 @@ pub struct Either {
 /// The relation, of many values, that an [`Either`]'s premises are read of.
 pub(super) const EITHER_PREMISE: &str = "either-premise/holds";
 
+/// The first thing `report` says the engine left out that leaves what the
+/// rules conclude unknown. Rows left out for a value past a limit do not: a
+/// form nothing else is concluded of is refused as such, and the others
+/// answer.
+fn unanswered(report: &Report) -> Option<LeftOut> {
+    let mut entries = report.entries();
+    entries.retain(|entry| !matches!(entry, Entry::RowsLeftOut { .. }));
+    crate::store::left_out_of(entries).into_iter().next()
+}
+
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("{what}: {error}"))
 }
@@ -947,7 +972,12 @@ impl Rules {
         let mut read = Vec::new();
         // The place of each rule among `forms`.
         let mut places = Vec::new();
-        for (place, tree) in forms.iter().enumerate() {
+        let each = |(place, tree)| {
+            let rules = crate::rule::each(tree).into_iter();
+            rules.map(move |rule| (place, rule))
+        };
+        for (place, tree) in forms.iter().enumerate().flat_map(each) {
+            let tree = &*tree;
             // The driver's own relations are the driver's to write and
             // to read: what it reads of them it trusts, the rule a copy
             // says among it.
@@ -955,14 +985,14 @@ impl Rules {
                 return Err(Error::Reserved(name));
             }
             match tree.applies() {
-                Some("claim") => claims.push(tree.to_string()),
+                Some("concept") => claims.push(tree.to_string()),
                 _ if lower::written_as_rule(tree) => {
                     read.push(lower::read(tree, &prelude)?);
                     places.push(place);
                 }
                 _ => {
                     return Err(Error::Refused(format!(
-                        "{tree} is neither a rule about syntax nor a claim of a relation one \
+                        "{tree} is neither a rule about syntax nor a concept of a relation one \
                          reads"
                     )));
                 }
@@ -1048,7 +1078,7 @@ impl Rules {
         // refusal of it calls it: the claims of the notation's relations,
         // the claims of what is kept of the forms that fit each pattern,
         // the claims the text writes, then the lowered rules.
-        const CLAIM: &str = "a claim of the rules about syntax";
+        const CLAIM: &str = "a concept of the rules about syntax";
         // The relation the rows of the origin are read by and the one
         // the later copies conclude are claimed only where a rule reads
         // the origin: a text with no such rule pays for neither.
@@ -1904,7 +1934,7 @@ impl Rules {
             .try_report()
             .await
             .map_err(|error| refused("the engine, asked which rules differ", error))?;
-        if let Some(left) = crate::store::left_out_of(report.entries()).first() {
+        if let Some(left) = unanswered(&report) {
             return Err(Error::Refused(format!(
                 "the engine left a rule of Dialog's own out of its answer: {left:?}"
             )));
@@ -1997,8 +2027,8 @@ impl Rules {
                 .map_err(|error| refused("the engine, asked what the rules conclude", error))?;
             // A rule the engine left out would be a conclusion missing
             // with nothing said.
-            if let Some(left) = crate::store::left_out_of(report.entries()).first() {
-                return Err(self.left_out(left));
+            if let Some(left) = unanswered(&report) {
+                return Err(self.left_out(&left));
             }
             let unread = |what: &str| {
                 Error::Read(format!(
@@ -2583,7 +2613,8 @@ impl Rules {
                 let (deep, _) = chain.form.extent();
                 return Err(match self.eval == Eval::Engine && deep >= DEEP {
                     // The engine gives no row of a value it cannot build,
-                    // and says nothing of it.
+                    // and says which rule would have made one, not of
+                    // which form ([`unanswered`]).
                     true => Error::Refused(format!(
                         "{}: no rule concludes anything of it. It nests {deep} deep, and a \
                          form a rule makes of it is not kept where its value nests more than \
@@ -2678,7 +2709,7 @@ impl Rules {
             Outcome::Refused(error) => return Err(error),
             Outcome::Made { results, .. } if !results.is_empty() => {
                 return Err(Error::Refused(format!(
-                    "{node} is written inside {written}, and its rules conclude {}: a claim, \
+                    "{node} is written inside {written}, and its rules conclude {}: a concept, \
                      an induction or a deduction is what a form written on its own stands \
                      for. A form inside another is given the one form compiled in its place, \
                      by `:syntax-expansion*`",
@@ -4321,9 +4352,9 @@ mod tests {
     /// of the rule that has none, of that rule alone.
     #[dialog_common::test]
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
-        let text = "(assert (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/y 1))) @name :app/other
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))) @name :app/other
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4358,17 +4389,17 @@ mod tests {
     /// `unless`, or a rule that gathers.
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
-        let text = "(claim :app/part* :the demo.app/part :as any)
-             (assert (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(concept :app/part :the demo.app/part :as any)
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/y 1)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))))
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-form `(app/one 7))))
-             (assert (?f :app/part* ?t) (?f :syntax-form `(app/one ?t)))
-             (assert (?f :syntax-expansion* `(assert (?t :app/z ?n)))
+             (rule (deduce (?f :app/part* ?t)) (?f :syntax-form `(app/one ?t)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n))))
                (?f :syntax-form `(app/one ?t))
                (?f :app/part* (count ?n)))
-             (assert (?f :syntax-warning* \"it is expanded\")
+             (rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4440,11 +4471,11 @@ mod tests {
             }
             operand.items.iter().for_each(|part| unplaced(part, found));
         }
-        let text = "(assert (?f :syntax-warning* \"it is expanded\")
+        let text = "(rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* ?made)
                (?f :syntax-origin* {:concluded ?made :rule ?rule})
-               (unless (?f :syntax-claim* _)))
-             (assert (?f :syntax-error* \"it is expanded twice\")
+               (unless (?f :syntax-concept* _)))
+             (rule (deduce (?f :syntax-error* \"it is expanded twice\"))
                (?f :syntax-expansion* (count ?n))
                (?n > 1))";
         let mut found = Vec::new();

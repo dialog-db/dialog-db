@@ -13,10 +13,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim :todo/title :the app.todo/title :as text)
-    (claim :todo/flag :the app.todo/flag :as text)
-    (claim :todo/raw :the app.todo/raw :as any)
-    (claim :todo/plain :the app.todo/plain :as any)";
+    (concept :todo/title :the app.todo/title :as text)
+    (concept :todo/flag :the app.todo/flag :as text)
+    (concept :todo/raw :the app.todo/raw :as any)
+    (concept :todo/plain :the app.todo/plain :as any)";
 
 /// `t:1` has a flag, in its record too; `t:2` has none in either; `t:3` has
 /// one in its record alone, and `t:4` one that its record lacks.
@@ -41,7 +41,7 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
                 body.reverse();
             }
             let concept = format!(
-                "(claim :c/read :the demo.c/read :as any) (assert (?t :c/read {head}) {})",
+                "(concept :c/read :the demo.c/read :as any) (rule (deduce (?t :c/read {head})) {})",
                 body.join(" ")
             );
             let mut notebook = Notebook::open().await?;
@@ -105,14 +105,18 @@ async fn it_requires_a_member_a_premise_reads() -> Result<()> {
 #[dialog_common::test]
 async fn it_builds_a_record_without_a_missing_member() -> Result<()> {
     let optional = "(?t :todo/flag (option ?y))";
-    let rows = answers("{:x ?x :y ?y}", &["(?t :todo/title ?x)", optional]).await?;
+    let rows = answers("{:x ?x :y (option ?y)}", &["(?t :todo/title ?x)", optional]).await?;
     assert_eq!(rows, ALL);
-    let bound = ["(?t :todo/title ?x)", optional, "(?r = {:x ?x :y ?y})"];
+    let bound = [
+        "(?t :todo/title ?x)",
+        optional,
+        "(?r = {:x ?x :y (option ?y)})",
+    ];
     assert_eq!(answers("?r", &bound).await?, ALL);
     let twice = [
         "(?t :todo/title ?x)",
         optional,
-        "(?r = {:x ?x :y ?y})",
+        "(?r = {:x ?x :y (option ?y)})",
         "(?s = ?r)",
     ];
     assert_eq!(answers("?s", &twice).await?, ALL);
@@ -121,7 +125,7 @@ async fn it_builds_a_record_without_a_missing_member() -> Result<()> {
         "(?t :todo/raw {:y (option (text ?y))})",
     ];
     assert_eq!(
-        answers("{:x ?x :y ?y}", &read).await?,
+        answers("{:x ?x :y (option ?y)}", &read).await?,
         [
             FIRST,
             r#"(t:2 :c/read {:x "b"})"#,
@@ -158,8 +162,8 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(claim :todo/copy :the app.todo/copy :as text)
-             (assert (?t :todo/copy (text ?y))
+            "(concept :todo/copy :the app.todo/copy :as text)
+             (rule (deduce (?t :todo/copy (text ?y)))
                (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
         )
         .await?;
@@ -199,8 +203,8 @@ async fn it_requires_a_member_of_a_record_spread_into_another() -> Result<()> {
         assert_eq!(rows, [FIRST], "{spread:?}");
     }
     let mut built = optional.to_vec();
-    built.extend(["(?r = {:x ?x :y ?y})", r#"(?q = {:a "k" ... ?r})"#]);
-    assert_eq!(answers("{:x ?x :y ?y}", &built).await?, ALL);
+    built.extend(["(?r = {:x ?x :y (option ?y)})", r#"(?q = {:a "k" ... ?r})"#]);
+    assert_eq!(answers("{:x ?x :y (option ?y)}", &built).await?, ALL);
     Ok(())
 }
 
@@ -313,7 +317,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         let pattern = if given {
             "{:x ?a :y ?y :in ?i}"
         } else {
-            "{:x ?x :y ?y}"
+            "{:x ?x :y (option ?y)}"
         };
         let parts = nested(&mut dice, pattern, &wrappers, "q", &mut premises);
         premises.push(equal(&mut dice, &whole, &parts));
@@ -325,12 +329,19 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         notebook.submit(TODOS).await?;
         notebook
             .submit(
-                "(assert (?t :app.c/opt {:x ?x :y (option ?y)})
+                "(rule (deduce (?t :app.c/opt {:x ?x :y (option ?y)}))
                    (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
             )
             .await?;
+        let concluded = if given {
+            "{:x ?x :y ?y}"
+        } else {
+            "{:x ?x :y (option ?y)}"
+        };
         notebook
-            .submit(&format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {body})"))
+            .submit(&format!(
+                "(rule (deduce (?t :app.c/read {concluded})) {body})"
+            ))
             .await?;
         let mut rows = notebook.submit("(select (?t :app.c/read ?v))").await?.0;
         rows.sort();
@@ -349,7 +360,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
 /// every order of its premises and whichever concept is defined first.
 #[dialog_common::test]
 async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
-    let concept = "(assert (?t :app.c/oth {:x ?x :y (option ?y)})
+    let concept = "(rule (deduce (?t :app.c/oth {:x ?x :y (option ?y)}))
            (?t :todo/title ?x) (?t :todo/other (option ?y)))";
     let premises = [
         "(?t :todo/title ?x)",
@@ -365,7 +376,7 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
         [2, 1, 0],
     ] {
         let when = order.map(|at: usize| premises[at]).join(" ");
-        let reader = format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {when})");
+        let reader = format!("(rule (deduce (?t :app.c/read {{:x ?x :y ?y}})) {when})");
         for documents in [
             vec![format!("{concept} {reader}")],
             vec![format!("{reader} {concept}")],
@@ -374,9 +385,9 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    r#"(claim :todo/title :the xyz.todo/title :as text)
-                       (claim :todo/flag :the xyz.todo/flag :as text)
-                       (claim :todo/other :the xyz.todo/other :as text)
+                    r#"(concept :todo/title :the xyz.todo/title :as text)
+                       (concept :todo/flag :the xyz.todo/flag :as text)
+                       (concept :todo/other :the xyz.todo/other :as text)
                        (assert (t:1 :todo/title "has both"))
                        (assert (t:1 :todo/flag "f"))
                        (assert (t:1 :todo/other "f"))

@@ -168,6 +168,7 @@ macro_rules! alone {
 mod behind;
 mod once;
 mod saved;
+mod waits;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
@@ -572,13 +573,25 @@ async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     ];
     let on: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "seen": { "the": "log/seen", "cardinality": "many" } } },
-        "when": [{
-            "assert": { "with": { "value": { "the": "x/v" } } },
-            "where": {
-                "this": { "?": { "name": "this" } },
-                "value": { "?": { "name": "seen" } }
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "x/v" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "seen" } }
+                }
+            },
+            {
+                "assert": { "with": { "title": text("doc/title", Some(PRIMARY)) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "title" } }
+                }
             }
-        }]
+        ],
+        "unless": guard("seen", json!({
+            "the": "log/seen", "cardinality": "many", "in": PRIMARY
+        }))
     }))?;
     let on = on.labeled(Label {
         trigger: Some("x/v".into()),
@@ -630,6 +643,13 @@ async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         alone!(branch, &operator, other);
         point_at(&branch, &operator, OTHER, &first).await?;
         stacked!(branch, &operator, on.clone());
+        for document in ["doc:1", "doc:2"] {
+            stacked!(
+                branch,
+                &operator,
+                write(PRIMARY, "doc/title", document, "a")?
+            );
+        }
         stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:1", "a")?);
         assert_eq!(fired(&branch, &operator).await?, NONE, "it is set aside");
 
@@ -995,7 +1015,7 @@ async fn it_fires_an_effect_only_a_layer_held_on_a_filesystem_replica() -> Resul
 }
 
 /// An effect on `cmd/done` in `memory:notes` as [`effect`], which writes
-/// `log/also`.
+/// `log/also` for a document with a title.
 fn also() -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let rule: InductiveRule = serde_json::from_value(json!({
@@ -1004,8 +1024,13 @@ fn also() -> Result<InductiveRule> {
             {
                 "assert": { "with": { "done": text("cmd/done", Some(NOTES)) } },
                 "where": { "this": var("this"), "done": var("also") }
+            },
+            {
+                "assert": { "with": { "title": text("doc/title", Some(PRIMARY)) } },
+                "where": { "this": var("this"), "title": var("title") }
             }
-        ]
+        ],
+        "unless": guard("also", text("log/also", Some(PRIMARY)))
     }))?;
     Ok(rule.labeled(Label {
         trigger: Some("cmd/done".into()),

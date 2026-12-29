@@ -44,12 +44,15 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
 use std::slice::from_ref;
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -135,15 +138,86 @@ pub struct Identity {
     pub label: Label,
 }
 
-/// The attribute an inductive rule written as an effect fires on,
-/// `trigger`, a relation's name, `domain/name`: what a writer finds it by
-/// to revoke it. It is not set for a rule written without one, whose
+/// What an inductive rule written as an effect fires on, `trigger`. It is not set for a rule written without one, whose
 /// identity is what it was. What an effect is called is no part of it: a
 /// name is a fact beside the rule, `dialog.meta/name`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Label {
-    /// The attribute the rule fires on, by its identifier.
-    pub trigger: Option<String>,
+    /// What the rule fires on.
+    pub trigger: Option<Trigger>,
+}
+
+/// The relations an effect fires on, each by its name, `domain/name`: one or
+/// several, sorted. It fires when all its premises match and a fact of one of
+/// these is new to the round, whichever that is.
+///
+/// One alone is written as its name, in a rule's stored body and in its
+/// identity, and several as the list of them, so an effect that fires on one
+/// is the rule it was while a trigger was one name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Trigger(BTreeSet<String>);
+
+impl Trigger {
+    /// The trigger of `relations`, or `None` where there is none.
+    pub fn new(relations: impl IntoIterator<Item = String>) -> Option<Self> {
+        let relations: BTreeSet<String> = relations.into_iter().collect();
+        (!relations.is_empty()).then_some(Trigger(relations))
+    }
+
+    /// The relations' names, sorted.
+    pub fn relations(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    /// Whether `relation` is one of them.
+    pub fn contains(&self, relation: &str) -> bool {
+        self.0.contains(relation)
+    }
+
+    /// The relation, where it is one alone.
+    pub fn alone(&self) -> Option<&str> {
+        match self.0.len() {
+            1 => self.relations().next(),
+            _ => None,
+        }
+    }
+}
+
+impl From<&str> for Trigger {
+    fn from(relation: &str) -> Self {
+        Trigger(BTreeSet::from([relation.to_string()]))
+    }
+}
+
+impl From<String> for Trigger {
+    fn from(relation: String) -> Self {
+        Trigger(BTreeSet::from([relation]))
+    }
+}
+
+impl Serialize for Trigger {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.alone() {
+            Some(relation) => relation.serialize(serializer),
+            None => self.0.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Trigger {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            One(String),
+            Several(Vec<String>),
+        }
+        let relations = match Written::deserialize(deserializer)? {
+            Written::One(relation) => return Ok(relation.into()),
+            Written::Several(relations) => relations,
+        };
+        Trigger::new(relations).ok_or_else(|| D::Error::custom("a trigger names a relation"))
+    }
 }
 
 impl Label {
@@ -276,7 +350,8 @@ pub(crate) fn canonicalize(
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
         let mut once = once_used(conclusion, current, reduce, &named);
-        once.retain(|name| !reads_each_layer(current, name));
+        let layers = layers_read(current);
+        once.retain(|name| !layers.contains(name.as_str()));
         if once.is_empty() && !repeats(current)? {
             break named;
         }
@@ -383,6 +458,7 @@ pub(crate) fn canonicalize(
                 listed: spec.listed.clone(),
                 by: spec.by.as_ref().map(|by| rename_term(by, &holes)),
                 with: renamed_with(spec, &holes)?,
+                fits: spec.fits.clone(),
             },
         ))?;
         let mut terms = vec![
@@ -475,6 +551,7 @@ pub(crate) fn canonicalize(
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, &working)),
                     with: renamed_with(spec, &working)?,
+                    fits: spec.fits.clone(),
                 },
             ))
         })
@@ -566,9 +643,11 @@ fn respell(
     let named = loop {
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
+        let layers = layers_read(current);
+        let kept = |name: &str| in_head.contains(name) || layers.contains(name);
         let once: BTreeSet<String> = once_used_by(current, &named)
             .into_iter()
-            .filter(|name| !in_head.contains(name.as_str()) && !reads_each_layer(current, name))
+            .filter(|name| !kept(name))
             .collect();
         if once.is_empty() && !repeats(current)? {
             break named;
@@ -809,8 +888,9 @@ impl Keyed {
 /// the `subject` of the rule, is a name every spelling has, so it is told
 /// apart from the other variables as a constant is.
 ///
-/// An equality with a map or a list of terms on a side is left as it is
-/// given: the identities that hold one are pinned with the pattern on
+/// A map or a list of constants alone is a constant (see [`valued`]). An
+/// equality with a map or a list that holds a variable on a side is left as
+/// it is given: the identities that hold one are pinned with the pattern on
 /// either side, and the notation gives it one.
 fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, TypeError> {
     let mut turned: Option<Vec<Premise>> = None;
@@ -832,9 +912,46 @@ fn orient(premises: &mut [Premise], subject: bool) -> Result<(), TypeError> {
     Ok(())
 }
 
+/// `premise` as [`oriented`] gives it, where that is not how it is
+/// written: its constants values, and its sides exchanged where it is an
+/// equality whose second side comes first.
+fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+    let valued = self::valued(premise);
+    let exchanged = exchanged(valued.as_ref().unwrap_or(premise), subject)?;
+    Ok(exchanged.or(valued))
+}
+
+/// `premise` with each map or list of constants alone as the one value it
+/// is, where it is an equality that holds one: `[:a 1]` and `[:a 1.0]` are
+/// one. A stored body holds the value, so the rule is spelled from it too:
+/// spelled from the parts, its sides were in another order, and a premise
+/// written twice was not seen to be, and the body read back as another rule.
+fn valued(premise: &Premise) -> Option<Premise> {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    let Proposition::Constraint(Constraint::Equality(equality)) = proposition else {
+        return None;
+    };
+    let value = |side: &Pattern| match side {
+        Pattern::Term(_) => None,
+        composite => composite.as_value().map(Pattern::from),
+    };
+    let (this, is) = (value(&equality.this), value(&equality.is));
+    if this.is_none() && is.is_none() {
+        return None;
+    }
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
+        this: this.unwrap_or_else(|| equality.this.clone()),
+        is: is.unwrap_or_else(|| equality.is.clone()),
+    }));
+    Some(match premise {
+        Premise::Assert(_) => Premise::Assert(proposition),
+        Premise::Unless(_) => Premise::Unless(Negation(proposition)),
+    })
+}
+
 /// `premise` with its sides exchanged, where it is an equality whose
 /// second side comes first (see [`oriented`]).
-fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+fn exchanged(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
     let Some((this, is)) = sides(premise) else {
         return Ok(None);
     };
@@ -957,6 +1074,36 @@ fn attribute_key(write: &Write) -> Result<Vec<u8>, TypeError> {
     }
 }
 
+/// `writes` with each written once, at its first place: a head is a set of
+/// facts, as a body is a set of premises (see [`distinct`]). Asked before a
+/// head is read as a concept's, which one saying a fact twice is not, while
+/// its stored body, which holds the fact once, is.
+pub(crate) fn written_once(writes: Writes) -> Result<Writes, TypeError> {
+    let shared = |list: &[Write]| {
+        list.iter().enumerate().any(|(at, write)| {
+            let mut earlier = list[..at].iter();
+            earlier.any(|known| known.attribute.the() == write.attribute.the())
+        })
+    };
+    if !shared(&writes.assert) && !shared(&writes.retract) {
+        return Ok(writes);
+    }
+    let once = |polarity: Polarity, list: Vec<Write>| {
+        let mut known = BTreeSet::new();
+        let mut kept = Vec::with_capacity(list.len());
+        for write in list {
+            if known.insert(write_key(polarity, &attribute_key(&write)?, &write)?) {
+                kept.push(write);
+            }
+        }
+        Ok::<_, TypeError>(kept)
+    };
+    Ok(Writes {
+        assert: once(Polarity::Assert, writes.assert)?,
+        retract: once(Polarity::Retract, writes.retract)?,
+    })
+}
+
 /// A write's key under the labelling: its polarity, its attribute's key
 /// ([`attribute_key`]), whether it is optional, and each of its terms (a
 /// variable by its name, a constant by its encoding, a number by its
@@ -1017,6 +1164,15 @@ fn write_key(polarity: Polarity, attribute: &[u8], write: &Write) -> Result<Vec<
         bytes.push(6);
         part(&mut bytes, fold.apply.to_string().as_bytes());
         term(&mut bytes, fold.by.as_ref())?;
+        // What the chosen value has to be, only where the fold says it.
+        if let Some(fits) = &fold.fits {
+            let reference =
+                reference::pattern_reference(fits).ok_or_else(|| TypeError::TypeInference {
+                    reason: format!("what a fold has to fit, with no reference: {fits}"),
+                })?;
+            bytes.push(7);
+            part(&mut bytes, reference.as_bytes());
+        }
     }
     Ok(bytes)
 }
@@ -1157,13 +1313,12 @@ fn dedup_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
     items.truncate(kept + 1);
 }
 
-/// The variables `premises` use exactly once: in one place of one
-/// premise. `named` is every variable the premises name.
-fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut uses = vec![0usize; named.len()];
+/// How many places of `premises` hold each of `named`, in its order.
+fn uses<'a>(premises: &[Premise], named: &'a BTreeSet<String>) -> Vec<(&'a String, usize)> {
+    let mut uses: Vec<(&String, usize)> = named.iter().map(|name| (name, 0)).collect();
     let mut count = |name: &str| {
-        if let Some(at) = named.iter().position(|known| known == name) {
-            uses[at] += 1;
+        if let Ok(at) = uses.binary_search_by_key(&name, |(name, _)| name.as_str()) {
+            uses[at].1 += 1;
         }
     };
     for premise in premises {
@@ -1180,9 +1335,14 @@ fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<Stri
                 .for_each(&mut count);
         }
     }
-    named
-        .iter()
-        .zip(uses)
+    uses
+}
+
+/// The variables `premises` use exactly once: in one place of one
+/// premise. `named` is every variable the premises name.
+fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
+    uses(premises, named)
+        .into_iter()
         .filter(|(_, uses)| *uses == 1)
         .map(|(name, _)| name.clone())
         .collect()
@@ -1211,26 +1371,7 @@ pub(crate) fn once_used(
     reduce: &[(String, ReduceSpec)],
     named: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut uses = vec![0usize; named.len()];
-    let mut count = |name: &str| {
-        if let Some(at) = named.iter().position(|known| known == name) {
-            uses[at] += 1;
-        }
-    };
-    for premise in premises {
-        let parameters = premise.parameters();
-        if parameters.has_shapes() {
-            parameters
-                .leaves()
-                .filter_map(Term::name)
-                .for_each(&mut count);
-        } else {
-            parameters
-                .iter()
-                .filter_map(|(_, term)| term.name())
-                .for_each(&mut count);
-        }
-    }
+    let uses = uses(premises, named);
     // The head and the reduce clause read a variable too, so one they
     // name is not used once: a head field's variable layer included.
     let in_head = |name: &str| {
@@ -1248,9 +1389,7 @@ pub(crate) fn once_used(
             read.any(|term| term.name() == Some(name))
         })
     };
-    named
-        .iter()
-        .zip(uses)
+    uses.into_iter()
         .filter(|(name, uses)| {
             *uses == 1 && name.as_str() != "this" && !in_head(name) && !in_reduce(name)
         })
@@ -1896,13 +2035,14 @@ fn reached_by_search<N, S>(walk: &Walk<'_, N, S>, level: usize, at: usize) -> bo
 /// tells apart, the rest fall into branches, the variables any atom
 /// joins; two branches whose variables take the same colours, each
 /// colour once, may swap, the variables of one colour for each other.
-/// The swap of the first of them with each other one is a symmetry when
-/// the whole spells alike under some naming and under that naming
-/// swapped, and the swap of two others is then one too, the first
-/// swapped with each in turn. So the first and the others it swaps with
-/// are kept as one clique, any two of which swap, rather than as each
-/// swap: `n` alike branches are `n * n / 2` swaps, and the orbits they
-/// make are those of joining each branch to the first (see [`orbit`]).
+/// A permutation of them is a symmetry when the whole spells alike under
+/// some naming and under that naming permuted. The swap of the first two
+/// and the round of them all, each taken to the next, make every order of
+/// them, so two spellings show that any two swap, where one for each
+/// branch cost a rule of `n` of them `n` spellings of the whole. They are
+/// kept as one clique rather than as each swap: `n` alike branches are
+/// `n * n / 2` swaps, and the orbits they make are those of joining each
+/// branch to the first (see [`orbit`]).
 ///
 /// Without these, the search finds a swap of two branches only at a leaf
 /// below the second, and so descends once per level to find what it
@@ -1954,54 +2094,74 @@ where
             branches.entry(at).or_default().push(place);
         }
     }
-    // Branches alike: the same colours, each once.
-    let mut groups: BTreeMap<Vec<&Colour>, Vec<Vec<usize>>> = BTreeMap::new();
-    for members in branches.into_values() {
-        let mut signature: Vec<&Colour> = members.iter().map(|&at| &colours[at]).collect();
-        signature.sort_unstable();
-        if signature.windows(2).any(|pair| pair[0] == pair[1]) {
+    // The atoms of each branch: an atom joins the variables it holds that are
+    // not told apart, so it is of one branch at most.
+    let mut held: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, places) in walk.occurrences.places.iter().enumerate() {
+        let tied = places.iter().flatten().find(|&&place| !alone[place]);
+        if let Some(&place) = tied {
+            let at = root(&mut joined, place);
+            held.entry(at).or_default().push(index);
+        }
+    }
+    // Branches alike: the same colours, each once, in the same atoms.
+    let mut groups: BTreeMap<_, Vec<Branch<'_>>> = BTreeMap::new();
+    for (at, members) in branches {
+        let count = members.len();
+        let branch: Branch<'_> = members.iter().map(|&at| (&colours[at], at)).collect();
+        if branch.len() < count {
             continue;
         }
-        groups.entry(signature).or_default().push(members);
+        let signature: Vec<&Colour> = branch.keys().copied().collect();
+        let atoms = held.get(&at).map(Vec::as_slice).unwrap_or_default();
+        let within = within(walk.occurrences, atoms, colours, &alone);
+        groups.entry((signature, within)).or_default().push(branch);
     }
     groups.retain(|_, alike| alike.len() > 1);
     if groups.is_empty() {
         return Ok(());
     }
-    let alone: Vec<Vec<String>> = walk
-        .locals
-        .iter()
-        .map(|local| vec![local.clone()])
-        .collect();
-    let given = (walk.name)(&alone)?;
-    let spelled = (walk.spell)(&given)?;
-    let by_colour = |branch: &[usize]| -> BTreeMap<&Colour, usize> {
-        branch.iter().map(|&at| (&colours[at], at)).collect()
+    let in_order = |order: &[usize]| -> Vec<Vec<String>> {
+        order
+            .iter()
+            .map(|&at| vec![walk.locals[at].clone()])
+            .collect()
     };
-    for alike in groups.values() {
-        let first = by_colour(&alike[0]);
-        let mut swapping: Vec<BTreeMap<&Colour, usize>> = Vec::new();
-        for other in &alike[1..] {
-            let other = by_colour(other);
-            let swap = swapped(colours.len(), &first, &other);
-            // Named in the given order swapped: each variable takes the
-            // name the one it swaps with had.
-            let order: Vec<Vec<String>> = swap
-                .iter()
-                .map(|&at| vec![walk.locals[at].clone()])
-                .collect();
-            let renamed = (walk.name)(&order)?;
-            if (walk.spell)(&renamed)? == spelled {
-                swapping.push(other);
+    let given: Vec<usize> = (0..colours.len()).collect();
+    let given = (walk.name)(&in_order(&given))?;
+    let spelled = (walk.spell)(&given)?;
+    // Named in the given order permuted: each variable takes the name the one
+    // it is taken to had.
+    let mut symmetric = |permuted: &[usize]| -> Result<bool, E> {
+        let renamed = (walk.name)(&in_order(permuted))?;
+        Ok((walk.spell)(&renamed)? == spelled)
+    };
+    for alike in groups.into_values() {
+        // The swap of the first two and the round of them all make every
+        // order of the branches, so where both are symmetries any two swap.
+        let all = symmetric(&round(colours.len(), &alike[..2]))?
+            && (alike.len() == 2 || symmetric(&round(colours.len(), &alike))?);
+        let clique = if all {
+            alike
+        } else {
+            // The atoms do not say what tells some of them apart, so each is
+            // asked for.
+            let mut others = alike.into_iter();
+            let mut swapping: Vec<Branch<'_>> = others.next().into_iter().collect();
+            for other in others {
+                let pair = [swapping[0].clone(), other];
+                if symmetric(&round(colours.len(), &pair))? {
+                    let [_, other] = pair;
+                    swapping.push(other);
+                }
             }
-        }
-        // The first swaps with each of these, and so any two of them
-        // swap: one clique, each branch its places in colour order.
-        if !swapping.is_empty() {
+            swapping
+        };
+        // Each branch is its places in colour order.
+        if clique.len() > 1 {
             walk.cliques.push(
-                [first]
+                clique
                     .into_iter()
-                    .chain(swapping)
                     .map(|branch| branch.into_values().collect())
                     .collect(),
             );
@@ -2010,21 +2170,68 @@ where
     Ok(())
 }
 
-/// The permutation of `count` places that swaps the places of `one` and
-/// `other` of each colour and fixes every other place.
-fn swapped(
-    count: usize,
-    one: &BTreeMap<&Colour, usize>,
-    other: &BTreeMap<&Colour, usize>,
-) -> Vec<usize> {
-    let mut swap: Vec<usize> = (0..count).collect();
-    for (colour, &at) in one {
-        if let Some(&to) = other.get(colour) {
-            swap[at] = to;
-            swap[to] = at;
+/// A branch of a rule: the places of its variables, by their colours.
+type Branch<'a> = BTreeMap<&'a Colour, usize>;
+
+/// What a slot of an atom of a branch holds: a variable of the branch, which
+/// its colour alone tells from the others of it, or what no branch shares.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Beside<'a> {
+    Branch(&'a Colour),
+    Alone(usize),
+    Fixed(&'a str),
+}
+
+/// An atom of a branch: its shape, and what each of its slots holds.
+type AtomWithin<'a> = (&'a [u8], Vec<(&'a str, Beside<'a>)>);
+
+/// The atoms at `indexes`, those of one branch, whatever its variables are
+/// called and in whatever order they stand. Two branches that swap have the
+/// same.
+fn within<'a>(
+    occurrences: &'a Occurrences<'a>,
+    indexes: &[usize],
+    colours: &'a [Colour],
+    alone: &[bool],
+) -> Vec<AtomWithin<'a>> {
+    let mut atoms: Vec<_> = indexes
+        .iter()
+        .map(|&index| {
+            let atom = &occurrences.atoms[index];
+            let places = &occurrences.places[index];
+            let mut slots: Vec<(&str, Beside<'_>)> = atom
+                .slots
+                .iter()
+                .zip(places)
+                .map(|((key, name), place)| {
+                    let beside = match place {
+                        Some(place) if alone[*place] => Beside::Alone(*place),
+                        Some(place) => Beside::Branch(&colours[*place]),
+                        None => Beside::Fixed(name),
+                    };
+                    (key.as_str(), beside)
+                })
+                .collect();
+            slots.sort();
+            (atom.shape.as_slice(), slots)
+        })
+        .collect();
+    atoms.sort();
+    atoms
+}
+
+/// The permutation of `count` places that takes each of `branches` to the next
+/// and the last to the first, colour by colour, and fixes every other place. Of
+/// two branches it is their swap.
+fn round(count: usize, branches: &[Branch<'_>]) -> Vec<usize> {
+    let mut permuted: Vec<usize> = (0..count).collect();
+    let next = branches.iter().cycle().skip(1);
+    for (branch, next) in branches.iter().zip(next) {
+        for (&at, &to) in branch.values().zip(next.values()) {
+            permuted[at] = to;
         }
     }
-    swap
+    permuted
 }
 
 /// The permutation of the places of `locals` that takes each variable to
@@ -2331,6 +2538,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, names)),
                     with: renamed_with(spec, names)?,
+                    fits: spec.fits.clone(),
                 },
             ))
         })
@@ -2590,28 +2798,29 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
         && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
-/// Whether a premise of `premises` reads its relation in the layer `name`:
-/// such a read finds the facts stored in each layer, one row a layer, where
-/// a blank in its place finds what rules deduce beside them and elects one
-/// value across every layer (R45, `:in ?layer` against `:in _`), so the
-/// variable is not spelled as a blank though used once.
+/// The variables `premises` read a relation in the layer of: such a read finds
+/// the facts stored in each layer, one row a layer, where a blank in its place
+/// finds what rules deduce beside them and elects one value across every layer
+/// (R45, `:in ?layer` against `:in _`), so the variable is not spelled as a
+/// blank though used once.
 ///
 /// A concept premise needs no arm here: a layered field it leaves unbound
 /// is given a variable of its own (see [`unjoined`]).
-fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
-    premises.iter().any(|premise| {
+fn layers_read(premises: &[Premise]) -> HashSet<&str> {
+    let layers = premises.iter().filter_map(|premise| {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
         let layer = match proposition {
             Proposition::Attribute(query) => query.layer(),
             Proposition::OptionalAttribute(query) => query.query().layer(),
             Proposition::Shaped(shaped) => match &**shaped {
                 Shaped::Read(read) => &read.layer,
-                _ => return false,
+                _ => return None,
             },
-            _ => return false,
+            _ => return None,
         };
-        layer.name() == Some(name)
-    })
+        layer.name()
+    });
+    layers.collect()
 }
 
 /// Whether `premise` is a concept premise binding a required field read
@@ -3354,6 +3563,9 @@ fn hash_all(parts: &[Colour]) -> Colour {
     }
     *hasher.finalize().as_bytes()
 }
+
+#[cfg(test)]
+mod constant_tests;
 
 #[cfg(test)]
 mod tests {

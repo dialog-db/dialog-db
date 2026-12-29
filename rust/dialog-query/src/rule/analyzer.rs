@@ -33,7 +33,7 @@ use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
-use crate::formula::decimal::{bound, declaration};
+use crate::formula::decimal::{self, bound, declaration};
 use crate::pattern::Pattern;
 use crate::planner::categorize;
 use crate::premise::Negation;
@@ -43,14 +43,15 @@ use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
-use crate::rule::canonical::{Identity, Label};
+use crate::rule::canonical::{Identity, Label, Trigger};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
-use crate::supplied::{ANALYZE, EXPAND, READ};
+use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
 use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
+use crate::types::Any;
 use crate::{Entity, Environment, Premise};
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
@@ -173,16 +174,24 @@ impl DependencyGraph {
 
         // For each premise i, find every other premise j (j != i)
         // that binds something i needs.
-        let mut requires = vec![BTreeSet::new(); usage.len()];
-        for (i, vars) in usage.iter().enumerate() {
-            for need in &vars.needs {
-                for (j, other) in usage.iter().enumerate() {
-                    if j != i && other.binds.contains(need) {
-                        requires[i].insert(j);
-                    }
-                }
+        let mut binding: Vec<(&str, usize)> = Vec::new();
+        if usage.iter().any(|vars| !vars.needs.is_empty()) {
+            binding.reserve_exact(usage.iter().map(|vars| vars.binds.len()).sum());
+            for (j, vars) in usage.iter().enumerate() {
+                binding.extend(vars.binds.iter().map(|bind| (bind.as_str(), j)));
             }
+            binding.sort_unstable();
         }
+        let requires = usage.iter().enumerate().map(|(i, vars)| {
+            let binding = vars.needs.iter().flat_map(|need| {
+                let from = binding.partition_point(|(bind, _)| *bind < need.as_str());
+                binding[from..]
+                    .iter()
+                    .take_while(move |(bind, _)| bind == need)
+            });
+            binding.map(|(_, j)| *j).filter(|j| *j != i).collect()
+        });
+        let requires = requires.collect();
 
         Self { usage, requires }
     }
@@ -321,10 +330,10 @@ impl AnalyzedRule {
     /// it is so already. The trigger is a relation's name, and only a rule
     /// its writer compiles, whose head is a set of writes, has one.
     pub(crate) fn labeled(&self, label: Label) -> Result<Option<Self>, TypeError> {
-        if let Some(name) = &label.trigger {
+        for name in label.trigger.iter().flat_map(Trigger::relations) {
             name.parse::<Relation>()
                 .map_err(|_| TypeError::InvalidAttributeSyntax {
-                    actual: name.clone(),
+                    actual: name.to_string(),
                 })?;
         }
         let Some(identity) = self
@@ -333,7 +342,8 @@ impl AnalyzedRule {
             .filter(|identity| identity.writes.is_some())
         else {
             return Err(TypeError::TypeInference {
-                reason: "only a rule whose head is a set of writes fires as an effect".to_string(),
+                reason: "only a rule whose head is a set of writes takes a trigger: leave it out"
+                    .to_string(),
             });
         };
         if identity.label == label {
@@ -675,6 +685,34 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
     }
 }
 
+/// The key of each entry of a collection a head writes: the operand it is,
+/// what the head gives for it, and the collection. A concept's key is the
+/// variable named as the operand, and a write says its own, whatever its
+/// value is, a constant too. A retraction is a write like another: a match
+/// with a key that names no cell writes nothing, its assertions included.
+fn head_keys(
+    conclusion: &ConceptDescriptor,
+    writes: Option<&Writes>,
+) -> Vec<(String, Term<Any>, The)> {
+    match writes {
+        None => conclusion
+            .collections()
+            .map(|(name, field)| {
+                let key = The::key_operand(name);
+                (key.clone(), Term::var(key), field.the().clone())
+            })
+            .collect(),
+        Some(writes) => writes
+            .iter()
+            .filter_map(|(_, write)| {
+                let name = write.value().name().unwrap_or(ConceptDescriptor::VALUE);
+                let key = write.key.clone()?;
+                Some((The::key_operand(name), key, write.the().clone()))
+            })
+            .collect(),
+    }
+}
+
 /// The concept `conclusion` and `writes` conclude that one of `premises`
 /// tests the absence of, if one does.
 ///
@@ -759,6 +797,11 @@ pub(crate) fn analyze_head(
             {
                 Some(ANALYZE)
             }
+            Proposition::Resolver(resolver)
+                if matches!(**resolver, ResolverQuery::SyntaxStored(_)) =>
+            {
+                Some(STORED)
+            }
             _ => None,
         }
     }) {
@@ -787,13 +830,19 @@ pub(crate) fn analyze_head(
         .filter_map(|(_, spec)| spec.by.as_ref()?.name())
         .map(str::to_string)
         .collect();
-    let required = |name: &str| {
-        ranked.iter().any(|ranked| ranked == name)
-            || operands
-                .iter()
-                .any(|operand| !operand.optional && operand.variable == name)
+    // Every variable the head concludes nothing without: a concept's entity
+    // and each entry's key as much as its values.
+    let required: Vec<String> = match writes {
+        None => conclusion.required_operands().collect(),
+        Some(_) => operands
+            .iter()
+            .filter(|operand| !operand.optional)
+            .map(|operand| operand.variable.clone())
+            .collect(),
     };
-    let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
+    let required: Vec<String> = ranked.into_iter().chain(required).collect();
+    let requires = |name: &str| required.iter().any(|required| required == name);
+    let mut types = TypeEnv::infer_requiring(&premises, &head, &requires).map_err(|err| {
         AnalysisError::Inference {
             reason: err.to_string(),
         }
@@ -803,12 +852,13 @@ pub(crate) fn analyze_head(
     // a tighter bound for an intermediate after its consumer was seen.
     // Only positive premises establish bounds for other premises.
     let mut scales = BTreeMap::new();
+    let declares = decimal::declares(&types);
     loop {
         let mut changed = false;
         let mut failure = None;
         for premise in &mut premises {
             if let Premise::Assert(Proposition::Formula(query)) = premise {
-                match query.check_decimal(&types, &head, &mut scales) {
+                match query.check_decimal(&types, declares, &head, &mut scales) {
                     Ok(tighter) => changed |= tighter,
                     Err(error) => failure = Some(error),
                 }
@@ -823,7 +873,7 @@ pub(crate) fn analyze_head(
     }
     for premise in &mut premises {
         if let Premise::Unless(Negation(Proposition::Formula(query))) = premise {
-            query.check_decimal(&types, &[], &mut scales.clone())?;
+            query.check_decimal(&types, declares, &[], &mut scales.clone())?;
         }
     }
     let mut entries = Vec::with_capacity(reduce.len());
@@ -887,6 +937,7 @@ pub(crate) fn analyze_head(
         entry.listed = spec.listed;
         entry.by = spec.by;
         entry.with = spec.with;
+        entry.fits = spec.fits;
         let output = entry
             .output_type(&input_type)
             .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
@@ -1012,9 +1063,11 @@ pub(crate) fn analyze_head(
     // type names no entry, so the rule would conclude nothing; it is
     // refused here, where the type is known, rather than dropped at run
     // time.
-    for (name, field) in conclusion.collections() {
-        let key = The::key_operand(name);
-        let Some(inferred) = types.get(&key) else {
+    for (field, term, the) in head_keys(&conclusion, writes) {
+        let Some(inferred) = (match term.name() {
+            Some(name) => types.get(name).cloned(),
+            None => term.kind(),
+        }) else {
             continue;
         };
         let declared = Kind::from(ValueType::String);
@@ -1025,16 +1078,18 @@ pub(crate) fn analyze_head(
         let bound_by = types
             .narrowings()
             .iter()
-            .find(|step| step.variable == key && step.to.primitive_part().contains(offending))
+            .find(|step| {
+                Some(step.variable.as_str()) == term.name()
+                    && step.to.primitive_part().contains(offending)
+            })
             .map(|step| step.premise.clone());
         return Err(AnalysisError::HeadField {
-            field: key.clone(),
+            variable: term.name().unwrap_or(&field).to_string(),
+            field,
             declared: Box::new(declared),
-            variable: key,
-            inferred: Box::new(inferred.clone()),
+            inferred: Box::new(inferred),
             reason: format!(
-                "the key of {} names the attribute an entry is written under, and a name is text; bind the key from text",
-                field.the()
+                "the key of {the} names the attribute an entry is written under, and a name is text; bind the key from text",
             ),
             bound_by,
         });
@@ -1042,15 +1097,6 @@ pub(crate) fn analyze_head(
     let types = Arc::new(types);
 
     // Required heads must not admit `Nothing`.
-    let required: Vec<String> = match writes {
-        None => conclusion.required_operands().collect(),
-        Some(_) => operands
-            .iter()
-            .filter(|operand| !operand.optional)
-            .map(|operand| operand.variable.clone())
-            .collect(),
-    };
-    let required: Vec<String> = ranked.into_iter().chain(required).collect();
     let absent = |types: &TypeEnv| {
         required
             .iter()
@@ -1112,6 +1158,8 @@ pub(crate) fn analyze_head(
 
 #[cfg(test)]
 mod band;
+#[cfg(test)]
+mod entry_keys;
 
 #[cfg(test)]
 mod tests {

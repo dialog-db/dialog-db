@@ -20,14 +20,14 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-(claim :n/a :the xyz.n/a :as text)
-(claim :n/b :the xyz.n/b :as text)
-(claim :n/tag* :the xyz.n/tag :as text)
-(claim :n/note :the xyz.n/note :as {:x text})
-(claim :n/copy :the xyz.n/copy :as {:x text})
-(claim :n/go :the xyz.n/go :as {:x text})
-(claim :n/went* :the xyz.n/went :as {:to entity})
-(effect (?task :n/go! {:x _}) @name :n/hear (assert (n:log :n/went* {:to ?task})))";
+(concept :n/a :the xyz.n/a :as text)
+(concept :n/b :the xyz.n/b :as text)
+(concept :n/tag :the xyz.n/tag :as text)
+(concept :n/note :the xyz.n/note :as {:x text})
+(concept :n/copy :the xyz.n/copy :as {:x text})
+(concept :n/go :the xyz.n/go :as {:x text})
+(concept :n/went :the xyz.n/went :as {:to entity})
+(rule (?task :n/go! {:x _}) @name :n/hear (assert (n:log :n/went* {:to ?task})))";
 
 /// What the check refuses `text` with, after [`CLAIMS`].
 fn refusals(text: &str) -> Result<Vec<Error>> {
@@ -112,12 +112,12 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         (
             r#"(retract (?n :n/a "x") (?n :n/b _))"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "write an effect",
+            "write a rule",
         ),
         (
             r#"(retract (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "write an effect",
+            "write a rule",
         ),
         // The premises of an `assert` follow its head: `:when` is the map's.
         (
@@ -164,7 +164,7 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         ),
         // The short form of a rule has no `:when`.
         (
-            r#"(assert (?n :n/b ?x) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
+            r#"(rule (deduce (?n :n/b ?x)) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
             |error| matches!(error, Error::Retired(..)),
             "as a premise of its own, `(unless ",
         ),
@@ -322,8 +322,8 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
     const HEAR: &str =
-        "(claim :n/say :the xyz.n/say :as text) (claim :n/heard* :the xyz.n/heard :as text)
-        (effect (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
+        "(concept :n/say :the xyz.n/say :as text) (concept :n/heard :the xyz.n/heard :as text)
+        (rule (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
     type Spelled = fn(&str) -> String;
     let spellings: [Spelled; 3] = [
         |text| format!(r#"(assert (t:1 :n/say! "{text}"))"#),
@@ -453,7 +453,7 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let unless: String = (0..count)
             .map(|at| format!("(unless (?n :n/tag* \"t{at}\")) "))
             .collect();
-        let text = format!("{CLAIMS} (assert (?n :n/b ?x) (?n :n/a ?x) {unless})");
+        let text = format!("{CLAIMS} (rule (deduce (?n :n/b ?x)) (?n :n/a ?x) {unless})");
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
             let analyzer = Analyzer::new()?;

@@ -177,7 +177,11 @@ pub(crate) fn writes_rule(
     // So is what fires it, where it is written with a trigger: a rule
     // written without one has the reference it had.
     if let Some(trigger) = &label.trigger {
-        entries.push((text("trigger"), text(trigger)));
+        let fires = match trigger.alone() {
+            Some(relation) => text(relation),
+            None => Type::SET.set(trigger.relations().map(text).collect::<Vec<_>>()),
+        };
+        entries.push((text("trigger"), fires));
     }
     Some(RULE.map(entries))
 }
@@ -202,6 +206,9 @@ fn write_reference(write: &Write) -> Option<Reference> {
         let mut folded = vec![(text("apply"), text(&fold.apply.to_string()))];
         if let Some(by) = &fold.by {
             folded.push((text("by"), term_reference(by)?));
+        }
+        if let Some(fits) = &fold.fits {
+            folded.push((text("fits"), pattern_reference(fits)?));
         }
         terms.push((text("fold"), Type::MAP.map(folded)));
     }

@@ -15,7 +15,7 @@
 //! of a claim, it is one more name the claim is stored under.
 //! It and `@description "…"` are the only keys with no namespace: what
 //! is written under any other could not be taken back by a document. A name
-//! is what a revoke finds an effect by ([`called`]).
+//! is read by [`called`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,9 +59,9 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
-        // The name a revoke tells its effects by is a pattern, read where
-        // the revoke is (`phase::document`), and says nothing of a form.
-        if crate::phase::document::revoking(tree).is_some() {
+        // What stands inside an uninstall, or inside a retract of a
+        // definition, defines nothing here: `phase::document` refuses it.
+        if crate::phase::document::of_definition(tree) {
             continue;
         }
         if let Syntax::Said(form, said) = tree {
@@ -73,6 +73,18 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
         open.extend(said.flat_map(|said: &Said| &said.values));
         while let Some(part) = open.pop() {
             match part {
+                _ if crate::phase::ask::asks_stored(part) && says(part) => {
+                    misplaced.push(Diagnostic::refused(
+                        Some(part.clone()),
+                        way(at, tree, relations.get(&at), part),
+                        Error::Unsupported(format!(
+                            "{part}: what is said of a definition, `@name :todo/toggled`, is a \
+                             fact of its entity and no part of its form: ask for it beside the \
+                             pattern, `(?def :meta/name :todo/toggled)`, by a concept, `(concept \
+                             :meta/name :the dialog.meta/name :as any)`"
+                        )),
+                    ));
+                }
                 Syntax::Said(form, said) => {
                     for said in said {
                         misplaced.push(Diagnostic::refused(
@@ -98,6 +110,19 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
         }
     }
     (relations, misplaced)
+}
+
+/// Whether anything is said of a form inside `tree`.
+fn says(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Said(..) => true,
+        Syntax::Application(operator, operand) => {
+            says(operator) || operand.items.iter().chain(operand.terms.values()).any(says)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(key, value)| says(key) || says(value)),
+        Syntax::Tuple(items) => items.iter().any(says),
+        _ => false,
+    }
 }
 
 /// The way to the first node alike `part` in the form `tree` at `at` or among
@@ -136,6 +161,7 @@ pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
             (!derived).then(|| rule.this())
         }
         Step::Induce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         _ => None,
     })
 }
@@ -184,14 +210,14 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
-                let claim = entities.iter().any(crate::claimed::is_claim);
+                let claim = entities.iter().any(|entity| claims.contains_key(entity));
                 match crate::form::said_key(&said.key)
                     .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value, claim)?)))
                 {
                     Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
                         let said = match (claims.get(entity), &is) {
                             (Some(claim), Value::Entity(name)) if said.key == "name" => Meta {
-                                the: dialog_query::the!("dialog.claim/value").into(),
+                                the: dialog_query::the!("dialog.concept/value").into(),
                                 of: name.clone(),
                                 is: claim.clone(),
                             },
@@ -334,7 +360,7 @@ fn typed(key: &str, node: &Syntax, claims: bool) -> Result<Value, Error> {
     if key == "name" && claims && called(&is).is_some_and(|name| !short(&name)) {
         return Err(Error::SaidType(
             key.to_string(),
-            "a short name on a claim, with no `*` and no `!`, `@name :todo/title`",
+            "a short name on a concept, with no `*` and no `!`, `@name :todo/title`",
             node.to_string(),
         ));
     }

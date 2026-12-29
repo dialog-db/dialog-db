@@ -71,13 +71,15 @@
 //! the rule is inert until the upgrade reinstalls it, in format 6, under
 //! its identity, and withdraws its rule facts from the earlier entity.
 //!
-//! What is said of a rule under `dialog.meta/`, its names, moves with it:
-//! it is asserted of the rule's entity now and retracted from the earlier
-//! one. An effect whose body still holds its name, which no release wrote,
-//! is a rule without it, and the `dialog.rule/name` it was stored with
-//! moves as a `dialog.meta/name`; one that no name can be made of is left
-//! out and reported ([`RulesUpgraded::misnamed`]). A fact of any other relation about the
-//! rule stays on the entity it was written on.
+//! What is said of a rule moves with it: its names, its comment, its source
+//! map, and what an application or a peer wrote of it. It is asserted of the
+//! rule's entity now and retracted from the earlier one, and where that one
+//! held several rules each takes it. An effect whose body still holds its
+//! name, which no release wrote, is a rule without it, and the
+//! `dialog.rule/name` it was stored with moves as a `dialog.meta/name`; one
+//! that no name can be made of is left out and reported
+//! ([`RulesUpgraded::misnamed`]). Where a rule stays under the entity, what is
+//! said of it stays too.
 //!
 //! A rule may keep its entity and be stored in another body than an
 //! earlier release wrote for it. The upgrade never deletes a body that
@@ -85,7 +87,10 @@
 //! the rule's indexes, whatever else the entity holds. Retracting such a
 //! rule on this release withdraws every body stored for it under its
 //! entity, the earlier one too, so a retracted rule leaves nothing for
-//! the upgrade to install again.
+//! the upgrade to install again. An uninstall leaves the rule's own body,
+//! without its indexes: the upgrade installs no such rule from a body the
+//! uninstall could not find, and withdraws that body
+//! ([`RulesUpgraded::uninstalled`]).
 //!
 //! One body never fails the upgrade of a branch. A body that decodes as
 //! no rule, or as a rule whose body, as this release writes it, a commit
@@ -174,28 +179,39 @@
 
 use crate::repository::branch::commit::Commit;
 use crate::repository::branch::migrate::MigrateEnv;
-use crate::rules::error::{Hydrated, RuleError, judge, stored as stored_body, unknown_layer};
+use crate::repository::branch::transaction::{concludes, installs_by, refuse_unwritable};
+use crate::rules::error::{
+    Hydrated, RuleError, judge, refuse_heads, stored as stored_body, unknown_layer,
+};
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
-use crate::rules::transient_attr;
+use crate::rules::{RULE_FACTS, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
-use dialog_corpus::tree::{META, META_NAME, is_rule_storage};
-use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
+use dialog_corpus::tree::{
+    META_NAME, is_engine_written, is_reserved, is_rule_storage, is_source_storage,
+};
+use dialog_corpus::{
+    Cardinality, Change, Changes, Entity, Fact, FactView, Relation as CorpusRelation, Selector,
+    Statement as _, Value,
+};
 use dialog_query::ConceptDescriptor;
 use dialog_query::attribute::The;
 use dialog_query::migration::{
-    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1_of,
-    holds_single_float, rewrite_body,
+    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1,
+    concept_identity_v1_of, holds_single_float, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 use futures_util::TryStreamExt as _;
+use futures_util::future::{try_join, try_join_all};
 use futures_util::stream;
 use serde_json::Value as Json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use crate::CHANNEL;
 use crate::placement::memory_layer;
@@ -212,6 +228,11 @@ pub struct RulesUpgraded {
     /// Each rule re-installed: the entity it was stored under, and its
     /// identity now.
     pub reinstalled: Vec<(Entity, Entity)>,
+    /// Each body left of a rule that was uninstalled, which the upgrade
+    /// withdrew and did not install again: the entity it was stored under, and
+    /// the rule. It stood there without the index facts of what the rule
+    /// concludes, so the `uninstall` did not find it.
+    pub uninstalled: Vec<(Entity, Entity)>,
     /// Each rule already under its identity whose body was in an
     /// earlier format and is now rewritten in the current one.
     pub rewritten: Vec<Entity>,
@@ -421,7 +442,7 @@ impl Decoded {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         match self {
             Decoded::Deductive(rule) => rule.encode(),
             Decoded::Inductive(rule) => rule.encode(),
@@ -466,6 +487,14 @@ impl Decoded {
         layers.find(|layer| *layer != memory_layer())
     }
 
+    /// What earlier releases named the concept the rule concludes, which their
+    /// index facts name. Not found is what a release before this one named a
+    /// concept with a field in a sized float, as the rule says no size now.
+    pub(crate) fn earlier_conclusions(&self) -> [Entity; 2] {
+        let concept = self.conclusion();
+        [concept_identity_v0(concept), concept_identity_v1(concept)]
+    }
+
     fn conclusion(&self) -> &ConceptDescriptor {
         match self {
             Decoded::Deductive(rule) => rule.conclusion(),
@@ -493,6 +522,131 @@ impl Decoded {
             Decoded::Deductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Deductive),
             Decoded::Inductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Inductive),
         }
+    }
+}
+
+/// Why the upgrade leaves a stored body as it is.
+pub(crate) enum Left {
+    /// No rewriting reads it with its meaning ([`RulesUpgraded::unmapped`]).
+    Unmapped(Vec<Unmapped>),
+    /// It names a layer under no layer scheme
+    /// ([`RulesUpgraded::unknown_layers`]).
+    UnknownLayer(Entity),
+    /// Its head writes what no commit lets a rule write, as said here
+    /// ([`RulesUpgraded::undecodable`]).
+    Refused(String),
+    /// It holds no rule this release reads, or one a commit refuses
+    /// ([`RulesUpgraded::undecodable`]).
+    Undecodable,
+}
+
+impl Display for Left {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Left::Unmapped(unmapped) => {
+                let unmapped: Vec<String> = unmapped.iter().map(ToString::to_string).collect();
+                f.write_str(&unmapped.join("; "))
+            }
+            Left::UnknownLayer(layer) => write!(f, "it names {layer}, which is no layer"),
+            Left::Refused(why) => f.write_str(why),
+            Left::Undecodable => f.write_str("it holds no rule this release can store"),
+        }
+    }
+}
+
+/// A rule the upgrade writes, of a body it read.
+struct Carried {
+    rule: Decoded,
+    /// Whether it named the earlier loopback, and names the channel now.
+    renamed: bool,
+    /// Whether it is no rule here, and is written to be set aside.
+    placed: bool,
+}
+
+/// What the upgrade writes for the rule `read` from the body `bytes` stored
+/// under `entity`, or why it leaves that.
+fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> {
+    // A rule naming the earlier loopback, `control:`, or a
+    // `control:<name>`, names the channel it is now.
+    let (rule, renamed) = match read.renamed() {
+        Some(rule) => (rule, true),
+        None => (read, false),
+    };
+    // A rule naming a layer under no layer scheme is refused by
+    // the commit that would install it again, and with it the
+    // whole upgrade: it is left as it is, and reported. Its
+    // entity keeps it, beside any body that moves from there.
+    if let Some(layer) = unknown_layer(&rule.hydrated()) {
+        return Err(Left::UnknownLayer(layer));
+    }
+    // A build of 0.6 wrote a tuple's pattern under the word a
+    // list's has now, so its body reads as another rule than its
+    // author wrote. It is under an entity that is not that
+    // rule's, and stays there, inert and reported.
+    if rule.identity() != *entity && says_list(bytes) {
+        return Err(Left::Undecodable);
+    }
+    let written = rule.encode();
+    // Nor is one whose head writes what no rule may, a relation under
+    // `dialog.` say, which a commit refuses as it refuses the rest. One
+    // that stands as this release writes it is not written again, and
+    // what it derives is set aside as it fires.
+    let stands = rule.identity() == *entity && written == bytes;
+    if !stands
+        && let Decoded::Inductive(inductive) = &rule
+        && let Err(refused) = refuse_heads(&rule.identity(), inductive)
+    {
+        return Err(Left::Refused(refused.to_string()));
+    }
+    // A rule whose body, as this release writes it, a commit
+    // would refuse is not installed: one body must not fail the
+    // upgrade of every other rule on the branch.
+    //
+    // One that concludes into the channel, an earlier release's
+    // deduction into `control:`, or into what is no layer, is no
+    // rule here, nor is one concluding a relation Dialog-DB keeps or only the
+    // notation lays (`Reserved`). It
+    // is moved or rewritten all the same, and written as
+    // machinery, past the commit's check, as a peer's would
+    // arrive: the branch then sets it aside and reports it,
+    // `dialog.rule/invalid`, and every other rule answers as
+    // before ([`RulesUpgraded::set_aside`]).
+    // What the upgrade writes is stored: judged as a commit judges
+    // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
+    // refuse is set aside here, never left to fail every other
+    // rule's upgrade.
+    let placed = match stored_body(judge(&rule.identity(), &written)) {
+        Ok(_) => false,
+        Err(
+            RuleError::ChannelConclusion { .. }
+            | RuleError::Placed { .. }
+            | RuleError::Reserved { .. },
+        ) => true,
+        Err(_) => return Err(Left::Undecodable),
+    };
+    Ok(Carried {
+        rule,
+        renamed,
+        placed,
+    })
+}
+
+/// The entity [`Branch::migrate`] moves the rule `body` holds to, or `None`
+/// where no rule is read from it.
+pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
+        Read::Unmapped(_) | Read::Undecodable => None,
+    }
+}
+
+/// Why [`Branch::migrate`] leaves the body `bytes`, stored under
+/// `entity`, as it is, or `None` where it moves or rewrites the rule.
+pub(crate) fn left_behind(entity: &Entity, bytes: &[u8]) -> Option<Left> {
+    match Decoded::read(bytes) {
+        Read::Rule(rule) => carry(entity, rule, bytes).err(),
+        Read::Unmapped(unmapped) => Some(Left::Unmapped(unmapped)),
+        Read::Undecodable => Some(Left::Undecodable),
     }
 }
 
@@ -637,7 +791,10 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // as machinery for the branch to set aside.
     let mut placed: Vec<Entity> = Vec::new();
     for view in sources {
-        let stored = view.to_owned()?;
+        // What does not read as a fact, a peer's, stops no rule.
+        let Ok(stored) = view.to_owned() else {
+            continue;
+        };
         let Value::Bytes(bytes) = &stored.is else {
             continue;
         };
@@ -668,71 +825,35 @@ pub(super) async fn convert<Env: MigrateEnv>(
         {
             upgraded.ordered_layers.push((stored.of.clone(), bounds));
         }
-        // A rule naming the earlier loopback, `control:`, or a
-        // `control:<name>`, names the channel it is now.
-        let (rule, renamed) = match read.renamed() {
-            Some(rule) => (rule, true),
-            None => (read, false),
+        let carried = match carry(&stored.of, read, bytes) {
+            Ok(carried) => carried,
+            Err(why) => {
+                match why {
+                    Left::UnknownLayer(layer) => {
+                        let known = &mut upgraded.unknown_layers;
+                        if !known.iter().any(|(of, _)| *of == stored.of) {
+                            known.push((stored.of.clone(), layer));
+                        }
+                    }
+                    Left::Unmapped(_) | Left::Refused(_) | Left::Undecodable => {
+                        if !upgraded.undecodable.contains(&stored.of) {
+                            upgraded.undecodable.push(stored.of.clone());
+                        }
+                    }
+                }
+                left.push(stored.of);
+                continue;
+            }
         };
-        // A rule naming a layer under no layer scheme is refused by
-        // the commit that would install it again, and with it the
-        // whole upgrade: it is left as it is, and reported. Its
-        // entity keeps it, beside any body that moves from there.
-        if let Some(layer) = unknown_layer(&rule.hydrated()) {
-            if !upgraded
-                .unknown_layers
-                .iter()
-                .any(|(of, _)| *of == stored.of)
-            {
-                upgraded.unknown_layers.push((stored.of.clone(), layer));
-            }
-            left.push(stored.of);
-            continue;
+        let Carried {
+            rule,
+            renamed,
+            placed: aside,
+        } = carried;
+        if aside && !placed.contains(&rule.identity()) {
+            placed.push(rule.identity());
         }
-        // A build of 0.6 wrote a tuple's pattern under the word a
-        // list's has now, so its body reads as another rule than its
-        // author wrote. It is under an entity that is not that
-        // rule's, and stays there, inert and reported.
-        if rule.identity() != stored.of && says_list(bytes) {
-            upgraded.undecodable.push(stored.of.clone());
-            left.push(stored.of);
-            continue;
-        }
-        // A rule whose body, as this release writes it, a commit
-        // would refuse is not installed: one body must not fail the
-        // upgrade of every other rule on the branch.
-        //
-        // One that concludes into the channel, an earlier release's
-        // deduction into `control:`, or into what is no layer, is no
-        // rule here, nor is one concluding a relation Dialog-DB keeps or only the
-        // notation lays (`Reserved`). It
-        // is moved or rewritten all the same, and written as
-        // machinery, past the commit's check, as a peer's would
-        // arrive: the branch then sets it aside and reports it,
-        // `dialog.rule/invalid`, and every other rule answers as
-        // before ([`RulesUpgraded::set_aside`]).
-        // What the upgrade writes is stored: judged as a commit judges
-        // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
-        // refuse is set aside here, never left to fail every other
-        // rule's upgrade.
-        let judged = stored_body(judge(&rule.identity(), &rule.encode()));
-        if matches!(
-            judged,
-            Err(RuleError::ChannelConclusion { .. }
-                | RuleError::Placed { .. }
-                | RuleError::Reserved { .. })
-        ) {
-            if !placed.contains(&rule.identity()) {
-                placed.push(rule.identity());
-            }
-        } else if judged.is_err() {
-            if !upgraded.undecodable.contains(&stored.of) {
-                upgraded.undecodable.push(stored.of.clone());
-            }
-            left.push(stored.of);
-            continue;
-        }
-        if judged.is_ok()
+        if !aside
             && rule.identity() != stored.of
             && let Some(layer) = rule.concludes_in()
         {
@@ -760,6 +881,74 @@ pub(super) async fn convert<Env: MigrateEnv>(
         .map(|(stored, _)| stored.of.clone())
         .chain(left)
         .collect();
+    // The rules whose own body, as this release writes it, is stored
+    // under their identity, which is all an uninstall leaves of one.
+    let own: Vec<Entity> = decoded
+        .iter()
+        .filter(|(stored, rule)| {
+            rule.identity() == stored.of
+                && matches!(&stored.is, Value::Bytes(bytes) if rule.encode() == *bytes)
+        })
+        .map(|(stored, _)| stored.of.clone())
+        .collect();
+    let uninstalls = |of: &Entity, identity: &Entity| identity != of && own.contains(identity);
+    // What is said of each entity that no rule stays under, and of each that
+    // may hold what is left of an uninstalled rule, and the concepts
+    // marked transient: read together, so that a replica that holds a part of
+    // the branch waits for none of the rules by itself.
+    let mut moving: Vec<Entity> = decoded
+        .iter()
+        .filter(|(stored, rule)| rule.identity() != stored.of && !kept.contains(&stored.of))
+        .map(|(stored, _)| stored.of.clone())
+        .collect();
+    for (stored, rule) in &decoded {
+        let identity = rule.identity();
+        if uninstalls(&stored.of, &identity) {
+            moving.extend([stored.of.clone(), identity]);
+        }
+    }
+    moving.sort();
+    moving.dedup();
+    let facts = try_join_all(moving.into_iter().map(async |of| {
+        let of_rule = Selector::new().of(of.clone());
+        let facts = branch.claims().select(of_rule).perform(env).await?;
+        let facts: Vec<FactView> = facts.try_collect().await?;
+        let facts = facts.iter().filter_map(|fact| fact.to_owned().ok());
+        let facts: Vec<Fact> = facts.collect();
+        Ok::<_, CommitError>((of, facts))
+    }));
+    let marks = async {
+        let marks = Selector::new().the(transient_attr());
+        let marks = branch.claims().select(marks).perform(env).await?;
+        let marks: BTreeSet<Entity> = marks
+            .and_then(async |fact| Ok(fact.to_owned()?.of))
+            .try_collect()
+            .await?;
+        Ok::<_, CommitError>(marks)
+    };
+    let (facts, marks) = try_join(facts, marks).await?;
+    let mut facts: BTreeMap<Entity, Vec<Fact>> = facts.into_iter().collect();
+    // A rule uninstalled here stays so, whatever body the uninstall
+    // could not find: one under an entity that does not say what the
+    // rule concludes. One that does say so is in force there for the
+    // release that wrote it, and moves.
+    let (gone, decoded): (Vec<_>, Vec<_>) = decoded.into_iter().partition(|(stored, rule)| {
+        let identity = rule.identity();
+        if !uninstalls(&stored.of, &identity) {
+            return false;
+        }
+        let said = |of: &Entity| facts.get(of).map(Vec::as_slice).unwrap_or_default();
+        let concluded = concludes(rule);
+        let installed = said(&identity).iter().any(|fact| installs_by(&fact.the));
+        let found = said(&stored.of)
+            .iter()
+            .any(|fact| concluded.contains(&(fact.the.clone(), fact.is.clone())));
+        !installed && !found
+    });
+    for (stored, rule) in gone {
+        transaction = transaction.retract(statement(source_attr(), stored.of.clone(), stored.is));
+        upgraded.uninstalled.push((stored.of, rule.identity()));
+    }
     // Every rule to install, asserted only once every withdrawal is
     // in: an entity the upgrade empties may be the identity of a
     // rule it moves there, and rules that conclude alike share index
@@ -832,15 +1021,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
                 .iter()
                 .any(|(from, _)| *from == stored.of)
         {
-            let facts: Vec<_> = branch
-                .claims()
-                .select(Selector::new().of(stored.of.clone()))
-                .perform(env)
-                .await?
-                .try_collect::<Vec<_>>()
-                .await?;
-            for fact in facts {
-                let fact = fact.to_owned()?;
+            for fact in facts.remove(&stored.of).unwrap_or_default() {
                 // A name an effect was stored with while it was part
                 // of its body is said of the rule as any name is.
                 // It was a symbol there, and is the entity a keyword is.
@@ -852,12 +1033,21 @@ pub(super) async fn convert<Env: MigrateEnv>(
                         None => upgraded.misnamed.push((stored.of.clone(), fact.is.clone())),
                     }
                 }
-                if fact.the.as_str().starts_with(META) {
+                let the = fact.the.as_str();
+                if !the.starts_with(RULE_FACTS) {
+                    // A comment, a name, a source map, or what an application
+                    // or a peer says of the rule. A value no commit writes,
+                    // which a peer's may be, stays: it stops no rule.
+                    let again = Change::Assert(fact.is.clone(), Cardinality::Many);
+                    if refuse_unwritable([&again].into_iter()).is_err() {
+                        continue;
+                    }
                     said.push((stored.of.clone(), fact.the.clone(), fact.is.clone()));
-                    transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
-                    continue;
-                }
-                if !fact.the.as_str().starts_with("dialog.rule/") {
+                    if by_machinery(the) {
+                        withdrawn.push(Instruction::Retract(fact));
+                    } else {
+                        transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
+                    }
                     continue;
                 }
                 // A fact under `dialog.rule/` that is no rule's
@@ -896,8 +1086,15 @@ pub(super) async fn convert<Env: MigrateEnv>(
     }
     // Written once every withdrawal is in, as the rules are.
     for (from, the, is) in said {
+        let machinery = by_machinery(the.as_str());
         for (_, to) in upgraded.reinstalled.iter().filter(|(of, _)| *of == from) {
-            transaction = transaction.assert(statement(the.clone(), to.clone(), is.clone()));
+            let (the, of, is) = (the.clone(), to.clone(), is.clone());
+            if machinery {
+                let fact = Fact { the, of, is };
+                withdrawn.push(Instruction::Assert(fact, Cardinality::Many));
+            } else {
+                transaction = transaction.assert(statement(the, of, is));
+            }
         }
     }
     // A transient marker under a concluded concept's earlier
@@ -918,14 +1115,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                 continue;
             }
-            let marked = branch
-                .claims()
-                .select(Selector::new().the(transient_attr()).of(earlier.clone()))
-                .perform(env)
-                .await?
-                .try_collect::<Vec<_>>()
-                .await?;
-            if marked.is_empty() {
+            if !marks.contains(&earlier) {
                 continue;
             }
             transaction = transaction
@@ -956,6 +1146,13 @@ fn keyword(name: &Value) -> Option<Value> {
         return None;
     };
     format!("{name}:").parse().ok().map(Value::Entity)
+}
+
+/// Whether what is said of a rule by `the` is written past a commit's check:
+/// a name under `dialog.` no statement writes, and a source map, which a commit
+/// takes of a rule it installs alone.
+fn by_machinery(the: &str) -> bool {
+    is_source_storage(the) || is_reserved(the) && !is_engine_written(the)
 }
 
 /// A rule fact as a statement, written as the engine's own, under

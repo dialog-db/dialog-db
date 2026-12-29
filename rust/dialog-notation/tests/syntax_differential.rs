@@ -82,55 +82,55 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // it one, one expansion of two forms, and one rule written twice.
     (
         "origin/two-expansions",
-        "(assert (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
+        "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (assert (?f :syntax-expansion* `(?t :todo/late true)) @name :app/late
+         (rule (deduce (?f :syntax-expansion* `(?t :todo/late true))) @name :app/late
            (?f :syntax-form `(app/overdue ?t)))",
         &["(app/overdue todo:1)"],
     ),
     (
         "origin/one-expansion-of-two-rules",
-        "(assert (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
+        "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (assert (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/narrowed
+         (rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/narrowed
            (?f :syntax-form `(app/overdue ?t))
            (unless (?f :syntax-form `(app/overdue :never))))",
         &["(app/overdue todo:1)", "(app/overdue :never)"],
     ),
     (
         "origin/one-expansion-of-two-forms",
-        "(assert (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
+        "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (assert (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/behind
+         (rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/behind
            (?f :syntax-form `(app/behind ?t)))",
         &["(app/overdue todo:1)", "(app/behind todo:1)"],
     ),
     (
         "origin/one-rule-written-twice",
-        "(assert (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
+        "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true))) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (assert (?form :syntax-expansion* `(?todo :todo/overdue true)) @name :app/behind
+         (rule (deduce (?form :syntax-expansion* `(?todo :todo/overdue true))) @name :app/behind
            (?form :syntax-form `(app/overdue ?todo)))",
         &["(app/overdue todo:1)"],
     ),
     (
         "origin/every-kind",
-        "(assert (?f :syntax-claim* `(claim (?name text) ?the)) @name :app/claim
+        "(rule (deduce (?f :syntax-concept* `(concept ?name :the ?the :as text))) @name :app/claim
            (?f :syntax-form `(app/text ?name ?the)))
-         (assert (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
+         (rule (deduce (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}})))
            @name :app/induce
            (?f :syntax-form `(app/when ?when ?then)))
-         (assert (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}}))
+         (rule (deduce (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}})))
            @name :app/deduce
            (?f :syntax-form `(app/when ?when ?then)))
-         (assert (?f :syntax-error* \"app/no is refused\") @name :app/no
+         (rule (deduce (?f :syntax-error* \"app/no is refused\")) @name :app/no
            (?f :syntax-form `(app/no ?x)))
-         (assert (?f :syntax-warning* \"app/old is old\") @name :app/old
+         (rule (deduce (?f :syntax-warning* \"app/old is old\")) @name :app/old
            (?f :syntax-form `(app/old ?x)))
-         (assert (?f :syntax-expansion* `(app/text ?x :demo.item/name)) @name :app/old-expand
+         (rule (deduce (?f :syntax-expansion* `(app/text ?x demo.item/name))) @name :app/old-expand
            (?f :syntax-form `(app/old ?x)))",
         &[
-            "(app/text :item/name :demo.item/name)",
+            "(app/text :item/name demo.item/name)",
             "(app/when (?i :item/name ?n) (?i :item/label ?n))",
             "(app/no 1)",
             "(app/old :item/name)",
@@ -138,7 +138,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "rest/last",
-        "(assert (?f :syntax-expansion* `(app/list ?first ... ?rest))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?first ... ?rest)))
            (?f :syntax-form `(app/head ?first ... ?rest)))",
         &["(app/head 1 2 3)", "(app/head 1)"],
     ),
@@ -146,13 +146,13 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // use or beside another.
     (
         "rest/anything-else",
-        "(assert (?f :syntax-expansion* `(app/seen 1)) (?f :syntax-form `(app/any ... _)))
-         (assert (?f :syntax-expansion* `(app/seen ?x)) (?f :syntax-form `(app/one ?x ... _)))
-         (assert (?f :syntax-expansion* `(app/seen ?x)) (?f :syntax-form `(app/end ... _ ?x)))
-         (assert (?f :syntax-expansion* `(app/seen ?a)) (?f :syntax-form `(app/key 1 {:a ?a} ... _)))
-         (assert (?f :syntax-expansion* `(app/seen ?x)) (?f :syntax-form `(app/in (g ?x ... _))))
-         (assert (?f :syntax-expansion* `(app/seen ?x)) (?f :syntax-form `(app/closed ?x)))
-         (assert (?f :syntax-expansion* `(app/none)) (?f :syntax-form `(app/but ... ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/seen 1))) (?f :syntax-form `(app/any ... _)))
+         (rule (deduce (?f :syntax-expansion* `(app/seen ?x))) (?f :syntax-form `(app/one ?x ... _)))
+         (rule (deduce (?f :syntax-expansion* `(app/seen ?x))) (?f :syntax-form `(app/end ... _ ?x)))
+         (rule (deduce (?f :syntax-expansion* `(app/seen ?a))) (?f :syntax-form `(app/key 1 {:a ?a} ... _)))
+         (rule (deduce (?f :syntax-expansion* `(app/seen ?x))) (?f :syntax-form `(app/in (g ?x ... _))))
+         (rule (deduce (?f :syntax-expansion* `(app/seen ?x))) (?f :syntax-form `(app/closed ?x)))
+         (rule (deduce (?f :syntax-expansion* `(app/none))) (?f :syntax-form `(app/but ... ?x))
            (unless (?f :syntax-form `(app/but 1 ... _))))",
         &[
             "(app/any)",
@@ -175,7 +175,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "rest/anything-else-in-each",
-        "(assert (?f :syntax-expansion* `(app/seen ... ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/seen ... ?x)))
            (?f :syntax-form `(app/each ... (g ?x ... _))))",
         &["(app/each (g 1 {:a 1}) (g 2))"],
     ),
@@ -183,7 +183,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // fits what `... _` fits.
     (
         "rest/struct-is-a-part",
-        "(assert (?f :syntax-expansion* `(app/list ... ?rest))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ... ?rest)))
            (?f :syntax-form `(app/some ... ?rest)))",
         &["(app/some 1)", "(app/some 1 {:a 1})", "(app/some {:a 1})"],
     ),
@@ -191,9 +191,9 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // an entry of a struct pattern takes what it holds, whatever else it has.
     (
         "part/struct-alone",
-        "(assert (?f :syntax-expansion* `(app/list ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?x)))
            (?f :syntax-form `(app/one ?x)))
-         (assert (?f :syntax-expansion* `(app/list ?a))
+         (rule (deduce (?f :syntax-expansion* `(app/list ?a)))
            (?f :syntax-form `(app/some {:a ?a ... _})))",
         &[
             "(app/one {:a 1 :b 2})",
@@ -205,53 +205,53 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "rest/part-after",
-        "(assert (?f :syntax-expansion* `(app/list ?last ... ?rest))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?last ... ?rest)))
            (?f :syntax-form `(app/last ... ?rest ?last)))",
         &["(app/last 1 2 3)", "(app/last 1)"],
     ),
     (
         "rest/each-part",
-        "(assert (?f :syntax-expansion* `(app/list ... (seen ?x)))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ... (seen ?x))))
            (?f :syntax-form `(app/each ... ?x)))",
         &["(app/each 1 2 3)", "(app/each)"],
     ),
     (
         "rest/pattern-each-part",
-        "(assert (?f :syntax-expansion* `(app/list ... ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ... ?x)))
            (?f :syntax-form `(app/unwrap ... (seen ?x))))",
         &["(app/unwrap (seen 1) (seen 2))", "(app/unwrap (seen 1) 2)"],
     ),
     (
         "set/one-member-and-rest",
-        "(claim :t/member* :the app.t/member :as any)
-         (assert (?f :t/member* ?m)
+        "(concept :t/member :the app.t/member :as any)
+         (rule (deduce (?f :t/member* ?m))
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
-         (assert (?f :syntax-expansion* `(app/members #{... ?all}))
+         (rule (deduce (?f :syntax-expansion* `(app/members #{... ?all})))
            (?f :syntax-form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
         &["(app/set #{1 2 3})", "(app/set #{})"],
     ),
     (
         "set/gathered-as-parts",
-        "(claim :t/member* :the app.t/member :as any)
-         (assert (?f :t/member* ?m)
+        "(concept :t/member :the app.t/member :as any)
+         (rule (deduce (?f :t/member* ?m))
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
-         (assert (?f :syntax-expansion* `(app/list ... ?all))
+         (rule (deduce (?f :syntax-expansion* `(app/list ... ?all)))
            (?f :syntax-form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
         &["(app/set #{1 2 3})"],
     ),
     (
         "set/rest-read",
-        "(assert (?f :syntax-expansion* `(app/pair #{... ?m} #{... ?others}))
+        "(rule (deduce (?f :syntax-expansion* `(app/pair #{... ?m} #{... ?others})))
            (?f :syntax-form `(app/pick #{... (first ?m) ... ?others})))",
         &["(app/pick #{(first 1) 2 3})", "(app/pick #{2 3})"],
     ),
     (
         "set/two-members-named",
-        "(assert (?f :syntax-expansion* `(app/pair #{... ?a} #{... ?b}))
+        "(rule (deduce (?f :syntax-expansion* `(app/pair #{... ?a} #{... ?b})))
            (?f :syntax-form `(app/both #{... (left ?a) ... (right ?b) ... ?others})))",
         &[
             "(app/both #{(left 1) (right 2) 3})",
@@ -260,7 +260,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "set/all-members-no-rest",
-        "(assert (?f :syntax-expansion* `(app/pair #{... ?a} #{... ?b}))
+        "(rule (deduce (?f :syntax-expansion* `(app/pair #{... ?a} #{... ?b})))
            (?f :syntax-form `(app/exactly #{... (left ?a) ... (right ?b)})))",
         &[
             "(app/exactly #{(left 1) (right 2)})",
@@ -275,13 +275,13 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // its parts.
     (
         "parted/empty",
-        "(assert (?f :syntax-expansion* `(app/none))
+        "(rule (deduce (?f :syntax-expansion* `(app/none)))
            (?f :syntax-form `(app/part #{})))",
         &["(app/part #{})", "(app/part #{1})", "(app/part #{1 2})"],
     ),
     (
         "parted/one",
-        "(assert (?f :syntax-expansion* `(app/one))
+        "(rule (deduce (?f :syntax-expansion* `(app/one)))
            (?f :syntax-form `(app/part #{:one})))",
         &[
             "(app/part #{})",
@@ -291,7 +291,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/one-pattern",
-        "(assert (?f :syntax-expansion* `(app/one))
+        "(rule (deduce (?f :syntax-expansion* `(app/one)))
            (?f :syntax-form `(app/part #{(item 1)})))",
         &[
             "(app/part #{(item 1)})",
@@ -302,7 +302,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/two-patterns",
-        "(assert (?f :syntax-expansion* `(app/pair))
+        "(rule (deduce (?f :syntax-expansion* `(app/pair)))
            (?f :syntax-form `(app/part #{(item 1) (other 2)})))",
         &[
             "(app/part #{(item 1) (other 2)})",
@@ -314,7 +314,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/two-patterns-other-order",
-        "(assert (?f :syntax-expansion* `(app/pair))
+        "(rule (deduce (?f :syntax-expansion* `(app/pair)))
            (?f :syntax-form `(app/part #{(other 2) (item 1)})))",
         &[
             "(app/part #{(item 1) (other 2)})",
@@ -326,7 +326,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/runs",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]})))
            (?f :syntax-form `(app/part #{... (assert ?a) ... (?op ?x)})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
@@ -338,7 +338,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/runs-other-order",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]})))
            (?f :syntax-form `(app/part #{... (?op ?x) ... (assert ?a)})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
@@ -350,7 +350,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/runs-open",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]})))
            (?f :syntax-form `(app/part #{... (assert ?a) ... (?op ?x) ...})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
@@ -361,7 +361,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/runs-open-other-order",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]})))
            (?f :syntax-form `(app/part #{... (?op ?x) ... (assert ?a) ...})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
@@ -374,7 +374,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // pattern's; `... _` says the same anywhere.
     (
         "parted/runs-open-blank-first",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... [?x ?op]})))
            (?f :syntax-form `(app/part #{... _ ... (?op ?x) ... (assert ?a)})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
@@ -385,7 +385,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/runs-others",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... ?op} #{... ?other}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... ?op} #{... ?other})))
            (?f :syntax-form `(app/part #{... (assert ?a) ... (?op ?x) ... ?other})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
@@ -396,7 +396,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/runs-others-other-order",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... ?op} #{... ?other}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... ?op} #{... ?other})))
            (?f :syntax-form `(app/part #{... ?other ... (?op ?x) ... (assert ?a)})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
@@ -407,12 +407,12 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/run-members-read",
-        "(claim :t/asserted* :the app.t/asserted :as any)
-         (assert (?f :t/asserted* ?fact)
+        "(concept :t/asserted :the app.t/asserted :as any)
+         (rule (deduce (?f :t/asserted* ?fact))
            (?f :syntax-form `(app/part #{... ?effects}))
            (?effects collection-member ?effect)
            (?effect = `(assert ?fact)))
-         (assert (?f :syntax-expansion* `(app/asserted #{... ?all}))
+         (rule (deduce (?f :syntax-expansion* `(app/asserted #{... ?all})))
            (?f :syntax-form `(app/part ?any))
            (?f :t/asserted* (distinct ?all)))",
         &[
@@ -426,19 +426,19 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // has none of.
     (
         "parted/open-maps-refused",
-        "(assert (?f :syntax-expansion* `(app/none))
+        "(rule (deduce (?f :syntax-expansion* `(app/none)))
            (?f :syntax-form `(app/part #{... {:a 1 ... _} ... {:b 2 ... _}})))",
         &["(app/part #{{:a 1}})"],
     ),
     (
         "parted/first-and-rest-refused",
-        "(assert (?f :syntax-expansion* `(app/one ?first))
+        "(rule (deduce (?f :syntax-expansion* `(app/one ?first)))
            (?f :syntax-form `(app/part #{?first ... ?rest})))",
         &["(app/part #{1 2})"],
     ),
     (
         "parted/equal-parts-refused",
-        "(assert (?f :syntax-expansion* `(app/pair #{... ?p} #{... ?q}))
+        "(rule (deduce (?f :syntax-expansion* `(app/pair #{... ?p} #{... ?q})))
            (?f :syntax-form `(app/part #{... (a ?p) ... (a ?q)})))",
         &["(app/part #{(a 1) (a 2)})"],
     ),
@@ -446,20 +446,20 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // written first (the review's F1).
     (
         "parted/maps-alike-refused",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y})))
            (?f :syntax-form `(app/part #{... {:a ?x ... _} ... {:a ?y ... _}})))",
         &["(app/part #{{:a 1 :b 2} {:a 3}})"],
     ),
     (
         "parted/maps-alike-other-order-refused",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y})))
            (?f :syntax-form `(app/part #{... {:a ?y ... _} ... {:a ?x ... _}})))",
         &["(app/part #{{:a 1 :b 2} {:a 3}})"],
     ),
     // A variable two runs name (F8).
     (
         "parted/shared-variable-refused",
-        "(assert (?f :syntax-expansion* `(app/one #{... ?a}))
+        "(rule (deduce (?f :syntax-expansion* `(app/one #{... ?a})))
            (?f :syntax-form `(app/part #{... (assert ?a) ... (retract ?a)})))",
         &["(app/part #{(assert 1) (retract 1)})"],
     ),
@@ -467,7 +467,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // (F2).
     (
         "parted/runs-any-order-of-members",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a} #{... ?r}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a} #{... ?r})))
            (?f :syntax-form `(app/part #{... (assert ?a) ... (retract ?r)})))",
         &[
             "(app/part #{(retract 9) (assert 3) (assert 1) (retract 2)})",
@@ -479,14 +479,14 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // whatever order the set is written.
     (
         "parted/others-into-a-list",
-        "(assert (?f :syntax-expansion* `(app/parted [... ?rest]))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted [... ?rest])))
            (?f :syntax-form `(app/part #{:first ... ?rest})))",
         &["(app/part #{3 :first 1})", "(app/part #{:first 3 1})"],
     ),
     // A variable written twice in a run is one variable (F6).
     (
         "parted/variable-twice-in-a-run",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?k} #{... ?p}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?k} #{... ?p})))
            (?f :syntax-form `(app/part #{... (?k ?k) ... (?p ?q)})))",
         &["(app/part #{(b b) (a b) (a a)})"],
     ),
@@ -494,7 +494,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // the entries of both as a part of its own.
     (
         "parted/map-of-both",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y} #{... ?p}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y} #{... ?p})))
            (?f :syntax-form `(app/part #{... {:a (x ?x) ... _} ... {:b (y ?y) ... _}
                                         ... {:a (x ?p) :b (y ?q) ... _}})))",
         &["(app/part #{{:a (x 1) :b (y 2)} {:a (x 3)} {:b (y 4)}})"],
@@ -503,61 +503,61 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // accept or both refuse.
     (
         "accepted/call-of-named-parts-beside-a-run",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?t} #{... ?x}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?t} #{... ?x})))
            (?f :syntax-form `(app/part #{... (assert {:the ?t}) ... (assert ?x)})))",
         &["(app/part #{(assert {:the 1}) (assert 2)})"],
     ),
     (
         "refused/run-where-one-form-stands",
-        "(assert (?f :syntax-expansion* `(app/parted ?a))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted ?a)))
            (?f :syntax-form `(app/part #{... (assert ?a)})))",
         &["(app/part #{(assert 2) (assert 1)})"],
     ),
     (
         "accepted/run-under-a-key",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a})))
            (?f :syntax-form `(app/do {:effect #{... (assert ?a)} ... ?keys})))",
         &["(app/do {:effect #{(assert 1)} :when 2})"],
     ),
     (
         "accepted/run-inside-a-run",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?a}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?a})))
            (?f :syntax-form `(app/part #{... [?a ... ?r]})))",
         &["(app/part #{[1 2 3] [4]})"],
     ),
     (
         "keys/after-positional",
-        "(assert (?f :syntax-expansion* `(app/list ?first ... ?rest))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?first ... ?rest)))
            (?f :syntax-form `(app/call ?first ... ?rest)))",
         &["(app/call 1 2 :k 3)", "(app/call 1)"],
     ),
     (
         "keys/pairs-after-parts",
-        "(assert (?f :syntax-expansion* `(app/do {:effect #{... ?fact} ... {?key ?value}}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{... ?fact} ... {?key ?value}})))
            (?f :syntax-form `(app/facts #{... ?fact} ... {?key ?value})))",
         &["(app/facts #{(a) (b)} :when #{(c)})", "(app/facts #{(a)})"],
     ),
     (
         "keys/keyword-named-in-order",
-        "(assert (?f :syntax-expansion* `(app/do {:first ?x :second ?y ... {?key ?value}}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {:first ?x :second ?y ... {?key ?value}})))
            (?f :syntax-form `(app/named ?x ?y ... {?key ?value})))",
         &["(app/named :a 1 :b 2)", "(app/named 1 2 :b 2)"],
     ),
     (
         "keys/pair-left-to-later-parts",
-        "(assert (?f :syntax-expansion* `(app/do {:first ?x :second ?y ... {?key ?value}}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {:first ?x :second ?y ... {?key ?value}})))
            (?f :syntax-form `(app/later ... {?key ?value} ?x ?y)))",
         &["(app/later :a 1 :b 2)", "(app/later :a 1 3 4)"],
     ),
     (
         "keys/keyword-twice",
-        "(assert (?f :syntax-expansion* `(app/do {:first 1 ... {?key ?value}}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {:first 1 ... {?key ?value}})))
            (?f :syntax-form `(app/again ... {?key ?value})))",
         &["(app/again :a 1 :a 2)", "(app/again :a 1 :b 2)"],
     ),
     (
         "keys/left-out",
-        "(assert (?f :syntax-expansion* `(app/list ... ?premises))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ... ?premises)))
            (?f :syntax-form `(app/opt {:when (option #{... ?premises}) ... ?keys})))",
         &["(app/opt {:when #{(a) (b)} :x 1})", "(app/opt {:x 1})"],
     ),
@@ -565,13 +565,13 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // pattern (#1685).
     (
         "keys/required",
-        "(assert (?f :syntax-expansion* `(app/list ... ?premises))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ... ?premises)))
            (?f :syntax-form `(app/opt {:when #{... ?premises} ... ?keys})))",
         &["(app/opt {:when #{(a) (b)} :x 1})", "(app/opt {:x 1})"],
     ),
     (
         "keys/required-tell-parts-apart",
-        "(assert (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y}))
+        "(rule (deduce (?f :syntax-expansion* `(app/parted #{... ?x} #{... ?y})))
            (?f :syntax-form `(app/part #{... {:a ?x} ... {:b ?y}})))",
         &[
             "(app/part #{{:a 1} {:b 2} {:a 3}})",
@@ -580,23 +580,23 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "members/each-pair",
-        "(claim :t/pair* :the app.t/pair :as any)
-         (assert (?f :t/pair* [?a ?b])
+        "(concept :t/pair :the app.t/pair :as any)
+         (rule (deduce (?f :t/pair* [?a ?b]))
            (?f :syntax-form `(app/pairs #{... ?members}))
            (?members collection-member ?a)
            (?members collection-member ?b))
-         (assert (?f :syntax-expansion* `(app/list ... ?all))
+         (rule (deduce (?f :syntax-expansion* `(app/list ... ?all)))
            (?f :syntax-form `(app/pairs ?any))
            (?f :t/pair* (distinct ?all)))",
         &["(app/pairs #{1 2})"],
     ),
     (
         "set/gathered-among-members",
-        "(claim :t/member* :the app.t/member :as any)
-         (assert (?f :t/member* ?m)
+        "(concept :t/member :the app.t/member :as any)
+         (rule (deduce (?f :t/member* ?m))
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
-         (assert (?f :syntax-expansion* `(app/both #{:more ... ?all} [:first ... ?all]))
+         (rule (deduce (?f :syntax-expansion* `(app/both #{:more ... ?all} [:first ... ?all])))
            (?f :syntax-form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
         &["(app/set #{1 (two) 3})", "(app/set #{})"],
@@ -606,8 +606,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // template spreads, and one of a form inside.
     (
         "keys/many-left-out",
-        "(assert (?f :syntax-expansion* `(assert (?p {:app/name ?name :app/a (option ?a)
-             :app/b (option ?b) :app/c (option ?c) :app/d (option ?d) :app/e (option ?e)})))
+        "(rule (deduce (?f :syntax-expansion* `(assert (?p {:app/name ?name :app/a (option ?a)
+             :app/b (option ?b) :app/c (option ?c) :app/d (option ?d) :app/e (option ?e)}))))
            (?f :syntax-form `(app/person ?p {:name ?name :a (option ?a) :b (option ?b)
              :c (option ?c) :d (option ?d) :e (option ?e)})))",
         &[
@@ -619,7 +619,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "keys/many-sets-left-out",
-        "(assert (?f :syntax-expansion* `(app/all #{(p) ... ?a} [... ?b] [... ?c] #{... (is ?d)}))
+        "(rule (deduce (?f :syntax-expansion* `(app/all #{(p) ... ?a} [... ?b] [... ?c] #{... (is ?d)})))
            (?f :syntax-form `(app/sets {:a (option #{... ?a}) :b (option #{... ?b})
              :c (option #{... ?c}) :d (option #{... ?d})})))",
         &[
@@ -629,7 +629,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "keys/left-out-of-a-form-inside",
-        "(assert (?f :syntax-expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
+        "(rule (deduce (?f :syntax-expansion* `(assert (?p :app/name ?name :app/nick (option ?nick)))))
            (?f :syntax-form `(app/add (person ?p {:name ?name :nick (option ?nick)}))))",
         &[
             "(app/add (person p:1 {:name \"x\" :nick \"y\"}))",
@@ -638,7 +638,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "keys/sets-left-out-of-a-map",
-        "(assert (?f :syntax-expansion* `(app/all #{(p) ... ?a} [... ?b] [... ?c] {:z 1 ... ?rest}))
+        "(rule (deduce (?f :syntax-expansion* `(app/all #{(p) ... ?a} [... ?b] [... ?c] {:z 1 ... ?rest})))
            (?f :syntax-form `(app/sets 1 {:a (option #{... ?a}) :b (option #{... ?b})
              :c (option [... ?c]) :d _ ... ?rest})))",
         &[
@@ -652,10 +652,10 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // whatever its key.
     (
         "pairs/apart",
-        "(assert (?f :syntax-expansion* `(app/do {:effect #{... (assert (?who ?key ?value))}
-             :keys [... ?key]}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {:effect #{... (assert (?who ?key ?value))}
+             :keys [... ?key]})))
            (?f :syntax-form `(app/put ?who ... {?key ?value})))
-         (assert (?f :syntax-expansion* `(app/do {:with [... ?value] ... {?key ?value}}))
+         (rule (deduce (?f :syntax-expansion* `(app/do {:with [... ?value] ... {?key ?value}})))
            (?f :syntax-form `(app/both ... {?key ?value} ... ?last)))",
         &[
             "(app/put person:1 :app/name \"A\" :app/age 3)",
@@ -666,7 +666,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "map/any-key",
-        "(assert (?f :syntax-expansion* `(assert (?who ?key ?value)))
+        "(rule (deduce (?f :syntax-expansion* `(assert (?who ?key ?value))))
            (?f :syntax-form `(app/each ?who {?key ?value})))",
         &[
             "(app/each person:1 {:app/name \"C\"})",
@@ -679,72 +679,72 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // of two sets, is one.
     (
         "set/of-a-map",
-        "(assert (?f :syntax-expansion* `(app/out #{... ?a})) (?f :syntax-form `(app/p {:c #{... ?a}})))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out #{... ?a}))) (?f :syntax-form `(app/p {:c #{... ?a}})))",
         &["(app/p {:c {:b 1}})", "(app/p {:c {:b 1 :c 1}})", "(app/p {:c {}})", "(app/p {:c #{}})", "(app/p {:c #{1}})"],
     ),
     (
         "set/of-a-map-optional",
-        "(assert (?f :syntax-expansion* `(app/out #{... ?a})) (?f :syntax-form `(app/p {:a (option #{... ?a}) :b ?b})))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out #{... ?a}))) (?f :syntax-form `(app/p {:a (option #{... ?a}) :b ?b})))",
         &["(app/p {:b 1 :a {:c 1}})", "(app/p {:b 1})", "(app/p {:b 1 :a #{2}})"],
     ),
     (
         "set/of-a-map-beside",
-        "(assert (?f :syntax-expansion* `(app/out ?a)) (?f :syntax-form `(app/p #{1 ... _} ?a)))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out ?a))) (?f :syntax-form `(app/p #{1 ... _} ?a)))",
         &["(app/p {:b 1} 2)", "(app/p #{1} 2)", "(app/p #{1 3} 2)"],
     ),
     (
         "set/one-of-a-map",
-        "(assert (?f :syntax-expansion* `(app/out ?m ?a)) (?f :syntax-form `(app/p #{?m} ?a)))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out ?m ?a))) (?f :syntax-form `(app/p #{?m} ?a)))",
         &["(app/p {:b 1} 2)", "(app/p #{1} 2)"],
     ),
     (
         "set/of-a-map-in-parts",
-        "(assert (?f :syntax-expansion* `(app/out [... ?x])) (?f :syntax-form `(app/p ... (in ?x #{... _}))))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out [... ?x]))) (?f :syntax-form `(app/p ... (in ?x #{... _}))))",
         &["(app/p (in 1 #{1}) (in 2 #{2 3}))", "(app/p (in 1 #{1}) (in 2 {:b 1}))", "(app/p (in 1 #{}))", "(app/p)"],
     ),
     (
         "map/of-a-set",
-        "(assert (?f :syntax-expansion* `(app/out ?a)) (?f :syntax-form `(app/p {... _} ?a)))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out ?a))) (?f :syntax-form `(app/p {... _} ?a)))",
         &["(app/p #{1} 2)", "(app/p #{} 2)", "(app/p {} 2)", "(app/p {:b 1} 2)"],
     ),
     (
         "map/of-a-set-taken",
-        "(assert (?f :syntax-expansion* `(app/out {... ?r} ?a)) (?f :syntax-form `(app/p {... ?r} ?a)))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out {... ?r} ?a))) (?f :syntax-form `(app/p {... ?r} ?a)))",
         &["(app/p #{1} 2)", "(app/p {:b 1} 2)"],
     ),
     (
         "map/of-a-set-all-optional",
-        "(assert (?f :syntax-expansion* `(app/out {:a (option ?a)} ?b)) (?f :syntax-form `(app/p {:a (option ?a) ... _} ?b)))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out {:a (option ?a)} ?b))) (?f :syntax-form `(app/p {:a (option ?a) ... _} ?b)))",
         &["(app/p #{1} 2)", "(app/p {:c 1} 2)", "(app/p {:a 1} 2)"],
     ),
     (
         "map/of-a-set-in-parts",
-        "(assert (?f :syntax-expansion* `(app/out [... ?x])) (?f :syntax-form `(app/p ... (in ?x {... _}))))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out [... ?x]))) (?f :syntax-form `(app/p ... (in ?x {... _}))))",
         &["(app/p (in 1 {}) (in 2 {:a 1}))", "(app/p (in 1 {:a 1}) (in 2 #{1}))", "(app/p)"],
     ),
     (
         "optional/one-run-twice",
-        "(assert (?f :syntax-expansion* `(app/out [... ?a] ?x)) (?f :syntax-form `(app/p {:b (option [... ?a]) :d (option [... ?a]) :x ?x})))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out [... ?a] ?x))) (?f :syntax-form `(app/p {:b (option [... ?a]) :d (option [... ?a]) :x ?x})))",
         &["(app/p {:x 1})", "(app/p {:x 1 :b [2]})", "(app/p {:x 1 :d [2]})", "(app/p {:x 1 :b [2] :d []})", "(app/p {:x 1 :b [2] :d [2]})", "(app/p {:x 1 :b []})"],
     ),
     (
         "optional/run-in-a-set-too",
-        "(assert (?f :syntax-expansion* `(app/out #{... ?a})) (?f :syntax-form `(app/p {:b (option #{true ... ?a}) :a #{... ?a}})))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out #{... ?a}))) (?f :syntax-form `(app/p {:b (option #{true ... ?a}) :a #{... ?a}})))",
         &["(app/p {:a #{2}})", "(app/p {:a #{}})", "(app/p {:a #{2} :b #{true 2}})", "(app/p {:a #{} :b #{true}})"],
     ),
     (
         "set/empty-and-rest",
-        "(assert (?f :syntax-expansion* `(app/out #{... ?a})) (?f :syntax-form `(app/p #{... ?a} #{9 ... ?a})))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out #{... ?a}))) (?f :syntax-form `(app/p #{... ?a} #{9 ... ?a})))",
         &["(app/p #{} #{9})", "(app/p #{1} #{9 1})", "(app/p #{1} #{9})"],
     ),
     (
         "set/two-empty",
-        "(assert (?f :syntax-expansion* `(app/out #{... ?a})) (?f :syntax-form `(app/p #{... ?a} #{... ?a})))",
+        "(rule (deduce (?f :syntax-expansion* `(app/out #{... ?a}))) (?f :syntax-form `(app/p #{... ?a} #{... ?a})))",
         &["(app/p #{} #{})", "(app/p #{1} #{1})", "(app/p #{1} #{2})"],
     ),
     (
         "map/any-key-beside-one",
-        "(assert (?f :syntax-expansion* `(app/is ?key ?value ?a))
+        "(rule (deduce (?f :syntax-expansion* `(app/is ?key ?value ?a)))
            (?f :syntax-form `(app/beside 1 {:a ?a ?key ?value})))",
         &[
             "(app/beside 1 {:a 1 :b 2})",
@@ -754,17 +754,17 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "map/each-key-as-a-fact",
-        "(claim :t/key* :the app.t/key :as any)
-         (assert (?f :t/key* [?key ?value]) (?f :syntax-form `(app/every 1 {?key ?value ... _})))
-         (assert (?f :syntax-expansion* `(app/list ... ?all))
+        "(concept :t/key :the app.t/key :as any)
+         (rule (deduce (?f :t/key* [?key ?value])) (?f :syntax-form `(app/every 1 {?key ?value ... _})))
+         (rule (deduce (?f :syntax-expansion* `(app/list ... ?all)))
            (?f :syntax-form `(app/every ... _)) (?f :t/key* (distinct ?all)))",
         &["(app/every 1 {:a 1 :b 2})", "(app/every 1 {:a 1})"],
     ),
     (
         "keys/left-out-and-asked-for",
-        "(assert (?f :syntax-expansion* `(app/is ?a))
+        "(rule (deduce (?f :syntax-expansion* `(app/is ?a)))
            (?f :syntax-form `(app/ask {:a (option ?a) :b (option ?b)})) (keyword ?a))
-         (assert (?f :syntax-expansion* `(app/none (is {:b (option ?b)})))
+         (rule (deduce (?f :syntax-expansion* `(app/none (is {:b (option ?b)}))))
            (?f :syntax-form `(app/ask {:b (option ?b)})))",
         &[
             "(app/ask {:a :k})",
@@ -774,26 +774,26 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "members/expansion-of-each",
-        "(assert (?f :syntax-expansion* `(app/one ?m))
+        "(rule (deduce (?f :syntax-expansion* `(app/one ?m)))
            (?f :syntax-form `(app/any #{... ?members}))
            (?members collection-member ?m))",
         &["(app/any #{1})", "(app/any #{1 2})"],
     ),
     (
         "same/positional",
-        "(assert (?f :syntax-expansion* `(app/twice ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/twice ?x)))
            (?f :syntax-form `(app/same ?x ?x)))",
         &["(app/same 1 1)", "(app/same 1 2)", "(app/same (a 1) (a 1))"],
     ),
     (
         "same/sets",
-        "(assert (?f :syntax-expansion* `(app/twice ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/twice ?x)))
            (?f :syntax-form `(app/same ?x ?x)))",
         &["(app/same #{1 2} #{2 1})", "(app/same #{1 2} #{1 3})"],
     ),
     (
         "same/maps",
-        "(assert (?f :syntax-expansion* `(app/twice ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/twice ?x)))
            (?f :syntax-form `(app/same ?x ?x)))",
         &[
             "(app/same {:a 1 :b 2} {:b 2 :a 1})",
@@ -804,13 +804,13 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // A number in a pattern is that number however either is written.
     (
         "same/numbers",
-        "(assert (?f :syntax-expansion* `(app/one ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/one ?x)))
            (?f :syntax-form `(app/n 1 ?x)))
-         (assert (?f :syntax-expansion* `(app/one-too ?x))
+         (rule (deduce (?f :syntax-expansion* `(app/one-too ?x)))
            (?f :syntax-form `(app/m 1.0 ?x)))
-         (assert (?f :syntax-expansion* `(app/inside ?x))
+         (rule (deduce (?f :syntax-expansion* `(app/inside ?x)))
            (?f :syntax-form `(app/in [1.0 ?x] #{2.0 3})))
-         (assert (?f :syntax-expansion* `(app/twice ?x))
+         (rule (deduce (?f :syntax-expansion* `(app/twice ?x)))
            (?f :syntax-form `(app/same ?x ?x)))",
         &[
             "(app/n 1 :a)",
@@ -828,79 +828,79 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "template/repeated-part",
-        "(assert (?f :syntax-expansion* `(app/list ... [?x ?x]))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ... [?x ?x])))
            (?f :syntax-form `(app/dup ... ?x)))",
         &["(app/dup 1 2)"],
     ),
     (
         "template/part-after-rest",
-        "(assert (?f :syntax-expansion* `(app/list ... ?rest ?first))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ... ?rest ?first)))
            (?f :syntax-form `(app/rotate ?first ... ?rest)))",
         &["(app/rotate 1 2 3)"],
     ),
     (
         "template/fresh-variable",
-        "(assert (?f :syntax-expansion* `(assert (?e :t/b ?v) (?e :t/a ?mid) (?mid :t/c ?v)))
+        "(rule (deduce (?f :syntax-expansion* `(rule (deduce (?e :t/b ?v)) (?e :t/a ?mid) (?mid :t/c ?v))))
            (?f :syntax-form `(app/through ?e ?v)))",
         &["(app/through ?x ?y)"],
     ),
     (
         "unless/form-pattern",
-        "(assert (?f :syntax-expansion* `(app/plain ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/plain ?x)))
            (?f :syntax-form `(app/greet ?x))
            (unless (?f :syntax-form `(app/greet :world))))",
         &["(app/greet :world)", "(app/greet :moon)"],
     ),
     (
         "unless/form-pattern-shares-variable",
-        "(assert (?f :syntax-expansion* `(app/plain ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/plain ?x)))
            (?f :syntax-form `(app/greet ?x ... ?rest))
            (unless (?f :syntax-form `(app/greet ?x ?x))))",
         &["(app/greet 1 1)", "(app/greet 1 2)"],
     ),
     (
         "unless/gathered-relation",
-        "(claim :t/item* :the app.t/item :as any)
-         (claim :t/count :the app.t/count :as integer)
-         (assert (?f :t/item* ?x)
+        "(concept :t/item :the app.t/item :as any)
+         (concept :t/count :the app.t/count :as integer)
+         (rule (deduce (?f :t/item* ?x))
            (?f :syntax-form `(app/bag #{... ?members}))
            (?members collection-member ?x))
-         (assert (?f :t/count ?n)
+         (rule (deduce (?f :t/count ?n))
            (?f :syntax-form `(app/bag ?any))
            (?f :t/item* (count ?n)))
-         (assert (?f :syntax-expansion* `(app/empty))
+         (rule (deduce (?f :syntax-expansion* `(app/empty)))
            (?f :syntax-form `(app/bag ?any))
            (unless (?f :t/count ?n)))",
         &["(app/bag #{})", "(app/bag #{1 2})"],
     ),
     (
         "fold/gathered-read-again",
-        "(claim :t/item* :the app.t/item :as any)
-         (claim :t/count :the app.t/count :as integer)
-         (assert (?f :t/item* ?x)
+        "(concept :t/item :the app.t/item :as any)
+         (concept :t/count :the app.t/count :as integer)
+         (rule (deduce (?f :t/item* ?x))
            (?f :syntax-form `(app/bag #{... ?members}))
            (?members collection-member ?x))
-         (assert (?f :t/count ?n)
+         (rule (deduce (?f :t/count ?n))
            (?f :syntax-form `(app/bag ?any))
            (?f :t/item* (count ?n)))
-         (assert (?f :syntax-expansion* `(app/counted ?n))
+         (rule (deduce (?f :syntax-expansion* `(app/counted ?n)))
            (?f :syntax-form `(app/bag ?any))
            (?f :t/count ?n))",
         &["(app/bag #{1 2})"],
     ),
     (
         "one/two-rules-one-value",
-        "(claim :t/kind :the app.t/kind :as text)
-         (assert (?f :t/kind \"a\") (?f :syntax-form `(app/kind ?x)))
-         (assert (?f :t/kind \"b\") (?f :syntax-form `(app/kind ?x)))
-         (assert (?f :syntax-expansion* `(app/is ?k))
+        "(concept :t/kind :the app.t/kind :as text)
+         (rule (deduce (?f :t/kind \"a\")) (?f :syntax-form `(app/kind ?x)))
+         (rule (deduce (?f :t/kind \"b\")) (?f :syntax-form `(app/kind ?x)))
+         (rule (deduce (?f :syntax-expansion* `(app/is ?k)))
            (?f :syntax-form `(app/kind ?x))
            (?f :t/kind ?k))",
         &["(app/kind 1)"],
     ),
     (
         "formula/supplied-in-rule",
-        "(assert (?f :syntax-expansion* `(app/read ?t))
+        "(rule (deduce (?f :syntax-expansion* `(app/read ?t)))
            (?f :syntax-form `(app/parse ?s))
            ({:text ?s} syntax-read {:at 0 :tree ?t}))",
         &["(app/parse \"(a 1)\")"],
@@ -911,68 +911,68 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // entity, the same both ways.
     (
         "told/one-rule-two-names",
-        "(assert (?f :syntax-expansion* `(app/list ?x)) @name :app/one
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?x))) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))
-         (assert (?form :syntax-expansion* `(app/list ?part)) @name :app/other
+         (rule (deduce (?form :syntax-expansion* `(app/list ?part))) @name :app/other
            (?form :syntax-form `(app/wrap ?part)))",
         &["(app/wrap 1)"],
     ),
     (
         "told/one-rule-no-name-twice",
-        "(assert (?f :syntax-expansion* `(app/list ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?x)))
            (?f :syntax-form `(app/wrap ?x)))
-         (assert (?form :syntax-expansion* `(app/list ?part))
+         (rule (deduce (?form :syntax-expansion* `(app/list ?part)))
            (?form :syntax-form `(app/wrap ?part)))",
         &["(app/wrap 1)"],
     ),
     (
         "told/two-rules-one-name",
-        "(assert (?f :syntax-expansion* `(app/list ?x)) @name :app/one
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?x))) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))
-         (assert (?f :syntax-expansion* `(app/pair ?x ?x)) @name :app/one
+         (rule (deduce (?f :syntax-expansion* `(app/pair ?x ?x))) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))",
         &["(app/wrap 1)"],
     ),
     (
         "told/two-rules-no-name",
-        "(assert (?f :syntax-expansion* `(app/list ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?x)))
            (?f :syntax-form `(app/wrap ?x)))
-         (assert (?f :syntax-expansion* `(app/pair ?x ?x))
+         (rule (deduce (?f :syntax-expansion* `(app/pair ?x ?x)))
            (?f :syntax-form `(app/wrap ?x)))",
         &["(app/wrap 1)"],
     ),
     (
         "told/a-rule-twice-and-another",
-        "(assert (?f :syntax-expansion* `(app/list ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?x)))
            (?f :syntax-form `(app/wrap ?x)))
-         (assert (?f :syntax-expansion* `(app/pair ?x ?x)) @name :app/pair
+         (rule (deduce (?f :syntax-expansion* `(app/pair ?x ?x))) @name :app/pair
            (?f :syntax-form `(app/wrap ?x)))
-         (assert (?form :syntax-expansion* `(app/list ?part)) @name :app/list
+         (rule (deduce (?form :syntax-expansion* `(app/list ?part))) @name :app/list
            (?form :syntax-form `(app/wrap ?part)))",
         &["(app/wrap 1)"],
     ),
     (
         "told/premises-in-another-order",
-        "(claim :t/member* :the app.t/member :as any)
-         (assert (?f :t/member* ?m) @name :app/member
+        "(concept :t/member :the app.t/member :as any)
+         (rule (deduce (?f :t/member* ?m)) @name :app/member
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
-         (assert (?f :syntax-expansion* `(app/members #{... ?all})) @name :app/gather
+         (rule (deduce (?f :syntax-expansion* `(app/members #{... ?all}))) @name :app/gather
            (?f :syntax-form `(app/set ?any))
            (?f :t/member* (distinct ?all)))
-         (assert (?form :syntax-expansion* `(app/members #{... ?every}))
+         (rule (deduce (?form :syntax-expansion* `(app/members #{... ?every})))
            (?form :t/member* (distinct ?every))
            (?form :syntax-form `(app/set ?whole)))
-         (assert (?form :t/member* ?one)
+         (rule (deduce (?form :t/member* ?one))
            (?form :syntax-form `(app/set #{... ?every}))
            (?every collection-member ?one))",
         &["(app/set #{1 2 3})", "(app/set #{})"],
     ),
     (
         "told/an-expansion-and-a-result",
-        "(assert (?f :syntax-expansion* `(app/list ?x))
+        "(rule (deduce (?f :syntax-expansion* `(app/list ?x)))
            (?f :syntax-form `(app/wrap ?x)))
-         (assert (?f :syntax-induction* `(induce {:assert #{(?x :t/seen true)}})) @name :app/seen
+         (rule (deduce (?f :syntax-induction* `(induce {:assert #{(?x :t/seen true)}}))) @name :app/seen
            (?f :syntax-form `(app/wrap ?x)))",
         &["(app/wrap t:1)"],
     ),

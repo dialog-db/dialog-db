@@ -28,7 +28,7 @@
 //! # }
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dialog_corpus::Entity;
@@ -36,10 +36,12 @@ use dialog_corpus::Entity;
 use crate::concept::Conclusion;
 use crate::corpus::Value;
 use crate::error::{EvaluationError, TypeError};
+use crate::pattern::Made;
 use crate::reduce::{Reduce, ReduceEntry, group_key};
 use crate::selection::{Binding, Match, Selection};
 use crate::try_stream;
 use crate::types::Any;
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Pattern, Term};
 
 use super::Application;
@@ -91,9 +93,16 @@ pub struct Fold<G, Q> {
 impl<G: Application, Q: Application> Fold<G, Q> {
     /// Fold the rows of `inputs` with `reduce`, one row for each row of
     /// `groups`. The grouping fields of `reduce` are variables both
-    /// queries bind; an input row joins the group row it agrees with on
-    /// them. A group no input row joins is folded over inputs that are
-    /// all absent.
+    /// queries bind. An input row joins a group row where the two agree on
+    /// every name both bind, a grouping field or not. A group that no input
+    /// row has the grouping fields of is folded over inputs that are all
+    /// absent.
+    ///
+    /// So a group whose inputs have its grouping fields and differ from it in
+    /// another name is lost: it has no row, and no error says so. The inputs
+    /// may be a fold, and then the names `reduce` gives its folds are among
+    /// what it binds: one named as a variable of `groups` is compared with
+    /// it, a set of values with one of them. Give it a name of its own.
     ///
     /// The fold is over the distinct combinations of the variables the two
     /// queries answer ([`Application::binds`], [`Reduce::over`]): however many
@@ -261,9 +270,11 @@ impl<G, Q> Fold<G, Q> {
     }
 
     /// Fold the group rows `groups`, each joined with the input rows
-    /// `inputs` gives for its [`key`](Self::key), or, where it gives
-    /// none, with each input absent, by [`Reduce::fold`]: one folded row
-    /// for each key among `groups` that some joined row is left for.
+    /// `inputs` gives for its [`key`](Self::key) that agree with it on every
+    /// other name both bind, or, where it gives none, with each input
+    /// absent, by [`Reduce::fold`]: one folded row for each key among
+    /// `groups` that some joined row is left for, and none for a key whose
+    /// inputs all disagree.
     ///
     /// This is the whole of a fold: [`evaluate`](Application::evaluate)
     /// calls it once with every group, and a subscription of a fold
@@ -275,12 +286,29 @@ impl<G, Q> Fold<G, Q> {
         &self,
         groups: impl IntoIterator<Item = &'r Match>,
         inputs: impl Fn(&[u8]) -> I,
+        met: &mut LimitsMet,
     ) -> Result<Vec<Match>, EvaluationError>
     where
         I: IntoIterator<Item = &'r Match>,
     {
+        // A query gives a row for each way to it, so one group can have as
+        // many equal rows as it has inputs. Joined with each of them, an
+        // equal row gives the values the first gave, which a fold that
+        // takes a value once is not changed by.
+        let once = self
+            .reduce
+            .entries
+            .iter()
+            .all(|entry| entry.aggregator.takes_a_value_once());
+        let mut joined: HashSet<Vec<(&str, &Binding)>> = HashSet::new();
         let mut rows = Vec::new();
         for group in groups {
+            if once
+                && let Some(bindings) = group.uncited()
+                && !joined.insert(bindings)
+            {
+                continue;
+            }
             let mut found = inputs(&self.key(group)?).into_iter().peekable();
             if found.peek().is_none() {
                 let mut row = group.clone();
@@ -303,19 +331,24 @@ impl<G, Q> Fold<G, Q> {
                 }
             }
         }
-        self.reduce.clone().fold_rows(&rows)
+        self.reduce.clone().fold_rows_met(&rows, met)
     }
 
     /// Bind the projection in a folded row, or bind it absent where the
-    /// pattern names an absent field and so builds nothing.
-    fn project(&self, row: &mut Match) -> Result<(), EvaluationError> {
+    /// pattern names an absent field and so builds nothing. `false` for a
+    /// row that is left out, its projection past a limit, which joins `met`.
+    fn project(&self, row: &mut Match, met: &mut LimitsMet) -> Result<bool, EvaluationError> {
         if let Some((field, pattern)) = self.projection.as_deref() {
-            match pattern.build(row) {
-                Some(value) => row.bind(field, value)?,
-                None => row.bind_absent(field)?,
+            match pattern.make(row)? {
+                Made::Value(value) => row.bind(field, value)?,
+                Made::Nothing => row.bind_absent(field)?,
+                Made::Outgrown(limit) => {
+                    met.insert(limit);
+                    return Ok(false);
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -377,11 +410,16 @@ where
             }
             // Every group, with its inputs, or with each input absent.
             let groups = self.groups.clone().evaluate(Match::new().seed(), env).try_vec().await?;
-            let mut folded = self.fold_groups(&groups, |key| joined.get(key).into_iter().flatten())?;
-            if self.projection.is_some() {
-                for row in &mut folded {
-                    self.project(row)?;
+            let mut met = LimitsMet::new();
+            let inputs = |key: &[u8]| joined.get(key).into_iter().flatten();
+            let mut folded = Vec::new();
+            for mut row in self.fold_groups(&groups, inputs, &mut met)? {
+                if self.project(&mut row, &mut met)? {
+                    folded.push(row);
                 }
+            }
+            for limit in met {
+                env.leave_out_of(&Maker::default(), limit);
             }
             // The caller's rows, each joined to the folded rows it
             // agrees with.
@@ -470,10 +508,17 @@ impl<G: Application, Q: Application> Fold<G, Q> {
     /// Realize a group from the raw bindings returned by
     /// [`fold_groups`](Self::fold_groups) or a running reduction.
     /// A standing fold uses this to apply the same projection as a
-    /// fresh evaluation.
-    pub fn realize_group(&self, mut row: Match) -> Result<FoldConclusion, EvaluationError> {
-        self.project(&mut row)?;
-        self.realize(row)
+    /// fresh evaluation. `None` for a group left out, its projection past
+    /// a limit, which joins `met`.
+    pub fn realize_group(
+        &self,
+        mut row: Match,
+        met: &mut LimitsMet,
+    ) -> Result<Option<FoldConclusion>, EvaluationError> {
+        match self.project(&mut row, met)? {
+            true => self.realize(row).map(Some),
+            false => Ok(None),
+        }
     }
 }
 
@@ -496,6 +541,7 @@ mod tests {
     use anyhow::Result;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use dialog_storage::provider::storage::VolatileSpace;
+    use std::cell::Cell;
 
     type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
 
@@ -511,6 +557,59 @@ mod tests {
         };
         assert_eq!(keyed(Value::UnsignedInt(3))?, keyed(Value::Float(3.0))?);
         assert_ne!(keyed(Value::UnsignedInt(3))?, keyed(Value::Float(3.5))?);
+        Ok(())
+    }
+
+    /// A group that stands in three equal rows is joined with its inputs
+    /// once by a fold that takes a value once, and three times by one that
+    /// counts them; a row that binds something else is joined beside it.
+    #[dialog_common::test]
+    fn it_joins_equal_group_rows_once_where_none_is_counted() -> Result<()> {
+        let row = |fields: &[(&str, u128)]| -> Result<Match> {
+            let mut row = Match::new();
+            for (name, value) in fields {
+                row.bind(&Term::<Any>::var(*name), Value::UnsignedInt(*value))?;
+            }
+            Ok(row)
+        };
+        let same = row(&[("g", 1), ("n", 7)])?;
+        let groups = [
+            same.clone(),
+            same.clone(),
+            row(&[("g", 1), ("n", 8)])?,
+            same,
+        ];
+        let inputs = [row(&[("g", 1), ("x", 2)])?, row(&[("g", 1), ("x", 3)])?];
+        for (aggregator, of, joins, expected) in [
+            (Aggregator::CountDistinct, "x", 2, 2),
+            (Aggregator::Max, "x", 2, 3),
+            (Aggregator::CountDistinct, "n", 2, 2),
+            (Aggregator::Count, "x", 4, 8),
+            (Aggregator::Sum, "x", 4, 20),
+        ] {
+            let fold = Fold {
+                groups: (),
+                inputs: (),
+                reduce: Reduce::new(
+                    vec!["g".into()],
+                    vec![ReduceEntry::new("out", aggregator, Term::var(of))],
+                ),
+                projection: None,
+            };
+            let asked = Cell::new(0);
+            let count = |_: &[u8]| {
+                asked.set(asked.get() + 1);
+                inputs.iter()
+            };
+            let folded = fold.fold_groups(&groups, count, &mut LimitsMet::new())?;
+            assert_eq!(asked.get(), joins, "{aggregator} of {of}");
+            assert_eq!(folded.len(), 1);
+            assert_eq!(
+                folded[0].lookup(&Term::<Any>::var("out"))?,
+                Binding::Present(Value::UnsignedInt(expected)),
+                "{aggregator} of {of}"
+            );
+        }
         Ok(())
     }
 

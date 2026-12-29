@@ -1,9 +1,9 @@
 //! Where a read that names no layer reads: `:in :memory`, the primary (the
-//! maintainer's rule), a `select`'s, a premise of an `induce` or an `effect`,
+//! maintainer's rule), a `select`'s, a premise of an `induce` or a `rule`,
 //! and a member of a definition, a concept's, a view's or a `deduce`'s,
 //! alike, for a stored relation and a deduced one. `:in _` elects one value
 //! across every layer, and a `!` name reads the channel. A claim says no
-//! layer: `(claim (:x/y text :in :session) …)` is refused at the check,
+//! layer: `(concept :x/y … :in :session)` is refused at the check,
 //! `Error::ClaimLayer`, and nothing of the document is written. What a
 //! concept's members read is `concept_layer`'s.
 
@@ -21,9 +21,9 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A title, an unstarred claim, and a view of it.
-const DECLARED: &str = r#"(claim :todo/title :the app.todo/title :as text)
-(claim :todo/rank :the app.todo/rank :as integer)
-(claim :todo/item :the app.todo/item :as {:html any})
+const DECLARED: &str = r#"(concept :todo/title :the app.todo/title :as text)
+(concept :todo/rank :the app.todo/rank :as integer)
+(concept :todo/item :the app.todo/item :as {:html any})
 (view/html (?t :todo/item ?html)
   (?t :todo/title ?x)
   (?html = [:li ?x]))"#;
@@ -91,11 +91,11 @@ async fn it_elects_across_every_layer_where_a_select_says_so() -> Result<()> {
 /// alike.
 #[dialog_common::test]
 async fn it_reads_a_view_in_the_layer_its_premises_name() -> Result<()> {
-    let views = r#"(claim :todo/there :the app.todo/there :as {:html any})
+    let views = r#"(concept :todo/there :the app.todo/there :as {:html any})
         (view/html (?t :todo/there ?html)
           (?t :todo/title ?x :in :session)
           (?html = [:li ?x]))
-        (claim :todo/both :the app.todo/both :as {:html any})
+        (concept :todo/both :the app.todo/both :as {:html any})
         (view/html (?t :todo/both ?html)
           (?t :todo/item {:html ?here})
           (?t :todo/there {:html ?there})
@@ -131,22 +131,24 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
     notebook
         .submit(&format!(
             r#"{DECLARED}
-               (claim :todo/poke :the app.todo/poke :as {{:item entity}})
-               (claim :todo/copied :the app.todo/copied :as text)
-               (effect (_ :todo/poke! {{:item ?t}}) @name :app.todo/copy
+               (concept :todo/poke :the app.todo/poke :as {{:item entity}})
+               (concept :todo/copied :the app.todo/copied :as text)
+               (rule (_ :todo/poke! {{:item ?t}}) @name :app.todo/copy
                  (?t :todo/title ?x)
                  (assert (?t :todo/copied ?x)))"#
         ))
         .await?;
     notebook
         .submit(
-            r#"(claim :todo/poke :the app.todo/poke :as {:item entity})
+            r#"(concept :todo/poke :the app.todo/poke :as {:item entity})
                (:todo/poke! {:item todo:1})
                (:todo/poke! {:item todo:2})"#,
         )
         .await?;
     let mut rows = notebook
-        .submit("(claim :todo/copied :the app.todo/copied :as text) (select (?t :todo/copied ?x))")
+        .submit(
+            "(concept :todo/copied :the app.todo/copied :as text) (select (?t :todo/copied ?x))",
+        )
         .await?
         .0;
     rows.sort();
@@ -159,13 +161,13 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
 /// follow the edge the session holds.
 #[dialog_common::test]
 async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()> {
-    let graph = r#"(claim :g/edge* :the xyz.g/edge :as entity)
-        (claim :g/reach* :the xyz.g/reach :as entity)
-        (assert (?x :g/reach* ?y) (?x :g/edge* ?y))
-        (assert (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
-        (claim :g/poke :the xyz.g/poke :as {:node entity})
-        (claim :g/seen* :the xyz.g/seen :as entity)
-        (effect (_ :g/poke! {:node ?x}) @name :xyz.g/see
+    let graph = r#"(concept :g/edge :the xyz.g/edge :as entity)
+        (concept :g/reach :the xyz.g/reach :as entity)
+        (rule (deduce (?x :g/reach* ?y)) (?x :g/edge* ?y))
+        (rule (deduce (?x :g/reach* ?z)) (?x :g/reach* ?y) (?y :g/edge* ?z))
+        (concept :g/poke :the xyz.g/poke :as {:node entity})
+        (concept :g/seen :the xyz.g/seen :as entity)
+        (rule (_ :g/poke! {:node ?x}) @name :xyz.g/see
           (?x :g/reach* ?y)
           (assert (?x :g/seen* ?y)))"#;
     let mut notebook = titled().await?;
@@ -194,17 +196,17 @@ async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()>
     Ok(())
 }
 
-/// A claim says no layer: one saying `:in` in its head or in its map is
+/// A claim says no layer: one saying `:in`, wherever it says it, is
 /// refused at the check with `Error::ClaimLayer`, and nothing of the
 /// document is written when it is submitted.
 #[dialog_common::test]
 async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
     for claim in [
-        "(claim (:todo/hidden boolean :in :session) :app.todo/hidden)",
-        "(claim (:todo/hidden boolean) {:the :app.todo/hidden :in :session})",
+        "(concept :todo/hidden :in :session :the app.todo/hidden :as boolean)",
+        "(concept :todo/hidden :the app.todo/hidden :as boolean :in :session)",
     ] {
         let document = format!(
-            r#"{claim} (claim :todo/note :the app.todo/note :as text)
+            r#"{claim} (concept :todo/note :the app.todo/note :as text)
                (assert (todo:9 :todo/note "beside"))"#
         );
         let checked = check(
@@ -230,7 +232,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
         );
         let held = notebook
             .submit(
-                "(claim :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
+                "(concept :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
             )
             .await?
             .0;
@@ -244,9 +246,9 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
 /// name naming no layer, the primary, holds nothing of it.
 #[dialog_common::test]
 async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
-    let ping = r#"(claim :todo/poke :the app.todo/poke :as {:item entity})
-        (claim :todo/poked* :the app.todo/poked :as entity)
-        (effect (_ :todo/poke! {:item ?t}) @name :app.todo/poked
+    let ping = r#"(concept :todo/poke :the app.todo/poke :as {:item entity})
+        (concept :todo/poked :the app.todo/poked :as entity)
+        (rule (_ :todo/poke! {:item ?t}) @name :app.todo/poked
           (assert (cfg:main :todo/poked* ?t)))"#;
     let mut notebook = titled().await?;
     notebook.submit(ping).await?;
@@ -280,13 +282,13 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()> {
     const STORED: &str = "rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL";
-    const CLAIMS: &str = r#"(claim :grocery/name :the demo.grocery/name
+    const CLAIMS: &str = r#"(concept :grocery/name :the demo.grocery/name
                               :as text)
-        (claim :grocery/done :the demo.grocery/done :as boolean)
-        (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-        (claim :grocery/item :the demo.grocery/item
+        (concept :grocery/done :the demo.grocery/done :as boolean)
+        (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+        (concept :grocery/item :the demo.grocery/item
           :as {:name text :done boolean})
-        (assert (?item :grocery/item {:name ?name :done ?done})
+        (rule (deduce (?item :grocery/item {:name ?name :done ?done}))
           (?item :grocery/name ?name :in _) (?item :grocery/done ?done :in _))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(
@@ -363,10 +365,10 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
 /// primary holds, as the read does: the session's tag is not counted.
 #[dialog_common::test]
 async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() -> Result<()> {
-    let tags = r#"(claim :todo/tag* :the app.todo/tag :as text)
-        (claim :todo/poke :the app.todo/poke :as {:item entity})
-        (claim :todo/counted :the app.todo/counted :as natural)
-        (claim :todo/tagged :the app.todo/tagged :as any)
+    let tags = r#"(concept :todo/tag :the app.todo/tag :as text)
+        (concept :todo/poke :the app.todo/poke :as {:item entity})
+        (concept :todo/counted :the app.todo/counted :as natural)
+        (concept :todo/tagged :the app.todo/tagged :as any)
         (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (count ?n))}
                  :assert #{(?t :todo/counted ?n)}})
         (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (distinct ?s))}
@@ -411,7 +413,7 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
     Ok(())
 }
 
-/// A fold in an `effect`'s premise is refused at the check, saying a fold
+/// A fold in a `rule`'s premise is refused at the check, saying a fold
 /// stands only in a head that derives or as the term of a read in a
 /// premise, and nothing of the document is written: an effect's premises
 /// are not lifted to a fold's relation (#1154). A fold in a map-form
@@ -419,12 +421,12 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
 /// (`it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer`).
 #[dialog_common::test]
 async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
-    let document = r#"(claim :todo/tag* :the app.todo/tag :as text)
-        (claim :todo/poke :the app.todo/poke :as {:item entity})
-        (claim :todo/counted :the app.todo/counted :as natural)
-        (claim :todo/note :the app.todo/note :as text)
+    let document = r#"(concept :todo/tag :the app.todo/tag :as text)
+        (concept :todo/poke :the app.todo/poke :as {:item entity})
+        (concept :todo/counted :the app.todo/counted :as natural)
+        (concept :todo/note :the app.todo/note :as text)
         (assert (todo:9 :todo/note "beside"))
-        (effect (_ :todo/poke! {:item ?t}) @name :app.todo/count
+        (rule (_ :todo/poke! {:item ?t}) @name :app.todo/count
           (?t :todo/tag* (count ?n))
           (assert (?t :todo/counted ?n)))"#;
     let checked = check(
@@ -449,7 +451,9 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
         "{refused:?}"
     );
     let held = notebook
-        .submit("(claim :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))")
+        .submit(
+            "(concept :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
+        )
         .await?
         .0;
     assert!(held.is_empty(), "nothing is written: {held:?}");
@@ -464,13 +468,13 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
 async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
     for read in [
         "(select (todo:1 :todo/item {:html ?h} :in ?l))",
-        "(claim :todo/card :the app.todo/card :as {:html any})
+        "(concept :todo/card :the app.todo/card :as {:html any})
          (view/html (?t :todo/card ?html)
            (?t :todo/item {:html ?item} :in ?l)
            (?html = [:div ?item]))",
     ] {
         let document = format!(
-            r#"{DECLARED} (claim :todo/note :the app.todo/note :as text)
+            r#"{DECLARED} (concept :todo/note :the app.todo/note :as text)
                (assert (todo:9 :todo/note "beside"))
                {read}"#
         );
@@ -497,7 +501,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
         );
         let held = notebook
             .submit(
-                "(claim :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
+                "(concept :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
             )
             .await?
             .0;

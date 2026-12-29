@@ -24,16 +24,16 @@ This is what a relation named plainly means once there are two writers: *the las
 
 Bob ticks the bread in the shop. Alice, who has not synced, ticks it at home because she found a loaf in the freezer.
 
-A toggle flips. If Alice's tap were replayed on Bob's phone, the bread would flip twice and be back on the list. It is not, and the reason is in [Channels](./channels.md#one-turn): a command never travels. Each tap ran the effect once, on the device where it happened. Each effect read `false` and wrote one fact, `(item:3 :grocery/done true)`. What syncs is two copies of that fact, which is one fact. The bread is done.
+A toggle flips. If Alice's tap were replayed on Bob's phone, the bread would flip twice and be back on the list. It is not, and the reason is in [Channels](./channels.md#one-turn): a command never travels. Each tap met the conditions of the toggle's rule for one turn, on the device where it happened. Each time the rule read `false` and wrote one fact, `(item:3 :grocery/done true)`. What syncs is two copies of that fact, which is one fact. The bread is done.
 
-The effect turned a request that depends on when it runs, *flip*, into a fact that does not, *done is true*. A command is relative to the moment and stays on its device. A fact is a statement, and statements merge.
+The rule turned a request that depends on when it runs, *flip*, into a fact that does not, *done is true*. A command is relative to the moment and stays on its device. A fact is a statement, and statements merge.
 
 ## How many
 
 The list gets a quantity, and the first idea is a relation like the name:
 
 ```clj
-(claim :grocery/quantity :the demo.grocery/quantity :as natural)
+(concept :grocery/quantity :the demo.grocery/quantity :as natural)
 ```
 
 Bob wants two loaves, because his parents are coming. Alice wants three, because hers are. Each writes a quantity, they sync, and the election picks one of the two numbers. Both devices agree on it, and one family is a loaf short without anyone having been told.
@@ -43,7 +43,7 @@ For a name, the last word was fine. For an amount it is wrong, and no better ele
 So both are kept. Each ask is written with a star, which adds a value beside the others, and what to make of them is said where they are read. The star would do that for `:grocery/quantity` too. Bob gives the asks a relation of their own, so that nobody reads or writes one plainly by habit:
 
 ```clj
-(claim :grocery/want :the demo.grocery/want :as natural)
+(concept :grocery/want :the demo.grocery/want :as natural)
 
 (assert (item:3 :grocery/want* 2))   ; on Bob's phone
 (assert (item:3 :grocery/want* 3))   ; on Alice's laptop
@@ -73,10 +73,10 @@ A read can pick from them by rank. `(max ?n)` in the place of the value takes th
 Bob gives the answer a name, so the rest of the list does not have to know how it is come by:
 
 ```clj
-(claim :grocery/amount :the demo.grocery/amount :as natural)
+(concept :grocery/amount :the demo.grocery/amount :as natural)
 
 ; How many to buy: the most anyone asked for.
-(assert (?item :grocery/amount ?most)
+(rule (deduce (?item :grocery/amount ?most))
   (?item :grocery/want* (max ?most)))
 ```
 
@@ -110,6 +110,31 @@ Three loaves, on both devices. Nobody's ask was dropped to get there, and the an
 </svg>
 </figure>
 
+## A rule that writes on both devices
+
+Bob wants a new item to have a shelf from the start:
+
+```clj
+(concept :grocery/shelf :the demo.grocery/shelf :as text)
+
+(rule (?item :grocery/name _)
+  (unless (?item :grocery/shelf _))
+  (assert (?item :grocery/shelf "unsorted")))
+```
+
+This rule has no command among its conditions. It reads a stored fact, and a stored fact syncs, so the rule reads it on every device the name reaches. Alice adds butter. Her laptop files it under "unsorted", and she moves it to "dairy". Then Bob syncs. The butter's name arrives on his phone, the rule reads it there too, and the butter is still under "dairy", on both devices.
+
+It stays because of the `unless`. The butter's shelf arrives with its name, so on Bob's phone the butter has a shelf already and there is nothing to do. A new name later leaves it there too. If Alice takes the shelf away, the butter has none, and the rule files it under "unsorted" again.
+
+Counting is the case to keep away from `assert`. A rule that reads a number, adds one and asserts it does so on each device, and one item is counted twice. A rule that deduces the count reads what is there and stores nothing, so it counts each item once wherever it runs:
+
+```clj
+(concept :shop/size :the demo.shop/size :as natural)
+
+(rule (deduce (?shop :shop/size (count ?item)))
+  (?item :grocery/shop ?shop))
+```
+
 ## Choosing, relation by relation
 
 Each of these has an answer to *what if two people write it at once*, and Bob chose each by asking what the fact means.
@@ -126,7 +151,7 @@ Each of these has an answer to *what if two people write it at once*, and Bob ch
 
 There are three tools in that table and no more. A plain write and a plain read take the last word. Starred, a relation keeps every word, to be read whole or through `max` or `min`. And an entity made of what a thing *is* makes two people's new things one thing.
 
-None of them is a way to resolve a conflict after it happened. Each is a decision about what the facts are, made before anyone was offline. A model that needs a conflict resolved has usually stored a conclusion, such as a total, where it should have stored what each person said and derived the total with a rule.
+None of them is a way to resolve a conflict after it happened. Each is a decision about what the facts are, made before anyone was offline. A model that needs a conflict resolved has usually stored what follows, such as a total, where it should have stored what each person said and derived the total with a rule.
 
 <div class="aside">
 

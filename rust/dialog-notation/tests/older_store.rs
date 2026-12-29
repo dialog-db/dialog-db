@@ -9,10 +9,10 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, stage};
 use dialog_peer::{Peer, Session};
-use dialog_repository::{Migration, RepositoryExt as _};
+use dialog_repository::{Migrated, Migration, RepositoryExt as _};
 use dialog_storage::provider::storage::NativeSpace;
 
-#[path = "../../dialog-repository/src/repository/branch/transaction/fixtures/replica.rs"]
+#[path = "../../dialog-repository/src/repository/branch/migrate_once_tests/replica.rs"]
 mod replica;
 #[path = "support/session.rs"]
 mod session;
@@ -50,9 +50,9 @@ async fn it_reads_through_each_name_what_a_migrated_rule_reads() -> Result<()> {
     main.branch.migrate().perform(&main.operator).await?;
     main.branch.refresh(&main.operator).await?;
     main.submit(
-        "(claim :user/tag :the app.user/tag :as text)
-         (claim :see/tag :the app.see/tag :as text) (claim :see/last :the app.see/last :as text)
-         (claim :out/tag :the app.out/tag :as text) (claim :out/last :the app.out/last :as text)",
+        "(concept :user/tag :the app.user/tag :as text)
+         (concept :see/tag :the app.see/tag :as text) (concept :see/last :the app.see/last :as text)
+         (concept :out/tag :the app.out/tag :as text) (concept :out/last :the app.out/last :as text)",
     )
     .await?;
 
@@ -105,44 +105,52 @@ async fn it_reads_through_each_name_what_a_migrated_rule_reads() -> Result<()> {
     Ok(())
 }
 
+const CLAIMS: &str = "(concept :user/name :the app.user/name :as text)
+                      (concept :out/label :the app.out/label :as text)";
+
+/// Migrate `main`, with `library` in the place of the rules 0.5.0 stored.
+async fn replace(main: &mut Native, library: &str) -> Result<Migrated> {
+    let begun = main.branch.migration().perform(&main.operator).await?;
+    let Migration { batch, rules, .. } = begun.expect("a head");
+    assert_eq!(rules.len(), 5);
+    let mut transaction = batch.transaction();
+    for rule in rules {
+        transaction = transaction.retract(rule);
+    }
+    let batch = transaction.commit().perform(&main.operator).await?;
+
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, library);
+    let refused: Vec<_> = checked.refusals().map(|said| &said.message).collect();
+    assert!(refused.is_empty(), "{library}: {refused:?}");
+    let staged = stage(batch.transaction(), &analyzer, &checked, &main.operator).await?;
+    let batch = staged.0.commit().perform(&main.operator).await?;
+    let migrated = batch.migrate().perform(&main.operator).await?;
+    main.branch.refresh(&main.operator).await?;
+    Ok(migrated)
+}
+
 /// An application whose library 0.5.0 stored brings it anew in notation, in the
 /// migration: what a person changed since stands, whichever way the rule is
 /// written, and the rule fires once for the name no rule had run over.
 ///
-/// Each is an effect, which fires for what its trigger brings. An `induce` with
-/// no `:on` writes every match again whenever what it reads changes, in any
-/// commit, so an edit of what it wrote stands no longer than that.
+/// Each is an effect, which fires for what its trigger brings and says in an
+/// `unless` when nothing is left to do.
 #[dialog_common::test]
 async fn it_replaces_a_library_with_one_written_in_notation() -> Result<()> {
-    let claims = "(claim :user/name :the app.user/name :as text)
-                  (claim :out/label :the app.out/label :as text)";
     for rule in [
-        "(effect (?who :user/name ?name) @name :app/label (assert (?who :out/label ?name)))",
-        "(effect (?who :user/name ?name) @name :app/label (?label = ?name)
-                 (assert (?who :out/label ?label)))",
-        "(effect (?who :user/name ?name) @name :app/label (?name = ?label)
-                 (assert (?who :out/label ?label)))",
+        "(rule (?who :user/name ?name) (unless (?who :out/label _)) @name :app/label
+               (assert (?who :out/label ?name)))",
+        "(rule (?who :user/name ?name) (unless (?who :out/label _)) @name :app/label
+               (?label = ?name) (assert (?who :out/label ?label)))",
+        "(rule (?who :user/name ?name) (unless (?who :out/label _)) @name :app/label
+               (?name = ?label) (assert (?who :out/label ?label)))",
     ] {
         let replica = Replica::open(DEVICES).await?;
         let mut main = main_of(&replica).await?;
-        let begun = main.branch.migration().perform(&main.operator).await?;
-        let Migration { batch, rules, .. } = begun.expect("a head");
-        assert_eq!(rules.len(), 5);
-        let mut transaction = batch.transaction();
-        for rule in rules {
-            transaction = transaction.retract(rule);
-        }
-        let batch = transaction.commit().perform(&main.operator).await?;
-
-        let library = format!("{claims} {rule}");
-        let analyzer = Analyzer::new()?;
-        let checked = check(&analyzer, &library);
-        let refused: Vec<_> = checked.refusals().map(|said| &said.message).collect();
-        assert!(refused.is_empty(), "{rule}: {refused:?}");
-        let staged = stage(batch.transaction(), &analyzer, &checked, &main.operator).await?;
-        let batch = staged.0.commit().perform(&main.operator).await?;
-        batch.migrate().perform(&main.operator).await?;
-        main.branch.refresh(&main.operator).await?;
+        let library = format!("{CLAIMS} {rule}");
+        let migrated = replace(&mut main, &library).await?;
+        assert!(migrated.set_aside.is_empty(), "{rule}: {migrated:?}");
 
         main.reopen(&[&library])?;
         let labels = "(select (?who :out/label ?label))";
@@ -159,5 +167,28 @@ async fn it_replaces_a_library_with_one_written_in_notation() -> Result<()> {
         let held = [held[0], held[1], r#"(user:cat :out/label "Cat")"#];
         assert_eq!(answers(&mut main, labels).await?, held, "named: {rule}");
     }
+    Ok(())
+}
+
+/// One that does not say when it is done is not run over a match it would not
+/// end, and the migration, which lands all the same, says which rule and why.
+#[dialog_common::test]
+async fn it_reports_a_rule_brought_in_notation_that_has_no_end() -> Result<()> {
+    let replica = Replica::open(DEVICES).await?;
+    let mut main = main_of(&replica).await?;
+    let library = format!(
+        "{CLAIMS} (rule (?who :user/name ?name) @name :app/label
+                        (assert (?who :out/label ?name)))"
+    );
+    let migrated = replace(&mut main, &library).await?;
+    let [aside] = &migrated.set_aside[..] else {
+        panic!("one rule is set aside: {:?}", migrated.set_aside);
+    };
+    assert!(aside.installed);
+    assert!(aside.reason.contains("it has no end"), "{}", aside.reason);
+
+    main.reopen(&[&library])?;
+    let labels = answers(&mut main, "(select (?who :out/label ?label))").await?;
+    assert_eq!(labels, [r#"(user:ann :out/label "Edited")"#]);
     Ok(())
 }

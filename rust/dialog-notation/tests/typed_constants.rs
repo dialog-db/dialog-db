@@ -14,13 +14,13 @@ use dialog_notation::{Analyzer, Error};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/one :the xyz.c/one :as any)
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/two :the xyz.c/two :as any)
-    (claim :c/two :the xyz.c/words :as text)
-    (claim :c/r :the xyz.c/r :as {:m any})
-    (claim :out/v* :the xyz.out/v :as any)
-    (claim :k/v :the xyz.k/v :as {:v any})";
+const CLAIMS: &str = "(concept :c/one :the xyz.c/one :as any)
+    (concept :c/any :the xyz.c/any :as any)
+    (concept :c/two :the xyz.c/two :as any)
+    (concept :c/two :the xyz.c/words :as text)
+    (concept :c/r :the xyz.c/r :as {:m any})
+    (concept :out/v :the xyz.out/v :as any)
+    (concept :k/v :the xyz.k/v :as {:v any})";
 
 /// What `text` is refused with beside [`CLAIMS`]; `None` where it is not.
 fn refusal(text: &str) -> Result<Option<Error>> {
@@ -68,10 +68,12 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(CLAIMS).await?;
                 for line in [
-                    format!("(assert (?t :out/v* ?v) {})", pair(&read)),
-                    format!("(assert (?t :out/v* ?v) {})", pair(&member)),
-                    format!("(assert (?t :k/v {{:v ?v}}) {})", pair(&read)),
-                    format!("(effect {read} @name :app/e {tie} (assert (?t :c/one ?v)))"),
+                    format!("(rule (deduce (?t :out/v* ?v)) {})", pair(&read)),
+                    format!("(rule (deduce (?t :out/v* ?v)) {})", pair(&member)),
+                    format!("(rule (deduce (?t :k/v {{:v ?v}})) {})", pair(&read)),
+                    format!(
+                        "(rule {read} @name :app/e {tie} (unless (?t :c/one ?v)) (assert (?t :c/one ?v)))"
+                    ),
                     format!("(assert (t:1 :c/any {constant}))"),
                     format!("(assert (t:2 :c/any {other}))"),
                     format!("(assert (t:3 :c/r {{:m {constant}}}))"),
@@ -173,8 +175,8 @@ fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
         "(?t :c/one ?v) (?v = :done) (unless (?t :c/any ([:done] ?v)))",
     ] {
         for text in [
-            format!("(assert (?t :out/v* ?v) {body})"),
-            format!("(assert (?t :k/v {{:v ?v}}) {body})"),
+            format!("(rule (deduce (?t :out/v* ?v)) {body})"),
+            format!("(rule (deduce (?t :k/v {{:v ?v}})) {body})"),
             format!("(select {body})"),
         ] {
             let refused = refusal(&text)?;
@@ -199,11 +201,11 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
         let read = format!("(?t :c/any {typed})");
         let tie = format!("(?v = {constant})");
         for form in [
-            "(assert (?t :out/v* ?v) ONE OTHER)",
-            "(assert (?t :k/v {:v ?v}) ONE OTHER)",
+            "(rule (deduce (?t :out/v* ?v)) ONE OTHER)",
+            "(rule (deduce (?t :k/v {:v ?v})) ONE OTHER)",
             "(select (?t :c/one ?v) ONE OTHER)",
             "(select (?t :c/one _) ONE OTHER)",
-            "(effect (?t :c/one ?v) @name :app/e ONE OTHER (assert (?t :c/one ?v)))",
+            "(rule (?t :c/one ?v) @name :app/e ONE OTHER (assert (?t :c/one ?v)))",
         ] {
             let mut said = Vec::new();
             for (one, other) in [(&read, &tie), (&tie, &read)] {
@@ -251,7 +253,7 @@ async fn it_compares_a_constant_with_the_value_elected_among_its_type() -> Resul
                 .await?;
         }
         for (at, value) in [ours, theirs].iter().enumerate() {
-            let rule = format!("(assert (?t :out/v* [{at}]) (?t :c/any {value}))");
+            let rule = format!("(rule (deduce (?t :out/v* [{at}])) (?t :c/any {value}))");
             main.submit(&rule).await?;
         }
         main.branch

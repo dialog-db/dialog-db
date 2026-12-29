@@ -30,9 +30,9 @@ const HELD: [(&str, &str, &[&str]); 5] = [
 /// The claims of every relation read and written here.
 fn claims() -> String {
     let mut text =
-        String::from("(claim :w/a :the mt.w/a :as any) (claim :w/out* :the mt.w/out :as any)");
+        String::from("(concept :w/a :the mt.w/a :as any) (concept :w/out :the mt.w/out :as any)");
     for (name, kind, _) in HELD {
-        text.push_str(&format!(" (claim :w/{name} :the mt.w/{name} :as {kind})"));
+        text.push_str(&format!(" (concept :w/{name} :the mt.w/{name} :as {kind})"));
     }
     text
 }
@@ -114,7 +114,9 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
                 .submit(&format!("(select (?p :w/a 1) {body})"))
                 .await?;
             notebook
-                .submit(&format!("(assert (?p :w/out* 1) (?p :w/a 1) {body})"))
+                .submit(&format!(
+                    "(rule (deduce (?p :w/out* 1)) (?p :w/a 1) {body})"
+                ))
                 .await?;
             let deduced = notebook.submit("(select (?p :w/out* 1))").await?;
             for (rows, _) in [selected, deduced] {
@@ -137,7 +139,10 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
     let mut analyzer = Analyzer::new()?;
     analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
-        for form in ["(select (?p :w/a 1) BODY)", "(assert (?p :w/out* 1) BODY)"] {
+        for form in [
+            "(select (?p :w/a 1) BODY)",
+            "(rule (deduce (?p :w/out* 1)) BODY)",
+        ] {
             let mut said = BTreeSet::new();
             for order in orders(names) {
                 let text = form.replace("BODY", &reads(&order));
@@ -211,17 +216,17 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
             let body = order.join(" ");
             for form in [
                 "",
-                "(assert (?p :c/r* {:t ?t}) BODY)",
-                "(assert (?p :out/r* ?t) BODY)",
+                "(rule (deduce (?p :c/r* {:t ?t})) BODY)",
+                "(rule (deduce (?p :out/r* ?t)) BODY)",
                 "(deduce {:when #{BODY} :assert #{(?p :out/r* ?t)}})",
             ] {
                 let mut notebook = Notebook::open().await?;
                 notebook
                     .submit(
-                        r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
-                           (claim :a/m :the xyz.a/m :as natural) (claim :a/b :the xyz.a/b :as boolean)
-                           (claim :out/r* :the xyz.out/r :as text)
-                           (claim :c/r* :the xyz.c/r :as {:t text})
+                        r#"(concept :a/t :the xyz.a/t :as text) (concept :a/n :the xyz.a/n :as natural)
+                           (concept :a/m :the xyz.a/m :as natural) (concept :a/b :the xyz.a/b :as boolean)
+                           (concept :out/r :the xyz.out/r :as text)
+                           (concept :c/r :the xyz.c/r :as {:t text})
                            (assert (z:1 :a/t "1" :a/n 4 :a/m 4))
                            (assert (z:2 :a/t "2"))
                            (assert (z:3 :a/t "3" :a/n 4))
@@ -275,8 +280,8 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
-                   (claim :out/r* :the xyz.out/r :as any)
+                r#"(concept :a/t :the xyz.a/t :as text) (concept :a/n :the xyz.a/n :as natural)
+                   (concept :out/r :the xyz.out/r :as any)
                    (assert (z:1 :a/t "1" :a/n 4)) (assert (z:2 :a/t "2"))"#,
             )
             .await?;
@@ -289,7 +294,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
     };
     let read = "(?p :a/t ?t) (?p :a/n (option ?v))";
     for (head, second) in [
-        ("{:x V}", Some("{}")),
+        ("{:x (option V)}", Some("{}")),
         ("(count V)", Some("0")),
         ("V", None),
         ("[V]", None),
@@ -307,7 +312,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
                 assert_eq!(tied, found, "{head} {tie}");
             }
         } else {
-            let row = format!("(assert (?p :out/r* ?w) {read} (?v = ?w))");
+            let row = format!("(rule (deduce (?p :out/r* ?w)) {read} (?v = ?w))");
             let tied = written("?w", &format!("{read} (?v = ?w)")).await;
             for refused in [one, tied, submitted(&row).await] {
                 let said = format!("{:#}", refused.expect_err("a bare head"));
@@ -318,7 +323,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
     let plain = written("?t", "(?p :a/t ?t)").await?;
     assert_eq!(plain.len(), 2, "{plain:?}");
     assert_eq!(written("?t", "(?p :a/t ?t) (?x = ?y)").await?, plain);
-    let row = submitted("(assert (?p :out/r* ?t) (?p :a/t ?t) (?x = ?y))").await?;
+    let row = submitted("(rule (deduce (?p :out/r* ?t)) (?p :a/t ?t) (?x = ?y))").await?;
     assert_eq!(row, plain);
     Ok(())
 }

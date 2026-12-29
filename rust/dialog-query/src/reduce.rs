@@ -55,8 +55,9 @@
 //!   pair inside a group (mixed variants, NaN) is an error; A2 makes
 //!   that unconstructable statically, this is the runtime backstop.
 //!   Compare-equal but distinct representations (`-0.0` vs `0.0`)
-//!   resolve to the representation with the smaller dag-cbor bytes,
-//!   keeping the output independent of row order.
+//!   resolve to the representation with the smaller dag-cbor bytes, a
+//!   whole number past 64 bits, which has none, standing just before the
+//!   decimal of it, keeping the output independent of row order.
 //! - **`avg`** is the `f64` mean of the present numeric values and
 //!   always returns [`Value::Float`]; because every input converts
 //!   to `f64` anyway, mixed numeric variants are permitted here.
@@ -85,13 +86,13 @@
 //!         ReduceEntry::new("mean", Aggregator::Avg, Term::var("salary")),
 //!     ],
 //! );
-//! // `reduce.evaluate(selection)` folds a stream of rows into one
+//! // `reduce.fold(selection, &mut met)` folds a stream of rows into one
 //! // output row per department.
 //! ```
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fmt::Display;
 use std::pin::pin;
@@ -100,16 +101,17 @@ use futures_util::TryStreamExt;
 
 use crate::Standing;
 use crate::corpus::Type as ValueType;
-use crate::corpus::{Composite, Value};
+use crate::corpus::{Composite, CompositeError, Value};
 use crate::error::{EvaluationError, TypeError};
 use crate::formula::number::Numeric;
 use crate::matching::as_read;
+use crate::pattern::Pattern;
 use crate::selection::{Binding, Match, Selection};
 use crate::selective::Selective;
 use crate::term::Term;
-use crate::try_stream;
 use crate::type_system::{Primitive, Type};
 use crate::types::Any;
+use crate::unmade::{LimitsMet, ValueLimit};
 use dialog_corpus::Contender;
 use std::sync::Arc;
 
@@ -204,6 +206,26 @@ impl Aggregator {
     /// fold is not folded again from kept rows.
     pub fn orders_by_standing(self) -> bool {
         matches!(self, Aggregator::Last | Aggregator::Top)
+    }
+
+    /// Whether this fold gives over a value it is given twice what it
+    /// gives over it once: not a `count`, a `sum` or an average, and not
+    /// one that chooses by the standing of a fact, of which two equal
+    /// values can have two.
+    pub fn takes_a_value_once(self) -> bool {
+        match self {
+            Aggregator::CountDistinct
+            | Aggregator::Min
+            | Aggregator::Max
+            | Aggregator::Distinct
+            | Aggregator::List => true,
+            Aggregator::Count
+            | Aggregator::Sum
+            | Aggregator::Avg
+            | Aggregator::DecimalAvg { .. }
+            | Aggregator::Last
+            | Aggregator::Top => false,
+        }
     }
 
     /// Whether this fold gives a value over a group with no present
@@ -353,6 +375,10 @@ pub struct ReduceSpec {
     /// one of several folds of the rule it was split from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<Term<Any>>,
+    /// What the chosen value has to be, for a `max` or a `min`
+    /// ([`ReduceEntry::fits`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Pattern>,
 }
 
 impl ReduceSpec {
@@ -364,6 +390,7 @@ impl ReduceSpec {
             listed: Vec::new(),
             by: None,
             with: Vec::new(),
+            fits: None,
         }
     }
 
@@ -389,6 +416,7 @@ impl ReduceSpec {
             listed,
             by: None,
             with: Vec::new(),
+            fits: None,
         }
     }
 }
@@ -401,6 +429,7 @@ impl From<&ReduceEntry> for ReduceSpec {
             listed: entry.listed.clone(),
             by: entry.by.clone(),
             with: entry.with.clone(),
+            fits: entry.fits.clone(),
         }
     }
 }
@@ -431,6 +460,12 @@ pub struct ReduceEntry {
     /// ([`ReduceSpec::with`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<Term<Any>>,
+    /// What the value a `max` or a `min` chose has to be: a pattern of
+    /// blanks, each of the type its place takes. It is asked of the one
+    /// chosen among all, so where that does not fit, the group has no value:
+    /// not the best of those that would have fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Pattern>,
 }
 
 impl ReduceEntry {
@@ -449,6 +484,7 @@ impl ReduceEntry {
             listed: Vec::new(),
             by: None,
             with: Vec::new(),
+            fits: None,
         }
     }
 
@@ -468,6 +504,16 @@ impl ReduceEntry {
             self.aggregator,
             Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top
         )
+    }
+
+    /// `chosen` as what it has to be reads it ([`Self::fits`]), or `None`
+    /// where it is none of that.
+    fn fitted(&self, chosen: Input) -> Result<Option<Input>, EvaluationError> {
+        let Some(fits) = &self.fits else {
+            return Ok(Some(chosen));
+        };
+        let read = fits.reading(&chosen.value)?;
+        Ok(read.map(|value| Input { value, ..chosen }))
     }
 
     /// Whether the fold gives another value over a row and its repeat than
@@ -511,6 +557,7 @@ impl ReduceEntry {
             listed: Vec::new(),
             by: None,
             with: Vec::new(),
+            fits: None,
         })
     }
 
@@ -532,6 +579,7 @@ impl ReduceEntry {
             listed,
             by: None,
             with: Vec::new(),
+            fits: None,
         };
         entry.output_type(input_type)?;
         Ok(entry)
@@ -633,7 +681,9 @@ impl Input {
     fn ranked(self, rank: Value) -> Self {
         let standing = match (self.standing, self.newer) {
             (Some(own), Some(newer)) => Some(own.beside(&newer)),
-            (own, newer) => newer.or(own),
+            // Computed in its row, and so drawn from no fact of its own.
+            (None, Some(newer)) => Some(newer.computed()),
+            (own, None) => own,
         };
         Self {
             value: self.value,
@@ -654,7 +704,9 @@ impl Input {
         row.bind(&Term::<Any>::var(out), self.value.clone())?;
         let standing = match (&self.standing, &self.newer) {
             (Some(own), Some(newer)) => Some(own.beside(newer)),
-            (own, newer) => newer.as_ref().or(own.as_ref()).cloned(),
+            // Computed in its row, and so drawn from no fact of its own.
+            (None, Some(newer)) => Some(newer.clone().computed()),
+            (own, None) => own.clone(),
         };
         if let Some(standing) = standing {
             row.cite_variable_standing(&Arc::from(out), standing);
@@ -801,7 +853,10 @@ impl Table {
     }
 
     /// One row for each group, in the order of the key bytes.
-    fn finish(self) -> Result<Vec<Match>, EvaluationError> {
+    ///
+    /// A group a list or a set of which would nest too deep, or be too
+    /// large, is left out, and the limit joins `met`.
+    fn finish(self, met: &mut LimitsMet) -> Result<Vec<Match>, EvaluationError> {
         let Self {
             group_terms,
             entries,
@@ -810,7 +865,7 @@ impl Table {
             ..
         } = self;
         let mut output = Vec::with_capacity(groups.len());
-        for group in groups.into_values() {
+        'groups: for group in groups.into_values() {
             let mut row = Match::new();
             for (term, value) in group_terms.iter().zip(group.key) {
                 match value {
@@ -820,23 +875,37 @@ impl Table {
             }
             for ((entry, read), column) in entries.iter().zip(&read).zip(group.columns) {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                // A chosen value stands as the row it was chosen from; a
-                // computed one as the newest of those it was computed from.
+                // A chosen value stands as the rows that hold it do
+                // together; a computed one as the newest of those it was
+                // computed from.
                 if entry.is_selective() {
-                    match choose(entry, read.as_ref(), column.inputs)? {
+                    let chosen = match choose(entry, read.as_ref(), column.inputs)? {
+                        Some(chosen) => entry.fitted(chosen)?,
+                        None => None,
+                    };
+                    match chosen {
                         Some(chosen) => chosen.bind(&entry.field, &mut row)?,
                         None => row.bind_absent(&out)?,
                     }
                     continue;
                 }
                 let folded = match entry.by {
-                    Some(_) => fold_positioned(entry, column.values, column.positions)?,
-                    None => fold_values(entry, column.values)?,
+                    Some(_) => fold_positioned(entry, column.values, column.positions),
+                    None => fold_values(entry, column.values),
+                };
+                let folded = match folded {
+                    Ok(folded) => folded,
+                    Err(Unfolded::Outgrown(limit)) => {
+                        met.insert(limit);
+                        continue 'groups;
+                    }
+                    Err(Unfolded::Failed(error)) => return Err(error),
                 };
                 match folded {
                     Some(value) => {
                         row.bind(&out, value)?;
                         if let Some(standing) = column.newest.or(column.absent) {
+                            let standing = standing.computed();
                             row.cite_variable_standing(&Arc::from(entry.field.as_str()), standing);
                         }
                     }
@@ -904,13 +973,21 @@ impl Reduce {
     /// result: Absent for the identity-less folds over an all-absent
     /// column. Rows come back ordered by group key bytes, so the
     /// result is independent of input row order.
-    pub async fn fold(self, selection: impl Selection) -> Result<Vec<Match>, EvaluationError> {
+    ///
+    /// A group that would fold to a value past a limit is left out, and
+    /// the limit joins `met`: the caller says it of whoever asked the fold
+    /// ([`crate::unmade`]).
+    pub async fn fold(
+        self,
+        selection: impl Selection,
+        met: &mut LimitsMet,
+    ) -> Result<Vec<Match>, EvaluationError> {
         let mut table = Table::new(self);
         let mut selection = pin!(selection);
         while let Some(row) = selection.try_next().await? {
             table.add(&row)?;
         }
-        table.finish()
+        table.finish(met)
     }
 
     /// [`fold`](Self::fold) of the rule by which a concept reads fields that
@@ -921,6 +998,7 @@ impl Reduce {
         self,
         selection: impl Selection,
         declared: impl Fn(&str) -> Option<Type>,
+        met: &mut LimitsMet,
     ) -> Result<Vec<Match>, EvaluationError> {
         let mut table = Table::new(self);
         table.read = table
@@ -932,40 +1010,71 @@ impl Reduce {
         while let Some(row) = selection.try_next().await? {
             table.add(&row)?;
         }
-        table.finish()
+        table.finish(met)
     }
 
     /// [`fold`](Self::fold) over rows already in hand, without awaiting:
-    /// the same grouping and the same folds, so the same rows.
+    /// the same grouping and the same folds, so the same rows. A group that
+    /// would fold to a value past a limit is left out, and nothing says so:
+    /// [`fold_rows_met`](Self::fold_rows_met) does.
     pub fn fold_rows<'r>(
         self,
         rows: impl IntoIterator<Item = &'r Match>,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        self.fold_rows_met(rows, &mut LimitsMet::new())
+    }
+
+    /// [`fold_rows`](Self::fold_rows), where each limit a group is left out
+    /// for joins `met`.
+    pub fn fold_rows_met<'r>(
+        self,
+        rows: impl IntoIterator<Item = &'r Match>,
+        met: &mut LimitsMet,
     ) -> Result<Vec<Match>, EvaluationError> {
         let mut table = Table::new(self);
         for row in rows {
             table.add(row)?;
         }
-        table.finish()
-    }
-
-    /// Evaluate as a premise-shaped stream transformer: consume the
-    /// whole input selection, emit one row per group.
-    pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
-        try_stream! {
-            let rows = self.fold(selection).await?;
-            for row in rows {
-                yield row;
-            }
-        }
+        table.finish(met)
     }
 }
 
-/// Canonical dag-cbor bytes of a value or key tuple: the identity
-/// used for group keys, count-distinct, and equal-tie resolution.
-fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, EvaluationError> {
-    serde_ipld_dagcbor::to_vec(value).map_err(|error| EvaluationError::Serialization {
-        message: error.to_string(),
-    })
+/// Where a value stands among those a fold prefers alike, the first of which
+/// it keeps: by its DAG-CBOR bytes, where it has them.
+///
+/// DAG-CBOR has no integer past 64 bits, and a fact may hold one, `1.0e30`.
+/// Such a number stands where the decimal of it does, which is encoded as
+/// text, and just before that decimal, so nothing that has bytes moves. Two
+/// values that differ have two places.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tied {
+    /// The DAG-CBOR bytes of a value, or of the decimal it stands before, and
+    /// which it is: a natural, an integer, or the value the bytes are of.
+    Encoded(Vec<u8>, u8),
+    /// The identity ([`Value::identity_key`]) and the bytes of any other value
+    /// that has no encoding.
+    Held(Vec<u8>, Vec<u8>),
+}
+
+impl Tied {
+    fn of(value: &Value) -> Self {
+        if let Ok(bytes) = serde_ipld_dagcbor::to_vec(value) {
+            return Tied::Encoded(bytes, 2);
+        }
+        let whole = match value {
+            Value::UnsignedInt(_) => Some(0),
+            Value::SignedInt(_) => Some(1),
+            _ => None,
+        };
+        let decimal = value.number().and_then(|it| Value::decimal(it).ok());
+        if let Some(whole) = whole
+            && let Some(decimal) = decimal
+            && let Ok(bytes) = serde_ipld_dagcbor::to_vec(&decimal)
+        {
+            return Tied::Encoded(bytes, whole);
+        }
+        Tied::Held(value.identity_key(), value.to_bytes())
+    }
 }
 
 /// The bytes a group is keyed by: each component's identity
@@ -989,6 +1098,30 @@ pub fn group_key(key: &[Option<Value>]) -> Vec<u8> {
 }
 
 /// A fold failure scoped to its entry.
+/// Why a group folds to no value.
+#[derive(Debug)]
+enum Unfolded {
+    /// The value would be past this limit.
+    Outgrown(ValueLimit),
+    /// The fold failed.
+    Failed(EvaluationError),
+}
+
+impl From<EvaluationError> for Unfolded {
+    fn from(error: EvaluationError) -> Self {
+        Unfolded::Failed(error)
+    }
+}
+
+/// Why the values of `entry` make no list or set.
+fn uncollected(entry: &ReduceEntry, error: CompositeError) -> Unfolded {
+    match error {
+        CompositeError::TooDeep => Unfolded::Outgrown(ValueLimit::Depth),
+        CompositeError::TooLarge => Unfolded::Outgrown(ValueLimit::Size),
+        error => Unfolded::Failed(fault(entry, error.to_string())),
+    }
+}
+
 fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
     EvaluationError::Reduce {
         field: entry.field.clone(),
@@ -1002,15 +1135,16 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
 /// cardinality-one read elects a cell's claims by
 /// ([`Cardinality::newer`]): `last` is that order alone, and the others
 /// take the newest among the values they hold equal. Among equal
-/// values the one standing greatest is returned, so the choice carries
-/// the newest fact that holds it.
+/// values the one standing greatest is returned, standing as every input
+/// that holds the value does together ([`Standing::raise`]): each is a
+/// derivation of it, as two rules concluding it are.
 ///
 /// Inputs held as stored are chosen among by what `read` reads them as,
 /// and by what they hold where that is one number.
 fn choose(
     entry: &ReduceEntry,
     read: Option<&Type>,
-    inputs: Vec<Input>,
+    mut inputs: Vec<Input>,
 ) -> Result<Option<Input>, EvaluationError> {
     // A fold that says what it ranks by ranks any two values.
     if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max)
@@ -1035,8 +1169,9 @@ fn choose(
             }
         }
     }
-    let mut best: Option<Input> = None;
-    for candidate in inputs {
+    join_inputs(&mut inputs);
+    let mut best: Option<&Input> = None;
+    for candidate in &inputs {
         best = Some(match best {
             None => candidate,
             Some(incumbent) => {
@@ -1047,14 +1182,14 @@ fn choose(
                 let ahead = prefers(entry, read, ours, theirs);
                 let behind = prefers(entry, read, theirs, ours);
                 // Neither is preferred: values that compare equal and
-                // stand equal (`-0.0` and `0.0`). The smaller encoding
-                // is kept, and of one fact in two rows the newer row, so
+                // stand equal (`-0.0` and `0.0`). The smaller one by
+                // `Tied` is kept, and of one fact in two rows the newer row, so
                 // the choice is independent of row order.
                 let tied = !ahead && !behind;
                 if ahead
                     || (tied
-                        && encode(&incumbent.value)?
-                            .cmp(&encode(&candidate.value)?)
+                        && Tied::of(&incumbent.value)
+                            .cmp(&Tied::of(&candidate.value))
                             .then_with(|| candidate.newer.cmp(&incumbent.newer))
                             .is_gt())
                 {
@@ -1065,7 +1200,53 @@ fn choose(
             }
         });
     }
-    Ok(best)
+    let Some(best) = best else {
+        return Ok(None);
+    };
+    let mut chosen = best.clone();
+    for input in &inputs {
+        if input.newer > chosen.newer && input.value.same_number(&chosen.value) {
+            chosen.newer = input.newer.clone();
+        }
+    }
+    chosen.newer = chosen
+        .newer
+        .filter(|newer| Some(newer) > chosen.standing.as_ref());
+    Ok(Some(chosen))
+}
+
+/// Stand each of `inputs` as all those of its value do together, so that a
+/// value is ranked by the facts behind it, whichever rows hold them. Of those
+/// ranked by something else, only the ones of its rank count: a row that is
+/// not chosen says nothing for the value where it is. Where each stands as the
+/// one claim it was drawn from, the greatest says what all of them do, and is
+/// the one chosen.
+fn join_inputs(inputs: &mut [Input]) {
+    let apart = |input: &Input| {
+        let standing = input.standing.as_ref();
+        standing.is_some_and(Standing::is_drawn_apart)
+    };
+    if inputs.len() < 2 || !inputs.iter().any(apart) {
+        return;
+    }
+    let key = |input: &Input| {
+        let rank = input.rank.as_ref().map(Value::identity_key);
+        (input.value.identity_key(), rank)
+    };
+    let mut together: HashMap<_, Standing> = HashMap::new();
+    for input in inputs.iter() {
+        if let Some(standing) = &input.standing {
+            together
+                .entry(key(input))
+                .and_modify(|held| held.raise(standing))
+                .or_insert_with(|| standing.clone());
+        }
+    }
+    for input in inputs {
+        if let Some(standing) = together.get(&key(input)) {
+            input.standing = Some(standing.clone());
+        }
+    }
 }
 
 /// Whether a selective fold takes `candidate` over `incumbent`: as the
@@ -1087,53 +1268,57 @@ fn prefers(
 }
 
 /// Fold one group's column of present inputs, each at the position
-/// beside it, into the list of them in the order of their positions:
-/// the order positions have where they are comparable
-/// ([`order_positions`]), two inputs at one position in the order of
-/// their identities, and an input held at one position twice listed
-/// once. Only a `list` takes positions; any other fold given them is
-/// refused.
+/// beside it, into the list of them in the order of their positions
+/// ([`Place`]), two inputs at one position in the order of their
+/// identities, and an input held at one position twice listed once. Only
+/// a `list` takes positions; any other fold given them is refused.
 fn fold_positioned(
     entry: &ReduceEntry,
     values: Vec<Value>,
     positions: Vec<Value>,
-) -> Result<Option<Value>, EvaluationError> {
+) -> Result<Option<Value>, Unfolded> {
     if entry.aggregator != Aggregator::List {
-        return Err(fault(entry, "only a list is ordered by a position"));
+        return Err(fault(entry, "only a list is ordered by a position").into());
     }
-    let mut placed: Vec<(Value, Vec<u8>, Value, Vec<u8>)> = positions
-        .into_iter()
+    let mut placed: Vec<(Place, Vec<u8>, Value)> = positions
+        .iter()
         .zip(values)
-        .map(|(position, value)| {
-            let at = position.identity_key();
-            let identity = value.identity_key();
-            (position, at, value, identity)
-        })
+        .map(|(position, value)| (Place::of(position), value.identity_key(), value))
         .collect();
-    placed.sort_by(|a, b| order_positions(&a.0, &a.1, &b.0, &b.1).then_with(|| a.3.cmp(&b.3)));
-    placed.dedup_by(|a, b| a.1 == b.1 && a.3 == b.3);
-    Composite::tuple(placed.into_iter().map(|(_, _, value, _)| value))
+    placed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    placed.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    Composite::tuple(placed.into_iter().map(|(_, _, value)| value))
         .map(|tuple| Some(Value::Composite(tuple)))
-        .map_err(|error| fault(entry, error.to_string()))
+        .map_err(|error| uncollected(entry, error))
 }
 
-/// The order of two positions: the range-predicate ordering where the
-/// two compare ([`order`]), so texts sort as texts and numbers as
-/// numbers; else, and between positions that compare equal but are not
-/// one value, by their kind and then their identities, so every replica
-/// orders any two positions alike.
-fn order_positions(a: &Value, a_key: &[u8], b: &Value, b_key: &[u8]) -> Ordering {
-    match order(a, b) {
-        Some(Ordering::Equal) | None => {
-            let kind = |value: &Value| u8::from(value.data_type());
-            kind(a).cmp(&kind(b)).then_with(|| a_key.cmp(b_key))
+/// Where a position stands among others: by its type, numbers of every
+/// type as one, and then as its values order, texts as texts and numbers
+/// as numbers. A tuple stands by its parts, the first first, each as it
+/// would alone. Every replica orders any two positions alike, and two
+/// stand together exactly when they are one value
+/// ([`Value::identity_key`]).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// Any value but a tuple.
+    One(Vec<u8>),
+    /// A tuple, part by part.
+    Parts(Vec<Vec<u8>>),
+}
+
+impl Place {
+    fn of(position: &Value) -> Self {
+        match position {
+            Value::Composite(parts) if parts.is_tuple() => {
+                Self::Parts(parts.items().map(|part| part.identity_key()).collect())
+            }
+            one => Self::One(one.identity_key()),
         }
-        Some(ordering) => ordering,
     }
 }
 
 /// Fold one group's column of present values into a computed one.
-fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, EvaluationError> {
+fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, Unfolded> {
     match entry.aggregator {
         Aggregator::Count => Ok(Some(Value::UnsignedInt(values.len() as u128))),
         Aggregator::CountDistinct => {
@@ -1161,7 +1346,7 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
             }
             Composite::set(distinct.into_values())
                 .map(|set| Some(Value::Composite(set)))
-                .map_err(|error| fault(entry, error.to_string()))
+                .map_err(|error| uncollected(entry, error))
         }
         // A list without positions is in the order of its identities.
         Aggregator::List => {
@@ -1173,10 +1358,10 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
             values.dedup_by(|a, b| a.0 == b.0);
             Composite::tuple(values.into_iter().map(|(_, value)| value))
                 .map(|tuple| Some(Value::Composite(tuple)))
-                .map_err(|error| fault(entry, error.to_string()))
+                .map_err(|error| uncollected(entry, error))
         }
-        Aggregator::Sum => fold_sum(entry, values).map(Some),
-        Aggregator::Avg => fold_avg(entry, values),
+        Aggregator::Sum => Ok(Some(fold_sum(entry, values)?)),
+        Aggregator::Avg => Ok(fold_avg(entry, values)?),
         Aggregator::DecimalAvg { places, round } => {
             let values = decimal_inputs(values);
             if values.is_empty() {
@@ -1184,9 +1369,10 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
             }
             let count = dialog_number::Number::from(values.len() as u128);
             let total = decimal_sum(entry, values)?;
-            Ok(Some(Value::decimal(
-                total.decimal_divide_rounded(&count, places, round)?,
-            )?))
+            let mean = total
+                .decimal_divide_rounded(&count, places, round)
+                .map_err(EvaluationError::from)?;
+            Ok(Some(Value::decimal(mean).map_err(EvaluationError::from)?))
         }
         Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top => {
             unreachable!("a selective fold is folded by `choose`")
@@ -1369,6 +1555,121 @@ mod tests {
         assert_eq!(fold_values(&entry(avg), vec![past]).unwrap(), None);
     }
 
+    /// A number past 64 bits, which DAG-CBOR has no integer for, is picked as
+    /// any other is, by `max` and by `min`, whichever row comes first and
+    /// however many hold it. No two of them tie where they are not one value.
+    #[dialog_common::test]
+    fn it_picks_a_number_past_64_bits() -> Result<(), EvaluationError> {
+        let natural = Value::UnsignedInt(10u128.pow(30));
+        let next = Value::UnsignedInt(u128::from(u64::MAX) + 1);
+        let below = Value::SignedInt(-i128::from(u64::MAX) - 2);
+        let float = Value::Float(1e30);
+        let small = Value::UnsignedInt(7);
+        let pick = |aggregator, values: &[&Value]| -> Result<Value, EvaluationError> {
+            let rows: Vec<Match> = values
+                .iter()
+                .map(|value| row(&[("x", Some((*value).clone()))]))
+                .collect();
+            let entry = ReduceEntry::new("answer", aggregator, Term::var("x"));
+            let folded = Reduce::new(Vec::new(), vec![entry]).fold_rows(&rows)?;
+            Ok(present(&folded[0], "answer"))
+        };
+        let half = Value::Float(0.5);
+        for (large, small) in [(&natural, &small), (&next, &small), (&float, &half)] {
+            for group in [
+                vec![large, large],
+                vec![large, large, small],
+                vec![small, large, large],
+            ] {
+                for turned in 0..group.len() {
+                    let mut group = group.clone();
+                    group.rotate_left(turned);
+                    let most = pick(Aggregator::Max, &group)?;
+                    assert_eq!(most, *large, "{group:?}");
+                }
+            }
+        }
+        let negative = Value::SignedInt(-7);
+        for group in [[&below, &below, &negative], [&negative, &below, &below]] {
+            assert_eq!(pick(Aggregator::Min, &group)?, below);
+        }
+        // Past 64 bits a number held as two types is the narrower, whichever
+        // comes first.
+        for (number, text) in [
+            (&next, "18446744073709551616"),
+            (&natural, "1000000000000000000000000000000"),
+            (&below, "-18446744073709551617"),
+        ] {
+            let decimal = Value::Decimal(text.parse().expect("a decimal"));
+            for group in [[number, &decimal], [&decimal, number]] {
+                for aggregator in [Aggregator::Max, Aggregator::Min] {
+                    assert_eq!(&pick(aggregator, &group)?, number, "{group:?}");
+                }
+            }
+        }
+        let signed = Value::SignedInt(i128::from(u64::MAX) + 1);
+        let decimal = Value::Decimal("18446744073709551616".parse().expect("a decimal"));
+        let nan = Value::Float(f64::NAN);
+        let held = Composite::tuple([natural.clone()]).expect("a tuple");
+        let held = Value::Composite(held);
+        let places = [
+            &natural, &next, &signed, &decimal, &below, &float, &small, &nan, &held,
+        ];
+        assert!(Tied::of(&next) < Tied::of(&signed));
+        assert!(Tied::of(&signed) < Tied::of(&decimal));
+        assert!(matches!(Tied::of(&held), Tied::Encoded(_, 2)));
+        for (at, a) in places.iter().enumerate() {
+            for (other, b) in places.iter().enumerate() {
+                let same = Tied::of(a).cmp(&Tied::of(b)).is_eq();
+                assert_eq!(same, at == other, "{a:?} {b:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// What a fold keeps of values that rank alike is what it kept before a
+    /// number past 64 bits had a place: the one with the smaller DAG-CBOR
+    /// bytes, whatever types the group holds, whichever row comes first.
+    #[dialog_common::test]
+    fn it_keeps_the_smaller_encoding_of_values_that_rank_alike() -> Result<(), EvaluationError> {
+        let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+        let values = [
+            Value::UnsignedInt(2),
+            Value::UnsignedInt(3),
+            Value::SignedInt(3),
+            Value::SignedInt(-3),
+            Value::Float(3.0),
+            Value::Float(2.5),
+            Value::Float(-2.5),
+            Value::Float(1e30),
+            decimal("3"),
+            decimal("2.5"),
+            decimal("18446744073709551616"),
+            Value::String("3".into()),
+            Value::Bytes(vec![3]),
+            Value::Boolean(true),
+        ];
+        let encode = |value: &Value| serde_ipld_dagcbor::to_vec(value).expect("it encodes");
+        for a in &values {
+            for b in &values {
+                let kept = if encode(a) <= encode(b) { a } else { b };
+                for aggregator in [Aggregator::Max, Aggregator::Min] {
+                    let mut entry = ReduceEntry::new("answer", aggregator, Term::var("x"));
+                    entry.by = Some(Term::var("by"));
+                    let rows = [a, b].map(|value| {
+                        row(&[
+                            ("x", Some(value.clone())),
+                            ("by", Some(Value::UnsignedInt(1))),
+                        ])
+                    });
+                    let folded = Reduce::new(Vec::new(), vec![entry]).fold_rows(&rows)?;
+                    assert_eq!(present(&folded[0], "answer"), *kept, "{a:?} {b:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A selection over owned rows, in the given order.
     fn selection(rows: Vec<Match>) -> impl Selection {
         iter(rows.into_iter().map(Ok))
@@ -1436,7 +1737,10 @@ mod tests {
                 let rows = order.map(|at| rows[at].clone()).to_vec();
                 let entry = ReduceEntry::new("n", apply, Term::var("x"));
                 let reduce = Reduce::new(vec!["dept".to_string()], vec![entry]).over(["x"]);
-                let folded = reduce.fold(selection(rows)).await.unwrap();
+                let folded = reduce
+                    .fold(selection(rows), &mut LimitsMet::new())
+                    .await
+                    .unwrap();
                 let given = folded[0].lookup(&Term::<Any>::var("n")).unwrap();
                 assert_eq!(
                     given,
@@ -1479,7 +1783,7 @@ mod tests {
         let stands = |apply: Aggregator, rows: Vec<Match>| async move {
             let entry = ReduceEntry::new("n", apply, Term::var("x"));
             let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
-                .fold(selection(rows))
+                .fold(selection(rows), &mut LimitsMet::new())
                 .await
                 .unwrap();
             folded[0].standing_of("n")
@@ -1511,6 +1815,88 @@ mod tests {
         assert_eq!(stands(Aggregator::Count, none).await, Some(at(9)));
     }
 
+    /// A value several rows hold is ranked by the facts behind all of them,
+    /// and stands as they do together: `7` is drawn from a newer fact than
+    /// `8`, though the row of it that cites the newest is not. A fact behind
+    /// the other value does not count.
+    #[dialog_common::test]
+    async fn it_ranks_a_value_by_every_row_that_holds_it() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, standing: Standing| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), standing);
+            row
+        };
+        let rows = [
+            read(7, at(1).beside(&at(9))),
+            read(8, at(4).beside(&at(9))),
+            read(7, at(5)),
+        ];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            for (apply, value, stands) in [
+                (Aggregator::Last, 7, at(5).beside(&at(9))),
+                (Aggregator::Min, 7, at(5).beside(&at(9))),
+                (Aggregator::Max, 8, at(4).beside(&at(9))),
+            ] {
+                let entry = ReduceEntry::new("n", apply, Term::var("x"));
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                    .fold(selection(rows), &mut LimitsMet::new())
+                    .await
+                    .unwrap();
+                assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
+                assert_eq!(folded[0].standing_of("n"), Some(stands), "{apply:?}");
+            }
+        }
+    }
+
+    /// So is a value picked by a rank, among the rows of its rank: the newest
+    /// row of `7` is of a lower one and does not count.
+    #[dialog_common::test]
+    async fn it_ranks_a_value_picked_by_a_rank_by_the_rows_of_that_rank() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, rank: u128, standing: Standing| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+                ("rank", Some(Value::UnsignedInt(rank))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), standing);
+            row
+        };
+        let both = [
+            read(7, 2, at(1).beside(&at(9))),
+            read(8, 2, at(4).beside(&at(9))),
+            read(7, 2, at(5)),
+        ];
+        let lower = [
+            read(7, 1, at(9)),
+            read(8, 2, at(4).beside(&at(5))),
+            read(7, 2, at(1).beside(&at(5))),
+        ];
+        for (rows, value, stands) in [
+            (both, 7, at(5).beside(&at(9))),
+            (lower, 8, at(4).beside(&at(5))),
+        ] {
+            for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+                let mut entry = ReduceEntry::new("n", Aggregator::Max, Term::var("x"));
+                entry.by = Some(Term::var("rank"));
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                    .fold(selection(rows), &mut LimitsMet::new())
+                    .await
+                    .unwrap();
+                assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
+                assert_eq!(folded[0].standing_of("n"), Some(stands.clone()));
+            }
+        }
+    }
+
     /// One number held as two types is one distinct value, and one
     /// group, whatever order its rows arrive in; the group's key reads
     /// as the narrowest type, the natural.
@@ -1529,10 +1915,13 @@ mod tests {
                 )],
             );
             let rows = distinct
-                .fold(selection(vec![
-                    row(&[("dept", Some(dept("eng"))), ("x", Some(first.clone()))]),
-                    row(&[("dept", Some(dept("eng"))), ("x", Some(second.clone()))]),
-                ]))
+                .fold(
+                    selection(vec![
+                        row(&[("dept", Some(dept("eng"))), ("x", Some(first.clone()))]),
+                        row(&[("dept", Some(dept("eng"))), ("x", Some(second.clone()))]),
+                    ]),
+                    &mut LimitsMet::new(),
+                )
                 .await
                 .unwrap();
             assert_eq!(
@@ -1546,10 +1935,13 @@ mod tests {
                 vec![ReduceEntry::new("n", Aggregator::Count, Term::var("x"))],
             );
             let rows = grouped
-                .fold(selection(vec![
-                    row(&[("g", Some(first.clone())), ("x", Some(dept("a")))]),
-                    row(&[("g", Some(second.clone())), ("x", Some(dept("b")))]),
-                ]))
+                .fold(
+                    selection(vec![
+                        row(&[("g", Some(first.clone())), ("x", Some(dept("a")))]),
+                        row(&[("g", Some(second.clone())), ("x", Some(dept("b")))]),
+                    ]),
+                    &mut LimitsMet::new(),
+                )
                 .await
                 .unwrap();
             assert_eq!(rows.len(), 1, "{first:?} first: one group");
@@ -1576,20 +1968,23 @@ mod tests {
             ],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("salary", Some(Value::UnsignedInt(10))),
+            .fold(
+                selection(vec![
+                    row(&[
+                        ("dept", Some(dept("eng"))),
+                        ("salary", Some(Value::UnsignedInt(10))),
+                    ]),
+                    row(&[
+                        ("dept", Some(dept("eng"))),
+                        ("salary", Some(Value::UnsignedInt(20))),
+                    ]),
+                    row(&[
+                        ("dept", Some(dept("ops"))),
+                        ("salary", Some(Value::UnsignedInt(5))),
+                    ]),
                 ]),
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("salary", Some(Value::UnsignedInt(20))),
-                ]),
-                row(&[
-                    ("dept", Some(dept("ops"))),
-                    ("salary", Some(Value::UnsignedInt(5))),
-                ]),
-            ]))
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
 
@@ -1612,13 +2007,16 @@ mod tests {
             ],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("salary", Some(Value::UnsignedInt(10))),
+            .fold(
+                selection(vec![
+                    row(&[
+                        ("dept", Some(dept("eng"))),
+                        ("salary", Some(Value::UnsignedInt(10))),
+                    ]),
+                    row(&[("dept", Some(dept("eng"))), ("salary", None)]),
                 ]),
-                row(&[("dept", Some(dept("eng"))), ("salary", None)]),
-            ]))
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
 
@@ -1636,14 +2034,17 @@ mod tests {
             vec![ReduceEntry::new("n", Aggregator::Count, Term::var("x"))],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("x", Some(Value::UnsignedInt(1))),
+            .fold(
+                selection(vec![
+                    row(&[
+                        ("dept", Some(dept("eng"))),
+                        ("x", Some(Value::UnsignedInt(1))),
+                    ]),
+                    row(&[("dept", None), ("x", Some(Value::UnsignedInt(2)))]),
+                    row(&[("dept", None), ("x", Some(Value::UnsignedInt(3)))]),
                 ]),
-                row(&[("dept", None), ("x", Some(Value::UnsignedInt(2)))]),
-                row(&[("dept", None), ("x", Some(Value::UnsignedInt(3)))]),
-            ]))
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
 
@@ -1671,10 +2072,13 @@ mod tests {
             ],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("dept", Some(dept("eng"))), ("salary", None)]),
-                row(&[("dept", Some(dept("eng"))), ("salary", None)]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("dept", Some(dept("eng"))), ("salary", None)]),
+                    row(&[("dept", Some(dept("eng"))), ("salary", None)]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
 
@@ -1697,7 +2101,10 @@ mod tests {
             vec![ReduceEntry::new("n", Aggregator::Count, Term::var("x"))],
         );
         let result = reduce
-            .fold(selection(vec![row(&[("x", Some(Value::UnsignedInt(1)))])]))
+            .fold(
+                selection(vec![row(&[("x", Some(Value::UnsignedInt(1)))])]),
+                &mut LimitsMet::new(),
+            )
             .await;
         match result {
             Err(EvaluationError::UnboundVariable { variable_name }) => {
@@ -1716,10 +2123,10 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let result = reduce
-            .fold(selection(vec![row(&[(
-                "x",
-                Some(Value::UnsignedInt(u128::MAX)),
-            )])]))
+            .fold(
+                selection(vec![row(&[("x", Some(Value::UnsignedInt(u128::MAX)))])]),
+                &mut LimitsMet::new(),
+            )
             .await;
         assert!(
             matches!(result, Err(EvaluationError::Reduce { .. })),
@@ -1732,10 +2139,13 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let result = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::SignedInt(i128::MAX)))]),
-                row(&[("x", Some(Value::SignedInt(1)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::SignedInt(i128::MAX)))]),
+                    row(&[("x", Some(Value::SignedInt(1)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await;
         assert!(
             matches!(result, Err(EvaluationError::Reduce { .. })),
@@ -1752,10 +2162,13 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::SignedInt(-3)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::SignedInt(-3)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(present(&rows[0], "total"), Value::SignedInt(-2));
@@ -1765,10 +2178,13 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::SignedInt(2)))]),
-                row(&[("x", Some(Value::SignedInt(3)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::SignedInt(2)))]),
+                    row(&[("x", Some(Value::SignedInt(3)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1787,11 +2203,14 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::Float(1.5)))]),
-                row(&[("x", Some(Value::SignedInt(-3)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::Float(1.5)))]),
+                    row(&[("x", Some(Value::SignedInt(-3)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(present(&rows[0], "total"), Value::Float(-0.5));
@@ -1808,11 +2227,14 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt((1 << 53) + 1)))]),
-                row(&[("x", Some(Value::SignedInt(-(1 << 53))))]),
-                row(&[("x", Some(Value::Float(0.5)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt((1 << 53) + 1)))]),
+                    row(&[("x", Some(Value::SignedInt(-(1 << 53))))]),
+                    row(&[("x", Some(Value::Float(0.5)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(present(&rows[0], "total"), Value::Float(1.5));
@@ -1828,11 +2250,14 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let result = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(i128::MAX as u128)))]),
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::Float(0.5)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(i128::MAX as u128)))]),
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::Float(0.5)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await;
         assert!(
             matches!(result, Err(EvaluationError::Reduce { .. })),
@@ -1853,12 +2278,15 @@ mod tests {
             )],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::String("1".to_string())))]),
-                row(&[("x", None)]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::String("1".to_string())))]),
+                    row(&[("x", None)]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(present(&rows[0], "kinds"), Value::UnsignedInt(2));
@@ -1872,7 +2300,10 @@ mod tests {
             vec![],
             vec![ReduceEntry::new("n", Aggregator::Count, Term::var("x"))],
         );
-        let rows = reduce.fold(selection(vec![])).await.unwrap();
+        let rows = reduce
+            .fold(selection(vec![]), &mut LimitsMet::new())
+            .await
+            .unwrap();
         assert!(rows.is_empty());
     }
 
@@ -1884,11 +2315,14 @@ mod tests {
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::UnsignedInt(2)))]),
-                row(&[("x", Some(Value::UnsignedInt(3)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::UnsignedInt(2)))]),
+                    row(&[("x", Some(Value::UnsignedInt(3)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(rows.len(), 1);
@@ -1927,7 +2361,12 @@ mod tests {
                 .map(|index: usize| base[index].clone())
                 .collect();
             let reduce = Reduce::new(vec!["dept".to_string()], entries());
-            outputs.push(reduce.fold(selection(rows)).await.unwrap());
+            outputs.push(
+                reduce
+                    .fold(selection(rows), &mut LimitsMet::new())
+                    .await
+                    .unwrap(),
+            );
         }
         assert_eq!(outputs[0], outputs[1]);
         assert_eq!(outputs[0], outputs[2]);
@@ -1958,7 +2397,12 @@ mod tests {
                     Term::var("x"),
                 )],
             );
-            outputs.push(reduce.fold(selection(rows)).await.unwrap());
+            outputs.push(
+                reduce
+                    .fold(selection(rows), &mut LimitsMet::new())
+                    .await
+                    .unwrap(),
+            );
         }
         assert_eq!(outputs[0], outputs[1]);
         assert_eq!(outputs[0], outputs[2]);
@@ -2004,7 +2448,10 @@ mod tests {
                     ReduceEntry::new("count", Aggregator::CountDistinct, Term::var("x")),
                 ],
             );
-            let output = reduce.fold(selection(rows)).await.unwrap();
+            let output = reduce
+                .fold(selection(rows), &mut LimitsMet::new())
+                .await
+                .unwrap();
             let eng = find(&output, "dept", &dept("eng"));
             assert_eq!(
                 present(eng, "values"),
@@ -2039,10 +2486,10 @@ mod tests {
                 vec![ReduceEntry::new("out", aggregator, Term::var("x"))],
             );
             let rows = reduce
-                .fold(selection(vec![row(&[
-                    ("dept", Some(dept("ops"))),
-                    ("x", None),
-                ])]))
+                .fold(
+                    selection(vec![row(&[("dept", Some(dept("ops"))), ("x", None)])]),
+                    &mut LimitsMet::new(),
+                )
                 .await
                 .unwrap();
             let folded = rows[0].lookup(&Term::<Any>::var("out")).unwrap();
@@ -2078,6 +2525,45 @@ mod tests {
 
     /// min/max order through the range-predicate machinery for
     /// numerics and through natural order for strings.
+    /// Positions that are tuples order part by part, each as its values do:
+    /// a text by its letters and not its length, a number by its size
+    /// whatever type holds it, and a part that is no value at all, no bytes,
+    /// before any other.
+    #[dialog_common::test]
+    fn it_orders_tuple_positions_by_their_parts() {
+        let text = |text: &str| Value::String(text.into());
+        let tuple = |parts: Vec<Value>| Value::Composite(Composite::tuple(parts).unwrap());
+        let entry = ReduceEntry::new("answer", Aggregator::List, Term::var("row"));
+        let orders = |parts: Vec<Value>| {
+            for reversed in [false, true] {
+                let mut positions: Vec<Value> = parts
+                    .iter()
+                    .flat_map(|part| ["a", "b"].map(|then| tuple(vec![part.clone(), text(then)])))
+                    .collect();
+                let expected = tuple(positions.clone());
+                if reversed {
+                    positions.reverse();
+                }
+                let folded = fold_positioned(&entry, positions.clone(), positions).unwrap();
+                assert_eq!(folded, Some(expected));
+            }
+        };
+        orders(vec![text("Air"), text("Eggs"), text("Ice"), text("Milk")]);
+        orders(vec![
+            Value::SignedInt(-4),
+            Value::UnsignedInt(0),
+            Value::Float(2.5),
+            Value::UnsignedInt(3),
+            Value::UnsignedInt(12),
+        ]);
+        orders(vec![
+            Value::Bytes(Vec::new()),
+            text(""),
+            text("a"),
+            Value::Float(1.0),
+        ]);
+    }
+
     #[dialog_common::test]
     async fn it_orders_min_max_via_the_compare_machinery() {
         let reduce = Reduce::new(
@@ -2088,11 +2574,14 @@ mod tests {
             ],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(3)))]),
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::UnsignedInt(2)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(3)))]),
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::UnsignedInt(2)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(present(&rows[0], "least"), Value::UnsignedInt(1));
@@ -2106,11 +2595,14 @@ mod tests {
             ],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::String("pear".to_string())))]),
-                row(&[("x", Some(Value::String("apple".to_string())))]),
-                row(&[("x", Some(Value::String("quince".to_string())))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::String("pear".to_string())))]),
+                    row(&[("x", Some(Value::String("apple".to_string())))]),
+                    row(&[("x", Some(Value::String("quince".to_string())))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -2132,10 +2624,13 @@ mod tests {
             vec![ReduceEntry::new("least", Aggregator::Min, Term::var("x"))],
         );
         let result = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::String("a".to_string())))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::String("a".to_string())))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await;
         assert!(
             matches!(result, Err(EvaluationError::Reduce { .. })),
@@ -2149,10 +2644,13 @@ mod tests {
             vec![ReduceEntry::new("least", Aggregator::Min, Term::var("x"))],
         );
         let result = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::SignedInt(-1)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::SignedInt(-1)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await;
         assert!(
             matches!(result, Err(EvaluationError::Reduce { .. })),
@@ -2167,40 +2665,17 @@ mod tests {
             vec![ReduceEntry::new("mean", Aggregator::Avg, Term::var("x"))],
         );
         let rows = reduce
-            .fold(selection(vec![
-                row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::UnsignedInt(2)))]),
-                row(&[("x", Some(Value::UnsignedInt(6)))]),
-            ]))
+            .fold(
+                selection(vec![
+                    row(&[("x", Some(Value::UnsignedInt(1)))]),
+                    row(&[("x", Some(Value::UnsignedInt(2)))]),
+                    row(&[("x", Some(Value::UnsignedInt(6)))]),
+                ]),
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(present(&rows[0], "mean"), Value::Float(3.0));
-    }
-
-    /// `evaluate` composes like any premise: selection in, selection
-    /// out.
-    #[dialog_common::test]
-    async fn it_evaluates_as_a_selection() {
-        let reduce = Reduce::new(
-            vec!["dept".to_string()],
-            vec![ReduceEntry::new("n", Aggregator::Count, Term::var("x"))],
-        );
-        let rows: Vec<Match> = reduce
-            .evaluate(selection(vec![
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("x", Some(Value::UnsignedInt(1))),
-                ]),
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("x", Some(Value::UnsignedInt(2))),
-                ]),
-            ]))
-            .try_collect()
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(present(&rows[0], "n"), Value::UnsignedInt(2));
     }
 
     fn typed(vt: ValueType) -> Type {
@@ -2395,18 +2870,21 @@ mod tests {
 
         let reduce = Reduce::new(vec!["dept".to_string()], vec![total, first]);
         let rows = reduce
-            .fold(selection(vec![
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("salary", Some(Value::UnsignedInt(10))),
-                    ("name", Some(Value::String("ada".to_string()))),
+            .fold(
+                selection(vec![
+                    row(&[
+                        ("dept", Some(dept("eng"))),
+                        ("salary", Some(Value::UnsignedInt(10))),
+                        ("name", Some(Value::String("ada".to_string()))),
+                    ]),
+                    row(&[
+                        ("dept", Some(dept("eng"))),
+                        ("salary", Some(Value::UnsignedInt(20))),
+                        ("name", None),
+                    ]),
                 ]),
-                row(&[
-                    ("dept", Some(dept("eng"))),
-                    ("salary", Some(Value::UnsignedInt(20))),
-                    ("name", None),
-                ]),
-            ]))
+                &mut LimitsMet::new(),
+            )
             .await
             .unwrap();
 

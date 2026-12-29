@@ -1,4 +1,4 @@
-//! One claim, `(claim :grocery/tag :the demo.grocery/tag :as text)`, which
+//! One claim, `(concept :grocery/tag :the demo.grocery/tag :as text)`, which
 //! says no count, and both uses of it: `:grocery/tag` reads the last value
 //! and a write through it replaces that value, and `:grocery/tag*` reads
 //! every value and a write through it adds one (the maintainer, 2026-12-26,
@@ -16,9 +16,8 @@ use dialog_notation::{Analyzer, Error};
 mod session;
 use session::Notebook;
 
-/// The claim, and the same with the star claims had before.
-const CLAIM: &str = "(claim :grocery/tag :the demo.grocery/tag :as text)";
-const STARRED: &str = "(claim :grocery/tag* :the demo.grocery/tag :as text)";
+/// The claim: its name has no star, and a use may give it one.
+const CLAIM: &str = "(concept :grocery/tag :the demo.grocery/tag :as text)";
 
 /// Every value of `item:1`, and the one elected.
 const ALL: &str = "(select (item:1 :grocery/tag* ?tag))";
@@ -57,14 +56,11 @@ fn refusal(text: &str) -> Result<Option<Error>> {
 /// The claim is of both names whichever it is written with, once or twice,
 /// in one document or in two.
 #[dialog_common::test]
-async fn it_reads_both_names_of_one_claim_however_it_is_written() -> Result<()> {
+async fn it_reads_both_names_of_one_claim() -> Result<()> {
     for documents in [
         vec![CLAIM.to_string()],
-        vec![STARRED.to_string()],
-        vec![format!("{CLAIM} {STARRED}")],
-        vec![STARRED.to_string(), CLAIM.to_string()],
-        // (older-claim-spelling)
-        vec!["(claim (:grocery/tag* text) :demo.grocery/tag)".to_string()],
+        vec![format!("{CLAIM} {CLAIM}")],
+        vec![CLAIM.to_string(), CLAIM.to_string()],
     ] {
         let mut notebook = Notebook::open().await?;
         for document in &documents {
@@ -82,11 +78,11 @@ async fn it_reads_both_names_of_one_claim_however_it_is_written() -> Result<()> 
     Ok(())
 }
 
-/// The two names are of one relation: a claim of either under another
-/// attribute than the other has is refused where it is written.
+/// The two names are of one relation: a second claim of it under
+/// another attribute is refused where it is written.
 #[dialog_common::test]
 fn it_refuses_the_two_names_as_two_relations() -> Result<()> {
-    let other = "(claim :grocery/tag* :the demo.grocery/label :as text)";
+    let other = "(concept :grocery/tag :the demo.grocery/label :as text)";
     let refused = refusal(&format!("{CLAIM} {other}"))?;
     assert!(
         matches!(&refused, Some(Error::Supplants(..))),
@@ -99,7 +95,7 @@ fn it_refuses_the_two_names_as_two_relations() -> Result<()> {
 /// collection says `*`; its claim need not.
 #[dialog_common::test]
 async fn it_reads_a_positional_collection_through_the_star_alone() -> Result<()> {
-    let claim = "(claim :list/item :the demo.list.item :as {position entity})";
+    let claim = "(concept :list/item :the demo.list.item :as {position entity})";
     for form in [
         "(select (list:1 :list/item {?at ?item}))",
         "(assert (list:1 :list/item {\"V\" item:1}))",
@@ -202,9 +198,9 @@ async fn it_writes_through_both_names_in_one_document_as_in_two() -> Result<()> 
 fn it_warns_of_a_rule_that_writes_one_entity_through_both_names() -> Result<()> {
     let warned = |head: &str| -> Result<Vec<String>> {
         let text = format!(
-            "{CLAIM} (claim :grocery/put :the demo.grocery/put
+            "{CLAIM} (concept :grocery/put :the demo.grocery/put
                        :as {{:item entity :other entity :tag text :more text}})
-             (effect (_ :grocery/put!
+             (rule (_ :grocery/put!
                {{:item ?i :other ?o :tag ?t :more ?m}}) @name :app.grocery/put {head})"
         );
         let checked = check(&Analyzer::new()?, &text);
@@ -252,10 +248,10 @@ async fn it_retracts_a_value_through_either_name() -> Result<()> {
 /// and in an effect, and one through the starred name takes it.
 #[dialog_common::test]
 async fn it_retracts_no_value_but_the_last_through_the_plain_name() -> Result<()> {
-    let effects = "(claim :grocery/drop :the demo.grocery/drop :as {:item entity :tag text})
-         (claim :grocery/purge :the demo.grocery/purge :as {:item entity :tag text})
-         (effect (_ :grocery/drop! {:item ?i :tag ?t}) (retract (?i :grocery/tag ?t)))
-         (effect (_ :grocery/purge! {:item ?i :tag ?t}) (retract (?i :grocery/tag* ?t)))";
+    let effects = "(concept :grocery/drop :the demo.grocery/drop :as {:item entity :tag text})
+         (concept :grocery/purge :the demo.grocery/purge :as {:item entity :tag text})
+         (rule (_ :grocery/drop! {:item ?i :tag ?t}) (retract (?i :grocery/tag ?t)))
+         (rule (_ :grocery/purge! {:item ?i :tag ?t}) (retract (?i :grocery/tag* ?t)))";
     for (plain, starred) in [
         (
             r#"(retract (item:1 :grocery/tag "dairy"))"#,
@@ -359,10 +355,10 @@ async fn it_retracts_the_value_a_read_shows_of_two_added_in_its_document() -> Re
 /// every value through the starred one, in a document and in an effect.
 #[dialog_common::test]
 async fn it_retracts_the_last_value_or_every_one_by_a_blank() -> Result<()> {
-    let effects = "(claim :grocery/drop :the demo.grocery/drop :as {:item entity})
-         (claim :grocery/purge :the demo.grocery/purge :as {:item entity})
-         (effect (_ :grocery/drop! {:item ?i}) (retract (?i :grocery/tag _)))
-         (effect (_ :grocery/purge! {:item ?i}) (retract (?i :grocery/tag* _)))";
+    let effects = "(concept :grocery/drop :the demo.grocery/drop :as {:item entity})
+         (concept :grocery/purge :the demo.grocery/purge :as {:item entity})
+         (rule (_ :grocery/drop! {:item ?i}) (retract (?i :grocery/tag _)))
+         (rule (_ :grocery/purge! {:item ?i}) (retract (?i :grocery/tag* _)))";
     for (write, left) in [
         ("(retract (item:1 :grocery/tag _))", vec!["dairy"]),
         ("(:grocery/drop! {:item item:1})", vec!["dairy"]),
@@ -382,8 +378,8 @@ async fn it_retracts_the_last_value_or_every_one_by_a_blank() -> Result<()> {
 /// as it.
 #[dialog_common::test]
 async fn it_retracts_every_number_that_reads_as_the_one_named() -> Result<()> {
-    let claims = "(claim :p/score :the demo.p/score :as integer)
-         (claim :p/stored :the demo.p/score :as any)";
+    let claims = "(concept :p/score :the demo.p/score :as integer)
+         (concept :p/stored :the demo.p/score :as any)";
     for (retracted, left) in [
         ("(retract (p:1 :p/score* 4))", 1),
         ("(retract (p:1 :p/score 4))", 3),
@@ -408,14 +404,14 @@ async fn it_retracts_every_number_that_reads_as_the_one_named() -> Result<()> {
 /// other.
 #[dialog_common::test]
 fn it_judges_a_definition_of_one_value_by_the_name_it_reads_through() -> Result<()> {
-    for claims in [CLAIM, STARRED] {
+    for claims in [CLAIM] {
         let claims = format!(
-            "{claims} (claim :grocery/label :the demo.grocery/label :as text)
-             (claim :grocery/card :the demo.grocery/card :as {{:tag text}})
-             (claim :grocery/ui :the demo.grocery/ui :as {{:html any}})"
+            "{claims} (concept :grocery/label :the demo.grocery/label :as text)
+             (concept :grocery/card :the demo.grocery/card :as {{:tag text}})
+             (concept :grocery/ui :the demo.grocery/ui :as {{:html any}})"
         );
         for (head, tail) in [
-            ("(assert (?i :grocery/card {:tag ?t})", ")"),
+            ("(rule (deduce (?i :grocery/card {:tag ?t}))", ")"),
             ("(deduce {:assert #{(?i :grocery/label ?t)} :when #{", "}})"),
             ("(view/html (?i :grocery/ui ?h) (?h = [:p ?t])", ")"),
         ] {
@@ -433,15 +429,15 @@ fn it_judges_a_definition_of_one_value_by_the_name_it_reads_through() -> Result<
 }
 
 /// Stored rules read and write the relation by the name each was written
-/// with, and a replica that reads them back with the claim starred answers
+/// with, and a replica that reads them back with the claim answers
 /// the same.
 #[dialog_common::test]
 async fn it_keeps_what_a_stored_rule_reads_and_writes() -> Result<()> {
     let mut notebook = tagged().await?;
-    let rules = "(claim :grocery/found* :the demo.grocery/found :as text)
-         (claim :grocery/first :the demo.grocery/first :as text)
-         (claim :grocery/set :the demo.grocery/set :as {:item entity :tag text})
-         (claim :grocery/add :the demo.grocery/add :as {:item entity :tag text})
+    let rules = "(concept :grocery/found :the demo.grocery/found :as text)
+         (concept :grocery/first :the demo.grocery/first :as text)
+         (concept :grocery/set :the demo.grocery/set :as {:item entity :tag text})
+         (concept :grocery/add :the demo.grocery/add :as {:item entity :tag text})
          (deduce {:when #{(?i :grocery/tag* ?t)} :assert #{(?i :grocery/found* ?t)}})
          (deduce {:when #{(?i :grocery/tag ?t)} :assert #{(?i :grocery/first ?t)}})
          (induce {:when #{(_ :grocery/set! {:item ?i :tag ?t})} :assert #{(?i :grocery/tag ?t)}})
@@ -457,7 +453,7 @@ async fn it_keeps_what_a_stored_rule_reads_and_writes() -> Result<()> {
         .await?;
     assert_eq!(values(&mut notebook, found).await?, ["breakfast", "dairy"]);
     assert_eq!(values(&mut notebook, first).await?, ["breakfast"]);
-    notebook.reopen(&[STARRED, rules])?;
+    notebook.reopen(&[CLAIM, rules])?;
     notebook
         .submit(r#"(:grocery/add! {:item item:1 :tag "vegan"})"#)
         .await?;
@@ -562,7 +558,7 @@ async fn it_reads_what_a_rule_concludes_through_both_names() -> Result<()> {
         notebook
             .submit(&format!(
                 "{CLAIM}
-                 (claim :grocery/label :the demo.grocery/label :as text)
+                 (concept :grocery/label :the demo.grocery/label :as text)
                  (deduce {{:when #{{(?i {source} ?t)}} :assert #{{(?i {name} ?t)}}}})"
             ))
             .await?;

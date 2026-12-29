@@ -171,6 +171,7 @@
 
 pub mod arrivals;
 pub mod backup;
+pub mod chain;
 pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
@@ -180,13 +181,16 @@ pub(crate) mod registry;
 pub mod subscribe;
 pub mod sync;
 pub mod transaction;
+mod waiting;
 
 pub use arrivals::Arrivals;
 pub use backup::{Backup, LayerBackup};
 pub use subscribe::{QueryHash, Subscriber};
 pub use sync::{SyncEnv, SyncError, SyncStack};
 pub use transaction::{StackBatch, StackBatchPublish, StackCommit, StackPublish, StackTransaction};
+pub use waiting::{WaitingEffect, WaitingEffects};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dialog_capability::{Fork, Provider};
@@ -214,7 +218,7 @@ use crate::schema::Replica;
 use crate::untyped::Untyped;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
-use durable::Durables;
+use durable::{Durables, Noted, noted};
 use layout::{Layout, Resolved};
 use subscribe::Subscriptions;
 
@@ -639,6 +643,9 @@ impl Stack {
     /// made by a write or an open, and the record creates nothing. One
     /// declaring a layer under another scheme's name is listed by
     /// [`legacy_layers`](Self::legacy_layers) instead.
+    ///
+    /// The effects that wait for a layer to read are
+    /// [`waiting`](Self::waiting).
     pub fn set_aside(&self) -> Vec<crate::SetAsideLayer> {
         self.inner.layout.set_aside()
     }
@@ -763,6 +770,24 @@ impl Stack {
             .iter()
             .map(|line| (line.layer.clone(), line.source()))
             .collect())
+    }
+
+    /// What `head`, a head of the primary, says of each durable layer it
+    /// declares without the layer being read ([`Noted`]); a layer it points
+    /// nowhere and holds no note of is left out.
+    pub(crate) async fn noted_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<HashMap<Entity, Noted>, CommitError> {
+        let durables = self.resolve_at(head, env).await?.durables;
+        let Some(head) = head.filter(|_| !durables.layers().is_empty()) else {
+            return Ok(HashMap::new());
+        };
+        let archive = durables.archive();
+        let mut held = noted(&archive, &head.tree, crate::erased(env)).await?;
+        held.retain(|layer, _| durables.layers().contains(layer));
+        Ok(held)
     }
 
     /// Read again what `head`, a head of the primary, and the primary's
@@ -939,6 +964,9 @@ impl Stack {
 }
 
 #[cfg(test)]
+mod chain_tests;
+
+#[cfg(test)]
 mod session_rules_tests;
 
 #[cfg(test)]
@@ -973,6 +1001,12 @@ pub(crate) mod merge_history_tests;
 
 #[cfg(test)]
 mod merge_order_tests;
+
+#[cfg(test)]
+mod layer_merge_tests;
+
+#[cfg(test)]
+mod cold_layer_merge_tests;
 
 // Native only: each replica is a peer with a store of its own and they
 // meet at a remote, which is a directory the filesystem remote serves;
@@ -1020,10 +1054,18 @@ mod typed_write_tests;
 mod written_through_tests;
 
 #[cfg(test)]
+mod rule_notes_tests;
+
+#[cfg(test)]
 mod one_head_tests;
 
 #[cfg(test)]
-mod sync_race_tests;
+pub(crate) mod sync_race_tests;
+
+// Native only: a browser gives no thread a stack of a chosen size. The
+// comment of `depth_tests` names what covers the web.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod depth_tests;
 
 #[cfg(test)]
 mod whole_landing_tests;

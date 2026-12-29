@@ -120,15 +120,15 @@ impl Replicas {
                 assert_eq!(self.read(&select).await?, set(expected), "{select}");
             }
             let deduce = format!(
-                "(claim :out/r{at}* :the xyz.out/r{at} :as any)
+                "(concept :out/r{at} :the xyz.out/r{at} :as any)
                  (deduce {{:when #{{{body}}} :assert #{{(?p :out/r{at}* 1)}}}})"
             );
             self.write(&deduce).await?;
             let select = format!("(select (?p :out/r{at}* _))");
             assert_eq!(self.read(&select).await?, set(expected), "{deduce}");
             let concept = format!(
-                "(claim :out/c{at}* :the xyz.out/c{at} :as {{:v natural}})
-                                   (assert (?p :out/c{at}* {{:v 1}}) {body})"
+                "(concept :out/c{at} :the xyz.out/c{at} :as {{:v natural}})
+                                   (rule (deduce (?p :out/c{at}* {{:v 1}})) {body})"
             );
             self.write(&concept).await?;
             let select = format!("(select (?p :out/c{at}* _))");
@@ -151,8 +151,8 @@ impl Replicas {
                 format!("(select {body})"),
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/any* 1)}}}})"),
                 format!(
-                    "(claim :out/c* :the xyz.out/c :as {{:v natural}})
-                         (assert (?p :out/c* {{:v 1}}) {body})"
+                    "(concept :out/c :the xyz.out/c :as {{:v natural}})
+                         (rule (deduce (?p :out/c* {{:v 1}})) {body})"
                 ),
             ] {
                 if document.starts_with("(select") && order[0] != premises[0] {
@@ -181,9 +181,9 @@ impl Replicas {
 async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result<()> {
     let mut replicas = Replicas::open(
         &[
-            "(claim :c/v* :the xyz.c/v :as integer)",
-            "(claim :k/w :the demo.k/w :as integer) (assert (?x :k/w ?v) (?x :c/v* (max ?v)))",
-            "(claim :k/s* :the demo.k/s :as integer) (assert (?x :k/s* ?v) (?x :c/v* ?v))",
+            "(concept :c/v :the xyz.c/v :as integer)",
+            "(concept :k/w :the demo.k/w :as integer) (rule (deduce (?x :k/w ?v)) (?x :c/v* (max ?v)))",
+            "(concept :k/s :the demo.k/s :as integer) (rule (deduce (?x :k/s* ?v)) (?x :c/v* ?v))",
             "(assert (x:1 :c/v* 3)) (assert (x:1 :c/v* 5)) (assert (x:2 :c/v* 7))",
         ],
         &[],
@@ -213,8 +213,8 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
 async fn it_leaves_out_of_a_recursive_relation_what_its_type_does_not_hold() -> Result<()> {
     let mut replicas = Replicas::open(
         &[
-            "(claim :c/n* :the xyz.c/n :as natural) (claim :c/next :the xyz.c/next :as entity)
-             (claim :c/m* :the xyz.c/m :as natural)",
+            "(concept :c/n :the xyz.c/n :as natural) (concept :c/next :the xyz.c/next :as entity)
+             (concept :c/m :the xyz.c/m :as natural)",
             "(deduce {:when #{(?a :c/next ?b) (?b :c/n* ?v)} :assert #{(?a :c/n* ?v)}})",
             "(assert (w:6 :c/next v:6)) (assert (w:7 :c/next v:7))",
         ],
@@ -242,7 +242,7 @@ async fn it_filters_a_read_inside_its_own_cycle_by_the_type_written() -> Result<
     for rules in [[base, cycle], [cycle, base]] {
         let mut replicas = Replicas::open(
             &[
-                "(claim :b/f :the xyz.b/f :as any) (claim :d/p* :the xyz.d/p :as any)",
+                "(concept :b/f :the xyz.b/f :as any) (concept :d/p :the xyz.d/p :as any)",
                 rules[0],
                 rules[1],
                 "(assert (t:d :b/f t:a))",
@@ -260,11 +260,11 @@ async fn it_filters_a_read_inside_its_own_cycle_by_the_type_written() -> Result<
 
 /// The claims, records and concepts of the ties below.
 const TIED: &[&str] = &[
-    "(claim :a/n :the xyz.a/n :as natural) (claim :a/i :the xyz.a/i :as integer)
-     (claim :a/f :the xyz.a/f :as float) (claim :a/t :the xyz.a/t :as text)
-     (claim :a/u :the xyz.a/u :as any) (claim :a/n8 :the xyz.a/n8 :as natural8)
-     (claim :a/r :the xyz.a/r :as {:a integer}) (claim :out/any* :the xyz.out/any :as any)",
-    "(claim :k/c :the demo.k/c :as {:x integer}) (assert (?p :k/c {:x ?x}) (?p :a/i ?x))",
+    "(concept :a/n :the xyz.a/n :as natural) (concept :a/i :the xyz.a/i :as integer)
+     (concept :a/f :the xyz.a/f :as float) (concept :a/t :the xyz.a/t :as text)
+     (concept :a/u :the xyz.a/u :as any) (concept :a/n8 :the xyz.a/n8 :as natural8)
+     (concept :a/r :the xyz.a/r :as {:a integer}) (concept :out/any :the xyz.out/any :as any)",
+    "(concept :k/c :the demo.k/c :as {:x integer}) (rule (deduce (?p :k/c {:x ?x})) (?p :a/i ?x))",
 ];
 
 /// A variable tied to a constant that its read holds matches it, through a
@@ -320,8 +320,8 @@ async fn it_keeps_the_last_of_commands_sent_to_one_entity() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                "(claim :n/say :the xyz.n/say :as text) (claim :n/last :the xyz.n/last :as text)
-                 (effect (_ :n/say! ?t) (assert (n:1 :n/last ?t)))",
+                "(concept :n/say :the xyz.n/say :as text) (concept :n/last :the xyz.n/last :as text)
+                 (rule (_ :n/say! ?t) (assert (n:1 :n/last ?t)))",
             )
             .await?;
         let commands = sent.map(|said| format!(r#"(assert (e:1 :n/say! "{said}"))"#));
@@ -349,13 +349,13 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
         Ok(rule)
     };
     kept(
-        "(claim :c/s :the xyz.c/s :as [:done :todo]) (claim :c/t :the xyz.c/t :as text)
-         (claim :out/s* :the xyz.out/s :as [:done :todo]) (claim :out/t* :the xyz.out/t :as text)",
+        "(concept :c/s :the xyz.c/s :as [:done :todo]) (concept :c/t :the xyz.c/t :as text)
+         (concept :out/s :the xyz.out/s :as [:done :todo]) (concept :out/t :the xyz.out/t :as text)",
     )?;
-    kept("(assert (?x :app.k/w ?v) (?x :c/s ?v))")?;
-    let retracted = kept("(assert (?x :app.k/w ?v) (?x :c/t ?v))")?
+    kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/s ?v))")?;
+    let retracted = kept("(rule (deduce (?x :app.k/w ?v)) (?x :c/t ?v))")?
         .ok_or_else(|| anyhow::anyhow!("a concept is a rule"))?;
-    let retract = format!("(retract {retracted})");
+    let retract = format!("(uninstall {retracted})");
     let verdict = |analyzer: &Analyzer, document: &str| -> Vec<String> {
         check(analyzer, document)
             .diagnostics()
@@ -384,10 +384,10 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
 fn it_checks_a_long_chain_of_concepts_that_hold_the_one_before_twice() -> Result<()> {
     let analyzer = Analyzer::new()?;
     let concept = |at: usize, reads: &str| {
-        format!("(assert (?x :app.k/w{at} {{:m ?v :n ?v}}) (?x {reads} ?v))")
+        format!("(rule (deduce (?x :app.k/w{at} {{:m ?v :n ?v}})) (?x {reads} ?v))")
     };
     let mut chain = vec![
-        "(claim :c/t :the xyz.c/t :as text)".to_string(),
+        "(concept :c/t :the xyz.c/t :as text)".to_string(),
         concept(0, ":c/t"),
     ];
     chain.extend((1..200).map(|at| concept(at, &format!(":app.k/w{}", at - 1))));
@@ -408,16 +408,16 @@ fn it_checks_a_long_chain_of_concepts_that_hold_the_one_before_twice() -> Result
 async fn it_compares_a_written_number_with_a_derived_float() -> Result<()> {
     let mut replicas = Replicas::open(
         &[
-            "(claim :n/w* :the xyz.n/w :as float) (claim :h/r* :the xyz.h/r :as float)
-             (claim :o/read* :the xyz.o/read :as text) (claim :o/tied* :the xyz.o/tied :as text)
-             (claim :o/none* :the xyz.o/none :as text) (claim :o/not* :the xyz.o/not :as text)
-             (claim :k/read* :the xyz.k/read :as {:v text})",
+            "(concept :n/w :the xyz.n/w :as float) (concept :h/r :the xyz.h/r :as float)
+             (concept :o/read :the xyz.o/read :as text) (concept :o/tied :the xyz.o/tied :as text)
+             (concept :o/none :the xyz.o/none :as text) (concept :o/not :the xyz.o/not :as text)
+             (concept :k/read :the xyz.k/read :as {:v text})",
             "(deduce {:when #{(?t :n/w* ?x)} :assert #{(?t :h/r* ?x)}})",
             r#"(deduce {:when #{(?t :h/r* 1.5)} :assert #{(?t :o/read* "y")}})"#,
             r#"(deduce {:when #{(?t :h/r* ?v) (?v = 1.5)} :assert #{(?t :o/tied* "y")}})"#,
             r#"(deduce {:when #{(?t :h/r* 0.5)} :assert #{(?t :o/none* "y")}})"#,
             r#"(deduce {:when #{(?t :n/w* _) (unless (?t :h/r* 1.5))} :assert #{(?t :o/not* "y")}})"#,
-            r#"(assert (?t :k/read* {:v "y"}) (?t :h/r* 1.5))"#,
+            r#"(rule (deduce (?t :k/read* {:v "y"})) (?t :h/r* 1.5))"#,
         ],
         &[
             ("xyz.n/w", "n:1", Value::Float(1.0)),
@@ -451,14 +451,14 @@ async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
     let float = |value: &str| format!("(_ claim-one {{:the :xyz.a/f :of ?q :is {value}}})");
     let mut replicas = Replicas::open(
         &[
-            "(claim :a/n :the xyz.a/n :as natural) (claim :a/f :the xyz.a/f :as float)
-           (claim :o/plain* :the xyz.o/plain :as any) (claim :o/option* :the xyz.o/option :as any)
-           (claim :o/float* :the xyz.o/float :as any) (claim :o/fact* :the xyz.o/fact :as any)
-           (claim :out/any* :the xyz.out/any :as any)
-           (claim :k/plain* :the xyz.k/plain :as {:v any})
-           (claim :k/option* :the xyz.k/option :as {:v any})
-           (claim :k/float* :the xyz.k/float :as {:v any})
-           (claim :k/fact* :the xyz.k/fact :as {:v any})",
+            "(concept :a/n :the xyz.a/n :as natural) (concept :a/f :the xyz.a/f :as float)
+           (concept :o/plain :the xyz.o/plain :as any) (concept :o/option :the xyz.o/option :as any)
+           (concept :o/float :the xyz.o/float :as any) (concept :o/fact :the xyz.o/fact :as any)
+           (concept :out/any :the xyz.out/any :as any)
+           (concept :k/plain :the xyz.k/plain :as {:v any})
+           (concept :k/option :the xyz.k/option :as {:v any})
+           (concept :k/float :the xyz.k/float :as {:v any})
+           (concept :k/fact :the xyz.k/fact :as {:v any})",
         ],
         &[
             ("xyz.a/n", "x:1", Value::UnsignedInt(4)),
@@ -480,7 +480,7 @@ async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
         replicas
             .write(&format!(
                 "(deduce {{:when #{{{body}}} :assert #{{(?q :o/{name}* ?y)}}}})
-                 (assert (?q :k/{name}* {{:v ?y}}) {body})"
+                 (rule (deduce (?q :k/{name}* {{:v ?y}})) {body})"
             ))
             .await?;
         for select in [

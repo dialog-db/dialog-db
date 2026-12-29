@@ -16,8 +16,8 @@
 //! of its identity.
 //! The paged query fixtures' were recorded again when their query views
 //! moved to the view form (stage 5 of
-//! `design/views/differential-subscriptions.md`): a view stores no rule,
-//! and the lists are a keyed collection one deduction concludes. Its
+//! `design/views/differential-subscriptions.md`): a view's rules are
+//! `tests/stored_shapes.rs`', and the lists are a keyed collection one deduction concludes. Its
 //! second deduction, `list:messages` keyed by each message's text
 //! `:message/at`, was restored with the list it fills.
 //! The rules that read or write a command were recorded again when a
@@ -89,16 +89,16 @@ use dialog_notation::{Analyzer, Step};
 /// The haiku todo list's view of a list as it was written before the
 /// split: the deduction folding the rows and the view reading them, two
 /// forms written by hand.
-const HAND_WRITTEN: &str = r#"(claim :list/rows :the app.list/rows :as any)
+const HAND_WRITTEN: &str = r#"(concept :list/rows :the app.list/rows :as any)
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
          :assert #{(?list :list/rows (list ?row :by ?position))}})
-(claim :list/view :the app.list/view :as {:html any})
+(concept :list/view :the app.list/view :as {:html any})
 (view/html (?list :list/view ?view)
   (?list :list/rows ?rows)
   (?view = [:ul ?rows]))
-(claim :todo/remove :the app.todo/remove :as {:list entity :position text})
+(concept :todo/remove :the app.todo/remove :as {:list entity :position text})
 (induce {:when    #{(_ :todo/remove! {:list ?list :position ?position})
                     (?list :list/item {?position ?todo})}
          :retract #{(?list :list/item {?position ?todo})}})"#;
@@ -173,8 +173,8 @@ fn identities(text: &str) -> Result<Vec<String>> {
 }
 
 /// What each fixture compiled to before the split, as [`identities`]
-/// gives it, but the rules of its views: a view is kept as a shape, and
-/// stores no rule. The grocery list's are those of its item declared
+/// gives it, but the rules of its views: a view is kept as a shape,
+/// whose rules `tests/stored_shapes.rs` holds. The grocery list's are those of its item declared
 /// one of each item, `:cardinality :one`, as a view that shows its fields
 /// needs: the rules read and assert `claim-one` of it.
 const BEFORE: &[(&str, &[&str])] = &[

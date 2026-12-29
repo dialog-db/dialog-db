@@ -26,11 +26,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 /// Notebooks, each a section of its cards, a card an input of its
 /// title.
 const NOTEBOOKS: &str = r#"
-    (claim :notebook/name :the xyz.notebook/name :as text)
-    (claim :card/notebook :the xyz.card/notebook :as entity)
-    (claim :card/title :the xyz.card/title :as text)
-    (claim :card/item :the xyz.card/item :as {:html any})
-    (claim :notebook/cards :the xyz.notebook/cards :as {:html any})
+    (concept :notebook/name :the xyz.notebook/name :as text)
+    (concept :card/notebook :the xyz.card/notebook :as entity)
+    (concept :card/title :the xyz.card/title :as text)
+    (concept :card/item :the xyz.card/item :as {:html any})
+    (concept :notebook/cards :the xyz.notebook/cards :as {:html any})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:li [:input {:name ?title}]]))
@@ -38,7 +38,7 @@ const NOTEBOOKS: &str = r#"
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
-      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+      (?view = [:section [:h2 ?name] [:ul ... (distinct ?item)]]))"#;
 
 /// The select of the notebooks' sections.
 const SECTIONS: &str = "(select (?n :notebook/cards {:html ?view}))";
@@ -315,10 +315,10 @@ fn it_sets_an_inputs_value_unless_someone_is_typing_in_it() -> Result<(), JsValu
 fn it_keeps_what_was_typed_for_one_document_when_the_site_goes_to_another() -> Result<(), JsValue> {
     let places = places_of(
         r#"
-        (claim :site/at :the xyz.site/at :as entity)
-        (claim :doc/title :the xyz.doc/title :as text)
-        (claim :doc/ui :the xyz.doc/ui :as {:html any})
-        (claim :site/page :the xyz.site/page :as {:html any})
+        (concept :site/at :the xyz.site/at :as entity)
+        (concept :doc/title :the xyz.doc/title :as text)
+        (concept :doc/ui :the xyz.doc/ui :as {:html any})
+        (concept :site/page :the xyz.site/page :as {:html any})
         (view/html (?d :doc/ui ?v)
           (?d :doc/title ?t)
           (?v = [:article [:input {:value ?t}]]))
@@ -549,8 +549,8 @@ fn mount_root() -> Result<(web_sys::Document, Element), JsValue> {
 #[wasm_bindgen_test]
 fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
     const VOID: &str = r#"
-        (claim :note/text :the xyz.note/text :as text)
-        (claim :note/item :the xyz.note/item :as {:html any})
+        (concept :note/text :the xyz.note/text :as text)
+        (concept :note/item :the xyz.note/item :as {:html any})
         (view/html (?n :note/item ?item)
           (?n :note/text ?text)
           (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
@@ -588,6 +588,75 @@ fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// A keyword the template writes is the text the same keyword of a row
+/// is in the page, without its colon, in an attribute and as text: first
+/// drawn, and after the row's keyword changed.
+#[wasm_bindgen_test]
+fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<(), JsValue> {
+    const KINDS: &str = r#"
+        (concept :thing/kind :the xyz.thing/kind :as keyword)
+        (concept :thing/item :the xyz.thing/item :as {:html any})
+        (view/html (?t :thing/item ?item)
+          (?t :thing/kind ?kind)
+          (?item = [:p {:data-a :xyz.tonk/x :data-b ?kind :aria-busy true} [:u :xyz.tonk/x] [:i ?kind]]))"#;
+    let places = places_of(KINDS, "(select (?t :thing/item {:html ?item}))")?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let thing = places.get(&chain, 0).ok_or("the thing")?.clone();
+    let kind = |name: &str| -> Result<Holes, JsValue> {
+        let held = Value::Entity(format!("{name}:").parse().map_err(failed)?);
+        Ok(thing
+            .holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(held.clone())))
+            .collect())
+    };
+    let (_, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: key("one"),
+                holes: kind("xyz.tonk/x")?,
+                children: vec![],
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    assert_eq!(
+        root.inner_html(),
+        r#"<p data-a="xyz.tonk/x" data-b="xyz.tonk/x" aria-busy="true"><u>xyz.tonk/x</u><i>xyz.tonk/x</i></p>"#
+    );
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![],
+                key: key("one"),
+                holes: kind("open")?,
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    assert_eq!(
+        root.inner_html(),
+        r#"<p data-a="xyz.tonk/x" data-b="open" aria-busy="true"><u>xyz.tonk/x</u><i>open</i></p>"#
+    );
+    root.remove();
+    Ok(())
+}
+
 /// A box the view ticks, unticks and ticks again follows it, its
 /// `checked` attribute there or not and what the page shows with it:
 /// on a box no one touched, whose attribute drives it, and on one someone
@@ -602,8 +671,8 @@ fn it_ticks_and_unticks_a_box_as_the_view_says() -> Result<(), JsValue> {
 
 fn ticked(touched: bool) -> Result<(), JsValue> {
     const DONE: &str = r#"
-        (claim :todo/done :the xyz.todo/done :as boolean)
-        (claim :todo/item :the xyz.todo/item :as {:html any})
+        (concept :todo/done :the xyz.todo/done :as boolean)
+        (concept :todo/item :the xyz.todo/item :as {:html any})
         (view/html (?t :todo/item ?item)
           (?t :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done}]))"#;
@@ -887,9 +956,9 @@ fn it_moves_a_focused_button_keeping_its_focus() -> Result<(), JsValue> {
 /// A card whose button rates it, as `tests/events.rs` draws it.
 #[cfg(feature = "wire")]
 const RATED: &str = r#"
-    (claim :card/title :the xyz.card/title :as text)
-    (claim :card/item :the xyz.card/item :as {:html any})
-    (claim :card/rate :the xyz.card/rate :as {:card entity :title text :stars natural :said text})
+    (concept :card/title :the xyz.card/title :as text)
+    (concept :card/item :the xyz.card/item :as {:html any})
+    (concept :card/rate :the xyz.card/rate :as {:card entity :title text :stars natural :said text})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:button {:title ?title

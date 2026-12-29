@@ -558,6 +558,36 @@ One branch for each device of a space. Each step is a commit or a pull.
 4. `apart` tags `user:bob` `gold`, and `main` pulls it. No rule of `main` ran
    over it.
 
+## `v0.5.0-returned.json.zst`
+
+The one store that `v0.5.0` wrote, this release migrated, and `v0.5.0` opened and
+wrote again. All on `main`:
+
+1. 0.5.0 writes a note, installs `labels` and `alias`, and names `user:ann`
+   `Ann`.
+2. This release, as #2156 leaves it, migrates the branch, installs `later`,
+   and writes `app.kept/list` `["a", "b"]` and `app.kept/map` `{"k": "v"}` of
+   `id:one`.
+3. 0.5.0 installs `noted`, which fires for Ann, and names `user:bob` `Bob`.
+
+## `v0.5.0-shared-20.json.zst` and `v0.5.0-shared-1000.json.zst`
+
+The directory a space is shared in, as `v0.5.0` pushed to it
+through its filesystem remote. The key of the space is the Ed25519 key of 32
+bytes `7`. One device wrote it:
+
+1. It holds `app.in/r0` `zero`, `app.in/r1` `one` and `plain/note` `first`, of
+   `id:one`.
+2. It installs a library of 20 rules, or of 1000, in one commit. The rule `n`
+   takes `app.in/r<n>` to `app.out/r<n>`: an even one derives it, an odd one
+   asserts it.
+3. It writes `app.out/r1` `Edited`, and pushes.
+
+The files under `site/` are that directory. The fixture of 20 rules holds beside
+it, by their own paths, the files of the device that wrote it.
+
+`../../migrate_once_tests/joined.rs` joins it and migrates it.
+
 # Fixtures of rules over a sized float
 
 `v0.5.0-sized-floats.json` is what 0.5.0 stores for rules that read or
@@ -571,6 +601,28 @@ derives, whose concept is transient. A case holds the facts 0.5.0 wrote in
 of each (`answers`). It was captured on a checkout of `v0.5.0`, by a test
 that installs each case's rules on a branch, commits its facts and reads
 both back.
+
+# Fixtures of rules whose head names a layer
+
+`v0.5.0-layer-heads.json` is what 0.5.0 (`875cc7f15`) stores for eight
+deductive rules that derive `x/v` from `x/s`, by what the head says of a
+layer: nothing, `memory:`, `session:`, `memory:b`, `mail:box`, `control:`, the
+variable its premise reads under (`:in ?l` on both), and a variable a fact
+names. 0.5.0 gives the first six one entity. Each was committed there and its
+`dialog.rule/` facts read back from the branch. `../layer_head_migration.rs`
+lands each as a peer's facts.
+
+# Fixtures of two rules under one entity, one of them retracted
+
+`v0.5.0-one-of-two-retracted.json` is what 0.5.0 (`875cc7f15`) stores of two
+rules that differ only in the layer they read, once as deductions and once as
+effects: `x/v` from `x/s`, in any layer and in `session:tab`. 0.5.0 gives both
+one entity and one set of index facts. They were committed there on a branch
+(`installed`), then the rule reading in any layer was retracted with
+`Transaction::retract` (`facts`): the other's body is left with no index. Both
+states are the facts of the entity read back from the branch, by a program added
+to a checkout of `v0.5.0`. `../../../../stack/layer_names_tests.rs` lands the
+second as a peer's facts.
 
 # Fixtures of rules typed by the order of their premises
 
@@ -589,3 +641,12 @@ revision typed in the order their premises are written (#1718):
 Each was compiled there from its JSON, and its facts are the instructions
 `Statement::assert` made of it. `../../stored_premise_order_tests.rs` lands
 both as a peer's facts.
+
+# A file of the exporter of 0.5.0
+
+`v0.5.0-export.csv` is what `Branch::export` of `v0.5.0` (`875cc7f15`) wrote
+through its `CsvExporter`, with a `cause` column, run by a test added to a
+checkout of it. The branch held one commit: a deductive rule concluding `doc/label` from `doc/title`, and 14
+facts under `doc/`, one or two of every type 0.5.0 had, among them a text with
+quotes and line ends, an empty text, the greatest natural number, an infinity and
+1,000 bytes. `../../import_tests.rs` imports it and lists the facts.
