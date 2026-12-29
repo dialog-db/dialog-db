@@ -31,6 +31,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         if let Written::Each(is) = &mut write.is {
             terms_of(is, false, &mut |term, _| near(term));
+            ordered(is);
             settle(is);
         }
         if let Written::Fold(Fold::Pick {
@@ -232,8 +233,8 @@ pub(super) fn names_a_variable(shape: &Shape) -> bool {
 }
 
 /// Puts the entries of each record of `shape` in the order of their keys, and
-/// the members of each set in that of their references, so that one said twice
-/// is said in one order.
+/// the members of each set in that of their references, each once, so that one
+/// said twice is said in one way.
 fn ordered(shape: &mut Shape) {
     match shape {
         Shape::Term(_) => {}
@@ -244,6 +245,7 @@ fn ordered(shape: &mut Shape) {
                 let held = member_of_set(held).and_then(|held| Ok(held.value()?));
                 held.ok().map(|held| *held.reference().as_bytes())
             });
+            members.dedup();
         }
         Shape::Record {
             entries,
