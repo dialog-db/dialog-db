@@ -71,8 +71,8 @@ use std::mem;
 use std::pin::{Pin, pin};
 use std::ptr;
 use std::sync::Arc;
-use std::sync::LazyLock;
 use std::sync::Mutex;
+use std::sync::{LazyLock, OnceLock};
 use std::task::{Context, Poll};
 
 /// Extract a Match with parameter names from a Match with user
@@ -1874,13 +1874,15 @@ impl ConceptQuery {
             // it hold what else is written of those entities, which is what
             // a rule about them reads. An input that names no entity has
             // nothing to ask for, and is not said to look ahead: the reads
-            // beside this one would look less far for it.
-            let of_entity = app.written_of_entity().filter(|_| rules.plans_implicit());
-            let of_entity = move |row: &Match| {
-                let selector = of_entity.as_ref()?.resolved_selector(row).ok()?;
+            // beside this one would look less far for it. The scan is made for
+            // the second input: many reads have one, and ask for nothing.
+            let ahead = stored_first && app.names_entity(&first);
+            let written = OnceLock::new();
+            let of_entity = |row: &Match| {
+                let written = written.get_or_init(|| app.written_of_entity().map(Box::new));
+                let selector = written.as_ref()?.resolved_selector(row).ok()?;
                 selector.entity().is_some().then_some(selector)
             };
-            let ahead = of_entity(&first).is_some();
             let rows = stream::once(async { Ok(first) }).chain(rows);
             let mut rows = Pipelined::new(rows, env, of_entity).only_where(ahead);
             while let Some(input) = rows.next().await? {
@@ -2227,6 +2229,20 @@ impl ConceptQuery {
                 }
             }
         }
+    }
+
+    /// Whether this reads a relation, and not a keyed collection, of an entity
+    /// that `input` gives.
+    fn names_entity(&self, input: &Match) -> bool {
+        let relation = self
+            .predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| matches!(field.the(), The::Relation(_)));
+        let entity = self.terms.get("this").and_then(Term::name);
+        relation
+            && entity
+                .and_then(|name| input.value_of(name))
+                .is_some_and(|value| matches!(value, Value::Entity(_)))
     }
 
     /// The scan of what is written under this attribute concept's relation in
