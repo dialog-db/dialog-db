@@ -132,17 +132,7 @@ The verb and the command are separate choices. A deduction may have a command am
   (?item :grocery/name _))
 ```
 
-Dialog warns of it, since a fact about a command is more often meant to be kept:
-
-```
-(?item :grocery/tapped true) holds only while the command
-(_ :grocery/toggle! {:item ?item}) is there, which is for one turn, and
-nothing is stored. …
-```
-
-The message goes on to give the rule to write where the fact should be stored.
-
-That is what Bob means. During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
+During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
 
 No rule is a procedure that some code has to call. Every rule is stored in the repository with the data, and Dialog runs it where the data is.
 
