@@ -1270,8 +1270,9 @@ fn prefers(
 /// Fold one group's column of present inputs, each at the position
 /// beside it, into the list of them in the order of their positions
 /// ([`Place`]), two inputs at one position in the order of their
-/// identities, and an input held at one position twice listed once. Only
-/// a `list` takes positions; any other fold given them is refused.
+/// identities, and an input held at one position twice listed once, as the
+/// narrowest of the types its numbers are held as. Only a `list` takes
+/// positions; any other fold given them is refused.
 fn fold_positioned(
     entry: &ReduceEntry,
     values: Vec<Value>,
@@ -1283,13 +1284,38 @@ fn fold_positioned(
     let mut placed: Vec<(Place, Vec<u8>, Value)> = positions
         .iter()
         .zip(values)
+        .filter(|(_, value)| holdable(value))
         .map(|(position, value)| (Place::of(position), value.identity_key(), value))
         .collect();
-    placed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    placed.sort_by(|a, b| {
+        (&a.0, &a.1)
+            .cmp(&(&b.0, &b.1))
+            .then_with(|| by_width(&a.2, &b.2))
+    });
     placed.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
     Composite::tuple(placed.into_iter().map(|(_, _, value)| value))
         .map(|tuple| Some(Value::Composite(tuple)))
         .map_err(|error| uncollected(entry, error))
+}
+
+/// Which of two values that are one comes first: the one that holds a number
+/// as the narrower type ([`Value::narrower`]), and of two composites the one
+/// whose first part that differs does. So which of them is kept is the same
+/// whatever order they came in.
+fn by_width(one: &Value, other: &Value) -> Ordering {
+    match (one, other) {
+        (Value::Composite(one), Value::Composite(other)) => {
+            let entries = one.entries().zip(other.entries());
+            let values = entries.map(|((_, one), (_, other))| (one, other));
+            one.items()
+                .zip(other.items())
+                .chain(values)
+                .map(|(one, other)| by_width(&one, &other))
+                .find(|order| order.is_ne())
+                .unwrap_or(Ordering::Equal)
+        }
+        _ => other.narrower(one).cmp(&one.narrower(other)),
+    }
 }
 
 /// Where a position stands among others: by its type, numbers of every
@@ -1317,6 +1343,13 @@ impl Place {
     }
 }
 
+/// Whether a set or a list can hold `value`: every one but NaN, which no
+/// writer here can commit and a peer may have stored. What is gathered leaves it
+/// out and keeps every other value.
+fn holdable(value: &Value) -> bool {
+    !matches!(value, Value::Float(float) if float.is_nan())
+}
+
 /// Fold one group's column of present values into a computed one.
 fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, Unfolded> {
     match entry.aggregator {
@@ -1332,7 +1365,7 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
             // Keyed by identity, as `count-distinct` is, so one number
             // held as two types is listed once, as its narrowest type.
             let mut distinct: BTreeMap<Vec<u8>, Value> = BTreeMap::new();
-            for value in values {
+            for value in values.into_iter().filter(holdable) {
                 match distinct.entry(value.identity_key()) {
                     Entry::Vacant(slot) => {
                         slot.insert(value);
@@ -1352,6 +1385,7 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
         Aggregator::List => {
             let mut values: Vec<(Vec<u8>, Value)> = values
                 .into_iter()
+                .filter(holdable)
                 .map(|value| (value.identity_key(), value))
                 .collect();
             values.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2265,6 +2299,33 @@ mod tests {
         );
     }
 
+    /// A NaN a peer stored is left out of the set and the list it is gathered
+    /// into, by its position too, and the values beside it are kept.
+    #[dialog_common::test]
+    async fn it_gathers_every_value_beside_a_nan() {
+        for (aggregator, positioned) in [
+            (Aggregator::Distinct, false),
+            (Aggregator::List, false),
+            (Aggregator::List, true),
+        ] {
+            let entry = ReduceEntry::new("held", aggregator, Term::var("x"));
+            let values = vec![Value::Float(0.5), Value::Float(f64::NAN), Value::Float(1.5)];
+            let positions = vec![1u128, 2, 3]
+                .into_iter()
+                .map(Value::UnsignedInt)
+                .collect();
+            let held = match positioned {
+                true => fold_positioned(&entry, values, positions),
+                false => fold_values(&entry, values),
+            };
+            let Some(Value::Composite(held)) = held.unwrap() else {
+                panic!("{aggregator}: nothing is gathered");
+            };
+            let held: Vec<Value> = held.items().collect();
+            assert_eq!(held, [Value::Float(0.5), Value::Float(1.5)], "{aggregator}");
+        }
+    }
+
     /// count-distinct dedups by dag-cbor bytes: equal values collapse,
     /// same-lexeme values of different types stay distinct.
     #[dialog_common::test]
@@ -2523,8 +2584,36 @@ mod tests {
         );
     }
 
-    /// min/max order through the range-predicate machinery for
-    /// numerics and through natural order for strings.
+    /// A row listed once at one position, though a number in it is held as two
+    /// types, holds it as the narrowest, whichever came first.
+    #[dialog_common::test]
+    fn it_lists_a_row_with_the_narrowest_of_one_number() {
+        let entry = ReduceEntry::new("answer", Aggregator::List, Term::var("row"));
+        let tuple = |parts: Vec<Value>| Value::Composite(Composite::tuple(parts).unwrap());
+        let record = |value: Value| {
+            let entries = [(Value::String("x".into()), value)];
+            Value::Composite(Composite::map(entries).unwrap())
+        };
+        let position = tuple(vec![Value::UnsignedInt(3)]);
+        for shape in
+            [&|value| value, &|value| tuple(vec![value]), &record] as [&dyn Fn(Value) -> Value; 3]
+        {
+            let (natural, float) = (shape(Value::UnsignedInt(3)), shape(Value::Float(3.0)));
+            for values in [
+                vec![natural.clone(), float.clone()],
+                vec![float.clone(), natural.clone()],
+            ] {
+                let folded = fold_positioned(&entry, values, vec![position.clone(); 2]).unwrap();
+                let Some(Value::Composite(rows)) = folded else {
+                    panic!("a list");
+                };
+                let rows: Vec<Value> = rows.items().collect();
+                assert_eq!(rows.len(), 1, "{rows:?}");
+                assert_eq!(format!("{:?}", rows[0]), format!("{natural:?}"));
+            }
+        }
+    }
+
     /// Positions that are tuples order part by part, each as its values do:
     /// a text by its letters and not its length, a number by its size
     /// whatever type holds it, and a part that is no value at all, no bytes,
@@ -2564,6 +2653,8 @@ mod tests {
         ]);
     }
 
+    /// min/max order through the range-predicate machinery for
+    /// numerics and through natural order for strings.
     #[dialog_common::test]
     async fn it_orders_min_max_via_the_compare_machinery() {
         let reduce = Reduce::new(

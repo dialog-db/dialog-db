@@ -448,6 +448,7 @@ const OTHERS: [Others; 4] = [
 /// has, and it asks for no more than it did when it asked them in turn.
 #[tokio::test(start_paused = true)]
 async fn it_reads_its_layers_together() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     let mut over = Vec::new();
     for layers in [1, 2, 3, 8] {
         let site = site(layers, 0).await?;

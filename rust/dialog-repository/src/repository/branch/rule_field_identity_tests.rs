@@ -950,6 +950,13 @@ impl Alike {
     }
 }
 
+/// The entity of [`alike`] deducing, and its two bodies: the one `main` wrote
+/// and the one this release writes.
+pub(super) fn in_two_bodies() -> Result<(Entity, [Value; 2])> {
+    let rule = Alike::new(false)?;
+    Ok((rule.this(), [Value::Bytes(rule.before()), rule.stored()]))
+}
+
 /// A replica on `main` installed [`alike`] under the entity this release
 /// gives it too, but with the body `main` wrote, which waits for
 /// `upgrade_rules`: the rule does not fire. When `reinstall`, this release installs it again before

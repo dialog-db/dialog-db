@@ -1146,6 +1146,18 @@ async fn first_write_subscription_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
+    // A branch that held nothing is asked anew once it holds something.
+    branch
+        .transaction()
+        .assert(
+            the!("doc/title")
+                .of("doc:0".parse::<Entity>()?)
+                .is("T".to_string()),
+        )
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
     let stack = branch.stack().perform(operator).await?;
     let (fresh, other): (Entity, Entity) = ("session:fresh".parse()?, "session:other".parse()?);
     let mut every = stack.subscription(flags_in(Term::var("where")));
