@@ -15,6 +15,8 @@ Work for #2085, not for landing. The source is tonk's
 - `listed.txt`: the hyphenated attributes tonk's own elements take, an element and
   its attributes a line. A page gives them to its policy (`Html::listing`);
   without them the check refuses the views that write them.
+  Those with no attribute are there too: with `Html::owning(["tonk-", "ui-", "wa-"])`
+  an element that is neither listed nor named so is a person's own.
 - `probe.rs`: goes, with `listed.txt`, into `rust/dialog-notation/examples/`, with the features
   and dev-dependencies it names.
 - `log.rs`: another example, the command log with providers
