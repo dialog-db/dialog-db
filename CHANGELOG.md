@@ -2989,8 +2989,8 @@ What this changes for you:
 - A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
   as a member of any other type does. Only the members a pattern names are held to
   their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and
-  a pattern with `:size (option ?n)` one whose `:size` is 2.5 where the concept says
-  `(option natural)`. Read whole, neither is a match.
+  a pattern with `:size (option ?n)`, where nothing uses `?n`, one whose `:size` is
+  2.5 and the concept says `(option natural)`. Read whole, neither is a match.
 - A rule that reads one variable through two concepts whose listings share no case is
   refused, `Error::Disjoint`, naming both listings: no value is in the two.
 - You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
