@@ -24,10 +24,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
 use super::twin_tests::{Disk, Replica, World, volatile};
+use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::repository::remote::Examined;
 use crate::{
-    Damage, Download, FetchRemoteBranchError, HeadSetAside, PullError, PushError, RemoteSite,
-    Revision, TreeReference, Upstream, UpstreamBranch,
+    Damage, Download, FetchRemoteBranchError, HeadSetAside, Observation, PullError, PushError,
+    RemoteEdition, RemoteSite, Revision, TreeReference, Upstream, UpstreamBranch,
 };
 
 impl<S: PeerSpace> Replica<S> {
@@ -542,4 +543,82 @@ async fn it_calls_a_head_damaged_only_where_two_reads_agree() -> Result<()> {
     assert!(matches!(examined, Ok(Examined::Sound { .. })));
     assert_eq!(reads, 1, "a sound head is read once");
     Ok(())
+}
+
+/// A program still on 0.5.0 opens the store of `writer` and pushes: the head
+/// it puts at the remote is `writer`'s without the format field. A replica that
+/// never saw the remote gets every commit, and its push keeps them (#2441).
+async fn reads_a_head_without_its_format<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    let world = World::new(1).await?;
+    let writer = world.replica("writer", disk().await?).await?;
+    let fresh = world.replica("fresh", disk().await?).await?;
+    writer.write("base").await?;
+    writer.push(0).await?;
+    writer.write("theirs").await?;
+    writer.push(0).await?;
+    let sent = writer.forged(|head| head.format = Fields::default())?;
+    assert_ne!(sent, writer.forged(|_| {})?, "a field was left out");
+    writer.plant(sent).await?;
+
+    fresh.pull(0).await?;
+    assert_eq!(fresh.branch.heads_set_aside(), vec![]);
+    assert_eq!(fresh.branch.revision(), writer.branch.revision());
+    assert_eq!(fresh.notes().await?, ["base", "theirs"]);
+    fresh.write("ours").await?;
+    fresh.push(0).await?;
+    assert_eq!(fresh.stored().await?.content, fresh.forged(|_| {})?);
+
+    writer.sync(0).await?;
+    assert_eq!(writer.notes().await?, ["base", "ours", "theirs"]);
+    Ok(())
+}
+
+/// So is one that a watch of the remote delivers, or that lies in the store
+/// itself, where 0.5.0 leaves it when it resets another branch to it.
+#[dialog_common::test]
+async fn it_takes_a_head_without_its_format_wherever_it_lies() -> Result<()> {
+    let world = World::new(1).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    writer.write("base").await?;
+    let head = writer.branch.revision().context("a head")?;
+    let stripped = Revision {
+        format: Fields::default(),
+        ..head.clone()
+    };
+    assert_ne!(stripped, head, "a field was left out");
+
+    let observed = writer.remotes[0].observe(RemoteEdition {
+        content: stripped.clone(),
+        version: memory::Version::from(&b"told"[..]),
+    });
+    let observed = observed.perform(&writer.session).await?;
+    assert_eq!(observed, Observation::Advanced(head.clone()));
+
+    let [copy, taker] = ["copy", "taker"].map(|name| writer.branch.subject().branch(name));
+    let copy = copy.open().perform(&writer.session).await?;
+    copy.reset(stripped.clone())
+        .perform(&writer.session)
+        .await?;
+    assert_eq!(copy.revision(), Some(stripped), "it is as 0.5.0 left it");
+    let taker = taker.open().perform(&writer.session).await?;
+    let pulled = taker.pull(Download::MinimalRanges).from(&copy);
+    pulled.perform(&writer.session).await?;
+    assert_eq!(taker.revision(), Some(head));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_head_an_older_release_copied() -> Result<()> {
+    reads_a_head_without_its_format(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_reads_a_head_an_older_release_copied` pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_head_an_older_release_copied_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    reads_a_head_without_its_format(async || directory(&root).await).await
 }
