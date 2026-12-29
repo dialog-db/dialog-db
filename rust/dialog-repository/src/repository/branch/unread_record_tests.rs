@@ -44,7 +44,7 @@ enum Trouble {
     Unsigned,
     /// Its bytes are no record's.
     Undecodable,
-    /// It has a field that only another release would write.
+    /// It is of a format that only a later release writes.
     OtherRelease,
 }
 
@@ -120,13 +120,12 @@ async fn trouble<S: PeerSpace>(
             record.entries(&manifest)?.entries
         }
         Trouble::Undecodable | Trouble::OtherRelease => {
-            // The name of a field: no text at all, or one nobody knows.
-            let name = match trouble {
-                Trouble::Undecodable => b"authorit\x80",
-                _ => b"authoritx",
+            // The name of a field that is no text, or the next format.
+            let (sound, other): (&[u8], &[u8]) = match trouble {
+                Trouble::Undecodable => (b"authority", b"authorit\x80"),
+                _ => (b"format\x00", b"format\x01"),
             };
-            let mut entries =
-                undecodable(&record.to_fact(&version)?, b"authority", name, &version)?;
+            let mut entries = undecodable(&record.to_fact(&version)?, sound, other, &version)?;
             // A record is kept in the first two of the three orderings.
             entries.truncate(2);
             entries

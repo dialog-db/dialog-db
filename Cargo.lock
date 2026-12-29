@@ -1429,6 +1429,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.16",
  "hashbrown 0.16.1",
+ "ipld-core",
  "leb128",
  "memchr",
  "merkle-reference",

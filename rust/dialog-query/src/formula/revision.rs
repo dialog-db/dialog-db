@@ -202,6 +202,7 @@ mod tests {
             parents,
             skips: Vec::new(),
             signature: Vec::new(),
+            rest: BTreeMap::new(),
         };
         record.signature = key
             .sign(&record.payload().expect("record encodes"))

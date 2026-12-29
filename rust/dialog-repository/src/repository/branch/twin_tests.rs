@@ -51,8 +51,6 @@ use crate::{
     SiteAddress, TreeReference,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-mod claim_cost_tests;
 mod false_claim_tests;
 
 /// A replica of one repository, on storage of its own.

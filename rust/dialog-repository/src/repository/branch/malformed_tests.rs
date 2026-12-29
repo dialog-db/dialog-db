@@ -217,7 +217,7 @@ pub(super) enum Forged {
 const DAMAGED: [Forged; 2] = [Forged::Gone, Forged::Unsigned];
 
 /// Records that another release may read.
-const LATER: [Forged; 3] = [Forged::OtherKey, Forged::LaterField, Forged::LaterFormat];
+const LATER: [Forged; 2] = [Forged::OtherKey, Forged::LaterFormat];
 
 /// Which side of the merge retracted what both held.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -879,6 +879,34 @@ async fn it_never_replaces_a_head_whose_records_another_release_wrote() -> Resul
             assert_eq!(us.head()?, head, "{case}: the head stays");
             assert_eq!(us.stored().await?, stored, "{case}: the remote stays");
         }
+    }
+    Ok(())
+}
+
+/// A record that a later release signed with a field more tells what a head
+/// with a malformed context has seen, as any other does: the pull merges it.
+#[dialog_common::test]
+async fn it_goes_by_a_record_signed_with_a_field_added_later() -> Result<()> {
+    for how in EVERY {
+        let case = format!("{how:?}");
+        let world = World::new(1).await?;
+        let peer = world.replica("peer", volatile().await?).await?;
+        let us = world.replica("us", volatile().await?).await?;
+        peer.write("base").await?;
+        let base = peer.head()?.version();
+        peer.push(0).await?;
+        us.pull(0).await?;
+        us.write("ours").await?;
+        peer.write("theirs").await?;
+        peer.forget(base, Forged::LaterField).await?;
+        peer.malform(how).await?;
+        peer.push(0).await?;
+
+        us.pull(0).await?;
+        assert_eq!(us.notes().await?, ["base", "ours", "theirs"], "{case}");
+        assert_eq!(us.branch.heads_set_aside(), vec![], "{case}");
+        us.push(0).await?;
+        us.is_sound_to_read(&case).await?;
     }
     Ok(())
 }
