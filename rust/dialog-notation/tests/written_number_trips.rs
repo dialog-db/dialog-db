@@ -20,7 +20,7 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, answer, apply, check_on};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
-use dialog_repository::{Download, RepositoryExt as _, SiteAddress, contact};
+use dialog_repository::{CommitError, Download, RepositoryExt as _, SiteAddress, contact};
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
@@ -112,10 +112,7 @@ async fn costs(texts: &[&str], count: usize, ahead: bool) -> Result<Vec<Cost>> {
         }
     }
     upstream
-        .transaction()
-        .integrate(facts)
-        .commit()
-        .publish()
+        .transact(async |transaction| Ok::<_, CommitError>(transaction.integrate(facts.clone())))
         .perform(&operator)
         .await?;
     upstream.refresh(&operator).await?;
