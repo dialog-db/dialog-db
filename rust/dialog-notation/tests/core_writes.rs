@@ -76,7 +76,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
     type Refused = fn(&Error) -> bool;
-    let cases: [(&str, Refused, &str); 26] = [
+    let cases: [(&str, Refused, &str); 27] = [
         (
             r#"(n:1 :n/a "x")"#,
             |error| matches!(error, Error::Bare(..)),
@@ -161,6 +161,11 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         // open or written out, and no refusal says to write it another way.
         (
             r#"(retract (:n/go! {:x "x"}))"#,
+            |error| matches!(error, Error::Unsupported(_)),
+            "retracts a command: what that means is not decided",
+        ),
+        (
+            r#"(retract (:n/go {:x "x"} :in :channel))"#,
             |error| matches!(error, Error::Unsupported(_)),
             "retracts a command: what that means is not decided",
         ),

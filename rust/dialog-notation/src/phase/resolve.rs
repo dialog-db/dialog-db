@@ -3772,7 +3772,8 @@ fn resolved(
         // The entity named, the retract of a command is refused all the
         // same, so that is what is said of it.
         None if role == Role::Retract
-            && relation.as_label().is_some_and(|name| name.ends_with('!')) =>
+            && (relation.as_label().is_some_and(|name| name.ends_with('!'))
+                || super::applied_layer(form).is_some_and(is_channel)) =>
         {
             return Err((
                 member.written(&[Segment::Operator]),
