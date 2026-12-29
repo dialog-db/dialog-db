@@ -244,10 +244,6 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
-#[path = "landed_together.rs"]
-mod landed_together;
-#[path = "landed_words.rs"]
-mod landed_words;
 #[path = "large_picked.rs"]
 mod large_picked;
 #[path = "last_installed_goes.rs"]
@@ -364,6 +360,8 @@ mod one_name;
 mod one_rule;
 #[path = "one_text.rs"]
 mod one_text;
+#[path = "opened_again.rs"]
+mod opened_again;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
