@@ -183,6 +183,7 @@ async fn cost(writes: usize, ahead: bool, how: Write) -> Result<(u64, u64)> {
 
 #[tokio::test(start_paused = true)]
 async fn it_reads_for_the_facts_of_a_commit_together() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     // A commit now and then takes a trip more than usual, for the order its
     // answers come in, so the limits leave room. Read for one fact after
     // another, ten facts took 15, a hundred 33 and a thousand 37 or more.

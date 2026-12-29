@@ -392,6 +392,9 @@ impl Error {
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
+            Error::PartMissing(a, b, record) => {
+                Error::PartMissing(say(&a), b, record.map(|record| say(&record)))
+            }
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -443,7 +446,7 @@ impl Error {
             Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
-            Error::Bare(form) => Error::Bare(say(&form)),
+            Error::Bare(form, open) => Error::Bare(say(&form), open),
             Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -1127,6 +1130,17 @@ pub enum Error {
          value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
+    /// A list a rule writes, the first, has a part, the second, that may be
+    /// missing and isn't its last. What stands behind it would stand in its
+    /// place where it is missing. The third is the record to write instead,
+    /// where each part has a name to stand under in one.
+    #[error(
+        "`{0}` lets `{1}` be missing before its end: where there is none, what stands behind it \
+         would stand in its place. Write a record{record}, which leaves the member out, or write \
+         `(option {1})` as the last part",
+        record = .2.as_ref().map(|record| format!(", `{record}`")).unwrap_or_default()
+    )]
+    PartMissing(String, String, Option<String>),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
@@ -1820,13 +1834,15 @@ pub enum Error {
     /// A fact written on its own that is no command, the fact as written:
     /// only a command with no subject, a relation whose name ends in `!`,
     /// is sent so. Nothing says whether any other fact is asserted or
-    /// asked for.
+    /// asked for. The flag is whether a variable or `_` stands in it, which
+    /// an `assert` of its own does not take either.
     #[error(
         "{0} is a fact on its own, and only a command is written so, naming no entity, \
          `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: to write the fact once, with no variable in it, say `(assert {0})`"
+         sent: {advice}",
+        advice = written_once(.0, *.1)
     )]
-    Bare(String),
+    Bare(String, bool),
     /// A spelling an earlier release read and this one does not: what was
     /// written, and what is written instead.
     #[error("{0} is no longer written: {1}")]
@@ -1835,4 +1851,16 @@ pub enum Error {
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
     Shape(crate::view::shape::ShapeError),
+}
+
+/// How the bare `fact` is written once, which its `assert` is only where it
+/// is not `open`, no variable and no `_` standing in it.
+fn written_once(fact: &str, open: bool) -> String {
+    if open {
+        "to write the fact once, say `(assert FACT)` of it with its entity and its values written \
+         out, no variable and no `_` among them"
+            .into()
+    } else {
+        format!("to write the fact once, say `(assert {fact})`")
+    }
 }
