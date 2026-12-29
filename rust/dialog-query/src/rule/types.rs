@@ -1692,6 +1692,24 @@ impl TypeEnv {
         })
     }
 
+    /// `name`, and the variables the equalities of `premises` tie it to.
+    pub(crate) fn tied_names<'a>(premises: &'a [Premise], name: &'a str) -> HashSet<&'a str> {
+        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
+        let mut names = HashSet::from([name]);
+        while let Some(name) =
+            ties.iter().find_map(
+                |(this, is)| match (names.contains(this), names.contains(is)) {
+                    (true, false) => Some(*is),
+                    (false, true) => Some(*this),
+                    _ => None,
+                },
+            )
+        {
+            names.insert(name);
+        }
+        names
+    }
+
     /// The variables of `head` in a field of a number type that the head
     /// reads apart from the body, each with the type ([`Self::concluded`]).
     ///
@@ -1739,24 +1757,14 @@ impl TypeEnv {
         if concluded.is_empty() {
             return concluded;
         }
-        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
         let reads = Self::number_reads(premises, &[]);
         let fractional = Self::read_as_fractions(premises, decimals);
         concluded.retain(|field, kind| {
-            let ways = reads.get(field).map(Vec::as_slice).unwrap_or_default();
+            let names = Self::tied_names(premises, field);
+            let ways = || names.iter().filter_map(|name| reads.get(*name)).flatten();
             let own = kind.number_reading();
-            if ways.iter().any(|way| Some(way) == own.as_ref()) {
+            if ways().any(|way| Some(way) == own.as_ref()) {
                 return false;
-            }
-            let mut names = HashSet::from([field.as_str()]);
-            while let Some(name) = ties.iter().find_map(|(this, is)| {
-                match (names.contains(this), names.contains(is)) {
-                    (true, false) => Some(*is),
-                    (false, true) => Some(*this),
-                    _ => None,
-                }
-            }) {
-                names.insert(name);
             }
             if kind.sized_view().is_none() {
                 if names.iter().any(|name| computed.contains(*name)) {
@@ -1785,9 +1793,9 @@ impl TypeEnv {
                 read |= here > 0
                     && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
             }
-            let sized = ways.iter().any(|way| way.sized_view().is_some());
-            let fractional = names.iter().any(|name| fractional.contains(*name));
-            mentions != 1 || !read || sized || fractional
+            let sized = ways().any(|way| way.sized_view().is_some());
+            let fraction = names.iter().any(|name| fractional.contains(*name));
+            mentions != 1 || !read || sized || fraction
         });
         concluded
     }

@@ -578,6 +578,16 @@ fn concluded(
         }
         return Ok((fact, None));
     }
+    if let Some(pick) = crate::primitive::said_to_fit(&member.form) {
+        return Err((
+            member.written(&[]),
+            Error::Refused(format!(
+                "{pick} says `:as` what its value is, and the concept of the relation says that: \
+                 leave it out. To pick among the values of one type, read them by a concept of \
+                 that type"
+            )),
+        ));
+    }
     if !is_fact(&member.form) {
         let error = match formula_parts(&member.form) {
             // A pick by the name it had.
@@ -599,11 +609,83 @@ fn concluded(
     if matches!(role, Role::Write | Role::Retract) {
         fact.is = through(fact.is, &claim.value);
     }
+    if role == Role::Conclude && !claim.concept {
+        fact.is = picking(fact.is, &claim.value);
+    }
     placed(&fact, member)?;
     if set == "assert" {
         conclusion_layer(&mut fact, member, core.kind)?;
     }
     Ok((fact, Some(used)))
+}
+
+/// `is`, what a rule concludes of a relation whose value is `kind`, with what
+/// a pick in it has to be said beside it, `(max ?p :by ?r :as (text _))`. The
+/// pick chooses among all its rule finds, and the type is asked of the one it
+/// chose: what a variable is elsewhere held to where it is read ([`guarded`],
+/// [`narrowed`]) would leave the pick the best of those that fit.
+fn picking(is: Syntax, kind: &Type) -> Syntax {
+    if crate::primitive::picked(&is).is_none() {
+        return is;
+    }
+    let kind = match kind {
+        Type::Keyed { value, .. } => value,
+        kind => kind,
+    };
+    let Syntax::Application(operator, mut operand) = is else {
+        return is;
+    };
+    if *kind != Type::Any {
+        operand
+            .items
+            .extend([super::keyword(crate::primitive::FITS), fitting(kind)]);
+    }
+    Syntax::Application(operator, operand)
+}
+
+/// A value of `kind`, any of them, as a pattern: `(text _)`, `([:low :mid] _)`,
+/// or a record of its members.
+fn fitting(kind: &Type) -> Syntax {
+    match kind {
+        Type::Any | Type::Keyed { .. } => Syntax::Blank,
+        Type::Keyword => super::apply("entity", vec![Syntax::Blank]),
+        Type::Word(word) => super::apply(word, vec![Syntax::Blank]),
+        Type::Enum(cases) => Syntax::Application(
+            Box::new(Syntax::Tuple(
+                cases.iter().map(|case| super::keyword(case)).collect(),
+            )),
+            crate::syntax::Parameters {
+                items: vec![Syntax::Blank],
+                terms: Default::default(),
+            },
+        ),
+        Type::Record(members) => Syntax::Map(
+            members
+                .iter()
+                .map(|(name, field)| {
+                    let held = fitting(&field.kind);
+                    let held = match field.optional {
+                        // Read by a variable, which the stored rule drops.
+                        true => super::apply("option", vec![named(held)]),
+                        false => held,
+                    };
+                    (super::keyword(name), held)
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// `pattern`, a blank or a blank of a type, with a variable for the blank.
+fn named(pattern: Syntax) -> Syntax {
+    match pattern {
+        Syntax::Blank => Syntax::Variable("place".into()),
+        Syntax::Application(operator, mut operand) => {
+            operand.items = operand.items.into_iter().map(named).collect();
+            Syntax::Application(operator, operand)
+        }
+        other => other,
+    }
 }
 
 /// The trigger `core` is written with, `:on :todo/toggle!`, as the
@@ -4215,12 +4297,24 @@ fn unelected(member: &Member) -> Option<Member> {
 /// says of a variable was found when its document was read, so it is not
 /// asked: a definition after it may have changed it.
 pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relations) -> Type {
-    let super::claim::Defined { head, when, value } = definition;
+    defined_as(
+        definition,
+        &super::view::types_read(&definition.when, relations),
+    )
+}
+
+/// [`defined_type`] of `definition`, whose premises bind `types`.
+pub(crate) fn defined_as(
+    definition: &super::claim::Defined,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Type {
+    let super::claim::Defined {
+        head, when, value, ..
+    } = definition;
     let Some((_, _, concluded)) = fact_parts(head) else {
         return value.clone();
     };
-    let types = super::view::types_read(when, relations);
-    concluded_type(&concluded, value, &|name| bound_to(name, when, &types))
+    concluded_type(&concluded, value, &|name| bound_to(name, when, types))
 }
 
 /// The type of `concluded`, a head's value or a member of it, where the
@@ -5441,12 +5535,12 @@ fn claimed(
     }
     let mut known = Vec::new();
     for member in written {
-        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+        let Some((Some(_), relation, value)) = fact_parts(&member.form) else {
             continue;
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fits(name, &value))
         else {
             continue;
         };

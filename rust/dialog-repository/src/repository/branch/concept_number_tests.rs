@@ -6,7 +6,7 @@ use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Value, ValueDataTyp
 use dialog_peer::helpers::{Seed, test_session_with_peer};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term, Type};
@@ -29,6 +29,13 @@ const TYPES: [Option<&str>; 8] = [
     Some("decimal:"),
     Some("natural:8"),
     Some("decimal:2"),
+];
+
+/// The names a rule ties by `==`, from the one its head writes to the one its
+/// body reads, for each kind of relation it derives so.
+const TIED: [(&str, &[&str]); 2] = [
+    ("tied", &["size", "read"]),
+    ("chained", &["size", "between", "read"]),
 ];
 
 fn numbers() -> Vec<Value> {
@@ -67,15 +74,30 @@ fn typed(the: &str, kind: Option<&str>) -> Json {
 /// Derives `derived/size` of the type `head`, and `derived/name`, from an
 /// item whose size is read as `body`; none where the check refuses it.
 fn derive(relation: &str, body: Option<&str>, head: Option<&str>) -> Option<DeductiveRule> {
+    derive_through(relation, body, head, &["size"])
+}
+
+/// [`derive`], where the body reads the size as the last of `names` and `==`
+/// ties each of them to the next. The head writes the first, `size`.
+fn derive_through(
+    relation: &str,
+    body: Option<&str>,
+    head: Option<&str>,
+    names: &[&str],
+) -> Option<DeductiveRule> {
+    let mut when = vec![json!({
+        "assert": { "with": {
+            "size": typed("item/size", body),
+            "name": { "the": "item/name", "as": "text:" }
+        } },
+        "where": { "this": var("this"), "size": var(names[names.len() - 1]), "name": var("name") }
+    })];
+    for pair in names.windows(2) {
+        when.push(json!({ "assert": "==", "where": { "this": var(pair[0]), "is": var(pair[1]) } }));
+    }
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": both(relation, head) },
-        "when": [{
-            "assert": { "with": {
-                "size": typed("item/size", body),
-                "name": { "the": "item/name", "as": "text:" }
-            } },
-            "where": { "this": var("this"), "size": var("size"), "name": var("name") }
-        }]
+        "when": when
     }))
     .ok()?;
     descriptor.compile().ok()
@@ -132,8 +154,8 @@ async fn rows(
 
 /// Whatever type the body, the head and the read give a number, asking for one
 /// finds every row the read gives of those the rule concludes it for, and no
-/// other: where the rule is all there is, where a fact is stored beside it, and
-/// through a second rule.
+/// other: where the rule is all there is, where a fact is stored beside it,
+/// through a second rule, and where `==` stands between the body and the head.
 #[dialog_common::test]
 async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
@@ -162,6 +184,11 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
                 {
                     let through = hand_on(&format!("through{at}x{to}"), &alone, head)?;
                     held = held.assert(&rule).assert(&other).assert(&through);
+                    for (source, names) in TIED {
+                        let relation = format!("{source}{at}x{to}");
+                        let tied = derive_through(&relation, body, head, names);
+                        held = held.assert(tied.expect("the rule with no tie is taken"));
+                    }
                     hold(&format!("{beside}/size"), "item:stored", Value::Float(4.3))?;
                     hold(
                         &format!("{beside}/name"),
@@ -185,7 +212,7 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
             if derive("alone", body, head).is_none() {
                 continue;
             }
-            for (sources, read) in ["alone", "beside", "through"]
+            for (sources, read) in ["alone", "beside", "through", "tied", "chained"]
                 .into_iter()
                 .flat_map(|sources| TYPES.map(|read| (sources, read)))
             {
@@ -698,7 +725,9 @@ async fn it_concludes_each_of_several_numbers_as_its_head_reads_it() -> Result<(
 
 /// A subscription to a number the rule reads down is told of an item whose
 /// stored number is another one, when it comes and when it goes. The rule is
-/// read through a second one, which hands on the number asked for.
+/// read through a second one, which hands on the number asked for, and one
+/// more holds an `==` between its body and its head. Another writes the number
+/// into a second field, of a type that keeps the fraction.
 #[dialog_common::test]
 async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -711,16 +740,37 @@ async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
             "where": { "this": var("this"), "size": var("size"), "name": var("name") }
         }]
     }))?;
+    let write = |the: &str, kind: &str, name: &str| json!({ "attribute": typed(the, Some(kind)), "of": var("this"), "is": var(name) });
+    let twice: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [
+            write("twice/size", "natural:8", "size"),
+            write("twice/whole", "decimal:", "size"),
+            write("twice/name", "text:", "name")
+        ],
+        "when": [{
+            "assert": { "with": both("item", None) },
+            "where": { "this": var("this"), "size": var("size"), "name": var("name") }
+        }]
+    }))?;
     branch
         .transaction()
         .assert(derive("derived", None, Some("natural:")).expect("a rule"))
+        .assert(
+            derive_through("tied", Some("decimal:"), Some("natural:8"), TIED[0].1).expect("a rule"),
+        )
         .assert(&through.compile()?)
+        .assert(&twice.compile()?)
         .commit()
         .publish()
         .perform(&session)
         .await?;
     hold(&branch, &session, "item:1", Value::Float(5.2)).await?;
-    for (relation, kind) in [("derived", Some("natural:")), ("through", None)] {
+    for (relation, kind) in [
+        ("derived", Some("natural:")),
+        ("through", None),
+        ("tied", None),
+        ("twice", None),
+    ] {
         let four = Value::UnsignedInt(4);
         let mut four = branch.subscribe(asking((relation, kind), Some(&four))?);
         let first = four.poll(&session).await?.expect("the first poll");
@@ -807,6 +857,76 @@ async fn it_follows_a_sum_of_numbers_its_head_does_not_convert() -> Result<()> {
                 found.push(row.view("sum").flatten().expect("a sum").to_value()?);
             }
             assert_eq!(found, expected, "{first} + {second}");
+    }
+    Ok(())
+}
+
+/// A rule that writes a number into fields of two types is read in the round
+/// trips and from the blocks of the same rule over one type, though it reads
+/// its body for each: the two bodies read the same facts.
+#[dialog_common::test]
+async fn it_reads_two_fields_of_a_number_together() -> Result<()> {
+    let shown = |asked: Option<u128>, whom: Option<&str>| -> Result<ConceptQuery> {
+        let mut terms = Parameters::new();
+        let this = match whom {
+            Some(whom) => Term::Constant(Value::Entity(whom.parse()?)),
+            None => Term::var("this"),
+        };
+        let first = asked.map(|asked| Term::Constant(Value::UnsignedInt(asked)));
+        terms.insert("this".into(), this);
+        terms.insert("a".into(), first.unwrap_or_else(|| Term::var("a")));
+        terms.insert("b".into(), Term::var("b"));
+        let predicate = serde_json::from_value(json!({ "with": {
+            "a": typed("derived/a", None), "b": typed("derived/b", None)
+        } }))?;
+        Ok(ConceptQuery { predicate, terms })
+    };
+    for count in [1usize, 200, 4000] {
+        for (asked, whom) in [(None, None), (Some(4), None), (None, Some(0))] {
+            let mut costs = Vec::new();
+            for heads in [["decimal:", "decimal:"], ["natural:8", "decimal:"]] {
+                let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+                    let write = |the: &str, kind: &str| {
+                        let of = var("this");
+                        json!({ "attribute": typed(the, Some(kind)), "of": of, "is": var("n") })
+                    };
+                    let rule: DeduceDescriptor = serde_json::from_value(json!({
+                        "deduce": [write("derived/a", heads[0]), write("derived/b", heads[1])],
+                        "when": [{
+                            "assert": { "with": { "v": typed("item/size", None) } },
+                            "where": { "this": var("this"), "v": var("n") }
+                        }]
+                    }))?;
+                    let mut facts = Vec::new();
+                    for at in 0..count {
+                        let is = Value::UnsignedInt((at % 200 + 4) as u128);
+                        let (the, of) = ("item/size".parse()?, spread(at).parse()?);
+                        facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::One));
+                    }
+                    upstream
+                        .transaction()
+                        .assert(&rule.compile()?)
+                        .integrate(facts.into_iter().collect::<Changes>())
+                        .commit()
+                        .publish()
+                        .perform(operator)
+                        .await?;
+                    Ok(())
+                })
+                .await?;
+                env.reset();
+                let whom = whom.map(spread);
+                let query = shown(asked, whom.as_deref())?;
+                let read = async { branch.select(query).perform(&env).try_vec().await };
+                let (found, rounds) = env.rounds(Order::Together, read).await;
+                costs.push((found?.len(), rounds.len(), env.fetched_blocks().0));
+            }
+            let (one, two) = (costs[0], costs[1]);
+            assert!(one.0 > 0, "{count} {asked:?} {whom:?}");
+            assert!(
+                two.1 <= one.1 && two.2 <= one.2,
+                "{count} items, {asked:?} of {whom:?}: {two:?} rather than {one:?}"
+            );
         }
     }
     Ok(())
