@@ -577,15 +577,15 @@ impl<P> Counting<P> {
     ///
     /// - A wait of some 6 ms with no effect running and nothing waking the
     ///   program, as for a timer, ends a round. Where no read is held then,
-    ///   it panics.
+    ///   no round can end, and it panics after some 4 s.
     /// - So does a local read that takes 200 ms.
     /// - A remote read that takes 4 s loses its turn, and is answered once it
     ///   is here.
     /// - A timer that wakes the program every few milliseconds keeps the
     ///   round open, and the count never ends.
     ///
-    /// The first three can put a read that waited for nothing in a round of
-    /// its own, which counts a trip too many.
+    /// The first three, where a read is held, can put one that waited for
+    /// nothing in a round of its own, which counts a trip too many.
     pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
         self.gate.rounds(order, work).await
     }
@@ -1004,7 +1004,8 @@ where
     }
 }
 
-/// How a [`Failing`] env answers the read of the tree node it was given.
+/// How a [`Failing`] env answers the read of the tree node, or of the value too
+/// large for its row, it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     /// The store fails to answer, however the read is asked: a backend
@@ -1025,6 +1026,14 @@ pub enum Fault {
     /// The local archive does not hold the block and the remote answers
     /// bytes that are not it.
     Tampered,
+}
+
+/// What a read says of the block `name` that is not held here while the remote
+/// that has it does not answer, as a hydrating read says it.
+fn unanswered(name: &Blake3Hash) -> dialog_effects::Rejection {
+    dialog_effects::Rejection::unavailable(format!(
+        "block {name} is not in the local archive and could not hydrate: no answer"
+    ))
 }
 
 /// A write a [`Failing`] env answers with an error.
@@ -1053,6 +1062,7 @@ pub struct Failing<P> {
     inner: P,
     nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
     failed: Arc<AtomicU64>,
+    fetched: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
     refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
 }
@@ -1072,6 +1082,7 @@ impl<P: Clone> Clone for Failing<P> {
             inner: self.inner.clone(),
             nodes: Arc::clone(&self.nodes),
             failed: Arc::clone(&self.failed),
+            fetched: Arc::clone(&self.fetched),
             asked: Arc::clone(&self.asked),
             refusing: Arc::clone(&self.refusing),
         }
@@ -1086,6 +1097,7 @@ impl<P> Failing<P> {
             inner,
             nodes: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(AtomicU64::new(0)),
+            fetched: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
             refusing: Arc::new(Mutex::new(None)),
         }
@@ -1101,8 +1113,9 @@ impl<P> Failing<P> {
         self.fault(node, Fault::Fails);
     }
 
-    /// Answer every read of the tree node `node` as `fault` says from
-    /// now, beside the nodes named before.
+    /// Answer every read of the tree node `node`, or of the value too large
+    /// for its row that `node` names, as `fault` says from now, beside those
+    /// named before.
     pub fn fault(&self, node: Blake3Hash, fault: Fault) {
         self.nodes.lock().insert(node, fault);
     }
@@ -1142,6 +1155,12 @@ impl<P> Failing<P> {
     pub fn failed(&self) -> u64 {
         self.failed.load(Ordering::SeqCst)
     }
+
+    /// The requests so far for a block set to fail that asked a remote for it
+    /// too, and not the local archive alone.
+    pub fn fetched(&self) -> u64 {
+        self.fetched.load(Ordering::SeqCst)
+    }
 }
 
 impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
@@ -1173,10 +1192,10 @@ where
                 self.nodes
                     .lock()
                     .get(&read.name)
-                    .map(|fault| (*fault, read.local))
+                    .map(|fault| (*fault, read.local, read.name.clone()))
             })
-            .filter(|(fault, local)| *local || *fault != Fault::Unheld);
-        if let Some((fault, local)) = hit {
+            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
+        if let Some((fault, local, name)) = hit {
             use dialog_storage::DialogStorageError;
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
             let unverified = || {
@@ -1190,13 +1209,38 @@ where
                 (Fault::Absent | Fault::Unheld, _) | (Fault::Away | Fault::Tampered, true) => {
                     Ok(None)
                 }
-                (Fault::Away, false) => storage(DialogStorageError::Storage(
-                    "the remote did not answer".into(),
-                )),
+                (Fault::Away, false) => storage(DialogStorageError::Rejected(unanswered(&name))),
             };
             let answer: Box<dyn Any> = Box::new(answer);
             if let Ok(output) = answer.downcast::<C::Output>() {
                 self.failed.fetch_add(1, Ordering::SeqCst);
+                self.fetched.fetch_add(u64::from(!local), Ordering::SeqCst);
+                return Resume::now(*output);
+            }
+        }
+        let hit = (&input as &dyn Any)
+            .downcast_ref::<BlobLoad>()
+            .and_then(|load| {
+                let fault = self.nodes.lock().get(&load.digest).copied()?;
+                Some((fault, load.local, load.digest.clone()))
+            })
+            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
+        if let Some((fault, local, name)) = hit {
+            let storage = |text: String| Err(ArchiveError::Storage(text));
+            let answer: Result<Option<Buffer>, ArchiveError> = match (fault, local) {
+                (Fault::Fails, _) => storage("the disk failed".into()),
+                (Fault::Corrupt, _) | (Fault::Tampered, false) => {
+                    storage("Retrieved bytes did not match the provided hash".into())
+                }
+                (Fault::Absent | Fault::Unheld, _) | (Fault::Away | Fault::Tampered, true) => {
+                    Ok(None)
+                }
+                (Fault::Away, false) => Err(ArchiveError::Rejected(unanswered(&name))),
+            };
+            let answer: Box<dyn Any> = Box::new(answer);
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                self.fetched.fetch_add(u64::from(!local), Ordering::SeqCst);
                 return Resume::now(*output);
             }
         }

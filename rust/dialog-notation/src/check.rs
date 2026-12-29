@@ -62,6 +62,8 @@ pub struct Checked {
     /// The claims the document took from a database, by the name it uses
     /// each by.
     pub(crate) taken: Vec<crate::claimed::Taken>,
+    /// Whether a relation it names in the primitive form was looked up.
+    pub(crate) looked_up: bool,
     /// What a database held under a name the document uses, set aside.
     pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// The forms rules about syntax made of the document's, each name its
@@ -270,6 +272,7 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 taken: Vec::new(),
+                looked_up: false,
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
@@ -761,7 +764,6 @@ fn checked_without(
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         unlike(&mut checked, &trees, &trial);
-        momentary(&mut checked, &trees);
         silenced(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -771,7 +773,7 @@ fn checked_without(
         refiring(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
-        checked.landing = trial.landing(before, &BTreeSet::new());
+        checked.landing = trial.landing(before, trees.len(), &BTreeSet::new());
     }
     checked
 }
@@ -934,44 +936,9 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// A warning on each rule that needs a command, `(rule (deduce (?item
-/// :grocery/done true)) (_ :grocery/buy! {:item ?item}))`. A command is gone
-/// after its turn, and what the rule concludes with it, so one who means to
-/// store what follows from a command wants an effect.
-///
-/// A command under `unless` is not one the rule needs.
-fn momentary(checked: &mut Checked, trees: &[Syntax]) {
-    for (at, tree) in trees.iter().enumerate() {
-        let Some([head, premises @ ..]) = tree
-            .operand()
-            .filter(|_| tree.applies() == Some(WHILE))
-            .map(|operand| operand.items.as_slice())
-        else {
-            continue;
-        };
-        let Some(command) = premises.iter().find(|premise| receives(premise)) else {
-            continue;
-        };
-        let others = if premises.len() > 1 {
-            " premise…"
-        } else {
-            ""
-        };
-        let message = format!(
-            "{head} holds only while the command {command} is there, which is for one turn, and \
-             nothing is stored. To store it when the command comes, write an effect: `(rule \
-             {command}{others} (assert {head}))`"
-        );
-        let mut diagnostic =
-            Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
-        diagnostic.span = diagnostic.place(&checked.written);
-        checked.diagnostics.push(diagnostic);
-    }
-}
-
 /// A warning on each effect that reads no command and asserts what fires it,
 /// `(rule (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
-/// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
+/// (?item :grocery/done ?flipped)))`: its own write meets its conditions again. One that
 /// comes to rest works, so it is not refused; one that does not fails the
 /// commit that installs it over facts, and is set aside where they arrive
 /// later. Two effects that fire each other are not told of.
@@ -1022,10 +989,11 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
             None => format!("a write of `:{asserted}`"),
         };
         let message = format!(
-            "this effect reads no command, and {written} is what it reads: {REFIRES}. Unless it \
+            "this rule reads no command, and {written} is what it reads: {REFIRES}. Unless it \
              comes to rest by itself it does not run: where there are facts for it as it is \
-             defined the commit fails, and where they come later the effect is left out and \
-             writes nothing. To write once, read a command, `(_ :todo/toggle! {{:todo ?todo}})`"
+             defined the commit fails, and where they come later the rule is set aside for \
+             them and writes nothing. To have its conditions met for one turn alone, put a command \
+             among them, `(_ :todo/toggle! {{:todo ?todo}})`"
         );
         found.push(Diagnostic::warned(
             trees.get(*at).cloned(),
@@ -1039,23 +1007,6 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
             checked.diagnostics.push(diagnostic);
         }
     }
-}
-
-/// Whether `premise` is a fact read from the channel, or a named one: its
-/// relation is written with a `!`, or its layer is one.
-fn receives(premise: &Syntax) -> bool {
-    let Syntax::Application(operator, operand) = premise else {
-        return false;
-    };
-    let command = |part: &Syntax| {
-        part.as_label()
-            .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
-    };
-    command(operator)
-        || operand.items.first().is_some_and(command)
-        || operand.items.windows(2).any(|pair| {
-            pair[0].as_label() == Some("in") && crate::phase::resolve::is_channel(&pair[1])
-        })
 }
 
 /// The first part of `tree` that `held` says, itself among them. What is
@@ -1376,8 +1327,11 @@ fn compiled_under(
         // A rule of a relation an earlier document keeps as a shape
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
-        // rule again is the one kept.
-        if let Some(kept) = prior.get(&shaped.name)
+        // rule again is the one kept. A document already on the branch
+        // supersedes nothing more: which of the rules stand is what the
+        // branch holds.
+        if !analyzer.reads_landed()
+            && let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
             shaped.warnings.push(format!(
@@ -1547,6 +1501,24 @@ fn check_forms_taken(
     checked
 }
 
+/// [`check_forms`], of a document already on the branch, by an analyzer
+/// that reads it so ([`Analyzer::landed`]). Every form of it is read, one
+/// that a later form retracts too: the branch says which rules stand.
+#[cfg(feature = "repository")]
+pub(crate) fn check_landed(reading: &Analyzer, parsed: &crate::parse::Parsed) -> Checked {
+    let mut checked = check_forms_without(reading, parsed, BTreeSet::new());
+    let shapes = checked
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some((**shaped).clone()),
+            _ => None,
+        })
+        .collect();
+    checked.landing = std::mem::take(&mut checked.landing).shaping(shapes);
+    checked
+}
+
 /// [`check_forms`], of a document read as if its forms `passed` were not
 /// written.
 ///
@@ -1562,6 +1534,8 @@ fn check_forms_without(
     loop {
         match read_forms(analyzer, parsed, &passed) {
             Ok(mut checked) => {
+                let refused = late.iter().flatten().map(|(at, _)| *at);
+                checked.landing.uncompiled = refused.collect();
                 for (at, mut diagnostic) in late.into_iter().rev().flatten() {
                     diagnostic.span = diagnostic.place(&checked.written);
                     checked.say(diagnostic, at);
@@ -1586,7 +1560,9 @@ fn read_forms(
     let mut trial = before.clone();
     let analyzer = &mut trial;
     let (mut checked, trees, mut relations) = Checked::of(before, parsed.clone());
-    relations.retain(|at, _| !passed.contains(at));
+    // What is said of a form of a document on the branch is on it already.
+    let landed = before.reads_landed();
+    relations.retain(|at, _| !landed && !passed.contains(at));
     checked.whole = false;
     analyzer.retract_first(&trees, passed);
     let retracted = analyzer.retracts().then(|| analyzer.clone());
@@ -1752,7 +1728,6 @@ fn read_forms(
     analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
     unlike(&mut checked, &trees, analyzer);
-    momentary(&mut checked, &trees);
     silenced(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
@@ -1822,7 +1797,7 @@ fn read_forms(
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
-    checked.landing = trial.landing(before, &refused);
+    checked.landing = trial.landing(before, trees.len(), &refused);
     Ok(checked)
 }
 
@@ -2208,10 +2183,12 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::Unshown(..) => "unshown",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
+            Error::WritesUnmarked(_) => "writes-unmarked",
             Error::OnlyOptional(..) => "only-optional",
             Error::SharedOptional(..) => "shared-optional",
             Error::WritesOptional(..) => "writes-optional",
@@ -2242,6 +2219,8 @@ mod tests {
             Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
+            Error::Unheld(..) => "unheld",
+            Error::Unfounded(..) => "unfounded",
             Error::Mistyped(..) => "mistyped",
             Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",

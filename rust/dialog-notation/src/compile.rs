@@ -2089,8 +2089,14 @@ pub(crate) fn rule_of(
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
-            if let Term::Fold { apply, by, .. } = &field.term {
+            if let Term::Fold {
+                apply, by, fits, ..
+            } = &field.term
+            {
                 let mut fold = json!({ "apply": apply });
+                if let Some(fits) = fits {
+                    fold["fits"] = spelled(&fitting(fits)?)?;
+                }
                 if let Some(by) = by {
                     fold["by"] = scope.term(by, None)?;
                 }
@@ -2303,6 +2309,23 @@ fn concluded(
     name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
 ) -> Result<Pattern, Error> {
     shape_as(form, Meant::Built, name)
+}
+
+/// What the value a pick chooses has to be, `fits` as the analyzer says it
+/// from a claim: a pattern of blanks, each of the type its place takes.
+fn fitting(fits: &Syntax) -> Result<Pattern, Error> {
+    let mut count = 0;
+    let pattern = shape(fits, false, &mut |_| {
+        // A member that may be missing is read by a variable, so each place
+        // has one here, and none is kept.
+        count += 1;
+        Variable::var(format!("place{count}"))
+    })?;
+    Ok(pattern.map_terms(&|term| match (term.name(), term.kind()) {
+        (Some(_), Some(kind)) => Variable::<Any>::blank().with_kind(kind),
+        (Some(_), None) => Variable::blank(),
+        (None, _) => term.clone(),
+    }))
 }
 
 /// Whether a part of `node`, a form after a backtick, stands for a value
@@ -3106,10 +3129,11 @@ fn attribute(field: &Field, role: Role) -> Result<Json, Error> {
     if let (Role::Field, Some(pick)) = (role, pick) {
         attribute.insert("pick".into(), json!(pick));
     }
-    // A command's claims are the channel's by the concept they
-    // are of, which is transient, not by `in:`.
+    // A command that is written is the channel's by the concept it is of,
+    // which is transient, not by `in:`. A read of the channel says so:
+    // one that names no layer reads them all.
     match &field.layer {
-        Some(_) if field.on_channel() => {}
+        Some(_) if role == Role::Attribute && field.on_channel() => {}
         Some(Term::Entity(layer)) => {
             attribute.insert("in".into(), json!(layer));
         }
@@ -3598,27 +3622,8 @@ impl Scope {
                 spelled(&pattern)
             }
             // What must not hold is one proposition, whose record is the
-            // pattern in its cell: a blank in it anything, and each of its
-            // variables one the premises that must hold bind.
-            Term::Struct(form) if self.negated => {
-                let bound = self.bound.clone();
-                let mut unbound = Vec::new();
-                let pattern = shape(form, true, &mut |name| match name {
-                    Some(name) if bound.contains(name) => Variable::var(self.name(name)),
-                    Some(name) => {
-                        unbound.push(name.to_string());
-                        Variable::blank()
-                    }
-                    None => Variable::blank(),
-                })?;
-                if let Some(name) = unbound.first() {
-                    return Err(Error::Refused(format!(
-                        "?{name} is in `unless` and no premise binds it: write `_` for \
-                         anything at all"
-                    )));
-                }
-                spelled(&pattern)
-            }
+            // pattern in its cell.
+            Term::Struct(form) if self.negated => self.unmatched(form, true),
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
@@ -3909,6 +3914,48 @@ impl Scope {
         Ok(json!({ "assert": head, "where": terms }))
     }
 
+    /// A side of an equality. A record there is the record it says and no
+    /// more, as in a rule of the primitive forms, so that the equality can
+    /// build it: `(?h = {:a 1})` binds `?h`. Under `unless` it is that record
+    /// too: what is not equal to it is what `=` does not hold of.
+    fn side(&mut self, term: &Term) -> Result<Json, Error> {
+        match term {
+            Term::Struct(form) if !self.facts && !self.negated => {
+                let pattern = shape(form, false, &mut |name| match name {
+                    Some(name) => Variable::var(self.name(name)),
+                    None => Variable::var(self.fresh()),
+                })?;
+                let place = self.fresh();
+                self.shapes.push((place.clone(), form.clone(), pattern));
+                Ok(variable(&place))
+            }
+            Term::Struct(form) if self.negated => self.unmatched(form, false),
+            other => self.term(other, None),
+        }
+    }
+
+    /// `form` as the pattern of what must not hold, `open` as [`shape`] has
+    /// it: a blank in it anything, and each of its variables one the premises
+    /// that must hold bind.
+    fn unmatched(&mut self, form: &Syntax, open: bool) -> Result<Json, Error> {
+        let bound = self.bound.clone();
+        let mut unbound = Vec::new();
+        let pattern = shape(form, open, &mut |name| match name {
+            Some(name) if bound.contains(name) => Variable::var(self.name(name)),
+            Some(name) => {
+                unbound.push(name.to_string());
+                Variable::blank()
+            }
+            None => Variable::blank(),
+        })?;
+        if let Some(name) = unbound.first() {
+            return Err(Error::Refused(format!(
+                "?{name} is in `unless` and no premise binds it: write `_` for anything at all"
+            )));
+        }
+        spelled(&pattern)
+    }
+
     /// A formula as a premise. `result` is the variable its value goes
     /// to when it stands where a term does; otherwise its `:is` field
     /// says.
@@ -4048,8 +4095,8 @@ impl Scope {
                 // the other a value.
                 let facts = self.facts;
                 self.facts |= *this == Term::Blank || *is == Term::Blank;
-                let this = self.term(this, None);
-                let is = self.term(is, None);
+                let this = self.side(this);
+                let is = self.side(is);
                 self.facts = facts;
                 Ok(json!({ "assert": "==", "where": { "this": this?, "is": is? } }))
             }

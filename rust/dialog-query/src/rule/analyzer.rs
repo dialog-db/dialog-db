@@ -334,7 +334,8 @@ impl AnalyzedRule {
             .filter(|identity| identity.writes.is_some())
         else {
             return Err(TypeError::TypeInference {
-                reason: "only a rule whose head is a set of writes fires as an effect".to_string(),
+                reason: "only a rule whose head is a set of writes takes a trigger: leave it out"
+                    .to_string(),
             });
         };
         if identity.label == label {
@@ -821,13 +822,19 @@ pub(crate) fn analyze_head(
         .filter_map(|(_, spec)| spec.by.as_ref()?.name())
         .map(str::to_string)
         .collect();
-    let required = |name: &str| {
-        ranked.iter().any(|ranked| ranked == name)
-            || operands
-                .iter()
-                .any(|operand| !operand.optional && operand.variable == name)
+    // Every variable the head concludes nothing without: a concept's entity
+    // and each entry's key as much as its values.
+    let required: Vec<String> = match writes {
+        None => conclusion.required_operands().collect(),
+        Some(_) => operands
+            .iter()
+            .filter(|operand| !operand.optional)
+            .map(|operand| operand.variable.clone())
+            .collect(),
     };
-    let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
+    let required: Vec<String> = ranked.into_iter().chain(required).collect();
+    let requires = |name: &str| required.iter().any(|required| required == name);
+    let mut types = TypeEnv::infer_requiring(&premises, &head, &requires).map_err(|err| {
         AnalysisError::Inference {
             reason: err.to_string(),
         }
@@ -921,6 +928,7 @@ pub(crate) fn analyze_head(
         entry.listed = spec.listed;
         entry.by = spec.by;
         entry.with = spec.with;
+        entry.fits = spec.fits;
         let output = entry
             .output_type(&input_type)
             .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
@@ -1080,15 +1088,6 @@ pub(crate) fn analyze_head(
     let types = Arc::new(types);
 
     // Required heads must not admit `Nothing`.
-    let required: Vec<String> = match writes {
-        None => conclusion.required_operands().collect(),
-        Some(_) => operands
-            .iter()
-            .filter(|operand| !operand.optional)
-            .map(|operand| operand.variable.clone())
-            .collect(),
-    };
-    let required: Vec<String> = ranked.into_iter().chain(required).collect();
     let absent = |types: &TypeEnv| {
         required
             .iter()

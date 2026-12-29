@@ -23,6 +23,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::concept::query::exit::{Exit, Exiting};
 use crate::concept::query::fixpoint::Folded;
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
@@ -30,6 +31,7 @@ use crate::error::EvaluationError;
 use crate::parameters::Parameters;
 use crate::planner::Conjunction;
 use crate::selection::{Match, Selection};
+use crate::session::ProgramAnalysis;
 use crate::term::Term;
 use crate::try_stream;
 use crate::types::Any;
@@ -53,6 +55,9 @@ pub struct Memo {
     /// the same groups folds the same rows: a premise evaluated row by
     /// row, as an optional read is, folds them once and not once a row.
     folded: Mutex<HashMap<Vec<u8>, Arc<Folded>>>,
+    /// What this query read out of each cycle of rules, once for each way it
+    /// was read.
+    cycles: Mutex<Vec<Arc<Exit>>>,
 }
 
 /// What one rule's body yielded so far in this query.
@@ -197,6 +202,34 @@ impl Memo {
     /// fold to.
     pub(crate) fn remember_folded(&self, key: Vec<u8>, rows: Arc<Folded>) {
         self.folded.lock().expect("memo lock").insert(key, rows);
+    }
+
+    /// What `reading` read of `concept`, on a cycle of rules, by `analysis`
+    /// earlier in this query.
+    pub(crate) fn exit(
+        &self,
+        concept: &ConceptDescriptor,
+        analysis: &Arc<ProgramAnalysis>,
+        reading: &Exiting,
+    ) -> Option<Arc<Exit>> {
+        let cycles = self.cycles.lock().expect("memo lock");
+        cycles
+            .iter()
+            .find(|exit| exit.answers(concept, analysis, reading))
+            .cloned()
+    }
+
+    /// Remember `exit` for the rest of the query, or until the same is read
+    /// by another analysis.
+    pub(crate) fn remember_exit(&self, exit: Arc<Exit>) {
+        Exit::keep(&mut self.cycles.lock().expect("memo lock"), exit);
+    }
+
+    /// How many rows are held of each reading of a cycle.
+    #[cfg(test)]
+    pub(crate) fn exits(&self) -> Vec<usize> {
+        let cycles = self.cycles.lock().expect("memo lock");
+        cycles.iter().map(|exit| exit.len()).collect()
     }
 
     /// Whether `attribute` was found to have nothing stored under it
