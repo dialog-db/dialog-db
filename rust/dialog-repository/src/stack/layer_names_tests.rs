@@ -1614,6 +1614,14 @@ impl Decoded {
             Decoded::Inductive(rule) => rule.encode(),
         }
     }
+
+    /// What this release stores for it.
+    fn stored(&self) -> Value {
+        match self {
+            Decoded::Deductive(rule) => rule.stored(),
+            Decoded::Inductive(rule) => rule.stored(),
+        }
+    }
 }
 
 /// The body a release before format 4 stored for `rule`: its concept's

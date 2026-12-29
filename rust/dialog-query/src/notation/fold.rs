@@ -219,7 +219,7 @@ mod tests {
         // The name is part of what a replica stores: it never moves.
         assert_eq!(
             name(&rule).as_deref(),
-            Some("dialog.n.f.26l4btt7rqt5qv4sp2ua74eddi/count"),
+            Some("dialog.n.f.tt7ww3igf3izhjcm2h73kswjiq/count"),
             "a stored fold keeps its name"
         );
         // A stored body keeps no name its author wrote.

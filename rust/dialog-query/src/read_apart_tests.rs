@@ -350,7 +350,8 @@ async fn it_meets_a_written_number_that_one_type_of_a_read_holds() -> Result<()>
             ] {
                 let spelling = json!(when);
                 let rule = json!({"deduce": head, "when": when});
-                let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile();
+                let rule =
+                    serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile_unstored();
                 let Some(answers) = answers else {
                     assert!(
                         matches!(

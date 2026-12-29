@@ -363,9 +363,10 @@ mod tests {
 
     use super::{SourceMap, SourceMapError, body_variables};
     use crate::Statement as _;
+    use crate::TypeError;
     use crate::corpus::Value;
     use crate::rule::deductive::rename::Rename;
-    use crate::rule::{DeductiveRule, InductiveRule};
+    use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule};
     use std::collections::BTreeSet;
 
     fn map() -> SourceMap {
@@ -490,9 +491,14 @@ mod tests {
 
     fn deduction(head: Option<serde_json::Value>, read: Option<&str>) -> DeductiveRule {
         let body = body(head, read);
-        serde_json::from_value(serde_json::json!({
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": body["with"] }, "when": body["when"]
         }))
+        .expect("a descriptor");
+        match descriptor.clone().compile() {
+            Err(TypeError::NoDefinition { .. }) => descriptor.compile_unstored(),
+            compiled => compiled,
+        }
         .expect("a deduction")
     }
 

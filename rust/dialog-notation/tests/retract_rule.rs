@@ -97,7 +97,11 @@ async fn rule_of<E: Writer>(
         .filter_map(|row| {
             row.split_whitespace()
                 .map(|word| word.trim_start_matches('('))
-                .find(|word| word.starts_with("rule:"))
+                .find(|word| {
+                    ["deduce:", "induce:"]
+                        .iter()
+                        .any(|kind| word.starts_with(kind))
+                })
         })
         .map(str::to_string)
         .collect();
@@ -482,7 +486,7 @@ fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
 /// before this one wrote it: encoding the rule again gives other bytes,
 /// and still the engine's retraction of the rule withdraws every body
 /// stored for it, the earlier one too, so nothing is left behind, as
-/// this pins. Uninstalled by `(uninstall rule:…)`, the earlier body goes too,
+/// this pins. Uninstalled by `(uninstall deduce:1:…)`, the earlier body goes too,
 /// and the rule stays out of force over `Branch::upgrade_rules`.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,

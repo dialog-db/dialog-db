@@ -54,13 +54,17 @@ fn read(the: &str, cardinality: &str, of: Json, is: Json) -> Json {
 
 /// The deduction of `:c/d` of `?0`, `?1`, as the engine's own spelling says it.
 fn spelled(when: Json, unless: Json) -> DeductiveRule {
-    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+    let compiled = said_by_the_engine(when, unless).compile();
+    compiled.expect("a rule that plans")
+}
+
+fn said_by_the_engine(when: Json, unless: Json) -> DeduceDescriptor {
+    serde_json::from_value(json!({
         "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"), "is": var("?1") }],
         "when": when,
         "unless": unless,
     }))
-    .expect("a rule");
-    descriptor.compile().expect("a rule that plans")
+    .expect("a rule")
 }
 
 /// The guide's effect is the rule the engine's own spelling of it is,
@@ -459,8 +463,7 @@ fn it_lowers_or_refuses_whatever_is_read() {
             };
             match definition.lower() {
                 Ok(Lowered::Induce(rule)) => {
-                    let bytes = rule.encode();
-                    let back = InductiveRule::decode(&bytes).expect("it reads back");
+                    let back = InductiveRule::restore(&rule.stored()).expect("it reads back");
                     assert_eq!(back.this(), rule.this(), "{definition:?}");
                     lowered += 1;
                 }
@@ -612,7 +615,10 @@ fn it_lowers_the_layer_a_deduction_concludes_in() {
     if let Definition::Deduce(rule) = &mut said {
         rule.assert[0].layer = Layer::Named(memory_layer());
     }
-    assert_eq!(rule(&said).this(), deduced(&placed("_", one)).this());
+    assert!(
+        matches!(said.lower(), Err(LowerError::Unnamed(_))),
+        "a conclusion there is written `_`, and in no other way"
+    );
     for (layer, when, expected) in [
         (
             ":session",
@@ -1156,8 +1162,10 @@ async fn it_answers_for_a_record_without_the_member() -> anyhow::Result<()> {
 }
 
 /// A result that an `=` already compares gets no other: the rule read back
-/// from what was lowered lowers to the same one. One that another premise
-/// reads, or that is written, does get one.
+/// from what was lowered lowers to the same one. One that no other premise
+/// reads is compared with nothing and gets none, so that a rule a compile
+/// gives without one, as it does under `integer8`, comes back as it is. One
+/// that another premise reads does get one.
 #[dialog_common::test]
 fn it_ties_a_result_once() -> anyhow::Result<()> {
     let read = "(_ dialog/claim-one {:the :a/n :of ?0 :is (natural ?1)})";
@@ -1168,7 +1176,9 @@ fn it_ties_a_result_once() -> anyhow::Result<()> {
             .matches("Equality(Equality")
             .count()
     };
-    assert_eq!(equalities(&format!("{read} {sum}"), "?2"), 1);
+    assert_eq!(equalities(&format!("{read} {sum}"), "?2"), 0);
+    let beside = "(_ dialog/claim-one {:the :a/o :of ?0 :is (natural ?2)})";
+    assert_eq!(equalities(&format!("{read} {sum} {beside}"), "?2"), 1);
     assert_eq!(
         equalities(&format!("{read} {sum} (?2 dialog/= ?3)"), "?3"),
         1
@@ -1535,7 +1545,7 @@ async fn it_reads_a_constant_in_a_cell_as_a_variable_tied_to_it() -> anyhow::Res
 /// What the engine has beside a quotient or a difference is no part of the
 /// definition: that of the lowered rule is the one it was lowered from. Each
 /// result is tied to what the rule reads by an equality, as a compiled rule
-/// has it: lowering adds one where there is none, to any arithmetic.
+/// has it: lowering adds one where there is none and another premise reads it.
 #[dialog_common::test]
 fn it_gives_back_the_definition_of_arithmetic() {
     let read = "(_ dialog/claim-one {:the :a/f :of ?0 :is (float ?1)})
@@ -1567,7 +1577,7 @@ fn it_gives_back_the_definition_of_arithmetic() {
 #[dialog_common::test]
 fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
     let quotient = |kind: &str, by: Json| {
-        spelled(
+        said_by_the_engine(
             json!([
                 read("a/n", "one", var("?0"), json!({ "?": { "name": "?2", "type": { kind: {} } } })),
                 { "assert": "math/quotient", "where": { "of": var("?2"), "by": by, "is": var("?1") } },
@@ -1580,8 +1590,11 @@ fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
         quotient("float", json!(2)),
         quotient("natural", var("?2")),
     ] {
-        let why = match Definition::try_from(&rule) {
-            Err(BuildError::Premise { why, .. }) => why,
+        let why = match rule.compile() {
+            Err(TypeError::NoDefinition { why }) => match *why {
+                BuildError::Premise { why, .. } => why,
+                other => panic!("{other:?}"),
+            },
             other => panic!("{other:?}"),
         };
         assert!(matches!(why, Unsayable::WholeQuotient), "{why}");
@@ -1876,4 +1889,38 @@ fn it_is_one_definition_however_the_parts_of_a_set_are_written() {
     }
     assert_eq!(read.len(), 1);
     assert_eq!(read, lowered);
+}
+
+/// What an effect stores is compared through the number type of its relation,
+/// and through none where the relation has none. The two are two rules, also
+/// where a fact gives the variable that type, and each comes back as itself.
+#[dialog_common::test]
+fn it_gives_back_the_number_type_an_effect_writes_through() -> anyhow::Result<()> {
+    for section in ["assert", "retract"] {
+        let form = |is: &str| {
+            definition(&format!(
+                "(induce {{:when #{{(:memory: dialog/claim-one
+                               {{:the :a/n :of ?0 :is (integer ?1)}})}}
+                  :{section} #{{(:memory: dialog/claim-one {{:the :a/o :of ?0 :is {is}}})}}}})"
+            ))
+        };
+        for is in ["(integer ?1)", "?1"] {
+            let form = form(is);
+            let Lowered::Induce(rule) = form.lower()? else {
+                panic!("{is}: an effect");
+            };
+            let writes = rule.writes();
+            let write = writes.assert.iter().chain(&writes.retract).next();
+            let kind = write.and_then(|write| write.attribute.content_type());
+            assert_eq!(
+                kind,
+                is.starts_with('(').then_some(ValueType::SignedInt),
+                "{section} {is}"
+            );
+            let back = Definition::try_from(&*rule)?;
+            assert_eq!(back.canonical()?, form.canonical()?, "{section} {is}");
+        }
+        assert_ne!(form("(integer ?1)").canonical()?, form("?1").canonical()?);
+    }
+    Ok(())
 }

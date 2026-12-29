@@ -117,7 +117,7 @@ impl InductiveRule {
     }
 
     /// The definition this rule is stored as, with the entity that names it.
-    fn named_definition(&self) -> Option<&NamedDefinition> {
+    pub fn named_definition(&self) -> Option<&NamedDefinition> {
         self.analysis.definition.as_deref()
     }
 

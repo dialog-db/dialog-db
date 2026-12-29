@@ -806,6 +806,9 @@ struct Body {
     numbers: BTreeSet<String>,
     /// The names of the variables that only pass a result on (see [`passed`]).
     passed: BTreeSet<String>,
+    /// The names of the variables that stand once among the premises: a result
+    /// of such a name is compared with nothing.
+    once: BTreeSet<String>,
     /// Whether what is being lowered must not hold.
     negated: bool,
 }
@@ -839,6 +842,7 @@ impl Body {
             divided: BTreeSet::new(),
             numbers: BTreeSet::new(),
             passed: passed(members),
+            once: once(members),
             negated: false,
         };
         for member in members {
@@ -1223,7 +1227,7 @@ impl Body {
             let term = self.operand(held, Place::Number)?;
             if let Shape::Term(Term::Variable { name: variable, .. }) = held {
                 if cell == OUTPUT {
-                    passes = self.passed.contains(variable);
+                    passes = self.passed.contains(variable) || self.once.contains(variable);
                     self.numbers.insert(variable.clone());
                 } else if name == QUOTIENT {
                     self.divided.insert(variable.clone());
@@ -1235,7 +1239,7 @@ impl Body {
             parameters = self.quotient(parameters)?;
         }
         // The result is compared with what the rest of the rule reads by an
-        // equality, unless the rule has one already.
+        // equality, unless the rule has one already or reads it nowhere.
         if !self.negated
             && !passes
             && let Some(is) = parameters.get(OUTPUT).cloned()
@@ -2068,6 +2072,32 @@ fn passed(members: &[Member]) -> BTreeSet<String> {
     }
     made.retain(|name| tied.contains(name) && !read.contains(name));
     made
+}
+
+/// The variables that stand once in all of `members`.
+fn once(members: &[Member]) -> BTreeSet<String> {
+    let (mut once, mut again) = (BTreeSet::new(), BTreeSet::new());
+    for member in members {
+        let (Member::Holds(premise) | Member::Unless(premise)) = member;
+        let mut stands = |name: &String| {
+            if !once.insert(name.clone()) {
+                again.insert(name.clone());
+            }
+        };
+        if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+            premise
+            && let Layer::Variable(name) = layer
+        {
+            stands(name);
+        }
+        premise.terms(&mut |term| {
+            if let Term::Variable { name, .. } = term {
+                stands(name);
+            }
+        });
+    }
+    once.retain(|name| !again.contains(name));
+    once
 }
 
 /// `term` where the engine reads the type it says.

@@ -1688,7 +1688,7 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
 /// The primitive head a stored rule's retraction expands to, from
-/// `(uninstall rule:…)`: no document writes it.
+/// `(uninstall deduce:1:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
@@ -1729,7 +1729,7 @@ fn compiled_under(
                 Ok(vec![Step::Unrule(rule.clone())])
             }
             _ => Err(Error::Refused(format!(
-                "{form}: a stored rule is uninstalled by its entity, `(uninstall rule:…)`"
+                "{form}: a stored rule is uninstalled by its entity, `(uninstall deduce:1:…)`"
             ))),
         };
     }

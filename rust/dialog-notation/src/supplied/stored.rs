@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Entity, Fact as Stored, Relation, Selector, Value};
+use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::{finding_attrs, source_attr};
@@ -417,7 +418,14 @@ impl Claims {
     fn rows(&self, stored: &Stored, wanted: Option<&Wanted>) -> Result<Vec<Output>, String> {
         let of = &stored.of;
         let refused = |error: Error| (refusal(error.to_string(), None), Vec::new());
+        let about_syntax = |body: &Value| {
+            NamedDefinition::of(body).is_ok_and(|named| named.definition().is_about_syntax())
+        };
         let (form, rules) = match &stored.is {
+            body if about_syntax(body) => match self.about_syntax(of, body) {
+                Ok((form, rule)) => (form, vec![rule]),
+                Err(error) => refused(error),
+            },
             body @ (Value::Composite(_) | Value::Bytes(_)) => match shown(of, body) {
                 // What the notation gathers the rows of a view or a premise by
                 // is no definition of an author's.

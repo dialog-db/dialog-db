@@ -4030,7 +4030,7 @@ mod tests {
         });
         serde_json::from_value::<DeduceDescriptor>(rule)
             .expect("a rule")
-            .compile()
+            .compile_unstored()
             .expect("the rule compiles")
     }
 

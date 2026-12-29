@@ -555,7 +555,7 @@ mod tests {
     fn it_is_one_rule_whatever_the_variables_of_its_pattern_are_called() {
         let first = rule(asserts("fact"), "effects").expect("compiles");
         let stored = first.encode();
-        let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
+        let decoded = DeductiveRule::read_unstored(&stored).expect("the body reads back");
         assert_eq!(decoded.this(), first.this());
         assert_eq!(decoded.encode(), stored);
 

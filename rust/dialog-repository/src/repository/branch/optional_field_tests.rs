@@ -752,7 +752,7 @@ fn interim_blank_body(format: u64) -> Result<Vec<u8>> {
 /// A body in format 4 or 5 that binds a name its concept does not have,
 /// as unreleased builds between 0.5.0 and #932 wrote for a premise that
 /// left an optional field blank, is read strictly and is no rule here:
-/// it is judged undecodable, the binding named, derives nothing, and
+/// it is judged older, as any body of those formats, derives nothing, and
 /// `upgrade_rules` reports it undecodable and leaves it. Its rule has to
 /// be installed again. Only the earlier formats, which 0.5.0 wrote, are
 /// read with such a binding taken as absent.
@@ -765,21 +765,18 @@ async fn interim_blank_scenario<S: PeerSpace>(
         let repo = test_repo(session, peer).await;
         let branch = repo.branch("main").open().perform(session).await?;
         seed(&branch, session).await?;
-        let body = interim_blank_body(format)?;
+        let body = Value::Bytes(interim_blank_body(format)?);
         let entity = Entity::new()?;
         let judged = judge(&entity, &body);
         assert!(
-            matches!(
-                &judged,
-                Err(RuleError::Undecodable { reason }) if reason.contains("unknown field `retired-at`")
-            ),
-            "format {format}: judged undecodable, the binding named: {judged:?}"
+            matches!(&judged, Err(RuleError::Older { format: said }) if *said == format),
+            "format {format}: judged older, for the upgrade to read: {judged:?}"
         );
         let mut changes = Changes::new();
         AttributeStatement {
             the: Relation::from(source_attr()),
             of: entity.clone(),
-            is: Value::Bytes(body),
+            is: body,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);

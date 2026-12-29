@@ -190,6 +190,14 @@ impl DeductiveRule {
         <Self as Compile>::compile(conclusion, premises)
     }
 
+    /// This rule as one an engine evaluates and no branch stores
+    /// ([`unstored`](Self::unstored)), whatever definition it has.
+    pub fn laid(mut self) -> Self {
+        Arc::make_mut(&mut self.analysis).definition = None;
+        self.identity = Memo::default();
+        self
+    }
+
     /// This rule under the name of its [definition](crate::definition), which
     /// is what it is stored as; refused where no definition says it.
     pub(crate) fn defined(mut self) -> Result<Self, TypeError> {
@@ -321,6 +329,16 @@ impl DeductiveRule {
         premises: Vec<Premise>,
         reduce: BTreeMap<String, ReduceSpec>,
     ) -> Result<Self, TypeError> {
+        Self::unstored_with_reduce(conclusion, premises, reduce)?.defined()
+    }
+
+    /// [`with_reduce`](Self::with_reduce), of a rule no branch stores
+    /// ([`unstored`](Self::unstored)).
+    pub(crate) fn unstored_with_reduce(
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+        reduce: BTreeMap<String, ReduceSpec>,
+    ) -> Result<Self, TypeError> {
         if let Some(field) = reduce
             .keys()
             .find(|field| !conclusion.with().keys().any(|name| name == field.as_str()))
@@ -329,7 +347,7 @@ impl DeductiveRule {
                 field: field.clone(),
             });
         }
-        compile_rule::<Self>(conclusion, premises, reduce.into_iter().collect())?.defined()
+        compile_rule::<Self>(conclusion, premises, reduce.into_iter().collect())
     }
 
     /// This rule reading every relation `derived` holds through the
@@ -766,11 +784,14 @@ impl DeductiveRule {
                 (field, spec)
             })
             .collect();
-        Ok(Some(compile_selective::<Self>(
-            target.clone(),
-            premises,
-            reduce.into_iter().collect(),
-        )?))
+        let respelled =
+            compile_selective::<Self>(target.clone(), premises, reduce.into_iter().collect())?;
+        // It is the rule it was, whatever its fields are called, and what
+        // reports it names the one that is stored.
+        Ok(Some(match &self.analysis.definition {
+            Some(definition) => respelled.defined_as(definition.clone()),
+            None => respelled,
+        }))
     }
 
     fn describe(&self, premises: &[Premise], reduce: &[ReduceEntry]) -> DeductiveRuleDescriptor {
@@ -1058,8 +1079,9 @@ impl DeductiveRule {
     }
 
     /// The value this rule is stored as under [`this`](Self::this): its
-    /// definition. A rule the engine writes for itself is never stored, and
-    /// what it gives here is no body of this release.
+    /// definition. For a rule an engine evaluates and no branch stores it is
+    /// what a query it is laid over holds
+    /// ([`read_unstored`](Self::read_unstored)), which on a branch is no rule.
     pub fn stored(&self) -> Value {
         match self.named_definition() {
             Some(named) => named.value().clone(),
@@ -1079,6 +1101,15 @@ impl DeductiveRule {
     /// decode to no descriptor, or the descriptor does not compile.
     pub fn read(bytes: &[u8]) -> Result<Self, body::BodyError> {
         Self::read_stamped(body::Stamp::of(bytes))
+    }
+
+    /// The rule an engine evaluates and no branch stores
+    /// ([`unstored`](Self::unstored)) that [`stored`](Self::stored) gave
+    /// `bytes` for: a query it is laid over reads it from them. `None` where
+    /// they hold none.
+    pub fn read_unstored(bytes: &[u8]) -> Option<Self> {
+        let descriptor: DeduceDescriptor = body::decode_stamped(body::Stamp::of(bytes)).ok()?;
+        descriptor.compile_unstored().ok()
     }
 
     /// [`read`](Self::read) of a body whose [`Stamp`](body::Stamp) the
@@ -1120,6 +1151,9 @@ impl DeductiveRule {
     pub fn source_map(&self) -> Option<SourceMap> {
         self.misplaced()?;
         let analysis = &*self.analysis;
+        // One that no definition says is stored nowhere, and has no body a
+        // map would describe.
+        analysis.definition.as_ref()?;
         let authored = analysis.authored.as_deref();
         let writes = authored
             .and_then(|authored| authored.writes.as_deref())
@@ -1898,7 +1932,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(result.is_ok());
     }
 
@@ -1949,7 +1983,7 @@ mod tests {
             )
             .into(),
         ];
-        let rule = DeductiveRule::new(conclusion, premises).expect("rule compiles");
+        let rule = DeductiveRule::unstored(conclusion, premises).expect("rule compiles");
 
         let analysis = rule.analysis();
         assert_eq!(
@@ -2024,8 +2058,8 @@ mod tests {
             "dag-cbor encoding is stable across compilations"
         );
         assert!(
-            a.this().to_string().starts_with("rule:"),
-            "identity is a rule: URI, got {}",
+            a.this().to_string().starts_with("deduce:1:"),
+            "identity names its definition, got {}",
             a.this()
         );
         // Round-trips through encode/decode.
@@ -2261,7 +2295,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
         assert_eq!(result.unwrap().analysis().premises.len(), 2);
     }
@@ -2836,7 +2870,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(
             result.is_ok(),
             "meet of Required + Optional strips Nothing, should compile (got {:?})",
@@ -2883,7 +2917,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(
             result.is_ok(),
             "untyped Required + typed Optional should compile (got {:?})",

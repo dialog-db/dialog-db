@@ -123,7 +123,7 @@ pub fn finding_attrs() -> [CorpusRelation; 3] {
 }
 
 /// The attributes a stored rule is indexed by: every fact a rule is stored as
-/// but its body. A document's `(uninstall rule:…)` takes these alone. The body
+/// but its body. A document's `(uninstall deduce:1:…)` takes these alone. The body
 /// stays to be read, and no read, dispatch or compile comes to it.
 pub fn index_attrs() -> [CorpusRelation; 7] {
     [
@@ -767,7 +767,7 @@ mod tests {
             ["on:thing/blocked", "on:thing/color", "on:thing/size"]
         );
 
-        let variable = DeductiveRule::new(
+        let variable = DeductiveRule::unstored(
             probe(),
             vec![
                 read(Term::from(the!("thing/kind")), Term::var("the")).into(),

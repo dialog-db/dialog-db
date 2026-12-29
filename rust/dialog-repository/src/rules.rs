@@ -1162,7 +1162,8 @@ impl LeftOut {
 }
 
 /// Where a rule body sits in a rule cache: the entity it is stored under
-/// and the hash of its bytes, with whether they are a definition's. A cache probes once per read of a body, and
+/// and the hash of its bytes, with what they are said by. A cache probes once
+/// per read of a body, and
 /// a commit once per body it writes, so the key hashes as little as keeps
 /// it apart: the entity's name once (its derived hash also covers the
 /// key bytes the name determines) and a prefix of the body's hash, which
@@ -1172,16 +1173,39 @@ impl LeftOut {
 /// are equal only when every part is: the bytes of a definition stored as
 /// bytes are none, and are not remembered as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct BodyKey(Entity, bool, Blake3Hash);
+struct BodyKey(Entity, BodyKind, Blake3Hash);
+
+/// What a [`BodyKey`]'s body is said by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyKind {
+    /// A definition.
+    Defined,
+    /// Bytes, or what is no body, that a branch holds.
+    Bytes,
+    /// Bytes laid over a read, which may be a rule there and are none on a
+    /// branch ([`error::judge_laid`]).
+    Laid,
+}
 
 impl BodyKey {
     fn of(rule: &Entity, body: &Value) -> Self {
-        let (defined, hash) = match body {
-            Value::Composite(definition) => (true, Blake3Hash::hash(&definition.to_bytes())),
-            Value::Bytes(bytes) => (false, Blake3Hash::hash(bytes)),
-            other => (false, Blake3Hash::hash(&other.to_bytes())),
+        let (said, hash) = match body {
+            Value::Composite(definition) => {
+                (BodyKind::Defined, Blake3Hash::hash(&definition.to_bytes()))
+            }
+            Value::Bytes(bytes) => (BodyKind::Bytes, Blake3Hash::hash(bytes)),
+            other => (BodyKind::Bytes, Blake3Hash::hash(&other.to_bytes())),
         };
-        Self(rule.clone(), defined, hash)
+        Self(rule.clone(), said, hash)
+    }
+
+    /// The key of `body` laid over a read.
+    fn laid(rule: &Entity, body: &Value) -> Self {
+        let mut key = Self::of(rule, body);
+        if key.1 == BodyKind::Bytes {
+            key.1 = BodyKind::Laid;
+        }
+        key
     }
 }
 
@@ -1923,7 +1947,24 @@ impl RuleCache {
         rule: &Entity,
         body: &Value,
     ) -> Result<error::Hydrated, error::RuleError> {
-        let key = BodyKey::of(rule, body);
+        self.remembered(BodyKey::of(rule, body), || error::judge(rule, body))
+    }
+
+    /// [`judged`](Self::judged) of a body laid over a read
+    /// ([`error::judge_laid`]).
+    pub(crate) fn judged_laid(
+        &self,
+        rule: &Entity,
+        body: &Value,
+    ) -> Result<error::Hydrated, error::RuleError> {
+        self.remembered(BodyKey::laid(rule, body), || error::judge_laid(rule, body))
+    }
+
+    fn remembered(
+        &self,
+        key: BodyKey,
+        judge: impl FnOnce() -> Result<error::Hydrated, error::RuleError>,
+    ) -> Result<error::Hydrated, error::RuleError> {
         if let Some(body) = self.content.bodies.get_cached(&key) {
             return Ok(error::Hydrated::Deductive(body));
         }
@@ -1942,7 +1983,7 @@ impl RuleCache {
         {
             return Err(failure);
         }
-        let judged = error::judge(rule, body);
+        let judged = judge();
         match &judged {
             Ok(error::Hydrated::Deductive(body)) => {
                 self.content.bodies.insert(key, body.clone());
@@ -2186,7 +2227,7 @@ mod tests {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
         let cache = RuleCache::default();
-        let bytes = [0xff, 0x00];
+        let bytes = Value::Bytes(vec![0xff, 0x00]);
         let hasher = BuildHasherDefault::<DefaultHasher>::default();
         let mut hashes = BTreeSet::new();
         for index in 0..256 {

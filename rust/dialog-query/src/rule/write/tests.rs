@@ -582,6 +582,14 @@ fn it_keeps_what_a_rule_needs_derived_in_its_body_and_identity() -> anyhow::Resu
         vec![write("app/seen", "boolean:", variable("x"), json!(true))],
         vec![read("app/count", "natural:", "x", "n")],
     )?;
+    // A definition says a need of a fold's relation, by reading it, and of no
+    // other.
+    let unsaid = plain.clone().needing(vec!["app/count".into()]);
+    assert!(
+        matches!(unsaid, Err(TypeError::NoDefinition { .. })),
+        "{unsaid:?}"
+    );
+    let plain = plain.laid();
     let body = plain.encode();
     let needing = plain
         .clone()
@@ -600,7 +608,7 @@ fn it_keeps_what_a_rule_needs_derived_in_its_body_and_identity() -> anyhow::Resu
 
     let stored = needing.encode();
     assert_eq!(format_of(&stored), Some(WRITES_FORMAT));
-    let read = DeductiveRule::read(&stored)?;
+    let read = DeductiveRule::read_unstored(&stored).expect("it reads back");
     assert_eq!(read.needs(), ["app/count".to_string()]);
     assert!(read.stored_as(&needing.this()));
     assert!(DeductiveRule::read(&body)?.needs().is_empty());
@@ -622,29 +630,42 @@ fn it_keeps_what_a_rule_needs_derived_in_its_body_and_identity() -> anyhow::Resu
 /// writes when it needs anything, and as it always was when it does not.
 #[dialog_common::test]
 fn it_keeps_what_a_rule_needs_derived_through_serde() -> anyhow::Result<()> {
-    let needs = || vec!["b/x".to_string(), "app/count".to_string()];
-    let premises = || vec![read("app/count", "natural:", "this", "n")];
+    const COUNT: &str = "dialog.n.f.a/count";
+    let needs = || vec!["dialog.n.f.b/count".to_string(), COUNT.to_string()];
+    let premises = || {
+        vec![
+            read(COUNT, "natural:", "this", "n"),
+            read("dialog.n.f.b/count", "natural:", "this", "m"),
+        ]
+    };
+    let when = || {
+        json!(
+            [(COUNT, "n"), ("dialog.n.f.b/count", "m")].map(|(the, is)| json!({
+                "assert": { "with": { "value": { "the": the, "as": "natural:" } } },
+                "where": { "this": variable("this"), "value": variable(is) }
+            }))
+        )
+    };
     let write_seen = || write("app/seen", "boolean:", variable("this"), json!(true));
     let inductions = [
         induce(vec![write_seen()], vec![], premises()),
         induce(vec![], vec![write_seen()], premises()),
         serde_json::from_value(json!({
             "assert!": { "with": { "n": { "the": "app/seen", "as": "natural:" } } },
-            "when": [{
-                "assert": { "with": { "value": { "the": "app/count", "as": "natural:" } } },
-                "where": { "this": variable("this"), "value": variable("n") }
-            }]
+            "when": when()
         }))?,
     ];
     for plain in inductions {
         let label = Label {
-            trigger: Some("app/count".into()),
+            trigger: Some(COUNT.into()),
         };
-        for rule in [
-            plain.clone().needing(needs())?,
-            plain.clone().needing(needs())?.labeled(label)?,
-        ] {
-            assert_ne!(rule.this(), plain.this());
+        let needing = plain.clone().needing(needs())?;
+        // Its definition reads the relations, which says that it needs them.
+        assert_eq!(needing.this(), plain.this());
+        assert_ne!(needing.encode(), plain.encode());
+        let labeled = needing.clone().labeled(label)?;
+        assert_ne!(labeled.this(), plain.this());
+        for rule in [needing, labeled] {
             let back: InductiveRule = serde_json::from_value(serde_json::to_value(&rule)?)?;
             for again in [
                 back,
@@ -665,10 +686,7 @@ fn it_keeps_what_a_rule_needs_derived_through_serde() -> anyhow::Result<()> {
 
     let concept: DeductiveRule = serde_json::from_value(json!({
         "deduce": { "with": { "n": { "the": "app/seen", "as": "natural:" } } },
-        "when": [{
-                "assert": { "with": { "value": { "the": "app/count", "as": "natural:" } } },
-                "where": { "this": variable("this"), "value": variable("n") }
-            }]
+        "when": when()
     }))?;
     assert_eq!(
         serde_json::to_value(&concept)?,
@@ -676,7 +694,8 @@ fn it_keeps_what_a_rule_needs_derived_through_serde() -> anyhow::Result<()> {
     );
     for plain in [deduce(vec![write_seen()], premises())?, concept] {
         let rule = plain.clone().needing(needs())?;
-        assert_ne!(rule.this(), plain.this());
+        assert_eq!(rule.this(), plain.this());
+        assert_ne!(rule.encode(), plain.encode());
         let back: DeductiveRule = serde_json::from_value(serde_json::to_value(&rule)?)?;
         let spelled = [rule.definition(), rule.canonical_descriptor()];
         for again in spelled

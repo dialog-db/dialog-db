@@ -1037,7 +1037,7 @@ async fn said_of<E: Writer>(branch: &Branch, env: &E, the: &str) -> Result<Vec<E
     let mut said = Vec::new();
     for fact in facts {
         let of = fact.to_owned()?.of;
-        if of.as_str().starts_with("rule:") {
+        if of.as_str().starts_with("deduce:") {
             said.push(of);
         }
     }

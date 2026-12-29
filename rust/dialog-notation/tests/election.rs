@@ -2688,7 +2688,7 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
         })
         .context("a stored rule")?;
     let decoded =
-        dialog_query::DeductiveRule::decode(&deduced.encode()).map_err(anyhow::Error::msg)?;
+        dialog_query::DeductiveRule::restore(&deduced.stored()).map_err(anyhow::Error::msg)?;
     assert_eq!(decoded.this(), deduced.this());
     assert!(decoded.same(&deduced), "decodes to itself");
     let mut replicas = Replica::open_many(&["here", "there"], SCORES).await?;

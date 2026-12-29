@@ -1105,8 +1105,8 @@ async fn two_bodies_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let branch = seeded(operator, peer).await?;
     let rule = placed("layer", "text")?;
-    let other_body = shared_title()?.encode();
-    let placed_variables = body_variables(&rule.encode()).expect("the placed body decodes");
+    let other_body = shared_title()?.stored();
+    let placed_variables = body_variables(&rule.stored()).expect("the placed body decodes");
     let other_variables = body_variables(&other_body).expect("the other body decodes");
 
     let mut names = rule.source_map().expect("a map").names().to_vec();
@@ -1137,7 +1137,7 @@ async fn two_bodies_scenario<S: PeerSpace>(
     changes.associate(
         source_attr(),
         rule.this(),
-        Value::Bytes(other_body),
+        other_body,
         dialog_corpus::Cardinality::Many,
     );
     for map in [&of_placed, &of_other] {

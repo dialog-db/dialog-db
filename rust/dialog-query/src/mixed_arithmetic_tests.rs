@@ -71,7 +71,7 @@ async fn computed(
         ]
     }))?;
     let mut registry = RuleRegistry::new();
-    registry.register(rule.compile()?)?;
+    registry.register(rule.compile_unstored()?)?;
     let source = TestEnv::new(&branch, &operator, registry);
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::Constant(Value::Entity(who)));

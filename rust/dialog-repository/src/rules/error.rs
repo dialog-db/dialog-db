@@ -918,6 +918,21 @@ pub(crate) fn judge(entity: &Entity, body: &Value) -> Result<Hydrated, RuleError
     }
 }
 
+/// [`judge`] of a rule laid over a read by its caller, which no branch holds.
+/// It may be one that an engine evaluates and no definition says, as the
+/// notation lowers its rules about syntax to.
+pub(crate) fn judge_laid(entity: &Entity, body: &Value) -> Result<Hydrated, RuleError> {
+    if let Value::Bytes(bytes) = body
+        && let Some(rule) = DeductiveRule::read_unstored(bytes)
+        && rule.stored_as(entity)
+    {
+        #[cfg(test)]
+        judged::note();
+        return concluding(rule);
+    }
+    judge(entity, body)
+}
+
 /// The rule over facts that `named` is, compiled, in the `hydrate_rule` span:
 /// one per definition compiled, which the cost matrix counts.
 #[tracing::instrument(skip_all, name = "hydrate_rule")]
@@ -935,6 +950,11 @@ fn hydrate(named: &NamedDefinition) -> Result<Hydrated, RuleError> {
             });
         }
     };
+    concluding(rule)
+}
+
+/// `rule`, or why it is none for what it concludes.
+fn concluding(rule: DeductiveRule) -> Result<Hydrated, RuleError> {
     // A deduction into the reserved namespace would forge what every reader
     // of it sees: it is no rule here, whoever wrote it, and a peer's is set
     // aside and reported as any invalid rule is.
@@ -1824,6 +1844,7 @@ mod tests {
     use crate::RuleCache;
     use dialog_corpus::Entity;
     use dialog_query::DeductiveRule;
+    use dialog_query::Value;
     use dialog_query::rule::DeductiveRuleDescriptor;
 
     /// `doc/tag(x) := label :- doc/label(x) = label`.
@@ -1847,25 +1868,25 @@ mod tests {
     #[dialog_common::test]
     fn it_judges_a_body_by_what_it_is() {
         let rule = rule();
-        let bytes = rule.encode();
+        let stored = rule.stored();
         assert!(matches!(
-            judge(&rule.this(), &bytes),
+            judge(&rule.this(), &stored),
             Ok(Hydrated::Deductive(_))
         ));
-        let elsewhere: Entity = "rule:elsewhere".parse().expect("an entity");
-        assert!(matches!(judge(&elsewhere, &bytes), Err(RuleError::Forged)));
-        assert!(matches!(
-            judge(&elsewhere, &[0xff, 0x00]),
-            Err(RuleError::Undecodable { .. })
-        ));
+        let elsewhere: Entity = "deduce:1:elsewhere".parse().expect("an entity");
+        assert!(matches!(judge(&elsewhere, &stored), Err(RuleError::Forged)));
+        for no_rule in [Value::Bytes(vec![0xff, 0x00]), Value::from(true)] {
+            assert!(matches!(
+                judge(&elsewhere, &no_rule),
+                Err(RuleError::Undecodable { .. })
+            ));
+        }
     }
 
-    /// A body the previous release wrote (format 4, or 5 holding a
-    /// pattern) that decodes, stored under an entity that is not its
-    /// identity on this release, is older, not forged: on a replica that
-    /// release wrote, that is every rule until `upgrade_rules` reinstalls
-    /// it. The same body under its identity is the rule, and a body in
-    /// the current format under another entity is forged.
+    /// A body an earlier release wrote is older, not forged, whichever entity
+    /// it is under: on a replica that release wrote, that is every rule until
+    /// `upgrade_rules` stores it again. One in the last format of bytes named
+    /// its rule by what it said, so under another entity it is forged.
     #[dialog_common::test]
     fn it_judges_an_earlier_body_under_its_earlier_entity_older() {
         use dialog_query::rule::body::{FORMAT, PATTERN_FORMAT, TERMS_FORMAT, format_of};
@@ -1883,19 +1904,21 @@ mod tests {
                 rule: rule.descriptor(),
             })
             .expect("a body");
+            let bytes = Value::Bytes(bytes);
             let judged = judge(&earlier, &bytes);
             assert!(
                 matches!(judged, Err(RuleError::Older { format: named }) if named == format),
                 "format {format}: {judged:?}"
             );
-            assert!(matches!(
-                judge(&rule.this(), &bytes),
-                Ok(Hydrated::Deductive(_))
-            ));
         }
-        let current = rule.encode();
-        assert_eq!(format_of(&current), Some(FORMAT));
-        assert!(matches!(judge(&earlier, &current), Err(RuleError::Forged)));
+        let last = rule.encode();
+        assert_eq!(format_of(&last), Some(FORMAT));
+        let last = Value::Bytes(last);
+        assert!(matches!(
+            judge(&rule.earlier_identity(), &last),
+            Err(RuleError::Older { format: FORMAT })
+        ));
+        assert!(matches!(judge(&earlier, &last), Err(RuleError::Forged)));
     }
 
     /// A rule cache remembers a body that is no rule as it remembers one
@@ -1904,7 +1927,7 @@ mod tests {
     fn it_remembers_a_body_that_is_no_rule() {
         let cache = RuleCache::default();
         let garbage: Entity = "rule:garbage".parse().expect("an entity");
-        let bytes = [0xff, 0x00];
+        let bytes = Value::Bytes(vec![0xff, 0x00]);
         assert!(cache.failure(&garbage, &bytes).is_none());
         let first = cache.judged(&garbage, &bytes).err();
         assert!(matches!(first, Some(RuleError::Undecodable { .. })));
@@ -1912,7 +1935,7 @@ mod tests {
         assert_eq!(cache.judged(&garbage, &bytes).err(), first);
 
         let rule = rule();
-        let body = rule.encode();
+        let body = rule.stored();
         assert!(matches!(
             cache.judged(&rule.this(), &body),
             Ok(Hydrated::Deductive(_))

@@ -69,7 +69,7 @@ use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::judged;
 use crate::rules::error::need_unread;
 use crate::rules::error::{
-    Hydrated, RuleError, judge, laid, misindexed, source as rule_source, stored_as,
+    Hydrated, RuleError, judge, judge_laid, laid, misindexed, source as rule_source, stored_as,
 };
 use crate::rules::graph::{
     Body, Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph,
@@ -678,8 +678,8 @@ pub(crate) fn refused_laid(
             return None;
         }
         let judged = match &cache {
-            Some(cache) => cache.judged(&fact.of, body),
-            None => judge(&fact.of, body),
+            Some(cache) => cache.judged_laid(&fact.of, body),
+            None => judge_laid(&fact.of, body),
         };
         match judged {
             Err(
@@ -3336,19 +3336,20 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
-    /// What `body`, held under `entity`, is: [`judged`](Self::judged),
-    /// and, where `held` says it is stored on a line or a staged layer, no
-    /// rule where it concludes a relation only the notation lays.
+    /// What `body`, under `entity`, is: where `held` says it is stored on a
+    /// line or a staged layer, [`judged`](Self::judged), and no rule where it
+    /// concludes a relation only the notation lays. Elsewhere it may be a rule
+    /// that no branch stores ([`judge_laid`]).
     fn stored_judged(
         &self,
         entity: &Entity,
         body: &Value,
         held: bool,
     ) -> Result<Hydrated, RuleError> {
-        let judged = self.judged(entity, body);
-        match held {
-            true => stored_as(judged, laid),
-            false => judged,
+        match (held, self.kept_rules()) {
+            (true, _) => stored_as(self.judged(entity, body), laid),
+            (false, Some(cache)) => cache.judged_laid(entity, body),
+            (false, None) => judge_laid(entity, body),
         }
     }
 
@@ -9045,7 +9046,7 @@ mod rule_tests {
         assert!(
             their_branch
                 .rule_cache()
-                .body(&entity, &rule.encode())
+                .body(&entity, &rule.stored())
                 .is_some(),
             "the body our query decoded is theirs to reuse"
         );

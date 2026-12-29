@@ -110,6 +110,7 @@ impl TryFrom<&InductiveRule> for Definition {
             .and_then(|authored| authored.writes.as_deref())
             .unwrap_or(rule.writes());
         let mut body = Body::new(premises, writes, &[])?;
+        body.stores = true;
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         // A write that names no layer lands where `:memory` does.
@@ -169,6 +170,9 @@ struct Body {
     /// where two of them give it another: a type said elsewhere is then said,
     /// whichever fact is written first.
     given: BTreeMap<String, Option<Kind>>,
+    /// Whether what the rule writes is stored, as an effect's is, and not
+    /// concluded.
+    stores: bool,
     /// The patterns the compile took out of a premise over a concept, each by
     /// the variable it put there ([`parted`]).
     parted: BTreeMap<String, Pattern>,
@@ -195,6 +199,7 @@ impl Body {
         Ok(Body {
             taken,
             given: BTreeMap::new(),
+            stores: false,
             parted: parted(premises),
             divided: Divided::of(premises, &said)?,
             data: Vec::new(),
@@ -527,7 +532,7 @@ impl Body {
                     .push((Value::String(cell.clone()), untyped(shape)));
                 }
                 Ok(vec![Premise::Formula(Formula {
-                    input: record(input),
+                    input: asked(input),
                     name: full_of(query.name()),
                     output: given(output),
                 })])
@@ -711,7 +716,14 @@ impl Body {
                     // variable carries: its value is one the body gives.
                     typed_as(&mut is, write.attribute.content_type())?;
                 }
-                self.settle(&mut is);
+                // What is stored is compared through the number type of the
+                // relation, `4` with a `4.3` an `integer` holds, and through
+                // none where the relation has none, so an effect says it even
+                // where a fact gives its variable that type.
+                let through = |kind: ValueType| self.stores && kind.is_number();
+                if !write.attribute.content_type().is_some_and(through) {
+                    self.settle(&mut is);
+                }
                 Written::Each(match write.optional {
                     true => optional(is),
                     false => is,
@@ -817,6 +829,15 @@ fn record(entries: Vec<(Value, Shape)>) -> Shape {
         entries,
         each: None,
         rest: None,
+    }
+}
+
+/// What a formula is asked with: its one input as it is, or several by their
+/// cells.
+fn asked(mut input: Vec<(Value, Shape)>) -> Shape {
+    match input.len() {
+        1 => input.remove(0).1,
+        _ => record(input),
     }
 }
 
@@ -1305,10 +1326,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
         .push((Value::String(cell.clone()), held));
     }
     Ok(vec![Premise::Formula(Formula {
-        input: match input.len() {
-            1 => input.remove(0).1,
-            _ => record(input),
-        },
+        input: asked(input),
         name: full_of(name),
         output: match answers_is {
             true => output.remove(0).1,

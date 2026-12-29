@@ -1191,7 +1191,7 @@ mod tests {
             .renamed()
             .expect("it names control: as a layer");
         let expected = rule("channel:mail", "channel:")?;
-        assert_eq!(renamed.encode(), expected.encode());
+        assert_eq!(renamed.stored(), expected.stored());
         let Decoded::Inductive(renamed) = renamed else {
             unreachable!("renamed as it was read");
         };
@@ -1242,7 +1242,7 @@ mod tests {
             .renamed()
             .expect("it names control: as a layer");
         let expected = rule("channel:mail", "channel:")?;
-        assert_eq!(renamed.encode(), expected.encode());
+        assert_eq!(renamed.stored(), expected.stored());
         assert_ne!(
             renamed.identity(),
             rule("control:mail", "control:")?.identity(),

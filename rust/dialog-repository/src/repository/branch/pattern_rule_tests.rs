@@ -1633,67 +1633,27 @@ fn stamped<T: serde::Serialize>(format: Option<u64>, rule: &T) -> Result<Vec<u8>
     })
 }
 
-/// A body that holds a pattern under a format below 5 is no body a
-/// release wrote, deductive or inductive, and is judged no rule. Under
-/// format 4 each reader refuses it as undecodable, and the judgement
-/// names the deductive reading's refusal: for the deductive body, that
-/// format 4 writes no pattern; for the inductive body, its missing
-/// `deduce`. A format 4 body holds only keys this release knows, so the
-/// inductive reading refuses the deductive body's `deduce` rather than
-/// reading past it to a missing head. Under an older format, or bare, it is judged older, for
-/// `upgrade_rules` to read. The same rule under format 5 is judged the
-/// rule it is. Pinned as it stands so that reading each body's format
-/// once changes none of it.
+/// A rule that holds a pattern, in the bytes of any format before the
+/// definition, is no rule until `upgrade_rules` stores it again, and is judged
+/// older, whether that format could hold a pattern (5) or no release wrote one
+/// in it (4 and before).
 #[dialog_common::test]
-fn a_pattern_under_an_earlier_format_is_judged_by_that_format() -> Result<()> {
-    use crate::rules::error::{Hydrated, RuleError, judge};
+fn a_pattern_under_an_earlier_format_is_judged_older() -> Result<()> {
+    use crate::rules::error::{RuleError, judge};
     let deductive = deductive()?;
     let inductive = inductive()?;
-
-    let four = stamped(Some(4), &deductive.descriptor())?;
-    let judged = judge(&deductive.this(), &four);
-    assert!(
-        matches!(&judged, Err(RuleError::Undecodable { reason }) if reason.contains("in format 4, which writes no pattern")),
-        "{judged:?}"
-    );
-    let four = stamped(
-        Some(4),
-        &inductive.concept_descriptor().expect("one concept"),
-    )?;
-    let judged = judge(&inductive.this(), &four);
-    assert!(
-        matches!(&judged, Err(RuleError::Undecodable { reason }) if reason.contains("missing field `deduce`")),
-        "{judged:?}"
-    );
-
-    for this in [deductive.this(), inductive.this()] {
-        let descriptor = |format| -> Result<Vec<u8>> {
-            if this == deductive.this() {
-                stamped(format, &deductive.descriptor())
-            } else {
-                stamped(
-                    format,
-                    &inductive.concept_descriptor().expect("one concept"),
-                )
-            }
-        };
-        let judged = judge(&this, &descriptor(Some(3))?);
-        assert!(
-            matches!(judged, Err(RuleError::Older { format: 3 })),
-            "{judged:?}"
-        );
-        let judged = judge(&this, &descriptor(None)?);
-        assert!(
-            matches!(judged, Err(RuleError::Older { format: 0 })),
-            "{judged:?}"
-        );
-        assert!(
-            matches!(
-                judge(&this, &descriptor(Some(5))?),
-                Ok(Hydrated::Deductive(_) | Hydrated::Inductive(_))
-            ),
-            "format 5 holds a pattern"
-        );
+    let inducing = inductive.concept_descriptor().expect("one concept");
+    for format in [None, Some(3), Some(4), Some(5)] {
+        for (this, body) in [
+            (deductive.this(), stamped(format, &deductive.descriptor())?),
+            (inductive.this(), stamped(format, &inducing)?),
+        ] {
+            let judged = judge(&this, &Value::Bytes(body));
+            assert!(
+                matches!(judged, Err(RuleError::Older { format: said }) if said == format.unwrap_or(0)),
+                "{format:?}: {judged:?}"
+            );
+        }
     }
     Ok(())
 }

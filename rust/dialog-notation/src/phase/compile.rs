@@ -101,7 +101,9 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
     for step in &steps {
         match step {
-            Step::Deduce(rule) => {
+            // One that no definition says is the lowering's own, and no branch
+            // stores it.
+            Step::Deduce(rule) if rule.named_definition().is_some() => {
                 let read = DeductiveRule::restore(&rule.stored());
                 let read = read.map_err(|error| error.to_string());
                 kept(&rule.this(), read.map(|read| read.this()))?;

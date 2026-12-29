@@ -347,7 +347,7 @@ async fn lacking<S: PeerSpace>(
     Ok(())
 }
 
-/// What `(uninstall rule:…)` writes of a rule `gone` takes back: it takes the
+/// What `(uninstall deduce:1:…)` writes of a rule `gone` takes back: it takes the
 /// facts the rule is found by and leaves its body.
 fn uninstall(gone: &Changes) -> Changes {
     let found_by = index_attrs();

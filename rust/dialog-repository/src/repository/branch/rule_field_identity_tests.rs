@@ -866,6 +866,14 @@ impl Alike {
         }
     }
 
+    /// What this release stores for it.
+    fn stored(&self) -> Value {
+        match self {
+            Alike::Deductive(rule) => rule.stored(),
+            Alike::Inductive(rule) => rule.stored(),
+        }
+    }
+
     /// The identity of the rule of this kind `body` holds.
     fn identity_of(&self, body: &[u8]) -> Result<Entity> {
         Ok(match self {

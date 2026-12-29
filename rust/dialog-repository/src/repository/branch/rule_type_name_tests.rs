@@ -2022,9 +2022,10 @@ async fn it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_filesys
 
 /// A deduction concluding into a channel, `channel:` or a named one: a
 /// channel fact lasts one invocation, and a deduction holds while its
-/// premises hold. Written by this replica it is refused at the commit,
-/// `CommitError::InvalidRule` with `RuleError::ChannelConclusion`, and
-/// nothing is written. A peer's arrives already written: pulled, the
+/// premises hold. No definition says it, so its author is refused where it
+/// is compiled. One made without a definition is refused at the commit,
+/// `CommitError::InvalidRule`, and nothing is written. A peer's arrives
+/// already written: pulled, the
 /// replica opens, reports the rule's own error under `dialog.rule/invalid`
 /// and `dialog.rule/error`, the channel's consumer receives no fact from
 /// it, a deduction beside it still answers and an unrelated read answers
@@ -2036,7 +2037,7 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
     use crate::rules::error::{RuleError, judge};
     for name in ["channel:", "channel:outbox"] {
         let layer: Entity = name.parse()?;
-        let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": { "text": { "the": "mail/body", "as": "text:", "in": name } } },
             "when": [{
                 "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
@@ -2046,12 +2047,17 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
                 }
             }]
         }))?;
-        let id = rule.this();
-        let reason = RuleError::ChannelConclusion {
-            layer: layer.clone(),
-        };
+        let compiled = descriptor.clone().compile();
         assert!(
-            matches!(judge(&id, &rule.encode()), Err(RuleError::ChannelConclusion { layer: found }) if found == layer)
+            matches!(&compiled, Err(dialog_query::TypeError::NoDefinition { why }) if why.to_string().contains("channel")),
+            "{name}: {compiled:?}"
+        );
+        let rule = descriptor.compile_unstored()?;
+        let id = rule.this();
+        let reason = judge(&id, &rule.stored()).expect_err("no rule");
+        assert!(
+            matches!(&reason, RuleError::IllTyped { reason } if reason.contains("channel")),
+            "{name}: {reason:?}"
         );
 
         let beside: DeductiveRule = serde_json::from_value(serde_json::json!({
@@ -2088,10 +2094,7 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
         assert!(
             matches!(
                 &refused,
-                Err(crate::CommitError::InvalidRule {
-                    reason: RuleError::ChannelConclusion { layer: found },
-                    ..
-                }) if *found == layer
+                Err(crate::CommitError::InvalidRule { reason: found, .. }) if *found == reason
             ),
             "{name}: {refused:?}"
         );
@@ -2123,10 +2126,14 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
             )
             .perform(operator)
             .await?;
-        for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+        let invalid = reason.invalid_reason().expect("an error of its own");
+        for (attribute, said) in [
+            ("dialog.rule/invalid", invalid),
+            ("dialog.rule/error", reason.to_string()),
+        ] {
             assert_eq!(
                 diagnosed(stack.primary(), operator, attribute).await?,
-                vec![(id.clone(), reason.to_string())],
+                vec![(id.clone(), said)],
                 "{attribute}"
             );
         }
