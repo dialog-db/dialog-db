@@ -2213,6 +2213,33 @@ What this changes for you:
 Why: the layer a conclusion names is the one it is visible in, here as in any
 other rule.
 
+### A join over a relation that rules derive looks ahead over its rows
+
+[#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+A read of a relation that a rule derives answered the rows of a join one
+after another and asked for nothing ahead of the row in hand, so a replica
+that holds none of the tree waited for one leaf at a time. It now asks for
+what the next rows will read meanwhile, as a read of a stored relation does.
+
+What this changes for you:
+
+- A cold read that looks a derived relation up by entities another premise
+  finds takes fewer round trips, read on demand and where the storage fetches
+  ahead. A list of 2,500 messages, each beside the derived mood of the one it
+  answers, `(select (?m :l/answers ?p) (?p :d/mood ?x))`, took 43 and takes 6
+  and 5. The wait grew with the list, and no longer does. It fetches the same
+  blocks and answers the same.
+- A cold range beside a read that looks ahead goes on past its first rows one
+  round trip sooner on demand, over a stored relation too.
+- A cold read over a derived relation whose reader stops at the first rows
+  may fetch more blocks than before, for rows it does not get to. So may one
+  that names the layer it reads, in the other layers, where those hold much of
+  the same entities.
+
+Why: a rule between a read and what is stored should not make the read wait
+for each leaf in turn.
+
 ### A rule is written `(assert HEAD premise…)`
 
 [#1995](https://github.com/dialog-db/dialog-db/pull/1995), for [#1982](https://github.com/dialog-db/dialog-db/issues/1982).
