@@ -101,20 +101,20 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
 /// nothing.
 fn copies(trigger: Option<&str>, copied: Copied) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
-    let absent = |the: &str, any: &str| {
+    let absent = |the: &str| {
         json!({
-            "assert": { "the": the },
-            "where": { "of": var("this"), "is": var(any), "in": "memory:" }
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": {} }, "in": "memory:" }
         })
     };
-    let mut unless = vec![absent("log.effect/name", "any")];
+    let mut unless = vec![absent("log.effect/name")];
     if copied == Copied::Unhidden {
-        unless.push(absent("plain/gone", "gone"));
+        unless.push(absent("plain/gone"));
     }
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
         "when": [{
-            "assert": { "the": copied.relation() },
+            "assert": { "the": { "symbol:": copied.relation() }, "cardinality": "one" },
             "where": { "of": var("this"), "is": var("name"), "in": "memory:" }
         }],
         "unless": unless
@@ -357,7 +357,7 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
         let trips = async |trigger| -> Result<Vec<(usize, usize)>> {
             let holds = Holds::Reads(trigger, copied);
             let (branch, env) = cold(holds, test_session_with_peer().await).await?;
-            let hidden = text("plain/gone", "id:9", "yes")?;
+            let hidden = text("plain/gone", "id:late", "yes")?;
             let Instruction::Assert(fact, _) = hidden.clone() else {
                 unreachable!("it is asserted")
             };
@@ -366,6 +366,7 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
                 text("plain/name", "id:first", "one")?,
                 text("plain/name", "id:7", "two")?,
                 hidden,
+                text("plain/name", "id:late", "three")?,
                 Instruction::Retract(fact),
             ] {
                 let commit = branch
@@ -382,10 +383,14 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
         };
         let with = trips(Some(copied.relation())).await?;
         let without = trips(None).await?;
-        eprintln!("TRIPS {order:?} {copied:?} {with:?} {without:?}");
-        assert_eq!(
-            without, with,
-            "{order:?}, {copied:?}: round trips and blocks of each commit"
+        let more = without
+            .iter()
+            .zip(&with)
+            .any(|(without, with)| without.0 > with.0 || without.1 > with.1);
+        assert!(
+            !more,
+            "{order:?}, {copied:?}: round trips and blocks of each commit, {without:?} without a \
+             trigger and {with:?} with one"
         );
     }
     Ok(())

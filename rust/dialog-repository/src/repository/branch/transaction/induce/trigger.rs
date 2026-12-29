@@ -1147,9 +1147,14 @@ pub(super) async fn still_holds(
     // none, or acted at too many to ask for one by one, is read whole.
     let named = |read: &&Read| read.of.is_constant() || read.of.name().is_some_and(is_said);
     let at = trigger.reads.iter().filter(named).find_map(|read| {
-        let of = matches.iter().map(|matched| read.of(matched));
-        let of: BTreeSet<Entity> = of.collect::<Option<_>>()?;
-        (of.len() <= MOST).then_some((read, of))
+        let mut of = BTreeSet::new();
+        for matched in matches {
+            of.insert(read.of(matched)?);
+            if of.len() > MOST {
+                return None;
+            }
+        }
+        Some((read, of))
     });
     let within = at.as_ref().map(|(read, of)| (*read, of));
     let now = match matches_at(rule, trigger.premises.clone(), within, view).await {
@@ -1161,6 +1166,9 @@ pub(super) async fn still_holds(
             return Ok(Holding::Unread(evaluation(rule, SETTLED, error)?));
         }
     };
+    if now.is_empty() {
+        return Ok(Holding::Nothing);
+    }
     // Said by the match read now: it names what the effect reads as a blank.
     let acted: HashSet<_> = matches.iter().map(bound).collect();
     let holds = |matched: &&Match| acted.contains(&bound(matched));

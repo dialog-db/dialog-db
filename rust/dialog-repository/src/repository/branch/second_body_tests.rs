@@ -102,11 +102,12 @@ fn another(other: Other, n: u8) -> Result<Vec<u8>> {
         Other::Garbage => [&[n * 8 + 7][..], b"no rule"].concat(),
         Other::Rule => {
             let domain = char::from(b'a' + n % 26);
-            deducing(
-                &format!("{domain}{n}/name"),
-                &format!("{domain}{n}.of/name"),
-            )?
-            .encode()
+            let (to, from) = (format!("{domain}{n}/name"), format!("{domain}{n}.of/name"));
+            // A rule that writes sorts after one that deduces.
+            match n % 2 {
+                0 => deducing(&to, &from)?.encode(),
+                _ => inducing(&to, &from)?.encode(),
+            }
         }
         // A map of more keys sorts after one of fewer.
         Other::Newer => {

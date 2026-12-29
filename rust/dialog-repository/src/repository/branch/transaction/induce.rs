@@ -140,7 +140,7 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
-use std::iter::{empty, once};
+use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
 use std::pin::pin;
@@ -363,6 +363,45 @@ impl Pass {
     /// under the entity it was moved to or the one it left.
     fn settled(&self, rule: &Entity) -> bool {
         self.moved.contains(rule)
+    }
+
+    /// The state before what arrived ([`arrivals_undone`]) and before what the
+    /// commit writes, `changes` ([`Self::before`]).
+    fn undone<'a>(
+        &self,
+        view: &QueryEnv<'a>,
+        composite: &Composite,
+        changes: &Changes,
+    ) -> QueryEnv<'a> {
+        self.before(view, composite, changes, &self.arrived, &self.dated)
+    }
+
+    /// The state before what the commit writes, `changes`, with `arrived` of
+    /// the stimulus and the installs of `dated` undone, but with the rules an
+    /// upgrade moved: they concluded there what they do now, under the
+    /// entities they left, whose bodies answer nothing in this release.
+    fn before<'a>(
+        &self,
+        view: &QueryEnv<'a>,
+        composite: &Composite,
+        changes: &Changes,
+        arrived: &Range<usize>,
+        dated: &[Install],
+    ) -> QueryEnv<'a> {
+        let arrived = self.stimulus.placed(arrived);
+        if self.moved.is_empty() && self.upgraded.is_none() {
+            return arrivals_undone(view, composite, arrived, dated);
+        }
+        let moved = |row: &Instruction| {
+            let fact = row.fact();
+            (self.moved.contains(&fact.of) || self.is_upgraded(&fact.of))
+                && fact.the.as_str().starts_with("dialog.rule/")
+        };
+        let arrived = arrived.filter(|(_, row)| !moved(row));
+        let state = arrivals_undone(view, composite, arrived, dated);
+        let rules = changes.clone().into_instructions().into_iter();
+        let rules = rules.filter(|row| row.asserted().is_some() && moved(row));
+        with(state, &rules.collect())
     }
 
     /// Whether this pass runs `rule`, which the row at `at` of its stimulus
@@ -1520,14 +1559,14 @@ where
                 // A rule with no trigger writes where its conditions come to
                 // hold. A match that held before the round was written for
                 // then, and what was written since stands.
-                let comes_to_hold = trigger.is_none() && !installed.contains(&entity);
+                // What it reads of the records every commit writes, such as the
+                // revision a branch stands at, moves with no round to run it.
+                let comes_to_hold =
+                    trigger.is_none() && !installed.contains(&entity) && !reads_records(&rule);
                 if comes_to_hold && stood.is_none() {
                     stood = Some(match &previous {
                         Some((view, landing)) => before(view, *landing),
-                        None => {
-                            let arrived = stimulus.placed(arrived);
-                            arrivals_undone(&view, composite, arrived, dated)
-                        }
+                        None => pass.undone(&view, composite, changes),
                     });
                 }
                 // What a peer wrote beside the facts a pull brought stands, as
@@ -1537,11 +1576,12 @@ where
                 let fills = pulled
                     && rule.fires_on().is_empty()
                     && !installs.contains(&entity)
-                    && !touches_its_reads(&rule);
+                    && !touches_its_reads(&rule)
+                    && !reads_records(&rule);
                 if fills && with_pulled.is_none() {
                     with_pulled = Some(match &previous {
                         Some((view, landing)) => with(before(view, *landing), &refilled),
-                        None => arrivals_undone(&view, composite, empty(), &[]),
+                        None => pass.before(&view, composite, changes, &(0..0), &[]),
                     });
                 }
                 let mut filled = Changes::new();
@@ -1584,10 +1624,7 @@ where
                         Box::pin(async {
                             let before = undone.then(|| match previous {
                                 Some((view, landing)) => before(view, *landing),
-                                None => {
-                                    let arrived = stimulus.placed(arrived);
-                                    arrivals_undone(view, composite, arrived, dated)
-                                }
+                                None => pass.undone(view, composite, changes),
                             });
                             let fired = pin!(fire_triggered(
                                 &rule,
@@ -1631,10 +1668,7 @@ where
                     let fired = Box::pin(async {
                         let before = match previous {
                             Some((view, landing)) => before(view, *landing),
-                            None => {
-                                let arrived = stimulus.placed(arrived);
-                                arrivals_undone(view, composite, arrived, dated)
-                            }
+                            None => pass.undone(view, composite, changes),
                         };
                         fire_lifted(
                             &rule,
@@ -3715,6 +3749,18 @@ fn with<'a>(view: QueryEnv<'a>, written: &Changes) -> QueryEnv<'a> {
     let shares = shares.into_iter();
     layers.extend(shares.map(|(layer, share)| Staged::from(share).in_layer(layer)));
     view.restaged(layers)
+}
+
+/// Whether `rule` reads the records that wake no rule
+/// ([`induction_ignores`]).
+fn reads_records(rule: &InductiveRule) -> bool {
+    let PremiseReach {
+        positive,
+        unless,
+        direct,
+    } = premise_reach(rule);
+    let mut reads = positive.iter().chain(&unless).chain(&direct);
+    reads.any(|read| matches!(read, Reach::Relation(the) if induction_ignores(the.as_str())))
 }
 
 /// What a rule's premises read, as [`premise_reach`] splits it.
