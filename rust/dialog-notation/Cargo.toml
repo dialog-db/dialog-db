@@ -92,6 +92,30 @@ tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "test-uti
 name = "suite"
 path = "tests/suite.rs"
 
+[[test]]
+name = "data_loss_fuzz"
+path = "tests/data_loss_fuzz.rs"
+
+[[test]]
+name = "data_loss_deep"
+path = "tests/data_loss_deep.rs"
+
+[[test]]
+name = "data_loss_probes"
+path = "tests/data_loss_probes.rs"
+
+[[test]]
+name = "data_loss_effects_fuzz"
+path = "tests/data_loss_effects_fuzz.rs"
+
+[[test]]
+name = "data_loss_vectors"
+path = "tests/data_loss_vectors.rs"
+
+[[test]]
+name = "data_loss_interrupt_effects"
+path = "tests/data_loss_interrupt_effects.rs"
+
 [lints.rust]
 unsafe_code = "forbid"
 # `dialog_common::test` asks whether its caller runs web integration
