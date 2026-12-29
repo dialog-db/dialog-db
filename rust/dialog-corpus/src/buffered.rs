@@ -935,7 +935,7 @@ mod tests {
     use std::task::Poll;
 
     use crate::ArchiveDelta;
-    use dialog_search_tree::helpers::{Blocks, Holding, ObservingBlocks};
+    use dialog_search_tree::helpers::{Blocks, Holding, ObservingBlocks, ReadEvent};
 
     use futures_util::{StreamExt as _, stream};
 
@@ -1631,6 +1631,22 @@ mod tests {
             (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
             (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
         ];
+        // How often a commit waits for reads with none already under way: over
+        // a remote, its round trips.
+        let waits_of = |blocks: &ObservingBlocks| {
+            let (mut waits, mut open) = (0, 0);
+            for (_, event) in blocks.events() {
+                match event {
+                    ReadEvent::Requested => {
+                        waits += usize::from(open == 0);
+                        open += 1;
+                    }
+                    ReadEvent::Completed => open -= 1,
+                }
+            }
+            waits
+        };
+        let mut waits = Vec::new();
         let mut alone_for = Vec::new();
         for (edition, (writes, entities)) in [
             (2_000, 1_500),
@@ -1668,7 +1684,14 @@ mod tests {
             };
             assert_eq!(reads(ahead), reads(single), "the same nodes, each once");
             alone_for.push((ahead.longest_solo_run(), single.longest_solo_run()));
+            waits.push((waits_of(ahead), waits_of(single)));
         }
+        let ahead: Vec<_> = waits.iter().map(|(ahead, _)| *ahead).collect();
+        let most = [0, 3, 3, 2, 4];
+        assert!(
+            ahead.iter().zip(most).all(|(waits, most)| *waits <= most),
+            "a round trip more, reading ahead and one by one: {waits:?}"
+        );
         let (ahead, single) = alone_for[1];
         assert!(ahead <= 3 && single >= 8, "waits one by one: {alone_for:?}");
         Ok(())

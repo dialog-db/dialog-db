@@ -45,7 +45,7 @@ use rkyv::{
 };
 
 use crate::nodes::{Preload, Read};
-use crate::tree::seam_cut_dissolves;
+use crate::tree::{seam_cut_dissolves, value_in};
 use crate::{
     Delta, DialogSearchTreeError, Distribution, Entry, Geometric, Key, Link, Manifest, Node,
     NodeBody, NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, Reading, SegmentEntry,
@@ -979,9 +979,10 @@ where
         }
     }
 
-    /// Delegates a point lookup over a fully persistent subtree to
-    /// [`PersistentTree::get`], so reads of an untouched subtree match the
-    /// persistent read exactly.
+    /// The value the stored subtree under `hash` holds at `key`, as
+    /// [`PersistentTree::get`] finds it. It ends at the first buffer with a
+    /// write of `key` and reads no leaf then, as a look-up through the nodes
+    /// in memory does.
     async fn persistent_get<Env>(
         &self,
         hash: &Blake3Hash,
@@ -993,9 +994,26 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        let subtree: PersistentTree<Key, Value, D> =
-            PersistentTree::seal(self.reading.clone(), hash.clone());
-        subtree.get(key, storage).await
+        let mut hash = hash.clone();
+        loop {
+            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
+            let NodeBody::Index(index) = node.body() else {
+                return value_in(&node, key);
+            };
+            if index.is_empty() {
+                return Ok(None);
+            }
+            let at = index.route(key.as_ref())?;
+            if let Some(buffer) = index.buffer_for(at)
+                && let Some(op) = buffer.resolve::<Key>(key.as_ref())?
+            {
+                return Ok(match op {
+                    NoveltyOp::Assert(value) => Some(value),
+                    NoveltyOp::Retract => None,
+                });
+            }
+            hash = index.hash_at(at)?.clone();
+        }
     }
 
     /// Serializes the buffered tree as-is (buffers intact) into `delta`,
@@ -1979,7 +1997,17 @@ impl Ahead {
                 let Ok(first) = index.route(start.as_ref()) else {
                     continue;
                 };
-                let last = if start == end {
+                let point = start == end;
+                // A look-up ends at a write buffered here, as `follow` has it.
+                // An op goes on to its leaf whatever is buffered on the way.
+                if point
+                    && span.is_none()
+                    && let Some(buffer) = index.buffer_for(first)
+                    && !matches!(buffer.resolve::<Key>(start.as_ref()), Ok(None))
+                {
+                    continue;
+                }
+                let last = if point {
                     first
                 } else {
                     index.route(end.as_ref()).unwrap_or(first)
@@ -2374,7 +2402,8 @@ mod tests {
 
     /// Opening ranges ahead reads each node their look-ups need once, a whole
     /// level of them at a time, and leaves the look-ups nothing to read. It
-    /// reads nothing else: not the path of a key whose write is buffered.
+    /// reads nothing else: not the path of a key whose write is buffered, in
+    /// memory or in a stored node.
     #[dialog_common::test]
     async fn it_opens_ranges_ahead_a_level_at_a_time() -> Result<()> {
         let blocks = ObservingBlocks::new();
@@ -2403,7 +2432,24 @@ mod tests {
         // The same path again, for which nothing more is read.
         ranges.push(ranges[0]);
 
-        for loaded in [false, true] {
+        // The same tree with writes of two of those keys in its stored root.
+        let mut held = HitchhikerTree::open(&tree);
+        held = held
+            .insert_deferred(800u32.to_be_bytes(), vec![3; 4], &blocks)
+            .await?;
+        held = held.delete_deferred(1200u32.to_be_bytes(), &blocks).await?;
+        let root = held.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+        let written = PersistentTree::seal(tree.reading().clone(), root);
+
+        let mut plain = 0;
+        // With how many of the leaves a buffered write spares.
+        for (tree, loaded, spared) in [
+            (&tree, false, 0),
+            (&tree, true, 1),
+            (&written, false, 2),
+            (&written, true, 3),
+        ] {
             let mut read = Vec::new();
             for ahead in [false, true] {
                 let storage = Holding::new(&blocks);
@@ -2416,7 +2462,8 @@ mod tests {
                 blocks.reset();
                 if ahead {
                     live.open_ahead(&ranges, &storage).await;
-                    assert!(blocks.peak_reads_in_flight() >= 39, "leaves go together");
+                    let peak = blocks.peak_reads_in_flight();
+                    assert!(peak >= 40 - spared, "leaves go together");
                 }
                 let opened = blocks.read_log().len();
                 let mut found = Vec::new();
@@ -2431,6 +2478,11 @@ mod tests {
                 read.push((log, found));
             }
             assert_eq!(read[0], read[1], "the same nodes, each once");
+            let nodes = read[0].0.len();
+            plain = plain.max(nodes);
+            // The root is read already where a write went into it.
+            let read = nodes + usize::from(loaded);
+            assert_eq!(read, plain - spared, "no leaf of a buffered write");
         }
         Ok(())
     }
