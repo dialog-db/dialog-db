@@ -3064,7 +3064,11 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
             let mut author = new()?;
             let mut meant = Vec::new();
             let land = async |text: &str, whose: &mut Analyzer| -> Result<Vec<String>> {
-                let checked = taken(check_on(whose, &branch, text, &env).await?)?;
+                let checked = match text.contains("app/named") {
+                    true => check_on(whose, &branch, text, &env).await?,
+                    false => check(whose, text),
+                };
+                let checked = taken(checked)?;
                 let stored = rules(&checked);
                 apply(whose, &branch, &checked, &env).await?;
                 Ok(stored)
@@ -3074,10 +3078,18 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
                     land(text, &mut new()?).await?;
                 }
             }
-            for text in [CLAIMS, SHOWN, NAMED] {
+            // With a peer's claims beside, a check refuses the word: it does not
+            // tell which of them its rule means.
+            let word = !first || peers == 0;
+            for text in [CLAIMS, SHOWN] {
                 land(text, &mut author).await?;
             }
-            for text in LATER {
+            if word {
+                land(NAMED, &mut author).await?;
+            }
+            let mut later = LATER.to_vec();
+            later.retain(|text| word || !text.contains("app/named"));
+            for text in &later {
                 meant.push(land(text, &mut author).await?);
             }
             if !first {
@@ -3085,12 +3097,12 @@ async fn it_has_in_force_what_was_accepted_whichever_documents_are_told() -> Res
                     land(text, &mut new()?).await?;
                 }
             }
-            let mut told: Vec<(Vec<&str>, Vec<&Vec<String>>)> = (LATER.iter().zip(&meant))
+            let mut told: Vec<(Vec<&str>, Vec<&Vec<String>>)> = (later.iter().zip(&meant))
                 .map(|(text, meant)| (vec![*text], vec![meant]))
                 .collect();
-            told.push((LATER.to_vec(), meant.iter().collect()));
+            told.push((later.clone(), meant.iter().collect()));
             told.push((
-                LATER.iter().rev().copied().collect(),
+                later.iter().rev().copied().collect(),
                 meant.iter().rev().collect(),
             ));
             // As their authors stored them, and then with no rule that says which

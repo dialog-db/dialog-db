@@ -635,10 +635,14 @@ impl Ahead {
             }
         }
         untold.take(found, &mut told);
+        // What a view brings is told to every document, so one read without it
+        // is read again.
+        let whole = same.iter().map(|same| *same && untold.brought.is_empty());
+        let earlier = Some(readings.earlier(whole.collect()));
         Ok(Ahead {
             told,
             untold,
-            earlier: Some(readings.earlier(same)),
+            earlier,
         })
     }
 }
