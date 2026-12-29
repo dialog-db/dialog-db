@@ -777,7 +777,10 @@ enum Lock {
 /// directory.
 async fn creating(handle: &FileSystemHandle, path: &Path) -> Result<Creating, FileSystemError> {
     let at = path.with_file_name(CREATE_LOCK);
-    let turn = turn(&at).lock_owned().await;
+    // The turn at the directory's own path, not at the lock file's: a name
+    // that comes from outside may be the lock file's, and a create of it would
+    // wait for itself.
+    let turn = turn(path.parent().unwrap_or(&at)).lock_owned().await;
     let file = {
         let at = at.clone();
         spawn_blocking(move || system_lock(&at, CREATE_WAIT))
@@ -1186,7 +1189,8 @@ async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
 }
 
 /// The turns of this process's writers, by lock file, or by the file itself
-/// where they take turns and no lock file ([`in_turn`]): an entry lives while
+/// where they take turns and no lock file ([`in_turn`]), or by the directory
+/// for a create in it ([`creating`]): an entry lives while
 /// some task holds or waits for its turn, since each holds the turn's
 /// `Arc`. A lock file nobody holds or waits for keeps no entry beyond the
 /// next miss, which drops every entry no task holds, so the map holds at
@@ -1813,6 +1817,20 @@ mod tests {
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<Result<_, _>>()?;
         assert_eq!(left, [CREATE_LOCK]);
+        Ok(())
+    }
+
+    /// The name of a credential comes from outside, and may be the lock file's.
+    /// Creating it answers that it is there, as the lock file is, and does not
+    /// wait for the turn it holds itself. The directory still takes creates.
+    #[dialog_common::test]
+    async fn it_answers_a_create_named_as_the_lock_file() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let named = FileSystemHandle::try_from(dir.path().join(CREATE_LOCK))?;
+        let create = create_locked(&named, b"key", Kept::Secret);
+        assert!(!tokio::time::timeout(Duration::from_secs(5), create).await??);
+        let other = FileSystemHandle::try_from(dir.path().join("self"))?;
+        assert!(create_locked(&other, b"key", Kept::Secret).await?);
         Ok(())
     }
 

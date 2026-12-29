@@ -635,6 +635,7 @@ took two kinds of thing.
 An app may give up a save while it runs, by a timeout for one. In the file store
 such a save, or a removal, could still land later and replace or remove a
 credential, a site's secret or a delegation that was saved in the meantime. A
+delegation that was forgotten could come back that way. A
 change of one of these now either has not begun when it is given up, and does
 nothing, or it is done before the next one begins.
 
