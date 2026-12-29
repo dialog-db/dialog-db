@@ -100,6 +100,10 @@ mod definition_built;
 mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_lowered.rs"]
+mod definition_lowered;
+#[path = "definition_round.rs"]
+mod definition_round;
 #[path = "definition_syntax.rs"]
 mod definition_syntax;
 #[path = "definition_types.rs"]
