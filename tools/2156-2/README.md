@@ -40,6 +40,8 @@ Without optimisation the four `long_rule_tests` overflow their stack.
 | `zz_a_reference_under_a_later_value` | R9: what the guard over a carried reference is for |
 | `zz_killed` | R10: SIGKILL at `KILLS` moments |
 
+`web/` migrates a store 0.5.0 wrote in a browser; see its README.
+
 ## Round trips
 
 `trips.rs` goes to `rust/dialog-remote-fs/tests/` of each checkout, with
