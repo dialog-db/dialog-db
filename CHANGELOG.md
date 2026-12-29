@@ -3280,7 +3280,8 @@ What this changes for you:
 - A replica whose damaged blocks a remote holds opens, reads and commits as before.
 - Where no remote has the block, or none answers, the error says that the block is
   damaged in the local archive and names it. It said that bytes did not match a hash,
-  and not of which block.
+  and not of which block. Not so for a block of a layer (`memory:notes`): the error
+  still says that it is not held in the local archive and could not be fetched now.
 - A local cell that does not decode, a branch head above all, is
   `ResolveError::Damaged { cell, reason }`. It was `ResolveError::Decode`, which is
   now only for what a remote answers. A `match` over every `ResolveError` needs the new
