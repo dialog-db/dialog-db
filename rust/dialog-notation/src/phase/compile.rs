@@ -290,6 +290,7 @@ fn shaped(
     definition: &Definition,
     shapes: &Shapes,
 ) -> Result<Option<crate::view::shape::Shaped>, Error> {
+    use crate::view::shape::For;
     let [fact] = definition.assert.as_slice() else {
         return Ok(None);
     };
@@ -358,14 +359,22 @@ fn shaped(
     // Each premise as written, a read of another shape a read: what the
     // rule is stored as reads that relation as any rule does.
     let (whole, reads) = (value, premises.clone());
-    let Some((value, premises)) = crate::view::shape::called(&whole, premises, shapes)? else {
+    crate::view::shape::unmarked(&whole, &premises)?;
+    let Some((value, premises, placed)) = crate::view::shape::called(&whole, premises, shapes)?
+    else {
         return Ok(None);
     };
     crate::view::shape::recursive(relation, &premises)?;
     let calls = premises != reads || value != whole;
-    let (value, premises, required) = crate::view::shape::elided(&value, premises);
-    let mut shaped =
-        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &required)?;
+    // What it comes to follows from its value, its premises and the fact it
+    // concludes alone, which is what `stored_of` holds.
+    let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
+        let (shown, reads, mut needed) = crate::view::shape::elided(value, premises.clone(), to);
+        needed.extend(placed);
+        crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
+            .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
+    };
+    let mut shaped = of(&value, premises, For::Page, placed)?;
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
@@ -382,15 +391,14 @@ fn shaped(
             shaped.stored_of = kept.stored_of.clone();
         }
         None => {
-            shaped.stored = match calls {
+            // What may be missing in text, an attribute or a handler is a part
+            // of its own in a rule, and a hole of its row to the page.
+            let (whole, reads, _) = &stored_of;
+            shaped.stored = match calls || crate::view::shape::marked(whole) {
                 false => crate::view::stored::rules(&shaped, fact)?,
                 true => {
-                    let (whole, reads, _) = &stored_of;
-                    let (value, reads, required) = crate::view::shape::elided(whole, reads.clone());
-                    let whole = crate::view::shape::Shaped::new(
-                        relation, &fact.of, &value, reads, &required,
-                    )?;
-                    crate::view::stored::rules(&whole, fact)?
+                    let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
+                    crate::view::stored::rules(&laid, fact)?
                 }
             };
             shaped.stored_of = Some(Arc::new(stored_of));

@@ -703,7 +703,7 @@ pub(crate) async fn refuse_laid(
     (rule, body, reason): RefusedLaid,
     laid: Ephemeral,
     lines: Vec<Source>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> EvaluationError {
     let map = reason.stored_variable().and_then(|name| {
         let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
@@ -1022,7 +1022,7 @@ impl<T> Capabilities for T where
 
 /// A read's capabilities, erased: the type every query environment
 /// holds its environment as.
-pub(crate) type Erased = dyn Capabilities;
+pub(crate) type Erased<'a> = dyn Capabilities + 'a;
 
 pub(crate) struct QueryEnv<'a> {
     /// Owned (cheaply cloned: shared caches) so the env's only
@@ -1092,7 +1092,7 @@ pub(crate) struct QueryEnv<'a> {
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 }
 
 /// What a query asks for ahead of reading it.
@@ -1226,7 +1226,7 @@ impl<'a> QueryEnv<'a> {
     /// A runtime env over `sources` alone (see [`layered`](Self::layered)):
     /// what the tests build directly.
     #[cfg(test)]
-    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::layered(sources, None, overlay, env, Report::default(), false)
     }
 
@@ -1255,7 +1255,7 @@ impl<'a> QueryEnv<'a> {
         sources: Vec<Source>,
         layered: Option<Arc<SessionLayers>>,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -1294,7 +1294,7 @@ impl<'a> QueryEnv<'a> {
 
     /// A runtime env over `composite`: its lines and its memory layers
     /// (see [`layered`](Self::layered)).
-    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::composed(composite, overlay, env, Report::default(), false)
     }
 
@@ -1305,7 +1305,7 @@ impl<'a> QueryEnv<'a> {
     pub(crate) fn reporting(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         report: Report,
     ) -> Self {
         Self::composed(composite, overlay, env, report, true)
@@ -1314,7 +1314,7 @@ impl<'a> QueryEnv<'a> {
     fn composed(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -2104,7 +2104,7 @@ impl Clone for QueryEnv<'_> {
 /// built in its box ([`Select::execute_boxed`](crate::Select)).
 pub(crate) async fn select_from_source<'a>(
     source: &Source,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     input: Selector<Constrained>,
 ) -> Result<FactStream<'a>, DialogCorpusError> {
     let select = crate::Select::from_view(source.as_view(), input);
@@ -2142,7 +2142,7 @@ trait Walk: 'static {
     /// direction.
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2157,7 +2157,7 @@ impl Walk for Forward {
 
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2182,7 +2182,7 @@ impl<Env: ?Sized + 'static> Walk for Backward<Env> {
     #[allow(clippy::manual_async_fn)]
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -6087,27 +6087,50 @@ impl<'a> QueryEnv<'a> {
     /// The heads of `rule` re-spelled onto the attribute concept
     /// `attribute`, cached on the first line by content address: one per
     /// write of the relation, which a rule writing it about two entities
-    /// makes twice.
+    /// makes twice. `None` for a rule whose heads cannot be made, which
+    /// joins `skipped`: it is left out, and fails no read of what the other
+    /// rules and the facts say.
     fn head_for(
         &self,
         rule: &DeductiveRule,
         on: &Entity,
-    ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
+        skipped: &mut Vec<Entry>,
+    ) -> Option<Arc<[DeductiveRule]>> {
         let cache = self
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
+        let mut leave_out = |reason: RuleError| {
+            skipped.push(Entry::RuleSkipped {
+                rule: rule.this(),
+                concludes: on.clone(),
+                reason,
+            });
+            None
+        };
+        #[cfg(test)]
+        if cache
+            .as_ref()
+            .is_some_and(|cache| cache.headless.lock().contains(&rule.this()))
+        {
+            return leave_out(RuleError::IllTyped {
+                reason: "rule head: refused by a test".into(),
+            });
+        }
         let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
             && let Some(heads) = cache.head(identity, on)
         {
-            return Ok(heads);
+            return Some(heads);
         }
-        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
+        let heads: Arc<[DeductiveRule]> = match head_onto(rule, on) {
+            Ok(heads) => heads.into(),
+            Err(reason) => return leave_out(reason),
+        };
         if let (Some(cache), Some(identity)) = (cache, identity) {
             cache.record_head(identity, on.clone(), heads.clone());
         }
-        Ok(heads)
+        Some(heads)
     }
 
     /// The rule bundle for `descriptor`, resolved from every layer.
@@ -6198,10 +6221,8 @@ impl<'a> QueryEnv<'a> {
                 let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
                 for (rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
-                    let heads = match self.head_for(&rule, &on) {
-                        Ok(heads) => heads,
-                        Err(_) if self.verdict_on().is_some() => continue,
-                        Err(error) => return Err(error),
+                    let Some(heads) = self.head_for(&rule, &on, skipped) else {
+                        continue;
                     };
                     for head in heads.iter() {
                         let admitted = head.concludes_for(kind);
@@ -6251,7 +6272,18 @@ impl<'a> QueryEnv<'a> {
                         let read = match read {
                             Ok(read) => read,
                             Err(_) if self.verdict_on().is_some() => continue,
-                            Err(error) => return Err(EvaluationError::Store(error.to_string())),
+                            // It costs the rule and not whoever reads the
+                            // relation: a peer's rule can bring it about.
+                            Err(error) => {
+                                skipped.push(Entry::RuleSkipped {
+                                    rule: rule.this(),
+                                    concludes: on.clone(),
+                                    reason: RuleError::IllTyped {
+                                        reason: error.to_string(),
+                                    },
+                                });
+                                continue;
+                            }
                         };
                         let head = read.unwrap_or_else(|| head.clone());
                         if let Some(every) = every.as_mut() {
@@ -6331,11 +6363,9 @@ impl<'a> QueryEnv<'a> {
                     };
                     let read = kind.is_none()
                         || concludes()
-                        || match self.head_for(&rule, &on) {
-                            Ok(heads) => heads.iter().any(|head| head.concludes_for(kind)),
-                            Err(_) if self.verdict_on().is_some() => false,
-                            Err(error) => return Err(error),
-                        };
+                        || self
+                            .head_for(&rule, &on, skipped)
+                            .is_some_and(|heads| heads.iter().any(|head| head.concludes_for(kind)));
                     #[cfg(test)]
                     let read = read || self.untyped();
                     if read {
