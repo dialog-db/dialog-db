@@ -1128,16 +1128,15 @@ impl Conjunction {
         // What the merge reads is few rows and here, and the range is not.
         if let Some(merged) = merged
             && self.may_be_derived(true, env).now_or_never() == Some(false)
-            && merged.is_small_and_held(row, env).await
         {
-            return Ok(Choice::Merge);
-        }
-        // The index over what either way reads tells the two apart before a
-        // leaf is read, where an estimate reads the leaves at the edges.
-        if let Some(merged) = merged
-            && let Some(balanced) = self.measured(merged, row, env).await
-        {
-            return Ok(chosen(balanced));
+            if merged.is_small_and_held(row, env).await {
+                return Ok(Choice::Merge);
+            }
+            // The index over what either way reads tells the two apart before
+            // a leaf is read, where an estimate reads the leaves at the edges.
+            if let Some(balanced) = self.measured(merged, row, env).await {
+                return Ok(chosen(balanced));
+            }
         }
         if merged.is_none() && !self.steps.iter().any(is_computed) {
             return Ok(chosen(estimates.await));
@@ -1190,10 +1189,25 @@ impl Conjunction {
                 }
                 future::pending().await
             };
+            // Where the rules are still asked for, the index is asked beside
+            // the estimates, and nothing waits for the rules alone.
+            let told = async {
+                let measured = async {
+                    match merged {
+                        Some(merged) => self.measured(merged, row, env).await,
+                        None => None,
+                    }
+                };
+                match future::select(pin!(measured), estimates).await {
+                    future::Either::Left((Some(balanced), _)) => balanced,
+                    future::Either::Left((None, estimates)) => estimates.await,
+                    future::Either::Right((balanced, _)) => balanced,
+                }
+            };
             // The first read is polled first from here: where it and an
             // estimate wait for one block, an estimate that fails says nothing
             // of it.
-            match future::select(pin!(fetching), estimates).await {
+            match future::select(pin!(fetching), pin!(told)).await {
                 future::Either::Left((ended, _)) => {
                     ended?;
                     false
