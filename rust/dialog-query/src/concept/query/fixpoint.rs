@@ -236,7 +236,7 @@ pub struct Answer {
     /// as: derivations raised together may stand above each of them, and
     /// the source of the row is asked of them one by one, so that it is the
     /// same in whatever order they are found.
-    newest: Option<Box<Standing>>,
+    pub newest: Option<Box<Standing>>,
     /// Which reads of its concept find the row, where not all of those that
     /// find what is in the primary layer do.
     pub found: Option<Arc<Found>>,
