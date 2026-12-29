@@ -860,6 +860,48 @@ common case and is not the only fact that can complete a match.
   reads fires on that relation alone, as it did. Write it again to have it fire
   on each, and uninstall the older one.
 
+### Breaking: a save lands whatever others changed, with the line there or without
+
+[#2425](https://github.com/dialog-db/dialog-db/pull/2425), part of [#2315](https://github.com/dialog-db/dialog-db/issues/2315).
+
+After a pull, the next save ran the effects over all that the pull had adopted.
+Where the pull had not brought it, the save waited for the remote, and without
+the line it was refused. Now a save compares only what is held here. The rest is
+kept as owed, a sync brings it, and each effect it concerns fires then, once.
+
+What this changes for you:
+
+- A save on a device that is offline is no longer refused for what a pull did not
+  bring: neither for the facts others changed, nor for the rules, nor for what a
+  rule reads or writes. It is still refused where it writes into a part of the
+  database the device does not hold
+  ([#2322](https://github.com/dialog-db/dialog-db/issues/2322)).
+- After a pull with `Download::QueriedRanges` or `Download::Everything` an effect
+  fires at the first save, as before. After a plain `Branch::pull` with
+  `Download::MinimalRanges` it fires at the first save after a sync has brought
+  what it needs. `Stack::sync` runs the effects itself, as before, and takes no
+  round trip more.
+- With the line there, the first save after a plain pull asks for less: it no
+  longer reads what others changed, and waits only where it writes into, or an
+  effect it wakes reads, a part that is not held here.
+- Where the rules themselves are not held, a save of facts lands and wakes its
+  effects later. A command, and installing or withdrawing a rule, is refused with
+  the new `CommitError::RulesUnread`, and nothing is written.
+  A `match` over every `CommitError` needs an arm for it.
+- An effect installed while something is owed also runs over that, once it comes:
+  for this device those facts arrive after the effect.
+
+Why: what others changed is no reason to keep a person from saving their own
+work.
+
+#### Compatibility and migration
+
+- Nothing stored or synced is rewritten, no identity changes, and there is
+  nothing to run. What is owed is kept in the device's local cell `owed`, which
+  this release adds.
+- An older release does not read that cell: what is owed when a device goes back
+  to one does not fire.
+
 ### Breaking: a count where a row stands is refused
 
 For [#2097](https://github.com/dialog-db/dialog-db/issues/2097).
