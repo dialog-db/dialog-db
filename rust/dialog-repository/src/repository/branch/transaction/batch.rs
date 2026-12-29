@@ -1311,7 +1311,6 @@ impl TransactionCommit<&Branch> {
                     let refused = Refused {
                         stack: stack.as_ref(),
                         base: root.as_ref(),
-                        expected: base_version,
                         written: &written,
                     };
                     return Err(Box::pin(refused.judge(error, erased(env))).await);
@@ -1495,7 +1494,6 @@ impl TransactionCommit<TransactionBatch> {
                     let refused = Refused {
                         stack: self.stack.as_ref(),
                         base: batch.base.as_ref(),
-                        expected: batch.base_version.clone(),
                         written: &written,
                     };
                     return Err(Box::pin(refused.judge(error, erased(env))).await);
@@ -1682,43 +1680,36 @@ struct Refused<'a> {
     stack: Option<&'a StackContext>,
     /// The tree of the head the chain was built on.
     base: Option<&'a TreeReference>,
-    /// The version of that head's cell.
-    expected: Option<MemoryVersion>,
     /// The layers the link writes into.
     written: &'a [Entity],
 }
 
 impl Refused<'_> {
     /// The error the commit of a link whose mint failed with `error`
-    /// answers. Nothing was written.
+    /// answers. Nothing was written, and what the stack reads is as it was:
+    /// a block this commit asked for and no store answered is no reason to
+    /// refuse a read that does not need it.
     ///
     /// A read the commit made of a durable layer's tree in a rule's body
-    /// can meet a block that is on no store this replica reaches. The tree
-    /// is then held as one that does not read through, and the stack reads
-    /// the layers again without the claims naming it. When the tree is the
-    /// one a layer stands at, its newest claim, the layer stands at it
-    /// still, and the commit fails as a read of that layer fails, with
-    /// `UnreadLayer` naming the layer, the tree and the block: run again,
-    /// it meets the same layer. When the link writes into that layer, the
-    /// read was one its write fired, and the write is refused as one into
-    /// a layer standing at a tree that does not read, `LayerUnread`, as it
-    /// is when run again (see [`refuse_unread_layers`]). When the tree is
-    /// an older claim's, the commit is refused as one whose layers moved
-    /// under it: run again, it reads the layer without that claim and
-    /// lands.
+    /// can meet a block that is on no store this replica reaches. The commit
+    /// then fails as a read of that layer that takes the block fails, with
+    /// `UnreadLayer` naming the layer, the tree and the block. When the link
+    /// writes into that layer, the read was one its write fired, and the
+    /// write is refused as one that meets the block itself, `LayerUnread`.
+    /// Run again, the commit asks for the block again, and lands once a
+    /// store answers.
     ///
     /// A write into a layer that met the block has already said so
     /// (`LayerUnread`, or `RetractionUnread` beside an older claim), and
-    /// any other failure is the commit's own. A write that met a block of
-    /// the tree the layer stands at held that tree as one that does not
-    /// read through: the layer stands at it, reported, as when a rule's
-    /// read met it.
+    /// any other failure is the commit's own.
     async fn judge(self, error: CommitError, store: &dyn TreeEnv) -> CommitError {
         let Some(stack) = self.stack else {
             return error;
         };
         let state = &stack.state;
-        let tree = match &error {
+        match &error {
+            // A rule of this commit found the tree so, and the layers are
+            // read again without the claims naming it.
             CommitError::LayerUnread { tree, .. } if state.is_faulted(tree) => {
                 return match state.repin(self.base, store).await {
                     Ok(_) => {
@@ -1729,45 +1720,23 @@ impl Refused<'_> {
                 };
             }
             CommitError::RetractionUnread { .. } | CommitError::LayerUnread { .. } => return error,
-            _ => match state.blame(&stack.pinned, &error, store).await {
-                Some(tree) => tree,
-                None => return error,
-            },
+            _ => {}
+        }
+        let Some((layer, tree)) = state.blame(&stack.pinned, &error, store).await else {
+            return error;
         };
         let reason = read_failure(&error);
-        state.fault(
-            &tree,
-            Unread {
-                reason: reason.clone(),
-                later: true,
-            },
-        );
-        let repinned = match state.repin(self.base, store).await {
-            Ok(repinned) => repinned,
-            Err(unread) => return unread,
-        };
-        stack.scheduled.set();
-        let standing = repinned.blocked.iter().position(|blocked| {
-            blocked
-                .as_ref()
-                .is_some_and(|(claim, _)| claim.tree == tree)
-        });
-        match standing.and_then(|index| state.layers().get(index)) {
-            Some(layer) if self.written.contains(layer) => CommitError::LayerUnread {
-                layer: layer.clone(),
+        match self.written.contains(&layer) {
+            true => CommitError::LayerUnread {
+                layer,
                 tree,
                 reason,
             },
-            Some(layer) => CommitError::Fact(DialogCorpusError::UnreadLayer {
-                layer: layer.clone(),
+            false => CommitError::Fact(DialogCorpusError::UnreadLayer {
+                layer,
                 tree: tree.to_string(),
                 reason,
             }),
-            None => PublishError::VersionMismatch {
-                expected: self.expected,
-                current: Current::Unknown,
-            }
-            .into(),
         }
     }
 }
@@ -3021,15 +2990,12 @@ where
                     }
                     Ok(Err(error)) | Err(error) => Err(error),
                 };
-                return (finds, minted);
+                return minted;
             }
         }));
     }
     let mut minting = stream::iter(minting).buffered(LAYERS_TOGETHER);
-    while let Some((finds, minted)) = minting.next().await {
-        // Of the trees that do not read through, the stack learns what the
-        // writes up to the first refusal found, as if made one by one.
-        finds.settle();
+    while let Some(minted) = minting.next().await {
         let (durable, landed, told, rules) = minted?;
         if let Some(asked) = &mut asked {
             for (fact, held) in told {
@@ -3289,10 +3255,7 @@ where
             let reason = read_failure(&error);
             let unheld = !corrupt(&error) && reason.contains("blake3#");
             let judged = match judge(error, locally).await? {
-                Ok(()) if *answered && unheld => Err(Unread {
-                    reason: reason.clone(),
-                    later: true,
-                }),
+                Ok(()) if *answered && unheld => Err(Unread::away(reason.clone())),
                 judged => judged,
             };
             return match judged {

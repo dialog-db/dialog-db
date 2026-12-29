@@ -522,7 +522,7 @@ impl<'a> QueryLayer<'a> {
                     .map(|_| None)
                     .chain(durables.layers().iter().cloned().map(Some))
                     .collect();
-                sources.extend(durables.lines(pinned).iter().map(DurableLayer::source));
+                sources.extend(durables.lines(pinned).iter().map(DurableLayer::read));
                 names
             }
             _ => Vec::new(),

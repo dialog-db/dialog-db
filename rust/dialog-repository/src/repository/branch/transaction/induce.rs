@@ -1908,11 +1908,7 @@ async fn lacking(
             return None;
         }
         if fetched && known.is_none() {
-            let why = Unread {
-                reason: read_failure(error),
-                later: true,
-            };
-            state.fault(tree, why);
+            state.lacks(tree, Unread::away(read_failure(error)));
         }
         return lack(&durable.layer, block, false);
     }
