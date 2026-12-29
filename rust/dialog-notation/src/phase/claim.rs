@@ -64,7 +64,9 @@ use crate::written::{Path, Segment};
 
 use super::resolve::{self, Fit};
 use super::view::Bound;
-use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
+use super::{
+    Refusal, apply, is_type_word, listing, member, option, typed, typed_number, written_type,
+};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -433,6 +435,10 @@ impl Type {
                     _ => "keyed collection's entry, `{key value}`,",
                 }
             )),
+            (Type::Enum(cases), Syntax::Map(_) | Syntax::Tuple(_)) => {
+                let cases: Vec<String> = cases.iter().map(|case| format!("`:{case}`")).collect();
+                Some(format!("{value} where one of {} stands", cases.join(", ")))
+            }
             (_, Syntax::Map(_) | Syntax::Tuple(_)) => {
                 Some(format!("{value} where {} stands", self.form()))
             }
@@ -566,10 +572,15 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
         ("natural" | "integer", Value::Float(float))
             if float.is_finite() && float.fract() == 0.0 =>
         {
-            let whole = *float as i128;
-            (whole as f64 == *float)
-                .then(|| as_number(word, &Value::SignedInt(whole)))
-                .flatten()
+            // A cast stops at the widest integer, which is another number:
+            // 2^127 is no integer of 128 bits, and is a natural.
+            let past = 2f64.powi(127);
+            let whole = match *float {
+                float if float < -past || float >= 2.0 * past => return None,
+                float if float < 0.0 => Value::SignedInt(float as i128),
+                float => Value::UnsignedInt(float as u128),
+            };
+            as_number(word, &whole)
         }
         _ => None,
     }
@@ -3492,8 +3503,8 @@ impl Relations {
     /// whatever that is: a count a fold binds, `natural`, where no other
     /// premise binds its subject, as much as the value a group's fold
     /// gives, typed `any`.
-    pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.concept_claim(name, value).is_some()
+    pub fn has_concept(&self, name: &str, value: &Type, concluded: &Syntax) -> bool {
+        self.concept_claim(name, value, concluded).is_some()
     }
 
     /// The claim of `name` a concept whose record is `value` derives into,
@@ -3501,9 +3512,16 @@ impl Relations {
     /// claim whose value fits, or else the only one that does with a value
     /// the body leaves generic taken as the claim's, as a `deduce` takes it,
     /// a member that is always there one that may be missing, a listing one
-    /// of more cases, and any other type one that holds every value of it, as
-    /// `integer` holds a natural.
-    pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
+    /// of more cases, any other type one that holds every value of it, as
+    /// `integer` holds a natural, and a number written out in `concluded`, the
+    /// value of the concept's head, of whichever number type of the claim
+    /// holds it.
+    pub(crate) fn concept_claim(
+        &self,
+        name: &str,
+        value: &Type,
+        concluded: &Syntax,
+    ) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
                 (Type::Any, _) => true,
@@ -3539,10 +3557,45 @@ impl Relations {
         {
             return Some(claim);
         }
-        let mut fitting = declared
-            .iter()
-            .filter(|claim| fits(&claim.value, value, true));
+        let mut fitting = declared.iter().filter(|claim| {
+            fits(
+                &claim.value,
+                &numbered(&claim.value, value, concluded),
+                true,
+            )
+        });
         fitting.next().filter(|_| fitting.next().is_none())
+    }
+}
+
+/// `typed`, the type of what a concept concludes, `concluded`, with each
+/// number written out in it of the type `declared` says where that holds it:
+/// how a number is spelled types nothing, so `1` and `1.0` are each an
+/// `integer` and a `float`.
+fn numbered(declared: &Type, typed: &Type, concluded: &Syntax) -> Type {
+    match (declared, typed, concluded) {
+        (Type::Word(word), _, Syntax::Constant(constant))
+            if as_number(word, constant).is_some() =>
+        {
+            declared.clone()
+        }
+        (Type::Record(declared), Type::Record(typed), Syntax::Map(entries)) => {
+            let told = |name: &str| {
+                let (_, field) = declared.iter().find(|(known, _)| known == name)?;
+                let (_, value) = entries.iter().find(|(key, _)| member(key) == Some(name))?;
+                Some((&field.kind, value))
+            };
+            let members = typed.iter().map(|(name, field)| {
+                let kind = match told(name) {
+                    Some((declared, value)) => numbered(declared, &field.kind, value),
+                    None => field.kind.clone(),
+                };
+                let optional = field.optional;
+                (name.clone(), Field { kind, optional })
+            });
+            Type::Record(members.collect())
+        }
+        _ => typed.clone(),
     }
 }
 
@@ -3615,5 +3668,66 @@ impl<T> std::ops::Deref for Uncompared<T> {
 impl<T> std::ops::DerefMut for Uncompared<T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
+    }
+}
+
+/// Whether an entry of a record is `... _`, which lets the others be.
+pub(crate) fn is_open(key: &Syntax, value: &Syntax) -> bool {
+    matches!((key, value), (Syntax::Reference(key), Syntax::Blank) if key == crate::pattern::REST)
+}
+
+/// Whether a claim of the type `kind` says what the type word `word` says.
+pub(crate) fn says(kind: &Type, word: &str) -> bool {
+    kind.word() == Some(word)
+        || match kind {
+            Type::Any => word == "any",
+            Type::Keyword | Type::Enum(_) => word == "keyword",
+            _ => false,
+        }
+}
+
+/// `is` with each type its claim, of the type `kind`, says already left out:
+/// `(text ?n)` of a `text` is `?n`.
+pub(crate) fn untyped(is: &Syntax, kind: &Type) -> Syntax {
+    if let Some(inner) = option(is) {
+        return apply("option", vec![untyped(inner, kind)]);
+    }
+    if let Some((cases, inner)) = listing(is) {
+        let claimed = |case: &&str| matches!(kind, Type::Enum(known) if known.iter().any(|known| known == case));
+        return match kind {
+            Type::Enum(known) if known.len() == cases.len() && cases.iter().all(claimed) => {
+                inner.clone()
+            }
+            _ => is.clone(),
+        };
+    }
+    if let Some((word, inner)) = written_type(is).or_else(|| typed_number(is))
+        && says(kind, word)
+    {
+        return inner.clone();
+    }
+    match (is, kind) {
+        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, value)| (key.clone(), untyped(value, kind)))
+                .collect(),
+        ),
+        (Syntax::Map(entries), Type::Record(fields)) if !crate::select::is_set(is) => Syntax::Map(
+            entries
+                .iter()
+                // A record in a fact is open, said or not.
+                .filter(|(key, value)| !is_open(key, value))
+                .map(|(key, value)| {
+                    let field =
+                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
+                    let value = match field {
+                        Some((_, Field { kind, .. })) => untyped(value, kind),
+                        None => value.clone(),
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+        ),
+        _ => is.clone(),
     }
 }

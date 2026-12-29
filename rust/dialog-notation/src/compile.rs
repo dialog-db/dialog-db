@@ -97,9 +97,9 @@ pub enum Step {
     /// (`design/views/differential-subscriptions.md`). Nothing of it is
     /// written to a branch.
     Shaped(Box<crate::view::shape::Shaped>),
-    /// A select of a shaped rule's value: answered by folding the first
-    /// frame of its subscription, and kept by the same levels. Nothing of
-    /// it is written.
+    /// A select of a view: answered by folding the first frame of its
+    /// subscription, and kept by the same levels. Nothing of it is written. A
+    /// select of a list or a record a rule builds is a [`Step::Query`].
     Subscribed(Box<crate::view::shape::Subscription>),
     /// A stored definition to uninstall, by its entity: the facts it is
     /// found by go, and its body stays to be read; a claim goes whole. They
@@ -588,6 +588,11 @@ pub struct Query {
     /// back, `(todo:9 :todo/text "x")`. Empty for a select that reports
     /// no fact.
     pub(crate) said: Vec<(String, Syntax)>,
+    /// The rules that build what it reads, where this program defined them.
+    /// What it answers comes of the rules the store holds: these only tell
+    /// what those will read, so it is asked for beside them and not after.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
+    pub(crate) known: Vec<DeductiveRule>,
 }
 
 /// What `Query::premised` gives: the premises a query's rows come from,
@@ -705,37 +710,137 @@ impl Query {
     /// gives where it gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
-        let read = self.premises.iter().filter_map(|premise| match premise {
-            DialogPremise::Assert(Proposition::Concept(read)) => Some(read),
-            _ => None,
+        self.premises.iter().flat_map(|premise| match premise {
+            DialogPremise::Assert(read @ Proposition::Concept(_)) => facts_of(read, None),
+            _ => Vec::new(),
+        })
+    }
+
+    /// The facts the rules it [knows](Self::known) ask the store for, of the
+    /// entity asked about where it is given.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans_through(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let subject = match self.known.is_empty() {
+            true => None,
+            false => self.scans().find_map(|read| match read.of() {
+                dialog_query::Term::Constant(Value::Entity(of)) => Some(of.clone()),
+                _ => None,
+            }),
+        };
+        self.known.iter().flat_map(move |rule| {
+            let when = rule.descriptor().when;
+            let read = when
+                .iter()
+                .flat_map(|read| facts_of(read, subject.as_ref()));
+            read.collect::<Vec<_>>()
+        })
+    }
+
+    /// The relations the rules it [knows](Self::known) conclude and read: the
+    /// store is asked for the rules of each.
+    #[cfg(feature = "repository")]
+    pub(crate) fn looked_up(&self) -> impl Iterator<Item = Relation> + '_ {
+        let relations = self.known.iter().flat_map(|rule| {
+            let heads = rule.concluded().into_iter();
+            let heads = heads.filter_map(|field| field.the().to_string().parse().ok());
+            let when = rule.descriptor().when;
+            let read = when.iter().flat_map(|read| facts_of(read, None));
+            let read = read.filter_map(|fact| match fact.the() {
+                dialog_query::Term::Constant(Value::Symbol(the)) => Some(the.clone()),
+                _ => None,
+            });
+            heads.chain(read).collect::<Vec<Relation>>()
         });
-        read.flat_map(|read| {
+        relations.collect::<BTreeSet<_>>().into_iter()
+    }
+}
+
+/// The facts `read` asks the store for, `subject` in the place of the
+/// variable a rule's own entity is, where it is known.
+#[cfg(feature = "repository")]
+fn facts_of(read: &Proposition, subject: Option<&Entity>) -> Vec<AttributeQueryAll> {
+    let of = |term: Option<&dialog_query::Term<Entity>>, name: Option<&str>| match (term, subject) {
+        (Some(term @ dialog_query::Term::Constant(_)), _) => term.clone(),
+        (_, Some(subject)) if name == Some("this") => dialog_query::Term::from(subject.clone()),
+        _ => dialog_query::Term::var("of"),
+    };
+    let fact = |the, of, is| AttributeQueryAll::new(the, of, is, dialog_query::Term::var("cause"));
+    match read {
+        Proposition::Attribute(read) => {
+            let named = matches!(read.the(), dialog_query::Term::Constant(_));
+            let is = match read.is() {
+                is @ dialog_query::Term::Constant(_) => is.clone(),
+                _ => dialog_query::Term::var("is"),
+            };
+            let of = of(Some(read.of()), read.of().name());
+            named
+                .then(|| fact(read.the().clone(), of, is))
+                .into_iter()
+                .collect()
+        }
+        Proposition::Concept(read) => {
             let given = |name: &str| match read.terms.get(name) {
                 Some(dialog_query::Term::Constant(value)) => Some(value.clone()),
                 _ => None,
             };
-            let of = match given("this") {
-                Some(Value::Entity(of)) => dialog_query::Term::from(of),
-                _ => dialog_query::Term::var("of"),
+            let constant = match given("this") {
+                Some(Value::Entity(of)) => Some(dialog_query::Term::from(of)),
+                _ => None,
             };
-            read.predicate
-                .with()
-                .iter()
-                .filter_map(move |(name, field)| {
+            let this = read.terms.get("this").and_then(|term| term.name());
+            let of = of(constant.as_ref(), this);
+            let fields = read.predicate.with().iter();
+            fields
+                .filter_map(|(name, field)| {
                     let is = given(name).map(dialog_query::Term::Constant);
                     let the = field.the().to_string().parse::<dialog_query::Relation>();
-                    Some(AttributeQueryAll::new(
+                    Some(fact(
                         dialog_query::Term::from(the.ok()?),
                         of.clone(),
                         is.unwrap_or_else(|| dialog_query::Term::var("is")),
-                        dialog_query::Term::var("cause"),
                     ))
                 })
-        })
+                .collect()
+        }
+        _ => Vec::new(),
     }
 }
 
 impl Query {
+    /// Keep the rules of `shapes` that build what it reads, and what those
+    /// read: [`known`](Self::known).
+    #[cfg(feature = "repository")]
+    pub(crate) fn know(&mut self, shapes: &BTreeMap<String, crate::view::shape::Shaped>) {
+        fn read(premise: &Proposition) -> Vec<String> {
+            let facts = facts_of(premise, None).into_iter();
+            let read = facts.filter_map(|fact| match fact.the() {
+                dialog_query::Term::Constant(Value::Symbol(the)) => Some(the.to_string()),
+                _ => None,
+            });
+            read.collect()
+        }
+        if shapes.is_empty() {
+            return;
+        }
+        let asserted = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(premise) => Some(premise),
+            _ => None,
+        });
+        let mut open: Vec<String> = asserted.flat_map(read).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(relation) = open.pop() {
+            let Some(shaped) = shapes.get(&relation) else {
+                continue;
+            };
+            if seen.insert(relation) {
+                for rule in &shaped.stored {
+                    open.extend(rule.descriptor().when.iter().flat_map(read));
+                    self.known.push(rule.clone());
+                }
+            }
+        }
+    }
+
     /// Answer a report of a fold's relation as the relation folded, by
     /// `folded` ([`crate::phase::Relations::folded`]): `(app.board {:of
     /// b:1 :score 2})`, not the name the notation keeps the fold under.
@@ -2227,6 +2332,11 @@ fn refused(what: &str, error: impl std::fmt::Display) -> Error {
 /// number with `1` and `0` ([`crate::phase::claim::as_number`]), so
 /// `(?n = -0.0)` of a natural `?n` asks for the stored `0` as the
 /// pattern `(:a/n -0.0)` does.
+///
+/// A stored rule holds no integer past 64 bits. One that is a natural of 64
+/// bits is given as that natural, and any other, `1e30`, as the float it can
+/// only be written as: either is that number exactly, and the field says the
+/// type.
 fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     let not = |kind: &str| Error::Refused(format!("{text} is not {kind}"));
     // The number written out as a value of the whole-number type `word`,
@@ -2236,26 +2346,36 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .ok()
             .and_then(|written| crate::phase::claim::as_number(word, &written))
     };
+    let wide = || text.parse::<f64>().ok().map(Json::from);
     // A sized number is parsed as its type, and the engine fits it to
     // the size, or refuses it.
     match kind.map(|kind| (kind, sized(kind).0)) {
         Some((word, "natural")) => text
             .parse::<u64>()
             .ok()
+            .map(Json::from)
             .or_else(|| match whole(word)? {
-                Value::UnsignedInt(natural) => u64::try_from(natural).ok(),
+                Value::UnsignedInt(natural) => match u64::try_from(natural) {
+                    Ok(natural) => Some(Json::from(natural)),
+                    Err(_) => wide(),
+                },
                 _ => None,
             })
-            .map(Json::from)
             .ok_or_else(|| not("natural")),
         Some((word, "integer")) => text
             .parse::<i64>()
             .ok()
+            .map(|number| json!({ "integer:": number }))
             .or_else(|| match whole(word)? {
-                Value::SignedInt(integer) => i64::try_from(integer).ok(),
+                Value::SignedInt(integer) => {
+                    match (i64::try_from(integer), u64::try_from(integer)) {
+                        (Ok(number), _) => Some(json!({ "integer:": number })),
+                        (_, Ok(number)) => Some(Json::from(number)),
+                        _ => wide(),
+                    }
+                }
                 _ => None,
             })
-            .map(|number| json!({ "integer:": number }))
             .ok_or_else(|| not("integer")),
         Some((_, "float")) => text
             .parse::<f64>()
@@ -3532,13 +3652,17 @@ impl Scope {
     /// tie stands among what must hold, where the formula is under `unless`
     /// too, since it is of a constant.
     fn number_given(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
-        let written = self.term(is, kind);
         let held = |kind| {
             let number = syntax::number(text).ok()?;
             crate::phase::claim::as_number(kind, &number)
         };
-        if written.is_ok() || kind.and_then(held).is_none() {
-            return written;
+        let wide = match kind.and_then(held) {
+            Some(Value::UnsignedInt(natural)) => u64::try_from(natural).is_err(),
+            Some(Value::SignedInt(integer)) => i64::try_from(integer).is_err(),
+            _ => false,
+        };
+        if !wide {
+            return self.term(is, kind);
         }
         let place = self.fresh();
         let number = self.term(is, None)?;
@@ -4974,6 +5098,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     premises,
                     variables: scope.names,
                     said: Vec::new(),
+                    known: Vec::new(),
                 })));
             }
         }
@@ -5192,6 +5317,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             names: BTreeMap::new(),
             variables,
             said: Vec::new(),
+            known: Vec::new(),
         })));
     }
     let written = scope.rule("deduce", concept, None);
@@ -5212,6 +5338,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         premises,
         variables,
         said: Vec::new(),
+        known: Vec::new(),
     })))
 }
 

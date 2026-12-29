@@ -42,6 +42,7 @@
 //! set is parted, and a set whose parts hold other values than the row
 //! does is not matched. It never moves a member to another part.
 
+use std::cmp::Ordering;
 use std::fmt;
 
 use thiserror::Error;
@@ -483,22 +484,45 @@ fn lists<'a>(
     let (open, other_open) = (this.run().is_some(), other.run().is_some());
     let least = this.items().len() + this.after().len();
     let other_least = other.items().len() + other.after().len();
-    // No list is of both lengths.
+    // The shortest list each takes: one may end before a last item that may be
+    // absent.
+    let shortest = |list: &super::ListPattern, least: usize| {
+        least - usize::from(list.optional_last().is_some())
+    };
+    // No list is of a length both take.
+    let apart = |least: usize, other: &super::ListPattern, other_least: usize| {
+        least < shortest(other, other_least)
+    };
     match (open, other_open) {
-        (false, false) if least != other_least => return Specificity::Apart,
-        (false, true) if least < other_least => return Specificity::Apart,
-        (true, false) if least > other_least => return Specificity::Apart,
+        (false, _) if apart(least, other, other_least) => return Specificity::Apart,
+        (_, false) if apart(other_least, this, least) => return Specificity::Apart,
         _ => {}
     }
     let mut walk = Walk::new();
     match (open, other_open) {
         (false, false) => {
-            for (item, other_item) in this.items().iter().zip(other.items()) {
-                if let Some(decided) = walk.step(compare(item, other_item, met, other_met)) {
+            for (at, (item, other_item)) in this.items().iter().zip(other.items()).enumerate() {
+                let ends = this.optional_last().is_some() && at + 1 == least;
+                let other_ends = other.optional_last().is_some() && at + 1 == other_least;
+                let found = match (ends, other_ends) {
+                    (false, false) => compare(item, other_item, met, other_met),
+                    // Both may be absent, and each takes any value.
+                    (true, true) => Specificity::Level,
+                    // An item that may be absent says less than one that is
+                    // there.
+                    (true, false) => Specificity::Less,
+                    (false, true) => Specificity::More,
+                };
+                if let Some(decided) = walk.step(found) {
                     return decided;
                 }
             }
-            walk.end(Specificity::Level)
+            // The one that is an item shorter says that there is none.
+            walk.end(match least.cmp(&other_least) {
+                Ordering::Less => Specificity::More,
+                Ordering::Equal => Specificity::Level,
+                Ordering::Greater => Specificity::Less,
+            })
         }
         // A list of exactly its items beside one that takes any number:
         // each item stands where an item, an item of the run or a last
@@ -508,6 +532,15 @@ fn lists<'a>(
                 false => (this, other, false),
                 true => (other, this, true),
             };
+            // Which lists one that may end before its last item takes beside
+            // one that takes any number is not told: only what stands before
+            // tells the two apart.
+            if exact.optional_last().is_some() {
+                if !taking.after().is_empty() {
+                    return Specificity::Unknown;
+                }
+                walk.unknown = true;
+            }
             let each = run_item(taking);
             let first = taking.items().len();
             let last = exact.items().len() - taking.after().len();
