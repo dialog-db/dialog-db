@@ -1810,17 +1810,17 @@ async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
 
 /// The warning on a value stored where a rule counts ([`TREE`]) is asked for
 /// beside what the commit waits for. A document that stores one waits no longer
-/// than it did before there was a warning (commit `e20d3e633`), whether its
-/// author is told the rule or only the database holds it.
+/// than with the warning taken out of the program, which was counted by hand
+/// and gives these same trips, whether its author is told the rule or only the
+/// database holds it.
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> {
     let _alone = simulation::counting().await;
     let text = "(assert (g:17 :g/size 7))";
     let mut wrong = Vec::new();
-    // As it is, and as it was.
-    let waits = [[(7, 7), (7, 8)], [(7, 7), (8, 8)], [(9, 9), (9, 10)]];
+    let waits = [[4, 5], [4, 5], [6, 7]];
     for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
-        for (names, (expected, before)) in [(Names::Told, told), (Names::Stored, looked_up)] {
+        for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
             let cost = cost_of(Claims::AndTree, Before::Nothing, text, names, layers, ahead);
             let cost = cost.await?;
             // Seen with `--nocapture`.
@@ -1828,7 +1828,6 @@ async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> 
             if cost.trips != expected {
                 wrong.push((layers, ahead, names, cost.trips, expected));
             }
-            assert!(expected <= before);
         }
     }
     assert_eq!(wrong, []);
