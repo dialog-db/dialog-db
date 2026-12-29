@@ -1,6 +1,12 @@
 on:
   workflow_dispatch:
+  # A draft pull request runs the lints and the native debug tests alone.
+  # The gates and the other test configurations start when it is marked
+  # ready (`ready_for_review`) and run on every push after that. Pushes to
+  # drafts took 42% of a day's runner time (2026-12-28), and jobs waited
+  # up to an hour for a runner.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -94,6 +100,8 @@ jobs:
   perf:
     name: 'Perf gate'
     needs: ['lint_nix']
+    # Not on a draft pull request: see `on.pull_request` above.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: 'ubuntu-latest'
     steps:
       - uses: cisagov/action-disable-apparmor@v1
@@ -189,6 +197,8 @@ jobs:
   soak_sync:
     name: 'Replication gate'
     needs: ['lint_nix']
+    # Not on a draft pull request: see `on.pull_request` above.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: 'ubuntu-latest'
     steps:
       - uses: cisagov/action-disable-apparmor@v1
@@ -275,7 +285,7 @@ jobs:
   delta_report:
     name: 'Delta report'
     needs: ['perf', 'soak_sync']
-    if: always() && github.event_name == 'pull_request'
+    if: always() && github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: 'ubuntu-latest'
     permissions:
       contents: read
@@ -335,12 +345,9 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' }}
     strategy:
       matrix:
-        configuration:
-          - 'test:native:debug'
-          - 'test:native:release'
-          - 'test:web:debug'
-          - 'test:web:release'
-          - 'test:cross:integration'
+        # A draft pull request runs the first alone: see `on.pull_request`
+        # above.
+        configuration: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.draft) && '["test:native:debug"]' || '["test:native:debug", "test:native:release", "test:web:debug", "test:web:release", "test:cross:integration"]') }}
     steps:
       # NOTE: AppArmor became more restrictive in Ubuntu 24.04 and
       # causes problems for Puppeteer when launching Chrome; it should
