@@ -26,6 +26,7 @@ mod turn;
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
 pub use rules::{ConceptRules, Exact, Installed};
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::iter;
 
@@ -1742,6 +1743,7 @@ impl ConceptQuery {
                 let standing = result.stand_derived(&derived);
                 groups.entry(key).or_default().push(Entry {
                     standing,
+                    installed: None,
                     value,
                     identity,
                     joined: false,
@@ -1914,6 +1916,14 @@ impl ConceptQuery {
                 .filter(|rule| rule.reduce().is_empty())
                 .map(HeadLayer::of)
                 .collect();
+            // Since when each of them is in force, in that order.
+            let installs: Vec<&Installed> = rules
+                .installed()
+                .iter()
+                .zip(rules.installs())
+                .filter(|(rule, _)| rule.reduce().is_empty())
+                .map(|(_, installed)| installed)
+                .collect();
             let layers = LayersRead::of(&app.predicate, Some(&app.terms));
             let slot = reads.as_ref().and_then(|reads| reads.slot.as_deref());
             let declared = declared(&app.predicate);
@@ -2071,6 +2081,7 @@ impl ConceptQuery {
                 // stored scan.
                 for (at, conjunction, found) in alternatives {
                     let head = at.map(|at| &heads[at]);
+                    let installed = at.and_then(|at| installs.get(at).copied());
                     #[cfg(test)]
                     let before = candidates.len();
                     #[cfg(test)]
@@ -2124,6 +2135,7 @@ impl ConceptQuery {
                                     value,
                                     key,
                                     standing,
+                                    installed: installed.cloned(),
                                     deduced: true,
                                     layer,
                                     met: true,
@@ -2166,6 +2178,7 @@ impl ConceptQuery {
                                     value,
                                     key,
                                     standing,
+                                    installed: installed.cloned(),
                                     deduced: head.is_some(),
                                     layer,
                                     met: true,
@@ -2205,6 +2218,7 @@ impl ConceptQuery {
                         // as the row it chose; one that computed a
                         // value, as the newest of those it folded.
                         standing: folded.standing.clone(),
+                        installed: None,
                         deduced: true,
                         layer: Some(layer),
                         met: true,
@@ -3341,6 +3355,9 @@ struct Candidate {
     value: Value,
     key: Option<Value>,
     standing: Option<Standing>,
+    /// Since when the rule that deduced it is in force. `None` of a stored
+    /// one, and of one a fold gave.
+    installed: Option<Installed>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
     /// The layer it is in: of one deduced always, of a stored one where the
@@ -3488,6 +3505,8 @@ type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 /// and whatever the caller keeps of it.
 struct Entry<T> {
     standing: Option<Standing>,
+    /// Since when the rule that gave it is in force, where one rule did.
+    installed: Option<Installed>,
     /// Whether it stands as several derivations of its value do together,
     /// and not as the carrier alone.
     joined: bool,
@@ -3509,6 +3528,27 @@ trait Derivation {
     fn stand(&mut self, standing: Standing);
     /// What tells the fact it derives from every other the read finds.
     fn fact(&self) -> Result<Vec<u8>, EvaluationError>;
+    /// Since when the rule that gave it is in force. `None` of what is
+    /// stored.
+    fn installed(&self) -> Option<&Installed>;
+    /// Count as given since `installed`.
+    fn install(&mut self, installed: Option<Installed>);
+}
+
+/// How two candidates that stand equal rank by where they come from, before
+/// the hash of their values is asked: what is stored over what a rule
+/// gives, and of two rules' the one in force since later. A hash says
+/// nothing of what an author meant, and which rule came later does: a view
+/// defined again is read as the later one draws it (#2149). The order is
+/// total, so every replica that holds the same rules and facts elects alike
+/// in whatever order it meets the candidates.
+fn by_source(one: Option<&Installed>, other: Option<&Installed>) -> Ordering {
+    match (one, other) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(one), Some(other)) => one.cmp(other),
+    }
 }
 
 impl<T> Derivation for Entry<T> {
@@ -3528,6 +3568,14 @@ impl<T> Derivation for Entry<T> {
     fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
         Ok(cell(&encode_value(&self.value)?, &self.identity))
     }
+
+    fn installed(&self) -> Option<&Installed> {
+        self.installed.as_ref()
+    }
+
+    fn install(&mut self, installed: Option<Installed>) {
+        self.installed = installed;
+    }
 }
 
 impl Derivation for Candidate {
@@ -3545,6 +3593,14 @@ impl Derivation for Candidate {
 
     fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
         Ok(cell(&self.entity, &encode_value(&self.value)?))
+    }
+
+    fn installed(&self) -> Option<&Installed> {
+        self.installed.as_ref()
+    }
+
+    fn install(&mut self, installed: Option<Installed>) {
+        self.installed = installed;
     }
 }
 
@@ -3575,6 +3631,12 @@ fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, Evalua
                 let mut standing = together.take().or_else(|| held.standing().cloned());
                 fixpoint::raise(&mut standing, derivation.standing());
                 *together = standing;
+                // A fact several rules give counts as given by the one that
+                // ranks first among them.
+                let source = match by_source(derivation.installed(), held.installed()) {
+                    Ordering::Greater => derivation.installed().cloned(),
+                    _ => held.installed().cloned(),
+                };
                 let (one, other) = (
                     (derivation.value(), derivation.standing()),
                     (held.value(), held.standing()),
@@ -3582,6 +3644,7 @@ fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, Evalua
                 if Cardinality::newer(one, other) || (one.0 == other.0 && one.1 > other.1) {
                     *held = derivation;
                 }
+                held.install(source);
             }
         }
     }
@@ -3639,6 +3702,19 @@ impl Election {
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
             best = Some(match best {
+                // Two that stand equal: where they come from decides before
+                // the hash of the value does.
+                Some(incumbent)
+                    if entry.standing == incumbent.standing
+                        && entry.value != incumbent.value
+                        && by_source(entry.installed.as_ref(), incumbent.installed.as_ref())
+                            != Ordering::Equal =>
+                {
+                    match by_source(entry.installed.as_ref(), incumbent.installed.as_ref()) {
+                        Ordering::Greater => entry,
+                        _ => incumbent,
+                    }
+                }
                 Some(incumbent)
                     if !Cardinality::newer(
                         (&entry.value, entry.standing.as_ref()),
@@ -3737,6 +3813,7 @@ impl Election {
             }
             let entry = Entry {
                 standing: answer.standing.clone(),
+                installed: None,
                 joined: false,
                 value,
                 identity,
@@ -3870,6 +3947,7 @@ fn elect(
         }
         groups.entry(key).or_default().push(Entry {
             standing: candidate.standing.clone(),
+            installed: candidate.installed.clone(),
             joined: false,
             value: candidate.value.clone(),
             identity,
@@ -3885,6 +3963,7 @@ fn elect(
                 .into_iter()
                 .map(|entry| Candidate {
                     standing: entry.standing,
+                    installed: entry.installed,
                     ..entry.carrier
                 }),
         );
@@ -4193,6 +4272,7 @@ mod tests {
                 value: Value::UnsignedInt(value),
                 key: None,
                 standing: None,
+                installed: None,
                 deduced: false,
                 met: false,
                 source: Source::Owned(Match::new()),

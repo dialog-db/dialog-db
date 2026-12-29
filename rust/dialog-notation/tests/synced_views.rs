@@ -1000,6 +1000,59 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     Ok(())
 }
 
+/// Two views of the same facts stand equal for every subject, and a read as
+/// data answers each by the view stored later, as the page draws it, whichever
+/// way round they were stored: where the facts do not decide, the later rule
+/// does, and no hash of the value (#2149).
+#[dialog_common::test]
+async fn it_reads_the_later_of_two_views_of_the_same_facts() -> Result<()> {
+    const LISTS: &str = r#"
+        (assert (l:1 :list/name "A")) (assert (l:2 :list/name "B"))
+        (assert (l:3 :list/name "C")) (assert (l:4 :list/name "D"))"#;
+    for (first, later) in [("p", "div"), ("div", "p"), ("h1", "h2"), ("h2", "h1")] {
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let view =
+            |tag: &str| format!("(view/html (?l :list/view [:{tag} ?n]) (?l :list/name ?n))");
+        let mut one = Program::open(&branch, &env).await?;
+        one.write(&view(first)).await?;
+        one.write(LISTS).await?;
+        let mut two = Program::open(&branch, &env).await?;
+        two.write(&view(later)).await?;
+
+        let mut plain = Program {
+            branch: &branch,
+            analyzer: Analyzer::new()?,
+            env: &env,
+        };
+        plain
+            .write("(concept :list/view :the app.list/view :as any)")
+            .await?;
+        let (read, drawn, _) = plain.ask("(select (?l :list/view ?view))").await?;
+        assert!(!drawn);
+        let expected: Vec<String> = ["A", "B", "C", "D"]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| format!(r#"(l:{} :list/view {{:html [:{later} "{name}"]}})"#, at + 1))
+            .collect();
+        assert_eq!(read, expected, "first {first}, later {later}");
+        let reader = Program::open(&branch, &env).await?;
+        let (page, drawn, _) = reader.ask("(select (?l :list/view {:html ?html}))").await?;
+        assert!(drawn);
+        assert_eq!(page, read, "first {first}, later {later}");
+
+        // An edit leaves them equal still, and the later view's answer.
+        one.write(r#"(assert (l:2 :list/name "Bee"))"#).await?;
+        let (read, _, _) = plain.ask("(select (l:2 :list/view ?view))").await?;
+        assert_eq!(
+            read,
+            [format!(r#"(l:2 :list/view {{:html [:{later} "Bee"]}})"#)]
+        );
+    }
+    Ok(())
+}
+
 /// A view stored again while it stands is no later for it: an older copy of
 /// an app that stores its view at every start takes no newer view's place.
 #[dialog_common::test]
