@@ -416,6 +416,30 @@ said so. The mark says it, as it does in a condition, a record and a head.
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
 
+### Breaking: a type inside `[... PATTERN]` is refused
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2199](https://github.com/dialog-db/dialog-db/issues/2199).
+
+`(?t :k/m [... {:a (text ?x)}])` also found the list `[{:a 4}]`: the type was
+dropped, and nothing said so.
+
+What this changes for you:
+
+- A type on a variable or on `_` in what every item of a list matches is refused
+  in a select and in a rule, with `CollectedError::MemberTyped`. The error says
+  how to read the items one at a time, `(?all collection-member {:a (text ?x)})`,
+  where the type holds.
+- Types elsewhere are asked as before: `[{:a (text ?x)}]`, and in a set,
+  `#{... {:a (text ?x)}}`.
+
+Why: a rule stored with a type that is not asked would conclude less once it is,
+and two releases side by side would disagree. Types there come later.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule with such a type runs on without asking it.
+  A macro whose template writes one is refused where it is used.
+
 ### Breaking: a list of rows inside a list stays a list
 
 [#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
