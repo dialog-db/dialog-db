@@ -2438,13 +2438,6 @@ impl Subscription {
                 layer: layer.to_string(),
             }));
         }
-        // A set holds another rule's value whole, two equal ones once. A page
-        // draws the parts of such a value as they stand, and never has it
-        // whole; what is no page is answered by the rule it is stored as, as
-        // in every other program.
-        if !is_view(&shaped.value) && spread::places(&shaped.value) {
-            return None;
-        }
         // A quote of a form no value says stays as it is, and fits nothing.
         let mut forms = Vec::new();
         let value = apart(value, &mut forms).unwrap_or_else(|_| value.clone());
@@ -2605,10 +2598,9 @@ impl Subscription {
 }
 
 /// `value` and `premises` with each call put in, where the value holds a
-/// repeat, is a view's ([`is_view`]) or calls a rule of `shapes`; `None`
-/// where it is none of these.
+/// repeat or is a view's ([`is_view`]); `None` where it is neither.
 ///
-/// A read of a shaped rule's value whose variables `value` places, and
+/// A view's read of another view's value whose variables `value` places, and
 /// no other premise reads, is a **call**: the callee's value is put
 /// where they stand, and its premises among `premises`, each of its
 /// variables renamed apart and its subject the read's subject. A callee
@@ -2734,6 +2726,16 @@ pub(crate) fn called(
                     member: sendable(held).map(|member| format!("{{:{member} ?{name}}}")),
                 });
             }
+        }
+        // Only a page is drawn with another page in it. Whatever else a rule
+        // concludes is a value, read as it is stored, as a program that does
+        // not know the rule reads it: also where something else is stored
+        // under its name. So is a page that is counted or collected.
+        let drawn = is_view(&value) && is_view(&callee.value);
+        if !drawn || bound.keys().any(|name| spread::gathers(&value, name)) {
+            calls -= 1;
+            kept.push(premise.clone());
+            continue;
         }
         // A variable another premise reads stands there for what the
         // callee binds it to, which must be one value of its row: a

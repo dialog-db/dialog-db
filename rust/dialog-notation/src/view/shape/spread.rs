@@ -118,9 +118,10 @@ pub(super) fn lists(tree: &Syntax) -> bool {
     holds(tree, &|tree| is_rows(tree) && !is_element(tree))
 }
 
-/// Whether some set in `tree` holds another rule's value with a list in it.
-pub(super) fn places(tree: &Syntax) -> bool {
-    holds(tree, &|tree| !placed(tree).is_empty())
+/// Whether `tree` gathers `name`, `(count ?card)`.
+pub(super) fn gathers(tree: &Syntax, name: &str) -> bool {
+    let of = |tree: &Syntax| parts(tree).is_some_and(|(of, _)| stands(of, name));
+    holds(tree, &|tree| Gather::of(tree).is_some() && of(tree))
 }
 
 /// Whether `is` holds of `tree` or of anything in it.
