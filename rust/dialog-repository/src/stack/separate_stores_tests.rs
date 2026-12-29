@@ -97,6 +97,7 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod layer_rules_trips;
 mod nested_value_tests;
 mod rewritten_fact_tests;
 

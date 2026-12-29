@@ -129,6 +129,13 @@ pub struct Fold {
     /// else than the value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Term<Any>>,
+    /// What the value a `max` or a `min` picks has to be, where the
+    /// relation written holds less than any value: a pattern of blanks, each
+    /// of the type its place takes. The pick comes first, among all the
+    /// matches bind, and where what it picked does not fit nothing is
+    /// written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Pattern>,
 }
 
 impl Fold {
@@ -137,6 +144,7 @@ impl Fold {
         Fold {
             apply: Aggregator::Count,
             by: None,
+            fits: None,
         }
     }
 
@@ -145,6 +153,7 @@ impl Fold {
         Fold {
             apply: Aggregator::Distinct,
             by: None,
+            fits: None,
         }
     }
 
@@ -154,7 +163,14 @@ impl Fold {
         Fold {
             apply: Aggregator::List,
             by: Some(by.into()),
+            fits: None,
         }
+    }
+
+    /// This fold, whose value has to be of `fits` ([`Self::fits`]).
+    pub fn fitting(mut self, fits: impl Into<Pattern>) -> Self {
+        self.fits = Some(fits.into());
+        self
     }
 }
 
@@ -313,10 +329,13 @@ impl Write {
     fn written(&self) -> String {
         match &self.fold {
             None => self.is.to_string(),
-            Some(Fold { apply, by: None }) => format!("({apply} {})", self.is),
+            Some(Fold {
+                apply, by: None, ..
+            }) => format!("({apply} {})", self.is),
             Some(Fold {
                 apply,
                 by: Some(by),
+                ..
             }) => format!("({apply} {} :by {by})", self.is),
         }
     }
@@ -366,6 +385,14 @@ impl Write {
                 }
                 _ => {
                     return refuse("a write folds by `count`, `distinct`, `list`, `max` or `min`");
+                }
+            }
+            if let Some(fits) = &fold.fits {
+                if !matches!(fold.apply, Aggregator::Max | Aggregator::Min) {
+                    return refuse("only a `max` or a `min` picks a value that has to fit");
+                }
+                if !fits.variables().is_empty() {
+                    return refuse("what its value has to be names no variable");
                 }
             }
             if !matches!(
@@ -658,6 +685,7 @@ impl Writes {
                         matches!(fold.apply, Aggregator::Max | Aggregator::Min)
                             .then(|| spec.of.clone())
                     });
+                    spec.fits = fold.fits.clone();
                     reduce.push((field.clone(), spec));
                     let mut unfolded = write.clone();
                     unfolded.fold = None;
