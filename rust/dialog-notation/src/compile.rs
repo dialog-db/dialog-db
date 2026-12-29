@@ -701,8 +701,9 @@ fn redomained(
 
 impl Query {
     /// The facts its premises ask the store for, whatever the others
-    /// answer: each relation read, of the entity and with the value the form
-    /// gives where it gives one.
+    /// answer: each relation read, and each entry of a collection whose key the
+    /// form writes out, of the entity and with the value it gives where it
+    /// gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
         let read = self.premises.iter().filter_map(|premise| match premise {
@@ -723,9 +724,12 @@ impl Query {
                 .iter()
                 .filter_map(move |(name, field)| {
                     let is = given(name).map(dialog_query::Term::Constant);
-                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    let the = match read.entry_named(name, field) {
+                        Some(entry) => dialog_query::Relation::from(entry),
+                        None => field.the().to_string().parse().ok()?,
+                    };
                     Some(AttributeQueryAll::new(
-                        dialog_query::Term::from(the.ok()?),
+                        dialog_query::Term::from(the),
                         of.clone(),
                         is.unwrap_or_else(|| dialog_query::Term::var("is")),
                         dialog_query::Term::var("cause"),

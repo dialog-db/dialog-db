@@ -1441,20 +1441,30 @@ impl ConceptQuery {
     fn entry_bounds(&self) -> Vec<(String, Kind)> {
         let fields = self.predicate.with().iter();
         let bound = |(name, field): (&str, &ConceptFieldDescriptor)| {
-            let The::Collection { domain, .. } = field.the() else {
-                return None;
-            };
-            let Some(Term::Constant(Value::String(key))) = self.terms.get(&The::key_operand(name))
-            else {
-                return None;
-            };
-            let entry = CorpusRelation::try_from(format!("{}/{key}", domain.as_str())).ok()?;
+            let entry = self.entry_named(name, field)?;
             let entry = Value::Symbol(entry);
             let from = field.the().kind()?.with_interval(&entry, true, true)?;
             let only = from.with_interval(&entry, true, false)?;
             Some((The::attribute_variable(name), only))
         };
         fields.filter_map(bound).collect()
+    }
+
+    /// The relation of the one entry that this reads of the collection
+    /// `field`, where the key of `name` is written out.
+    pub fn entry_named(
+        &self,
+        name: &str,
+        field: &ConceptFieldDescriptor,
+    ) -> Option<CorpusRelation> {
+        let The::Collection { domain, .. } = field.the() else {
+            return None;
+        };
+        let Some(Term::Constant(Value::String(key))) = self.terms.get(&The::key_operand(name))
+        else {
+            return None;
+        };
+        CorpusRelation::try_from(format!("{}/{key}", domain.as_str())).ok()
     }
 
     /// Whether this reads one entry of a collection, by a key written out,
