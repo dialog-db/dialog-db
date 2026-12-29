@@ -358,6 +358,8 @@ mod one_answer;
 mod one_name;
 #[path = "one_rule.rs"]
 mod one_rule;
+#[path = "one_text.rs"]
+mod one_text;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]

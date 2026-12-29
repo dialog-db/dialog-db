@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### One rule text is one stored rule, whatever the program knows
+
+For [#2415](https://github.com/dialog-db/dialog-db/issues/2415).
+
+A rule that places what another rule builds, `{:got ?v}` of a `?v` that is a
+list, was stored in one form by a program that knew the other rule and in another
+by a program that did not. So the same text, submitted again by a program started
+again or on another device, left two rules, and to uninstall one left the answer
+of the other. Both programs now store it as the ordinary rule it is.
+
+What this changes for you:
+
+- A rule with no list, set or count of its own is stored the same whichever rules
+  the program has seen. So is one that holds one, or a page, and reads a form
+  after a backtick that another rule builds.
+- Any other rule that holds a list, a set or a count is stored as before.
+- `(rule (deduce (_ :list/read {:got ?v})) …)`, a rule that concludes of no
+  entity and builds no list, set, count or page of its own, is refused by every
+  program. One that knew the rule it reads took it.
+
+Why: a rule's identity follows from its text and the concepts in scope, so that
+one rule is one everywhere.
+
+#### Compatibility and migration
+
+- No release has stored the other form. One that an unreleased build stored goes
+  on answering beside the new one: uninstall it by its own `rule:…` name.
+- A page stored by an unreleased build that hands on another rule's markup,
+  `{:html ?h}`, or reads a form after a backtick, is answered whole on other
+  devices and not drawn, until its text is submitted again.
+
 ### A macro saved again stands whole beside a retraction it did not see
 
 [#2406](https://github.com/dialog-db/dialog-db/pull/2406), for

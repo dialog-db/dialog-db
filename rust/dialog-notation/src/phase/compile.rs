@@ -64,10 +64,7 @@ pub(crate) type Shapes = std::collections::BTreeMap<String, crate::view::shape::
 /// Compile `definition`, a read of a relation of `shapes` placed whole in
 /// its value a call of that rule.
 pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<Compiled, Error> {
-    let description = match definition.key("description") {
-        Some(Syntax::Constant(Value::String(text))) => Some(text.clone()),
-        _ => None,
-    };
+    let description = described(definition);
     let name = definition.key("name").cloned();
     // A relation read `:in` a layer nothing else binds is read in every
     // layer, one value a layer: many a subject, star or none (R45). The
@@ -95,6 +92,25 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
             crate::view::shape::spread::said(&repeat)
         )));
     }
+    let steps = ordinary(definition)?;
+    Ok(Compiled {
+        steps,
+        name,
+        description,
+    })
+}
+
+/// The `:description` written on `definition`.
+fn described(definition: &Definition) -> Option<String> {
+    match definition.key("description") {
+        Some(Syntax::Constant(Value::String(text))) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// The rules `definition` compiles to where its value is kept as no shape.
+fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
+    let description = described(definition);
     singular(definition)?;
     dialog_owned(definition)?;
     let label = label(definition)?;
@@ -112,11 +128,7 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
             _ => {}
         }
     }
-    Ok(Compiled {
-        steps,
-        name,
-        description,
-    })
+    Ok(steps)
 }
 
 /// Refuse the rule `entity` where `read`, what the body a branch would store
@@ -318,47 +330,57 @@ fn shaped(
     // variable stands in its place, and a premise says it is the form.
     let mut forms = Vec::new();
     let value = crate::view::shape::apart(&value, &mut forms)?;
-    let mut keys = Keys::default();
+    // Each premise as written, a read of another shape a read: what the rule is
+    // stored as reads that relation as any rule does, and holds nothing of what
+    // this program knows of the other shape.
+    let mut reads = Vec::new();
+    // The same premises for the page, a form another shape holds taken apart.
     let mut premises = Vec::new();
+    let mut held_forms = forms.clone();
+    let mut keys = Keys::default();
     let mut read = BTreeSet::new();
     for premise in &definition.when {
-        premises.push(match premise {
-            Premise::Fact(fact) => {
-                let mut fact = keys.apart(fact);
-                if let The::Attribute(shape) = &fact.the
-                    && shapes.contains_key(shape)
-                {
-                    read.insert(shape.clone());
-                    fact.is = crate::view::shape::apart(&fact.is, &mut forms)?;
-                }
-                engine_read(&fact)?
-            }
-            other => engine_premise(other)?,
-        });
+        let Premise::Fact(fact) = premise else {
+            let premise = engine_premise(premise)?;
+            reads.push(premise.clone());
+            premises.push(premise);
+            continue;
+        };
+        let mut fact = keys.apart(fact);
+        reads.push(engine_read(&fact)?);
+        if let The::Attribute(shape) = &fact.the
+            && shapes.contains_key(shape)
+        {
+            read.insert(shape.clone());
+            fact.is = crate::view::shape::apart(&fact.is, &mut held_forms)?;
+        }
+        premises.push(engine_read(&fact)?);
     }
-    for (name, form) in forms {
-        premises.push(engine_premise(&Premise::Constraint {
-            left: Syntax::Variable(name),
-            name: "=".into(),
-            right: form,
-        })?);
+    for (premises, forms) in [(&mut reads, forms), (&mut premises, held_forms)] {
+        for (name, form) in forms {
+            premises.push(engine_premise(&Premise::Constraint {
+                left: Syntax::Variable(name),
+                name: "=".into(),
+                right: form,
+            })?);
+        }
     }
     for premise in &definition.unless {
         let read = match premise {
             Premise::Fact(fact) => engine_absent(fact)?,
             other => engine_premise(other)?,
         };
-        premises.push(Syntax::Application(
+        let unless = Syntax::Application(
             Box::new(Syntax::Reference("unless".into())),
             Parameters {
                 items: vec![read],
                 ..Parameters::default()
             },
-        ));
+        );
+        reads.push(unless.clone());
+        premises.push(unless);
     }
-    // Each premise as written, a read of another shape a read: what the
-    // rule is stored as reads that relation as any rule does.
-    let (whole, reads) = (value, premises.clone());
+    let whole = value;
     crate::view::shape::unmarked(&whole, &premises)?;
     // What it comes to follows from its value, its premises and the fact it
     // concludes alone, which is what `stored_of` holds.
@@ -434,12 +456,28 @@ fn shaped(
             // What may be missing in text, an attribute or a handler is a part
             // of its own in a rule, and a hole of its row to the page.
             let (whole, reads, _) = &stored_of;
-            shaped.stored = match calls || crate::view::shape::marked(whole) {
-                false => crate::view::stored::rules(&shaped, fact)?,
-                true => {
-                    let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
-                    crate::view::stored::rules(&laid, fact)?
-                }
+            // A value that has a shape only for the rules it reads is stored as
+            // it is by a program that knows none of them: as an ordinary rule.
+            let borrowed = !read.is_empty()
+                && crate::view::shape::called(
+                    whole,
+                    reads.clone(),
+                    &Shapes::new(),
+                    &BTreeSet::new(),
+                )?
+                .is_none();
+            shaped.stored = if borrowed {
+                let steps = ordinary(definition)?;
+                let deduced = steps.into_iter().filter_map(|step| match step {
+                    Step::Deduce(rule) => Some(*rule),
+                    _ => None,
+                });
+                deduced.collect()
+            } else if calls || crate::view::shape::marked(whole) {
+                let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
+                crate::view::stored::rules(&laid, fact)?
+            } else {
+                crate::view::stored::rules(&shaped, fact)?
             };
             shaped.stored_of = Some(Arc::new(stored_of));
         }
