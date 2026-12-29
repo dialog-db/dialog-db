@@ -3,14 +3,27 @@
 //! them, and none waits for another: it takes no more round trips than a
 //! negation of each relation does.
 
-use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Value};
+use anyhow::{Context as _, Result};
+use dialog_common::helpers::entropy;
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Statement as _, Value};
+use dialog_credentials::{Credential, SignerCredential};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
+use dialog_peer::{Peer, Session};
 use dialog_query::query::{Output as _, PremiseQuery};
 use dialog_query::{Negation, Premise, Proposition};
+use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
 use serde_json::{Map, Value as Json, json};
 
-use super::cold_listing_tests::Upstream;
-use crate::helpers::Order;
+use super::cold_lookup_tests::Env;
+use crate::helpers::{Counting, Order, connect};
+use crate::{
+    Branch, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress,
+};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -23,6 +36,111 @@ const CARDS: usize = 5_000;
 /// How many entities are asked for: below 16 a negation looks each up, from
 /// there on it reads the relation at once where that is not much larger.
 const ASKED: [usize; 4] = [10, 16, 40, 100];
+
+/// What a replica is served by: a repository's `main` on a remote, a
+/// directory, each replica of it a new one that holds none of the tree.
+struct Upstream {
+    repository: Repository<SignerCredential>,
+    operator: Peer<VolatileSpace, Session>,
+    address: SiteAddress,
+}
+
+impl Upstream {
+    /// An upstream of `held`, a commit each. The commits after the first are
+    /// of `layers`, one each, where it names any.
+    async fn new(held: Vec<Changes>, layers: &[Entity]) -> Result<Self> {
+        // One seed for every upstream, so that each is a tree of one shape.
+        let seed = Seed::new(1516);
+        let _entropy: entropy::Seeded = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        let repository = profile
+            .space(seed.name("cold-unless"))
+            .create()
+            .with_credential(seed.signer("space").await?)
+            .perform(&operator)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("cold-unless"));
+        let site = FileSystem::open(&location).await?;
+        repository
+            .did()
+            .credential()
+            .key("self")
+            .save(Credential::Signer(repository.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+        let upstream = repository.branch("main").open().perform(&operator).await?;
+        let served = remote.branch("main").open().perform(&operator).await?;
+        upstream.set_upstream(served).perform(&operator).await?;
+        let mut held = held.into_iter();
+        if !layers.is_empty() {
+            let mut declared = upstream.transaction();
+            for layer in layers {
+                declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+            }
+            declared.commit().publish().perform(&operator).await?;
+            let stack = upstream.stack().perform(&operator).await?;
+            let mut written = stack.assert(held.next().context("a commit of the primary")?);
+            for (layer, held) in layers.iter().zip(&mut held) {
+                written = written.assert(held.at(layer.clone()));
+            }
+            written.perform(&operator).await?;
+        }
+        for held in held {
+            upstream
+                .transaction()
+                .integrate(held)
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+        }
+        upstream.push().perform(&operator).await?.context("push")?;
+        Ok(Self {
+            repository,
+            operator,
+            address,
+        })
+    }
+
+    /// A replica that adopted the head and holds none of its tree, with the
+    /// environment that counts what a read of it fetches, `ahead` or not.
+    async fn replica(&self, ahead: bool) -> Result<(Branch, Env)> {
+        let (session, peer) = test_session_with_peer().await;
+        let access = self.repository.access();
+        peer.access()
+            .save(
+                access
+                    .claim(&self.repository)
+                    .delegate(peer.did())
+                    .perform(&self.operator)
+                    .await?,
+            )
+            .perform(&session)
+            .await?;
+        let replica = peer
+            .space(unique_name("replica"))
+            .open()
+            .perform(&session)
+            .await?;
+        let served = self.repository.did();
+        let origin = connect("origin", self.address.clone(), served, &session).await?;
+        let branch = replica.branch("main").open().perform(&session).await?;
+        let tracked = origin.branch("main").open().perform(&session).await?;
+        branch.set_upstream(tracked).perform(&session).await?;
+        let env = match ahead {
+            true => Counting::new(session),
+            false => Counting::new(session).on_demand().await,
+        };
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&env)
+            .await?
+            .context("the replica adopts the head")?;
+        Ok((branch, env))
+    }
+}
 
 /// What `card/a` and `card/c` hold of the entity `at`.
 fn held(at: usize) -> (u8, u8) {
@@ -115,8 +233,7 @@ async fn cold(
     ahead: bool,
     unless: &[Proposition],
 ) -> Result<(usize, u64)> {
-    let (branch, env) = upstream.replica().await?;
-    let env = if ahead { env } else { env.on_demand() };
+    let (branch, env) = upstream.replica(ahead).await?;
     let go = format!("card/go{asked}");
     let mut premises = vec![Premise::Assert(read(&[(&go, json!(1))])?)];
     premises.extend(unless.iter().cloned().map(Negation).map(Premise::Unless));
