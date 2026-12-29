@@ -25,6 +25,22 @@ goes on being wrong.
 - A faster way to the same answer is allowed where a measurement asks for
   it. A test then compares it with the plain way over generated input.
 
+## A patch must not cost more than the cure
+
+Taking the old copies out waits until after 0.6. The maintainer, same day:
+"I'm ok with deferring rewriting but lets make sure patching things doesn't
+cost us more". So before you patch one of the copies on #2476:
+
+- Look for the other open issues of the same question. If there is a second
+  one, weigh them together: one change that joins the copies against a patch
+  for each, with their tests, reviews and round trips, and the work of taking
+  the patches out again. Write both on the issue in a few lines, then take
+  the cheaper.
+- A patch that adds a state, a flag or a special case to a copy counts as the
+  dearer one, unless the release needs it and the join can't be in time.
+- If the fault neither loses data, nor changes what is stored, nor is met by
+  tonk, don't patch it. It is cured when the copies are joined.
+
 A reviewer names a second place that a change adds, and where the first one
 is. It is judged like any other finding: it holds the change only where it
 makes something worse, and otherwise it is taken out in a change that follows
