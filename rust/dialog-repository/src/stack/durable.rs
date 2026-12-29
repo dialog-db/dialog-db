@@ -2451,17 +2451,16 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     // holds: comparing the trees rests on its leaving nothing out, and so
     // does telling that the two sides never met.
     let both_sound = ours_context.sound && theirs_context.sound;
-    let their_claim_given_up = theirs_context.context.gave_up() || theirs_doubts.is_some();
     let strangers = both_sound
-        && !their_claim_given_up
-        && ours_doubts.is_none()
+        && !theirs_context.context.gave_up()
+        && !ours_context.context.gave_up()
         && unacquainted(&ours_context.context, &theirs_context.context);
     let empty = Index::empty_in(subject.clone());
     let own = local.clone();
     // What theirs holds of a writer beyond what it is believed to have seen
     // is merged all the same: the layer has no other copy of it once the
     // claim that names their revision is retracted.
-    let doubted = Doubted::of(&ours_doubts).after(their_claim_given_up);
+    let doubted = Doubted::of(&ours_doubts, &theirs_doubts).after(Some(&theirs_context.context));
     let merging = async {
         if strangers || !both_sound {
             integrate::<CommitError>(

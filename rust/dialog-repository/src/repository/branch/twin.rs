@@ -33,7 +33,7 @@ use dialog_corpus::history::{
 };
 use dialog_corpus::{
     COVERAGE_KEY_TAG, Datum, DialogCorpusError, HISTORY_KEY_TAG, Key, State, history_key_version,
-    merge,
+    merge::{self, is_revision_record},
 };
 use dialog_effects::authority::{Identify, OperatorExt as _};
 use dialog_search_tree::{Change, Differential, Prefetch};
@@ -70,7 +70,7 @@ impl Side {
     /// What `other`'s head claims to have seen and this side has not, though
     /// this side has seen that head: each writer, as far as this side has seen
     /// it, and as far as `other` claims. A head of the same version is what it
-    /// has seen.
+    /// has seen. What this side gave up it knows of, and that is no mistake.
     fn mistakes(&self, other: &Self) -> Vec<Unseen> {
         if !self.context.observes(&other.head.version()) {
             return Vec::new();
@@ -82,6 +82,10 @@ impl Side {
                 claimed: claimed.edition,
             })
             .filter(|Unseen { seen, claimed, .. }| seen.is_none_or(|seen| seen < *claimed))
+            .filter(|unseen| {
+                let claimed = Version::new(unseen.origin, unseen.claimed);
+                !self.context.gives_up(&claimed)
+            })
             .collect()
     }
 
@@ -409,24 +413,31 @@ pub(crate) struct Doubted {
     pub(super) theirs: Option<Doubts>,
     /// The claims that are not believed.
     pub(super) claims: Vec<ClaimSetAside>,
-    /// Whether the upstream's head gave a claim up before
-    /// ([`Context::gave_up`]).
-    pub(super) gave_up: bool,
+    /// Of the upstream's changes, what is left out: what it says of a key that
+    /// signed something else, which we hold. What it holds of a commit that
+    /// only misses its record is merged, since nobody else may have it.
+    pub(super) aside: Option<Doubts>,
+    /// What the upstream's head is believed to have seen, with the claims it
+    /// gives up ([`Context::give_up`]). Told where it gives any up, or ours
+    /// does.
+    pub(super) seen: Arc<Context>,
 }
 
 impl Doubted {
-    /// Of two revisions of a layer, where `ours` are the claims of the one
-    /// merged into that are not believed.
-    pub(crate) fn of(ours: &Option<Doubts>) -> Self {
+    /// Of two revisions of a layer: what is not believed of the one merged
+    /// into, and of the other.
+    pub(crate) fn of(ours: &Option<Doubts>, theirs: &Option<Doubts>) -> Self {
         Self {
             ours: ours.clone(),
+            theirs: theirs.clone(),
             ..Self::default()
         }
     }
 
-    /// This, of an upstream whose context says that it `gave_up` a claim.
-    pub(crate) fn after(self, gave_up: bool) -> Self {
-        Self { gave_up, ..self }
+    /// This, of an upstream that is believed to have seen `theirs`.
+    pub(crate) fn after(self, theirs: Option<&Arc<Context>>) -> Self {
+        let seen = theirs.cloned().unwrap_or_default();
+        Self { seen, ..self }
     }
 }
 
@@ -444,11 +455,11 @@ impl Doubts {
         Some(first)
     }
 
-    /// `believed`, without the lines doubted: what this replica's tree can be
-    /// relied on to state as it is.
+    /// `believed`, without the lines doubted and what is given up: what this
+    /// replica's tree can be relied on to state as it is.
     pub(crate) fn stated(&self, believed: &Context) -> Context {
         believed
-            .iter()
+            .writers()
             .filter(|(origin, _)| self.lines.iter().all(|(doubted, _)| doubted != *origin))
             .map(|(origin, watermark)| (*origin, *watermark))
             .collect()
@@ -464,6 +475,9 @@ impl Doubts {
         for (origin, settled) in &self.lines {
             if let Some(settled) = settled {
                 believed.set(*origin, *settled);
+            }
+            if let Some(claimed) = claimed.get(origin) {
+                believed.give_up(Version::new(*origin, claimed.edition));
             }
         }
         believed
@@ -490,6 +504,22 @@ impl Doubts {
         changes: impl Differential<Key, State<Datum>>,
     ) -> impl Differential<Key, State<Datum>> {
         changes.try_filter_map(move |change| ready(Ok(self.keep(change))))
+    }
+
+    /// `changes` without the revision records of the commits doubted: one that
+    /// its writer did not sign, or that is not there, says nothing of what a
+    /// head has seen.
+    pub(super) fn screen_records(
+        self,
+        changes: impl Differential<Key, State<Datum>>,
+    ) -> impl Differential<Key, State<Datum>> {
+        changes.try_filter_map(move |change| {
+            let doubted = matches!(&change, Change::Add(entry)
+                if is_revision_record(&entry.key)
+                    && matches!(&entry.value, State::Added(datum)
+                        if datum.versions().any(|version| self.doubts(version))));
+            ready(Ok((!doubted).then_some(change)))
+        })
     }
 
     fn keep(&self, change: Change<Key, State<Datum>>) -> Option<Change<Key, State<Datum>>> {
@@ -561,10 +591,12 @@ impl Twins {
             (None, None) => return Ok(None),
             (twins, claims) => (twins.unwrap_or_default(), claims.unwrap_or_default()),
         };
-        Ok(Some(self.doubted(
+        let aside = twins.aside;
+        let doubted = self.doubted(
             Doubts::either(claims.ours, twins.ours),
             Doubts::either(claims.theirs, twins.theirs),
-        )))
+        );
+        Ok(Some(Doubted { aside, ..doubted }))
     }
 
     /// `ours` and `theirs`, what is not believed of the two heads, with the
@@ -590,7 +622,8 @@ impl Twins {
             ours,
             theirs,
             claims,
-            gave_up: false,
+            aside: None,
+            seen: Arc::default(),
         }
     }
 
@@ -675,7 +708,12 @@ impl Twins {
             }
             _ => false,
         };
-        if shared.is_empty() && !invented {
+        // Whoever gave such a claim up may hold what it was told we wrote.
+        let told = theirs.context.given_up_of(&own).is_some_and(|told| {
+            let ours = ours.context.get(&own);
+            ours.is_none_or(|ours| ours.edition < told)
+        });
+        if shared.is_empty() && !invented && !told {
             return Ok(None);
         }
         let settled = self.settled(branch, &shared, store).await?;
@@ -696,6 +734,7 @@ impl Twins {
         };
 
         let mut doubted = Vec::new();
+        let mut aside = Vec::new();
         let mut ours_doubted = Vec::new();
         for Contested {
             origin,
@@ -739,17 +778,31 @@ impl Twins {
             }
             if !theirs_signed {
                 doubted.push((origin, settled));
+                // Where our tree does not vouch for the writer either, what
+                // theirs holds may be all there is of it.
+                if ours_signed {
+                    aside.push((origin, settled));
+                }
             }
         }
         if invented && doubted.iter().all(|(origin, _)| *origin != own) {
-            doubted.push((own, ours.context.get(&own).copied()));
+            let settled = ours.context.get(&own).copied();
+            doubted.push((own, settled));
+            aside.push((own, settled));
+        } else if told {
+            aside.push((own, ours.context.get(&own).copied()));
         }
         let ours = match ours_doubted.is_empty() {
             true => None,
             false => Some(Box::pin(ours.recorded(ours_doubted, store)).await?),
         };
+        let aside = (!aside.is_empty()).then_some(Doubts { lines: aside });
         if doubted.is_empty() {
-            return Ok(ours.map(|ours| self.doubted(Some(ours), None)));
+            if ours.is_none() && aside.is_none() {
+                return Ok(None);
+            }
+            let doubted = self.doubted(ours, None);
+            return Ok(Some(Doubted { aside, ..doubted }));
         }
 
         warn!(
@@ -759,7 +812,8 @@ impl Twins {
             "the upstream's head claims commits of a key that did not sign them; \
              they are set aside, and what this branch holds of that key is kept"
         );
-        Ok(Some(self.doubted(ours, Some(Doubts { lines: doubted }))))
+        let doubted = self.doubted(ours, Some(Doubts { lines: doubted }));
+        Ok(Some(Doubted { aside, ..doubted }))
     }
 
     /// The versions within `contested` that wrote a claim one side holds and

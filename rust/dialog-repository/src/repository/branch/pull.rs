@@ -2,7 +2,7 @@ use dialog_corpus::history::{
     Record as HistoryRecord, RecordCache, RevisionRecord, TreeHistory, Version, Walked, novelty,
     recovered,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -13,10 +13,12 @@ use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::ArchiveDelta;
-use dialog_corpus::history::{Context, ContextCache, Held, History as _, region_writes};
+use dialog_corpus::history::{Context, ContextCache, Edition, Held, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::{CorpusExt as _, CorpusNode};
-use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, State, context_key};
+use dialog_corpus::{
+    Datum, DialogCorpusError, Entity, Key, State, context_key, history_key_version,
+};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
@@ -1243,8 +1245,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // from. Decided from the two watermarks; an upstream that
         // published no watermark is screened as before, and so is a side
         // whose watermark may leave out an origin.
-        let their_claim_given_up = upstream_context.as_deref().is_some_and(Context::gave_up);
-        let gave_up = their_claim_given_up || local_context.gave_up();
+        let gave_up =
+            local_context.gave_up() || (upstream_context.as_deref()).is_some_and(Context::gave_up);
         let unacquainted = both_told
             && doubts.is_none()
             && upstream_context
@@ -1778,7 +1780,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             (Some(&base_tree), &upstream_tree, local_index),
             local_context,
             unacquainted,
-            doubts.unwrap_or_default().after(their_claim_given_up),
+            (doubts.unwrap_or_default()).after(upstream_context.as_ref()),
             branch.archive(),
             store,
         ));
@@ -2068,6 +2070,56 @@ async fn covering_beyond(
     Ok(records)
 }
 
+/// What `holder` says a writer wrote that did not, each as the retraction of
+/// it.
+///
+/// A head that gave the claim to have seen a writer up holds what it was told
+/// the writer wrote. What goes past the claim nobody ever said to have seen.
+/// And once `other` has seen a commit itself, that tells: what it lacks of it
+/// was made up. Left in the tree either would pass for a second writer under
+/// the same key.
+async fn made_up(
+    (holder, holds): (&Index, &Context),
+    (other, seen): (&Index, &Context),
+    store: &dyn TreeEnv,
+) -> Result<Vec<(Key, Datum)>, DialogSearchTreeError> {
+    let given_up = seen
+        .writers()
+        .chain(holds.writers())
+        .filter_map(|(origin, _)| {
+            let claimed = holds.given_up_of(origin)?;
+            Some((*origin, claimed))
+        });
+    let given_up: BTreeMap<_, _> = given_up.collect();
+    let told = given_up.into_iter().flat_map(|(origin, claimed)| {
+        let after = holds.get(&origin).map(|seen| seen.edition);
+        let last = Edition::new(u64::MAX);
+        merge::written_scopes(&origin, after, last).map(|scope| async move {
+            let told: Vec<_> = holder.stream_range(scope, &store).try_collect().await?;
+            let lacks = told.into_iter().map(|entry| async move {
+                let Ok(version) = history_key_version(&entry.key) else {
+                    return Ok(None);
+                };
+                let made_up = match seen.observes(&version) {
+                    true => other.get(&entry.key, &store).await?.is_none(),
+                    false => version.edition > claimed,
+                };
+                Ok::<_, DialogSearchTreeError>(made_up.then_some(entry.key))
+            });
+            try_join_all(lacks).await
+        })
+    });
+    let told = try_join_all(told).await?;
+    let made_up = told.into_iter().flatten().flatten().filter_map(|key| {
+        let supersedes = vec![history_key_version(&key).ok()?];
+        let mut retraction = Datum::default();
+        retraction.retraction = true;
+        retraction.supersedes = supersedes;
+        Some((key, retraction))
+    });
+    Ok(made_up.collect())
+}
+
 /// The future of [`covered_by`].
 type CoveredBy<'a> = Pin<
     Box<
@@ -2164,15 +2216,20 @@ where
     let history_changes = changes(&history_scope);
     let data_changes = changes(&data_scope);
     // Whether either side may have seen more than its context says.
-    let theirs_gave_up = doubts.gave_up || doubts.theirs.is_some();
-    let gave_up = theirs_gave_up || local_context.gave_up() || doubts.ours.is_some();
+    let theirs_gave_up = doubts.seen.gave_up();
+    let gave_up = theirs_gave_up || local_context.gave_up();
     let unacquainted = unacquainted && !gave_up;
-    let (history_changes, data_changes) = match doubts.theirs {
+    let given_up: Vec<_> = local_context.given_up().copied().collect();
+    let (history_changes, data_changes) = match doubts.aside {
         None => (Either::Left(history_changes), Either::Left(data_changes)),
-        Some(doubts) => (
-            Either::Right(doubts.clone().screen(history_changes)),
-            Either::Right(doubts.screen(data_changes)),
+        Some(aside) => (
+            Either::Right(aside.clone().screen(history_changes)),
+            Either::Right(aside.screen(data_changes)),
         ),
+    };
+    let data_changes = match doubts.theirs {
+        None => Either::Left(data_changes),
+        Some(doubts) => Either::Right(doubts.screen_records(data_changes)),
     };
     let screened_history = if unacquainted {
         Either::Left(history_changes)
@@ -2231,14 +2288,27 @@ where
                         false => Ok(Vec::new()),
                     }
                 };
-                try_join(covering_beyond(&local_index, &local_context, store), theirs).await
+                let ours = covering_beyond(&local_index, &local_context, store);
+                let (local, upstream) = (
+                    (&local_index, &*local_context),
+                    (upstream_tree, &*doubts.seen),
+                );
+                let made_up = try_join(
+                    made_up(local, upstream, store),
+                    made_up(upstream, local, store),
+                );
+                let (covering, (ours, theirs)) = try_join(try_join(ours, theirs), made_up).await?;
+                Ok((covering, [ours, theirs].concat()))
             });
-            let (merged, (ours, theirs)) = try_join(&mut merging, covering).await?;
-            let covered =
-                (ours.iter()).map(|record| covered_by(record, &merged, &local_index, &store));
+            let (merged, ((ours, theirs), made_up)) = try_join(&mut merging, covering).await?;
+            let taken = ours.iter().chain(&made_up);
+            let covered = taken.map(|record| covered_by(record, &merged, &local_index, &store));
             let covered = try_join_all(covered).await?;
             let covered = covered.into_iter().flatten();
-            let merged = Box::pin(without(merged, covered, store)).await?;
+            let mut merged = Box::pin(without(merged, covered, store)).await?;
+            for (key, _) in &made_up {
+                merged = merged.delete(key, &tree_store).await?;
+            }
             let records = ours.into_iter().chain(theirs);
             (merged, records.map(|(_, record)| record).collect())
         }
@@ -2263,14 +2333,14 @@ where
         context
     };
     if gave_up {
-        let left = (beyond.iter())
-            .flat_map(|record| &record.supersedes)
-            .any(|version| !context.observes(version));
-        context.set_gave_up(left);
+        for version in beyond.iter().flat_map(|record| &record.supersedes) {
+            context.give_up(*version);
+        }
+        context.settle_given_up(&doubts.seen);
         // The region is written by adding to it, so what the head minted no
         // longer says is taken out here.
         let unknown = doubts.ours.iter().flat_map(Doubts::unknown);
-        let dropped = unknown.chain((!left).then_some(&Context::GAVE_UP));
+        let dropped = unknown.chain(&given_up);
         for origin in dropped.filter(|origin| !context.observes_origin(origin)) {
             merged = merged.delete(&context_key(origin), &tree_store).await?;
         }

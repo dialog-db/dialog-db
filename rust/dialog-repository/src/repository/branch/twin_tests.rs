@@ -52,6 +52,7 @@ use crate::{
 };
 
 mod false_claim_tests;
+mod random_history_tests;
 
 /// A replica of one repository, on storage of its own.
 pub(super) struct Replica<S: PeerSpace> {

@@ -26,7 +26,8 @@ pub(super) struct Reads {
     /// it reads.
     pub premises: BTreeSet<usize>,
     /// The variables that are the part's: what its row shows, and what holds
-    /// a value it shows. Those the others determine are among them.
+    /// a value it shows. Those the others determine are among them. The rows
+    /// of a set are told apart by the first alone ([`super::told`]).
     pub tells: BTreeSet<String>,
 }
 
