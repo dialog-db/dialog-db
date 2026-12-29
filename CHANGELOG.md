@@ -11880,7 +11880,8 @@ What this changes for you:
   number as written.
 - **Rust:** a number given to a concept's field is met by what the field reads:
   `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
-  nothing.
+  nothing. A number that a `float:` field does not hold is read as the float
+  nearest it: `9007199254740993` finds the one stored.
 - **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
   that holds a `4.3` where the claim says `integer`: such a record does not fit
   its claim, and a variable in the member does not find it either.
@@ -11905,8 +11906,14 @@ variable that is `4` found different rows was a surprise in every form.
 #### Compatibility and migration
 
 - **Facts** are as they were.
-- **A rule stored before** keeps its identity and its meaning: a number in its
-  body finds the numbers that are that number.
+- **A rule that 0.5 stored** keeps its identity. What a number in it finds
+  goes by the type the field declares, and two answers change on upgrade:
+  - `4` under a whole type finds a stored `4.3` too, as in 0.5.
+  - `4` under `float` finds a stored `4` and `4.0`. In 0.5 it found a `4.3`
+    and a `4.999` as well. A rule with such a `4` under `unless` therefore
+    concludes for those now.
+  - `4.3` under a whole type finds nothing. In 0.5 it found a stored `4.3`,
+    and under `unless` it left that row out.
 - **The same text submitted again** is another rule, for its body names the
   type. The older one stays and answers beside it until it is retracted. Under
   `any` a number written in the read makes the rule it was, and an `assert` that

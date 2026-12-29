@@ -24,7 +24,7 @@ use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{
     AttributeQuery, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Entity,
-    Environment, Match, Parameters, Planner, Premise, Proposition, Query, Term, Value,
+    Environment, Match, Negation, Parameters, Planner, Premise, Proposition, Query, Term, Value,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use futures_util::stream;
@@ -74,6 +74,20 @@ const DECLARED: [(Option<&str>, Option<Type>); 4] = [
     (Some("integer:"), Some(Type::SignedInt)),
     (Some("float:"), Some(Type::Float)),
 ];
+
+/// Whether a read of the type `by` that names `constant` finds `stored`: a
+/// number the type reads as the one named. A `float` that does not hold the
+/// one named reads it as it reads a stored one, as the float nearest it.
+fn finds(by: Option<Type>, constant: &Value, stored: &Value) -> bool {
+    let read = |value: &Value, by: Option<Type>| match by {
+        Some(by) => value.clone().viewed_as(by),
+        None => Some(value.clone()),
+    };
+    let named = read(constant, by.filter(|by| *by == Type::Float));
+    stored.data_type().is_number()
+        && read(stored, by)
+            .is_some_and(|read| named.is_some_and(|named| read.number() == named.number()))
+}
 
 fn concept(the: &str, declared: Option<&str>, cardinality: &str) -> ConceptDescriptor {
     let mut field = serde_json::json!({ "the": the, "cardinality": cardinality });
@@ -182,14 +196,7 @@ async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> any
                         let expected: BTreeSet<Entity> = held
                             .iter()
                             .filter(|(the, _, _)| concluded || *the == the!("cell/value"))
-                            .filter(|(_, _, value)| {
-                                let read = match by {
-                                    Some(by) => value.clone().viewed_as(by),
-                                    None => Some(value.clone()),
-                                };
-                                value.data_type().is_number()
-                                    && read.is_some_and(|read| read.number() == constant.number())
-                            })
+                            .filter(|(_, _, value)| finds(by, constant, value))
                             .map(|(_, of, _)| of.clone())
                             .collect();
                         for cell_first in [false, true] {
@@ -224,6 +231,80 @@ async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> any
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    Ok(())
+}
+
+/// A whole number that no `float` holds finds itself, and the float nearest
+/// it, where a field of `float` is given it: in a query by itself, in a rule,
+/// and under `unless`, as the number tied to a variable does (#1592).
+#[dialog_common::test]
+async fn a_float_field_given_a_number_no_float_holds_finds_the_one_stored() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let large = [EXACT + 1, i64::MAX as u128, u64::MAX as u128, u128::MAX].map(Value::UnsignedInt);
+    let mut transaction = branch.transaction();
+    let mut held = Vec::new();
+    for value in large.iter().chain([&Value::UnsignedInt(4)]) {
+        let of = Entity::new()?;
+        for (the, is) in [
+            (the!("cell/value"), value.clone()),
+            (the!("mark/value"), Value::Boolean(true)),
+        ] {
+            transaction = transaction.assert(AttributeStatement {
+                the,
+                of: of.clone(),
+                is,
+                cardinality: None,
+            });
+        }
+        held.push(of);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let all: BTreeSet<Entity> = held.iter().cloned().collect();
+
+    for declared in ["float:", "float:64", "float:32"] {
+        for cardinality in ["one", "many"] {
+            for (number, of) in large.iter().zip(&held) {
+                let case = format!("{number:?} of {declared}, {cardinality}");
+                let one = BTreeSet::from([of.clone()]);
+                let cell = concept("cell/value", Some(declared), cardinality);
+                let named = read(cell, Term::Constant(number.clone()));
+                let bare = TestEnv::new(&branch, &operator, RuleRegistry::new());
+                assert_eq!(answered(&bare, named.clone()).await?, one, "{case}");
+                // A rule is stored with no whole number past 64 bits.
+                if *number == Value::UnsignedInt(u128::MAX) {
+                    continue;
+                }
+
+                for (unless, expected) in [(false, one.clone()), (true, &all - &one)] {
+                    let named = Proposition::Concept(named.clone());
+                    let rule = DeductiveRule::new(
+                        concept("head/value", None, "many"),
+                        vec![
+                            Premise::Assert(Proposition::Concept(read(
+                                concept("mark/value", None, "one"),
+                                Term::var("value"),
+                            ))),
+                            match unless {
+                                true => Premise::Unless(Negation::not(named)),
+                                false => Premise::Assert(named),
+                            },
+                        ],
+                    )?;
+                    let mut registry = RuleRegistry::new();
+                    registry.register(rule)?;
+                    let source = TestEnv::new(&branch, &operator, registry);
+                    let head = read(concept("head/value", None, "many"), Term::var("value"));
+                    assert_eq!(
+                        answered(&source, head).await?,
+                        expected,
+                        "{case}, unless: {unless}"
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -689,14 +770,7 @@ async fn a_concept_of_several_fields_on_a_cycle_meets_the_number_read() -> anyho
                     let expected: BTreeSet<Entity> = held
                         .iter()
                         .filter(|(the, _, _)| field == Field::Derived || *the == the!("cell/value"))
-                        .filter(|(_, _, value)| {
-                            let read = match by {
-                                Some(by) => value.clone().viewed_as(by),
-                                None => Some(value.clone()),
-                            };
-                            value.data_type().is_number()
-                                && read.is_some_and(|read| read.number() == constant.number())
-                        })
+                        .filter(|(_, _, value)| finds(by, &constant, value))
                         .map(|(_, of, _)| of.clone())
                         .collect();
                     let mut registry = RuleRegistry::new();
