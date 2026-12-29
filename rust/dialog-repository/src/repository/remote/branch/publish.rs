@@ -43,11 +43,16 @@ impl<'a> PublishRemoteBranch<'a> {
         self
     }
 
-    /// Execute the publish.
+    /// Execute the publish. A revision that awaits a migration, by what its
+    /// own head says, is refused as a push of it is, and nothing is sent.
     pub async fn perform<Env>(self, env: &Env) -> Result<(), PublishRemoteBranchError>
     where
         Env: Provider<Fork<RemoteSite, Publish>> + Provider<Publish> + ConditionalSync,
     {
+        if self.revision.format.await_migration() {
+            return Err(PublishRemoteBranchError::NeedsMigration);
+        }
+
         // Publish to the upstream via fork. The in-memory upstream cell
         // picks up the new CAS edition internally; we then snapshot it
         // below.

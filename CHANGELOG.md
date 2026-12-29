@@ -4680,7 +4680,8 @@ What this changes for you:
 
 - Until a branch 0.5.0 wrote is migrated, a commit on it is refused with
   `CommitError::NeedsMigration`, and a push of it with
-  `PushError::NeedsMigration`. Reads and pulls go on. Its rules answer nothing
+  `PushError::NeedsMigration`. `ConnectedBranch::publish` refuses its head with
+  `PublishRemoteBranchError::NeedsMigration`. Reads and pulls go on. Its rules answer nothing
   and fire for nothing meanwhile. `Branch::replicate` and `Stack::replicate`
   go on pulling, say so once, and push after the migration.
 - Ask `needs_migration` when you open a branch and after every pull, and never

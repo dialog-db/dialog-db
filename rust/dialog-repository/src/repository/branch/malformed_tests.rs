@@ -33,8 +33,8 @@ use super::twin_tests::{Disk, Replica, World, note, noted, volatile};
 use crate::helpers::{Counting, Order, test_repo};
 use crate::repository::archive::{erased, persist};
 use crate::{
-    CommitError, Download, Index, PullError, PushError, RepositoryMemoryExt as _, Revision,
-    TreeReference,
+    CommitError, Download, Index, PublishRemoteBranchError, PullError, PushError,
+    RepositoryMemoryExt as _, Revision, TreeReference,
 };
 
 /// What is wrong with the context a head keeps.
@@ -102,7 +102,9 @@ impl<S: PeerSpace> Replica<S> {
         head.signature = Attest::new(head.payload()).perform(&self.session).await?;
         let remote = &self.remotes[remote];
         remote.fetch().perform(&self.session).await?;
-        remote.publish(head).perform(&self.session).await?;
+        // As that release did: this one publishes no head that waits.
+        let there = remote.repository().connection(&self.session);
+        remote.upstream().publish(head).perform(&there).await?;
         Ok(())
     }
 
@@ -769,6 +771,40 @@ async fn it_waits_for_a_migration_under_a_head_that_mends_an_older_one() -> Resu
 async fn it_waits_for_a_migration_under_a_mended_head_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
     mended_head_awaits_migration(async || directory(&root).await).await
+}
+
+/// A head that waits for its migration is sent to no remote by hand either: one
+/// an earlier release minted, and one minted over it here.
+#[dialog_common::test]
+async fn it_publishes_no_head_that_waits_for_its_migration() -> Result<()> {
+    let world = World::new(1).await?;
+    let us = world.replica("us", volatile().await?).await?;
+    us.write("base").await?;
+    us.push(0).await?;
+    us.as_of_an_earlier_release().await?;
+    let older = us.head()?;
+    let raw = us.branch.commit(stream::empty()).allow_empty();
+    let over = raw.perform(&us.session).await?;
+    assert_ne!(over.format.level()?, 0);
+    let remote = &us.remotes[0];
+    let there = remote.fetch().perform(&us.session).await?;
+    for head in [older, over] {
+        let refused = remote.publish(head).perform(&us.session).await;
+        assert!(
+            matches!(refused, Err(PublishRemoteBranchError::NeedsMigration)),
+            "{refused:?}"
+        );
+        assert_eq!(remote.fetch().perform(&us.session).await?, there);
+    }
+    us.branch.refresh(&us.session).await?;
+    us.branch.migrate().perform(&us.session).await?;
+    let migrated = us.head()?;
+    remote
+        .publish(migrated.clone())
+        .perform(&us.session)
+        .await?;
+    assert_eq!(remote.revision(), Some(migrated), "a migrated one is");
+    Ok(())
 }
 
 /// A replica that has migrated pulls what a device on an earlier release wrote

@@ -131,7 +131,8 @@ impl PushError {
     /// Whether an upstream was refused the push until the branch is migrated.
     pub(crate) fn awaits_migration(&self) -> bool {
         match self {
-            PushError::NeedsMigration { .. } => true,
+            PushError::NeedsMigration { .. }
+            | PushError::PublishRemoteBranch(PublishRemoteBranchError::NeedsMigration) => true,
             PushError::Partial { unreached, .. } => {
                 unreached.iter().any(|(_, error)| error.awaits_migration())
             }
@@ -177,6 +178,11 @@ pub enum PublishRemoteBranchError {
     /// Publishing the revision to the upstream failed.
     #[error("Failed to publish revision to upstream: {0}")]
     Publish(#[from] PublishError),
+
+    /// The revision is over what an earlier release wrote, and no migration
+    /// has run since ([`PushError::NeedsMigration`]). Nothing is sent.
+    #[error("The revision to publish needs a migration first: run `Branch::migrate`")]
+    NeedsMigration,
 
     /// The upstream cell has no edition after publish — this should
     /// not happen in normal operation.

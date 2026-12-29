@@ -3,6 +3,10 @@
 //! migration leaves where it has little to do.
 
 use super::*;
+use dialog_effects::MethodExt as _;
+use dialog_effects::branch::prelude::{
+    BranchExt as _, BranchesExt as _, CreateBranchExt as _, CreateRevisionExt as _,
+};
 
 /// Two branches wrote one cell on 0.5.0, unknown to each other
 /// (`transaction/fixtures/README.md`).
@@ -16,6 +20,7 @@ async fn it_waits_as_the_branch_it_was_made_from_does() -> Result<()> {
     for how in [
         "is reset to its head",
         "is reset to a commit on a snapshot of it",
+        "is created at its head",
         "pulls it",
         "pulls it into a branch of its own",
         "is pulled from one that pulled it",
@@ -39,6 +44,11 @@ async fn it_waits_as_the_branch_it_was_made_from_does() -> Result<()> {
         assert!(main.needs_migration(env).await?, "{how}");
         match how {
             "is reset to its head" => made.reset(head).perform(env).await?,
+            "is created at its head" => {
+                let branches = main.subject().writer().branches();
+                let create = branches.branch(made.name()).create().revision(head);
+                create.perform(env).await?;
+            }
             "is reset to a commit on a snapshot of it" => {
                 let snapshot = main.snapshot().expect("a head");
                 let mut note = Changes::new();
