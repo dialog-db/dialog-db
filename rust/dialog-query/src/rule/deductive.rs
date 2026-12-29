@@ -44,6 +44,7 @@ use crate::rule::{
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 pub use crate::{Attribute, Cardinality, Parameters, Proposition, Requirement, Value};
 use crate::{Environment, Term};
 use descriptor::DeductiveRuleDescriptor;
@@ -540,7 +541,27 @@ impl DeductiveRule {
             }
             None => planner.plan_about(scope, Given::Entities(&["this"]), true),
         };
-        planned.expect("an analyzed rule is plannable by construction")
+        planned
+            .expect("an analyzed rule is plannable by construction")
+            .made_by(|| self.maker())
+    }
+
+    /// Whose the premises of this rule are, where no other says which rules
+    /// it was split or rewritten from.
+    pub fn maker(&self) -> Maker {
+        let maker = Maker::held_as(self.compiled_identity().as_slice(), &self.analysis);
+        match self.writes().filter(|_| !self.is_shaped()) {
+            None => maker.about("this"),
+            // The rows of one body are about a thing only where every write
+            // is of the same.
+            Some(writes) => {
+                let mut subjects = writes.assert.iter().map(|write| write.of.name());
+                match subjects.next().flatten() {
+                    Some(first) if subjects.all(|other| other == Some(first)) => maker.about(first),
+                    _ => maker,
+                }
+            }
+        }
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in
