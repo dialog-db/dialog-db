@@ -76,7 +76,7 @@ async fn it_collects_entries_as_a_concept_answering_them_does() -> Result<()> {
         vec![
             r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{{:block block:a :key "N1"} {:block block:b :key "N2"}}})"#,
             r#"(nb:2 :nb/outline {:title "Shared" :blocks #{{:block block:a :key "N1"} {:block block:a :key "N2"}}})"#,
-            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
+            r#"(nb:3 :nb/outline {:blocks #{} :title "Untitled"})"#,
         ]
     );
     Ok(())
@@ -95,9 +95,9 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{block:a block:b}})"#,
-            r#"(nb:2 :nb/outline {:title "Shared" :blocks #{block:a}})"#,
-            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
+            r#"(nb:1 :nb/outline {:blocks #{block:a block:b} :title "Field notes"})"#,
+            r#"(nb:2 :nb/outline {:blocks #{block:a} :title "Shared"})"#,
+            r#"(nb:3 :nb/outline {:blocks #{} :title "Untitled"})"#,
         ]
     );
     Ok(())
