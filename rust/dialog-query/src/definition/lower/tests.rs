@@ -1831,7 +1831,7 @@ async fn it_says_what_a_form_may_leave_out_and_data_like_a_variable() -> anyhow:
                 retract: Vec::new(),
                 needs: Vec::new(),
                 label: Label {
-                    trigger: Trigger::new(std::iter::once("a/b".to_string())),
+                    trigger: Trigger::new(["a/b".to_string()]),
                 },
             },
         };

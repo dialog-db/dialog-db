@@ -1048,9 +1048,8 @@ impl Body {
         let Some(name) = engine_name(formula) else {
             return Err(LowerError::UnknownFormula(said()));
         };
-        match name {
-            COALESCE => return self.coalesce(formula),
-            _ => {}
+        if name == COALESCE {
+            return self.coalesce(formula);
         }
         let resolver = resolver(name);
         let schema = schema_of(name).ok_or_else(|| LowerError::UnknownFormula(said()))?;
