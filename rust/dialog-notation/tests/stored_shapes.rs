@@ -110,7 +110,7 @@ fn shapes() -> Vec<String> {
             .into(),
         // A count and rows of every item, beside rows of those with a note.
         of(
-            "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct [?i ?o])]}",
+            "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct [?i (option ?o)])]}",
             &format!("{ITEMS} (?i :item/note (option ?o))"),
         ),
         // Items grouped by what they share, with what those of a group have
@@ -220,10 +220,10 @@ const STORED: &[&[&str]] = &[
         "rule:EAH1VVT1h8Te2bJWC8EVfJGiDaeNRvArwPhjaVoyresQ",
     ],
     &[
-        "rule:3iBsecxCHfLmqAEgUdoAfVer9yS4zGXVAPYjCqkFDDqu",
-        "rule:D85MpS3jtB3eFBXSCMnMByaMUA1vuxhwbWETnfdtSRUC",
-        "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
-        "rule:7jgC4eJQYSnLkTEd2beeiECRcK86yGBFYzdqweChFJNJ",
+        "rule:45hrBGWU4qET9AALv427YpM8r2mjpC8zfawtTpJ4HEWm",
+        "rule:G7kxiFsKxpWov8ZxTNqQosUrJnoAebAwfsJiR5rCqaw7",
+        "rule:72vbL5pjSwg2fudben58KSboZaTDhzLyFEVtF5iyccCJ",
+        "rule:89r5B1b2CuzB8DqMExp7VDBF4JTUSSwcDRe2LYEUvMfb",
     ],
     &[
         "rule:At8Xazyfp5vrFWE3KPyyr68GL3E8vKnMvBkssH6fZY6u",
@@ -460,8 +460,8 @@ async fn it_reads_a_stored_shape_in_a_rule_of_its_own() -> Result<()> {
 }
 
 /// A count, a set and rows say of a list what they say alone, whatever rows
-/// beside them show and whether an item has a value for it: only the rows
-/// that show a missing value are left out, and a record holds it absent.
+/// beside them show and whether an item has a value for it: a list ends before
+/// a missing value, and a record holds it absent.
 #[dialog_common::test]
 async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<()> {
     let noted = format!("{ITEMS} (?i :item/note (option ?o))");
@@ -472,15 +472,15 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
         ("(count ?i)", "2"),
         ("(distinct ?t)", "#{\"Eggs\" \"Milk\"}"),
         ("[... {?t ?t}]", "[\"Eggs\" \"Milk\"]"),
-        ("[... {?t {:v ?o}}]", "[{} {:v \"fat\"}]"),
+        ("[... {?t {:v (option ?o)}}]", "[{} {:v \"fat\"}]"),
     ]
     .into_iter()
     .enumerate()
     {
         for (nth, rows) in [
-            "[... (distinct [?o])]",
-            "[... (distinct [?i ?o])]",
-            "[... (distinct [?t ?o])]",
+            "[... (distinct [(option ?o)])]",
+            "[... (distinct [?i (option ?o)])]",
+            "[... (distinct [?t (option ?o)])]",
         ]
         .into_iter()
         .enumerate()
