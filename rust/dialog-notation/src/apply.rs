@@ -1130,7 +1130,8 @@ where
             .enumerate()
             .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
     };
-    let mut read = ask_together(store, &live, asks(), env).await;
+    let asked = ask_together(store, &live, asks(), env);
+    let mut read = crate::names::begun(checked, store, env, asked).await;
     // Steps read together share the request for a block, and so its failure.
     // Those it failed are read once more, together, so that one request
     // dropped fails none of them. Once: a link that is down stays down.

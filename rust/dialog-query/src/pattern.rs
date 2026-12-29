@@ -1126,6 +1126,63 @@ impl Pattern {
         }
     }
 
+    /// `value` as this pattern reads it, or `None` where it is no value of
+    /// the pattern: each leaf the value its type reads there
+    /// ([`Kind::view`]), so `{n: _}` of a natural reads a record of 4.3 as
+    /// one of 4, as a scan of a field of that type does. What a rest or a
+    /// run takes, and a set, stays as it is.
+    ///
+    /// [`Kind::view`]: crate::Type::view
+    pub(crate) fn reading(&self, value: &Value) -> Result<Option<Value>, EvaluationError> {
+        if !self.unify(value, &mut Match::new())? {
+            return Ok(None);
+        }
+        Ok(self.viewed(value))
+    }
+
+    /// [`Self::reading`], of a value the pattern matches.
+    fn viewed(&self, value: &Value) -> Option<Value> {
+        let part = |pattern: Option<&Pattern>, held: Value| match pattern {
+            Some(pattern) => pattern.viewed(&held),
+            None => Some(held),
+        };
+        let read = match (self, value) {
+            (Pattern::Term(term), _) => {
+                return match term.kind() {
+                    Some(kind) => kind.view(value.clone()),
+                    None => Some(value.clone()),
+                };
+            }
+            (Pattern::Map(map), Value::Composite(composite)) => {
+                let entries = composite.entries().map(|(key, held)| {
+                    let named = map.entries.iter().find(|(name, _)| *name == key);
+                    let read = part(named.map(|(_, pattern)| pattern), held)?;
+                    Some((key, read))
+                });
+                Composite::map(entries.collect::<Option<Vec<_>>>()?)
+            }
+            (Pattern::List(list), Value::Composite(composite)) => {
+                let last = composite.len().checked_sub(list.after().len())?;
+                let items = composite.items().enumerate().map(|(at, held)| {
+                    let named = match at {
+                        at if at < list.items.len() => list.items.get(at),
+                        at if at >= last => list.after().get(at - last),
+                        _ => list.each(),
+                    };
+                    part(named, held)
+                });
+                let items = items.collect::<Option<Vec<_>>>()?;
+                match list.tuple {
+                    true => Composite::tuple(items),
+                    false => Composite::list(items),
+                }
+            }
+            _ => return Some(value.clone()),
+        };
+        // Its parts are no larger than those of the value read, which is one.
+        read.ok().map(Value::Composite)
+    }
+
     /// [`Self::unify`] for a pattern inside a map or a list, and for a
     /// map or a list itself. A leaf there matches a part only where it
     /// is the part: a number by the number it is, whatever type it was
